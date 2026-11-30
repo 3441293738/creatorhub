@@ -43,25 +43,30 @@ _LOGIN_COOKIES = {"sessionid", "sessionid_ss", "sid_tt"}
 # 重发时必须去掉的一次性签名/风控参数,让抖音的 fetch 拦截器重新签
 _SIGN_PARAMS = ("a_bogus", "X-Bogus", "x-bogus", "msToken", "_signature", "verifyFp")
 
-# 抖音主页不一定由 window 承担滚动。只读定位最大可滚动容器包围盒，
-# 随后将鼠标平滑移入容器并触发多帧阻尼惯性滚轮滚动（严禁 scrollTo/scrollTop 瞬移）。
+# 抖音主页不一定由 window 承担滚动。只读定位主内容区最大可滚动容器包围盒，
+# 避免误把鼠标移进窄侧栏/浮层；随后触发多帧阻尼惯性滚轮滚动（严禁 scrollTo/scrollTop 瞬移）。
 _FIND_PROFILE_SCROLL_BOX_JS = """() => {
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const docEl = document.scrollingElement || document.documentElement;
+  const docRange = docEl ? Math.max(0, (docEl.scrollHeight || 0) - (docEl.clientHeight || vh)) : 0;
   const nodes = [...document.querySelectorAll('main,section,div')];
   let best = null;
   let bestRange = 0;
+  const minW = Math.max(360, vw * 0.4);
   for (const el of nodes) {
     if (!el) continue;
     const s = getComputedStyle(el);
     if (s.overflowY !== 'auto' && s.overflowY !== 'scroll' && s.overflowY !== 'overlay') continue;
     const r = el.getBoundingClientRect();
-    if (r.width < 160 || r.height < 160) continue;
+    if (r.width < minW || r.height < 240) continue;
     const range = (el.scrollHeight || 0) - (el.clientHeight || 0);
     if (range > 40 && range > bestRange) { best = r; bestRange = range; }
   }
-  if (best) {
+  if (best && bestRange >= docRange) {
     return { x: best.x, y: best.y, width: best.width, height: best.height };
   }
-  return null;
+  return { x: vw * 0.25, y: vh * 0.2, width: vw * 0.55, height: vh * 0.6 };
 }"""
 
 _FIND_SEARCH_SCROLL_BOX_JS = """() => {
@@ -101,7 +106,13 @@ _DOUYIN_SEARCH_INPUTS = (
 )
 
 
-async def _douyin_scroll_box(page, finder_js: str = "", *, distance: int | None = None) -> None:
+async def _douyin_scroll_box(
+    page,
+    finder_js: str = "",
+    *,
+    distance: int | None = None,
+    direction: int = 1,
+) -> None:
     if finder_js:
         try:
             box = await page.evaluate(finder_js)
@@ -110,7 +121,7 @@ async def _douyin_scroll_box(page, finder_js: str = "", *, distance: int | None 
                 await DEFAULT_HUMAN_ENGINE.move_mouse(page, tx, ty)
         except Exception:
             pass
-    await human_scroll(page, distance=distance, settle=False)
+    await human_scroll(page, distance=distance, direction=direction, settle=False)
 
 
 async def _submit_douyin_search(page, keyword: str) -> bool:
@@ -332,11 +343,21 @@ async def fetch_videos(mgr: BrowserManager, identity: Identity, sec_uid: str,
     post_pages: List[List[dict]] = []  # 保留每页边界，不能拿混合后的 collected 判断停止
     api_seen = []         # 该页发出的抖音 API(post_hits 为空时,靠它看页面到底在请求什么)
     pagination_stalled = False
+    last_has_more: Optional[bool] = None
+
+    def _parse_has_more(value) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value != 0
+        if isinstance(value, str):
+            return value.strip().lower() not in {"", "0", "false", "none", "null"}
+        return bool(value)
 
     page = await mgr.new_page(identity, block_media)
 
     async def on_response(resp):
-        nonlocal author
+        nonlocal author, last_has_more
         url = resp.url
         if ("douyin.com" in url and ("/aweme/v1/web/" in url or "/web/api/" in url)
                 and len(api_seen) < 40):
@@ -349,6 +370,8 @@ async def fetch_videos(mgr: BrowserManager, identity: Identity, sec_uid: str,
                 post_hits.append(f"{resp.status} body_read_failed={e!r}")
                 return
             lst = data.get("aweme_list")
+            if "has_more" in data:
+                last_has_more = _parse_has_more(data.get("has_more"))
             post_hits.append(f"{resp.status} status_code={data.get('status_code')} "
                              f"aweme_list={len(lst) if isinstance(lst, list) else lst!r} "
                              f"has_more={data.get('has_more')} max_cursor={data.get('max_cursor')} "
@@ -381,12 +404,27 @@ async def fetch_videos(mgr: BrowserManager, identity: Identity, sec_uid: str,
             pass
         await human_wait(page, settle_ms)
         stagnant = 0
-        min_scrolls = max(1, min(min_scrolls, max_scrolls))
-        for scroll_index in range(max_scrolls):
+        scroll_limit = max(1, min(100, int(max_scrolls or 1)))
+        min_scrolls = max(1, min(min_scrolls, scroll_limit))
+        for scroll_index in range(scroll_limit):
             before = len(collected)
             pages_before = len(post_pages)
-            await _douyin_scroll_box(page, _FIND_PROFILE_SCROLL_BOX_JS)
-            await human_wait(page, settle_ms)
+            # 抖音主页每页 18~20 条作品渲染总高约 1500~2600px，单次小幅滚轮难以触底触发下一页；
+            # 每轮执行多段拟人阻尼滚轮脉冲，一旦拦截到新分页响应即停手等待。
+            for stroke in range(5):
+                stroke_distance = int(DEFAULT_HUMAN_ENGINE.rng.randint(900, 1450))
+                await _douyin_scroll_box(
+                    page,
+                    _FIND_PROFILE_SCROLL_BOX_JS if stroke == 0 else "",
+                    distance=stroke_distance,
+                )
+                await human_wait(page, 320)
+                if len(post_pages) > pages_before or len(collected) > before:
+                    break
+            await human_wait(
+                page,
+                min(settle_ms, 700) if len(post_pages) > pages_before else settle_ms,
+            )
             fresh_pages = post_pages[pages_before:]
             boundary = any(_page_reaches_boundary(p, known_ids, stop_before)
                            for p in fresh_pages)
@@ -394,12 +432,37 @@ async def fetch_videos(mgr: BrowserManager, identity: Identity, sec_uid: str,
             if scroll_index + 1 >= min_scrolls and boundary:
                 break
             if len(collected) == before:               # 本次下滑无新增
+                if collected and last_has_more is False:
+                    break
+                if (collected and len(post_pages) == pages_before
+                        and last_has_more is not True):
+                    try:
+                        if await page.evaluate(_SEARCH_BOTTOM_PROBE_JS):
+                            break
+                    except Exception:
+                        pass
+                # 服务端明确返回 has_more=1 但本次未触发新请求时，轻回拉再下滑以重触发触底哨兵
+                if collected and last_has_more is True and stagnant < 3:
+                    await _douyin_scroll_box(page, "", distance=320, direction=-1)
+                    await human_wait(page, 280)
+                    await _douyin_scroll_box(
+                        page,
+                        _FIND_PROFILE_SCROLL_BOX_JS,
+                        distance=int(DEFAULT_HUMAN_ENGINE.rng.randint(1050, 1500)),
+                    )
+                    await human_wait(page, settle_ms)
+                    if len(collected) > before:
+                        stagnant = 0
+                        continue
                 # 一条都没抓到时别提前退:那是「还没开始」,不是「已经到底」。
                 # 首屏 XHR 可能比 networkidle 更晚,滚满 max_scrolls 再放弃。
                 stagnant += 1
+                stagnant_limit = 4 if last_has_more is True else 3
                 if (collected and scroll_index + 1 >= min_scrolls
-                        and stagnant >= 3):             # 连续三次无响应才判定到底
-                    pagination_stalled = bool(post_pages and len(post_pages) == 1)
+                        and stagnant >= stagnant_limit):
+                    pagination_stalled = bool(
+                        post_pages and (len(post_pages) == 1 or last_has_more is True)
+                    )
                     break
             else:
                 stagnant = 0
@@ -427,9 +490,9 @@ async def fetch_videos(mgr: BrowserManager, identity: Identity, sec_uid: str,
         )
         _log.debug("抖音主页作品诊断: dom=%s api_seen(%d)=%s", dom, len(api_seen), api_seen[:30])
     elif pagination_stalled:
-        _log.debug(
-            "抖音主页分页未继续触发: sec_uid=%s… collected=%d post_hits=%s",
-            sec_uid[:20], len(collected), post_hits[:3],
+        _log.info(
+            "抖音主页分页提前停滞: sec_uid=%s… collected=%d pages=%d has_more=%s post_hits=%s",
+            sec_uid[:20], len(collected), len(post_pages), last_has_more, post_hits[-3:],
         )
     new_items = [it for aid, it in collected.items() if aid not in known_ids]
     return new_items, author, error

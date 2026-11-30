@@ -713,15 +713,23 @@ async def fetch_facebook_user_posts(
     items_by_id: Dict[str, Dict[str, Any]] = {}
     scores_by_id: Dict[str, int] = {}
     author_info: Dict[str, Any] = {}
+    gql_responses = 0
 
     async def on_response(resp):
+        nonlocal gql_responses
         try:
             if not any(h in str(resp.url or "") for h in GQL_ENDPOINT_HINTS) or resp.status >= 400:
                 return
             txt = await resp.text()
+            added_any = False
             for obj in parse_ndjson_payloads(txt):
                 for st in extract_graphql_posts(obj):
+                    before_len = len(items_by_id)
                     _merge_post_candidate(items_by_id, scores_by_id, st)
+                    if len(items_by_id) > before_len:
+                        added_any = True
+            if added_any:
+                gql_responses += 1
         except Exception:
             pass
 
@@ -750,7 +758,7 @@ async def fetch_facebook_user_posts(
 
         prev_total = 0
         stagnant = 0
-        limit_scrolls = max(1, min(int(max_scrolls or 12), 40))
+        limit_scrolls = max(1, min(int(max_scrolls or 12), 100))
         for _ in range(limit_scrolls):
             try:
                 dom_rows = await page.evaluate(_DOM_EXTRACT_POSTS_JS)
@@ -770,8 +778,13 @@ async def fetch_facebook_user_posts(
             else:
                 stagnant = 0
                 prev_total = len(items_by_id)
-            await _scroll_feed_down(page, distance=1500)
-            await human_wait(page, 2200)
+            resp_before = gql_responses
+            for _ in range(3):
+                await _scroll_feed_down(page, distance=int(DEFAULT_HUMAN_ENGINE.rng.randint(950, 1450)))
+                await human_wait(page, 380)
+                if gql_responses > resp_before or (max_items and len(items_by_id) >= max_items):
+                    break
+            await human_wait(page, 900 if gql_responses > resp_before else 1800)
 
         out = list(items_by_id.values())
         if max_items:

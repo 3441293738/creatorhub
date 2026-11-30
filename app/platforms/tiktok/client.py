@@ -29,6 +29,7 @@ from .offline_sign import (
 
 BASE = "https://www.tiktok.com"
 SEARCH_ITEM_PATH = "/api/search/item/full/"
+USER_POST_LIST_PATH = "/api/post/item_list/"
 COMMENT_LIST_PATH = "/api/comment/list/"
 COMMENT_REPLY_PATH = "/api/comment/list/reply/"
 DEFAULT_TIKTOK_UA = (
@@ -303,6 +304,93 @@ def comment_reply_pairs(
     return output
 
 
+def profile_works_pairs(
+    sec_uid: str, *, cursor: str | int = "0", count: int = 30,
+    user_agent: str, locale: str = "en-US",
+    timezone: str = "America/New_York",
+    viewport: tuple[int, int] = (1920, 1080), region: str = "US",
+    device_seed: str = "creatorhub",
+) -> list[tuple[str, str]]:
+    _, _, norm_region, _ = _normalize_tiktok_geo(locale, timezone, region)
+    pairs = search_pairs(
+        "x", count=1, user_agent=user_agent, locale=locale,
+        timezone=timezone, viewport=viewport, region=norm_region,
+        device_seed=device_seed,
+    )
+    output = [
+        (key, "user" if key == "from_page" else value)
+        for key, value in pairs
+        if key not in {"keyword", "offset", "search_source"}
+    ]
+    output.extend((
+        ("secUid", str(sec_uid)),
+        ("cursor", str(cursor or "0")),
+        ("count", str(max(1, min(35, int(count))))),
+        ("coverFormat", "2"),
+    ))
+    return output
+
+
+_HYDRATION_SCRIPT_RE = re.compile(
+    r'<script[^>]+id=["\'](?:__UNIVERSAL_DATA_FOR_REHYDRATION__|SIGI_STATE)["\'][^>]*>(.*?)</script>',
+    re.S | re.I,
+)
+
+
+def _extract_profile_hydration(html_text: str, unique_id: str = "") -> tuple[str, list[dict]]:
+    """Extract creator ``secUid`` and any pre-hydrated video items from TikTok profile SSR HTML."""
+    clean_uid = str(unique_id or "").strip().lstrip("@").lower()
+    sec_uid = ""
+    fallback_sec_uid = ""
+    items: list[dict] = []
+    seen_ids: set[str] = set()
+    for match in _HYDRATION_SCRIPT_RE.finditer(str(html_text or "")):
+        raw_json = (match.group(1) or "").strip()
+        if not raw_json:
+            continue
+        try:
+            payload = json.loads(raw_json)
+        except Exception:
+            continue
+        if isinstance(payload, dict):
+            scope = payload.get("__DEFAULT_SCOPE__")
+            if isinstance(scope, dict):
+                detail = scope.get("webapp.user-detail")
+                if isinstance(detail, dict):
+                    user = ((detail.get("userInfo") or {}).get("user") or {})
+                    if isinstance(user, dict) and user.get("secUid"):
+                        cand_uid = str(user.get("uniqueId") or "").strip().lower()
+                        if not clean_uid or not cand_uid or cand_uid == clean_uid:
+                            sec_uid = str(user["secUid"])
+                        elif not fallback_sec_uid:
+                            fallback_sec_uid = str(user["secUid"])
+        if not sec_uid:
+            stack = [payload]
+            while stack:
+                cur = stack.pop()
+                if isinstance(cur, list):
+                    stack.extend(cur)
+                elif isinstance(cur, dict):
+                    su = cur.get("secUid")
+                    if isinstance(su, str) and su:
+                        cand_uid = str(cur.get("uniqueId") or "").strip().lower()
+                        if clean_uid and cand_uid == clean_uid:
+                            sec_uid = su
+                            break
+                        if not fallback_sec_uid:
+                            fallback_sec_uid = su
+                    for child in cur.values():
+                        if isinstance(child, (dict, list)):
+                            stack.append(child)
+        for row in _rows(payload):
+            item = row.get("item") or row.get("aweme_info") or row.get("itemStruct") or row
+            iid = str((item or {}).get("id") or (item or {}).get("aweme_id") or (item or {}).get("itemId") or "") if isinstance(item, dict) else ""
+            if iid and iid not in seen_ids:
+                seen_ids.add(iid)
+                items.append(row)
+    return (sec_uid or fallback_sec_uid), items
+
+
 def _rows(payload) -> list[dict]:
     output: dict[str, dict] = {}
     stack = [payload]
@@ -488,6 +576,183 @@ class TikTokNativeClient:
         if not result.items:
             result.category = "empty_valid"
         return result
+
+    async def profile_works(
+        self,
+        unique_id: str,
+        *,
+        max_results: int = 100,
+        max_pages: int = 12,
+        known_ids: set[str] | None = None,
+        stop_before: int = 0,
+        min_pages: int = 2,
+    ) -> TikTokNativeResult:
+        """Fetch creator profile works via SSR secUid discovery + signed ``/api/post/item_list/``."""
+        clean_uid = str(unique_id or "").strip().lstrip("@")
+        if not clean_uid:
+            return TikTokNativeResult(
+                category="empty_invalid",
+                error="missing_uid:TikTok 缺少创作者 unique_id",
+                endpoint=USER_POST_LIST_PATH,
+            )
+        known = set(known_ids or ())
+        referer = f"{BASE}/@{quote(clean_uid, safe='._-')}"
+        base_headers = self._headers(referer=f"{BASE}/")
+        html_headers = {
+            **base_headers,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Upgrade-Insecure-Requests": "1",
+        }
+        try:
+            async with AsyncSession(
+                impersonate=self.impersonate,
+                cookies=self.cookies,
+                headers=html_headers,
+                trust_env=False,
+            ) as session:
+                resp = await session.get(
+                    referer,
+                    proxy=self.proxy,
+                    timeout=self.timeout,
+                    allow_redirects=True,
+                )
+        except Exception as exc:
+            return TikTokNativeResult(
+                category="network_failure",
+                error=f"TikTok 离线主页请求失败: {exc}",
+                endpoint=USER_POST_LIST_PATH,
+            )
+        final_url = str(getattr(resp, "url", "") or "").lower()
+        html_text = resp.text or ""
+        if "/login" in final_url or resp.status_code in {401, 403}:
+            return TikTokNativeResult(
+                category="auth_failure",
+                error="TikTok 离线主页登录态失效",
+                http_status=int(resp.status_code or 0),
+                endpoint=USER_POST_LIST_PATH,
+            )
+        if resp.status_code != 200:
+            return TikTokNativeResult(
+                category="http_failure",
+                error=f"TikTok 离线主页请求失败: HTTP {resp.status_code}",
+                http_status=int(resp.status_code or 0),
+                endpoint=USER_POST_LIST_PATH,
+            )
+        low_head = html_text[:4000].lower()
+        if any(tok in low_head for tok in ("verify to continue", "security verification", "tt-captcha")):
+            return TikTokNativeResult(
+                category="verification_required",
+                error="TikTok 离线主页要求安全验证",
+                http_status=200,
+                body_length=len(html_text),
+                endpoint=USER_POST_LIST_PATH,
+            )
+        sec_uid, hydrated_items = _extract_profile_hydration(html_text, clean_uid)
+        collected: dict[str, dict] = {}
+
+        def _item_id_and_ts(raw: dict) -> tuple[str, int]:
+            item = raw.get("item") or raw.get("aweme_info") or raw.get("itemStruct") or raw
+            if not isinstance(item, dict):
+                return "", 0
+            iid = str(item.get("id") or item.get("aweme_id") or item.get("itemId") or "")
+            try:
+                ts = int(item.get("createTime") or item.get("create_time") or 0)
+            except (TypeError, ValueError):
+                ts = 0
+            if ts > 10_000_000_000:
+                ts //= 1000
+            return iid, ts
+
+        for raw in hydrated_items:
+            iid, _ = _item_id_and_ts(raw)
+            if iid:
+                collected.setdefault(iid, raw)
+        if not sec_uid:
+            if collected:
+                out = list(collected.values())
+                return TikTokNativeResult(
+                    items=(out[:max_results] if max_results else out),
+                    category="success",
+                    http_status=200,
+                    body_length=len(html_text),
+                    endpoint=USER_POST_LIST_PATH,
+                )
+            return TikTokNativeResult(
+                category="empty_invalid",
+                error="TikTok 离线主页未解析到创作者 secUid",
+                http_status=200,
+                body_length=len(html_text),
+                endpoint=USER_POST_LIST_PATH,
+            )
+
+        from app.pacing import PagePacer
+        pages_limit = max(1, min(100, int(max_pages or 1)))
+        min_rounds = max(1, min(int(min_pages or 1), pages_limit))
+        cursor = "0"
+        total_bytes = 0
+        final = TikTokNativeResult(endpoint=USER_POST_LIST_PATH)
+        pacer = PagePacer(0.65)
+
+        for page_idx in range(pages_limit):
+            if max_results and len(collected) >= max_results:
+                break
+            await pacer.step()
+            pairs = profile_works_pairs(
+                sec_uid,
+                cursor=cursor,
+                count=30,
+                user_agent=self.user_agent,
+                locale=self.locale,
+                timezone=self.timezone,
+                viewport=self.viewport,
+                region=self.region,
+                device_seed=self.device_seed,
+            )
+            page, payload = await self._get_json(
+                USER_POST_LIST_PATH, pairs, referer=referer
+            )
+            total_bytes += page.body_length
+            final = page
+            if payload is None or not page.compatible:
+                if collected and page.category not in {"auth_failure", "verification_required"}:
+                    out = list(collected.values())
+                    page.items = out[:max_results] if max_results else out
+                    page.body_length = total_bytes or len(html_text)
+                    return page
+                return page
+            rows = _rows(payload)
+            batch_ids: list[str] = []
+            batch_times: list[int] = []
+            for raw in rows:
+                iid, ts = _item_id_and_ts(raw)
+                if iid:
+                    batch_ids.append(iid)
+                    collected.setdefault(iid, raw)
+                if ts:
+                    batch_times.append(ts)
+            if page_idx + 1 >= min_rounds and batch_ids:
+                if known and all(iid in known for iid in batch_ids):
+                    break
+                if stop_before and batch_times and all(ts < stop_before for ts in batch_times):
+                    break
+            has_more = bool(payload.get("hasMore")) if isinstance(payload, dict) else False
+            next_cursor = str((payload.get("cursor") if isinstance(payload, dict) else "") or "")
+            if not has_more or not next_cursor or next_cursor == cursor or not rows:
+                break
+            cursor = next_cursor
+
+        out = list(collected.values())
+        final.items = out[:max_results] if max_results else out
+        final.body_length = total_bytes or len(html_text)
+        if final.items:
+            final.category = "success"
+            final.error = ""
+        elif final.compatible:
+            final.category = "empty_valid"
+        return final
 
     async def comments(
         self, aweme_id: str, *, count: int = 20,

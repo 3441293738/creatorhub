@@ -1,6 +1,7 @@
 """监控引擎共享常量、异常定义与平台候选作品筛选纯函数。"""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import logging
 import time
@@ -103,8 +104,8 @@ def _monitor_strategy(target: MonitorTarget, *, default_scrolls: int,
     configured_scrolls = int(getattr(target, "max_scrolls", 0) or 0)
     configured_items = int(getattr(target, "max_items_per_scan", 0) or 0)
     return {
-        "max_scrolls": max(1, min(30, configured_scrolls or default_scrolls)),
-        "max_items": max(0, min(100, configured_items or default_items)),
+        "max_scrolls": max(1, min(100, configured_scrolls or default_scrolls)),
+        "max_items": max(0, min(1000, configured_items or default_items)),
         "media_type": str(getattr(target, "record_media_filter", "all") or "all"),
         "min_likes": max(0, int(getattr(target, "min_like_count", 0) or 0)),
         "min_comments": max(0, int(getattr(target, "min_comment_count", 0) or 0)),
@@ -113,6 +114,35 @@ def _monitor_strategy(target: MonitorTarget, *, default_scrolls: int,
         "excludes": _monitor_terms(getattr(target, "exclude_keywords", "[]") or "[]"),
         "download_keywords": _monitor_terms(getattr(target, "download_keywords", "[]") or "[]"),
     }
+
+
+def _monitor_fetch_item_cap(
+    strategy: dict,
+    *,
+    pages: int,
+    per_page_estimate: int = 30,
+    floor: int = 60,
+    ceiling: int = 3000,
+    backfill_count: int = 0,
+    should_backfill: bool = False,
+) -> int:
+    """Compute fetch-layer raw item cap so unlimited/full-backfill scans are not silently truncated."""
+    configured_items = int(strategy.get("max_items") or 0)
+    has_filters = bool(
+        (strategy.get("media_type") or "all") != "all"
+        or int(strategy.get("min_likes") or 0) > 0
+        or int(strategy.get("min_comments") or 0) > 0
+        or int(strategy.get("recent_days") or 0) > 0
+        or strategy.get("includes")
+        or strategy.get("excludes")
+    )
+    page_budget = max(floor, int(pages or 1) * max(10, int(per_page_estimate)))
+    if configured_items > 0:
+        target_cap = configured_items * (3 if has_filters else 1)
+        return max(floor, min(ceiling, max(target_cap, configured_items)))
+    if should_backfill and backfill_count > 0 and not has_filters:
+        return max(floor, min(ceiling, max(backfill_count + 20, backfill_count * 2)))
+    return max(floor, min(ceiling, page_budget))
 
 
 def _monitor_content_matches(aw: Aweme, strategy: dict,
@@ -279,6 +309,15 @@ def _tiktok_download_session(account, identity, default_user_agent: str) \
             cookies.update(TikTokNativeClient(
                 storage_state=state, user_agent=user_agent).cookies)
     return user_agent, cookies
+
+
+def _utc_ts(dt: datetime | None) -> int:
+    """Convert a naive-UTC or tz-aware datetime to a UTC Unix timestamp safely."""
+    if dt is None:
+        return 0
+    if dt.tzinfo is None:
+        return int(dt.replace(tzinfo=timezone.utc).timestamp())
+    return int(dt.timestamp())
 
 
 def _douyin_scan_since(monitor_since: int, known_create_times: list[int]) -> int:

@@ -628,11 +628,12 @@ async def fetch_channels_works(
                                 next_page = page_budget + 1
 
                     stagnant = 0
+                    route_timeout_s = min(300.0, max(90.0, page_budget * 3.0))
                     while (
                         pages_used < page_budget
                         and next_page <= page_budget
                         and not _route_complete()
-                        and (time.monotonic() - route_started) < 90.0
+                        and (time.monotonic() - route_started) < route_timeout_s
                     ):
                         before_ids = len(current_route["ids"])
                         await human_wait(page, random.randint(300, 580))
@@ -662,10 +663,11 @@ async def fetch_channels_works(
 
                 # 兜底：若未捕获到可复用的 POST 模板或同源分页请求受阻，则穿透 Shadow DOM 点击「下一页」并配合滚动
                 if not _route_complete() and (tpl is None or fetch_failed):
-                    remaining = max(1, min(page_budget - max(0, pages_used - 1), max(max_scrolls, 30)))
+                    route_timeout_s = min(300.0, max(90.0, page_budget * 3.0))
+                    remaining = max(1, min(page_budget - max(0, pages_used - 1), max(max_scrolls, 100)))
                     stagnant = 0
                     for _ in range(remaining):
-                        if (time.monotonic() - route_started) >= 90.0:
+                        if (time.monotonic() - route_started) >= route_timeout_s:
                             break
                         before_ids = len(current_route["ids"])
                         clicked = await _click_next_page_in_frames(page)

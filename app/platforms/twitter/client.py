@@ -730,6 +730,8 @@ class TwitterClient:
         user_target: str,
         *,
         max_pages: int = 3,
+        known_ids: Optional[set[str]] = None,
+        stop_before: int = 0,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], str]:
         """按 `@screen_name` 或数字 `user_id` 分页读取创作者时间线 (`UserOriginalsTimeline` / `UserTweets`)。"""
         user_info, u_err = await self.fetch_user_info(user_target)
@@ -741,8 +743,9 @@ class TwitterClient:
             else:
                 return [], user_info, (u_err or "not_found:未找到目标 X 用户 UID")
 
+        known = set(known_ids or ())
         collected: Dict[str, Dict[str, Any]] = {}
-        pages = max(1, min(15, int(max_pages or 3)))
+        pages = max(1, min(100, int(max_pages or 3)))
         active_op = "UserOriginalsTimeline"
         cursor = ""
         last_err = ""
@@ -777,10 +780,23 @@ class TwitterClient:
                 break
             batch, next_cursor = extract_graphql_tweets(payload)
             before = len(collected)
+            batch_ids: List[str] = []
+            batch_times: List[int] = []
             for t in batch:
                 tid = str(t.get("rest_id") or "")
                 if tid:
+                    batch_ids.append(tid)
                     collected.setdefault(tid, t)
+                if stop_before:
+                    aw = parse_twitter_aweme(t, skip_retweets=False)
+                    if aw and aw.create_time:
+                        batch_times.append(int(aw.create_time))
+            # 跳过首屏置顶干扰，从第 2 页起遇到整页已收录或整页早于监控起点即停止翻页
+            if page_idx >= 1 and batch_ids:
+                if known and all(tid in known for tid in batch_ids):
+                    break
+                if stop_before and batch_times and all(ts < stop_before for ts in batch_times):
+                    break
             if not next_cursor or next_cursor == cursor or len(collected) == before:
                 break
             cursor = next_cursor

@@ -343,30 +343,64 @@ async def probe_tiktok_protocol(
 async def fetch_tiktok_profile_works(
         mgr: BrowserManager, identity: Identity, unique_id: str, *,
         max_results: int = 100, max_scrolls: int = 14,
-        block_media: bool = True) -> Tuple[List[dict], str]:
-    """Read the logged-in account's public profile works with DOM fallback."""
+        block_media: bool = True,
+        known_ids: set[str] | None = None,
+        stop_before: int = 0,
+        min_scrolls: int = 2) -> Tuple[List[dict], str]:
+    """Read a creator's public profile works with multi-stroke human scrolling and DOM fallback."""
     unique_id = str(unique_id or "").strip().lstrip("@")
     if not unique_id:
         return [], "missing_uid:TikTok 账号缺 unique_id，请先刷新账号资料"
+    known = set(known_ids or ())
     collected: Dict[str, dict] = {}
+    response_pages: List[List[dict]] = []
     seen_post_response = False
+    post_response_count = 0
+    last_has_more: bool | None = None
     page = await mgr.new_page(identity, block_media)
 
+    def _item_ts(raw: dict) -> int:
+        item = _tiktok_item(raw)
+        try:
+            ts = int(item.get("createTime") or item.get("create_time") or 0)
+        except (TypeError, ValueError):
+            return 0
+        return ts // 1000 if ts > 10_000_000_000 else ts
+
+    def _page_hits_boundary(rows: List[dict]) -> bool:
+        ids = [_tiktok_item_id(r) for r in rows if _tiktok_item_id(r)]
+        if not ids:
+            return False
+        if known and all(iid in known for iid in ids):
+            return True
+        if stop_before:
+            times = [_item_ts(r) for r in rows]
+            return bool(times) and all(ts and ts < stop_before for ts in times)
+        return False
+
     async def on_response(response):
-        nonlocal seen_post_response
+        nonlocal seen_post_response, post_response_count, last_has_more
         low = str(response.url or "").lower()
         if ("/api/post/item_list/" not in low
                 and "/api/user/list/" not in low) or response.status != 200:
             return
         seen_post_response = True
+        post_response_count += 1
         try:
             payload = await response.json()
         except Exception:
             return
+        if isinstance(payload, dict) and ("hasMore" in payload or "has_more" in payload):
+            raw_more = payload.get("hasMore") if "hasMore" in payload else payload.get("has_more")
+            last_has_more = bool(raw_more) and str(raw_more).strip().lower() not in {"0", "false"}
+        batch: List[dict] = []
         for raw in _search_items_from_payload(payload):
             item_id = _tiktok_item_id(raw)
             if item_id:
+                if item_id not in collected:
+                    batch.append(raw)
                 collected.setdefault(item_id, raw)
+        response_pages.append(batch)
 
     page.on("response", on_response)
     try:
@@ -377,23 +411,58 @@ async def fetch_tiktok_profile_works(
             return [], failure
         await _merge_page_items(page, collected)
         stagnant = 0
-        for _ in range(max(1, min(40, int(max_scrolls or 1)))):
+        scroll_limit = max(1, min(100, int(max_scrolls or 1)))
+        min_rounds = max(1, min(int(min_scrolls or 1), scroll_limit))
+        for scroll_index in range(scroll_limit):
+            if max_results and len(collected) >= max_results:
+                break
             before = len(collected)
-            await human_scroll(page, settle=False)
-            await human_wait(page, 850)
+            resp_before = post_response_count
+            pages_before = len(response_pages)
+            for _ in range(4):
+                stroke_distance = int(DEFAULT_HUMAN_ENGINE.rng.randint(900, 1400))
+                await human_scroll(page, distance=stroke_distance, settle=False)
+                await human_wait(page, 320)
+                if post_response_count > resp_before or (max_results and len(collected) >= max_results):
+                    break
+            await human_wait(page, 650 if post_response_count > resp_before else 1200)
             await _merge_page_items(page, collected)
-            if len(collected) >= max_results:
+            if max_results and len(collected) >= max_results:
                 break
-            stagnant = stagnant + 1 if len(collected) == before else 0
-            if stagnant >= 3:
+            fresh_pages = response_pages[pages_before:]
+            if scroll_index + 1 >= min_rounds and any(_page_hits_boundary(p) for p in fresh_pages):
                 break
+            if len(collected) == before:
+                if collected and last_has_more is False:
+                    break
+                if collected and last_has_more is True and stagnant < 3:
+                    await human_scroll(page, distance=320, direction=-1, settle=False)
+                    await human_wait(page, 260)
+                    await human_scroll(
+                        page,
+                        distance=int(DEFAULT_HUMAN_ENGINE.rng.randint(1050, 1450)),
+                        settle=False,
+                    )
+                    await human_wait(page, 1100)
+                    await _merge_page_items(page, collected)
+                    if len(collected) > before:
+                        stagnant = 0
+                        continue
+                stagnant += 1
+                stagnant_limit = 4 if last_has_more is True else 3
+                if collected and scroll_index + 1 >= min_rounds and stagnant >= stagnant_limit:
+                    break
+            else:
+                stagnant = 0
         if collected:
-            return list(collected.values())[:max_results], ""
+            out = list(collected.values())
+            return (out[:max_results] if max_results else out), ""
         if seen_post_response:
             return [], "TikTok 本账号主页已响应，但没有已发布作品"
         return [], "TikTok 本账号主页未读取到作品卡片或作品接口"
     except Exception as exc:
-        return list(collected.values())[:max_results], f"TikTok 本账号作品读取失败: {exc}"
+        out = list(collected.values())
+        return (out[:max_results] if max_results else out), f"TikTok 本账号作品读取失败: {exc}"
     finally:
         try:
             await page.close()

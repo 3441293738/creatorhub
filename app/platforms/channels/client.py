@@ -595,7 +595,7 @@ class ChannelsProtocolClient:
         author_contact: Optional[dict[str, Any]] = None
         cursor = ""
         seen_cursors: set[str] = set()
-        pages = max(1, min(40, int(max_pages or 1)))
+        pages = max(1, min(100, int(max_pages or 1)))
         limit = max(1, int(max_results or 20))
 
         try:
@@ -740,7 +740,7 @@ class ChannelsProtocolClient:
         contact_map: dict[str, dict[str, Any]] = {}
         cursor = ""
         seen_cursors: set[str] = set()
-        pages = max(1, min(40, int(max_pages or 1)))
+        pages = max(1, min(100, int(max_pages or 1)))
         limit = max(1, int(max_results or 20))
         stagnant_direct_pages = 0
 

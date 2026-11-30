@@ -124,10 +124,12 @@ async def fetch_bili_videos(
             timeout=35000,
         )
         await human_wait(page, 2500)
-        for _ in range(max(1, int(max_scrolls))):
+        stagnant = 0
+        for _ in range(max(1, min(100, int(max_scrolls or 1)))):
             if known and collected and all(k in known for k in collected):
                 break
-            await human_scroll(page)
+            before = len(collected)
+            await human_scroll(page, distance=950)
             await human_wait(page, 900)
             next_btn = page.locator(
                 ".vui_pagenation--btn-side:has-text('下一页'), .be-pager-next:not(.be-pager-disabled)"
@@ -144,6 +146,12 @@ async def fetch_bili_videos(
                     break
             except Exception:
                 break
+            if len(collected) == before:
+                stagnant += 1
+                if stagnant >= 2:
+                    break
+            else:
+                stagnant = 0
 
         if not collected:
             dom_cards = await page.evaluate(

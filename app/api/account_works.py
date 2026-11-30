@@ -117,7 +117,12 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 cookie, direct_ua, uid,
                 timeout=app_runtime.cfg.engine.request_timeout_seconds, proxy=acc.proxy or "",
                 environment=direct_environment)
-            if api_items or effective_mode == "api" or api_err == "empty":
+            if (
+                api_items
+                or effective_mode == "api"
+                or api_err == "empty"
+                or (api_err and classify_platform_error(api_err)[0] in {RiskCategory.AUTH, RiskCategory.RISK})
+            ):
                 source = "api"
                 return api_items, api_err
             logging.getLogger("creatorhub.works").info(
@@ -132,7 +137,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 timeout=app_runtime.cfg.engine.request_timeout_seconds,
             )
             async with bcli.session_scope():
-                b_works, b_err = await bcli.fetch_all_creator_archives(max_pages=6)
+                b_works, b_err = await bcli.fetch_all_creator_archives(max_pages=20)
             if b_works or b_err == "":
                 source = "api"
                 return b_works, ("" if b_works else "empty_confirmed")
@@ -156,7 +161,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                     if perr:
                         return [], perr
                     target_u = str(prof.get("uid") or prof.get("unique_id") or "")
-                ig_works, ig_err = await icli.fetch_all_creator_works(target_u, max_pages=6)
+                ig_works, ig_err = await icli.fetch_all_creator_works(target_u, max_pages=20)
             if ig_works or ig_err == "":
                 source = "api"
                 return ig_works, ("" if ig_works else "empty_confirmed")
@@ -184,7 +189,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                         return [], perr
                     if prof:
                         target_u = str(prof.get("unique_id") or prof.get("sec_uid") or prof.get("uid") or "")
-                fb_works, fb_err = await fcli.fetch_all_creator_works(target_u, max_pages=6)
+                fb_works, fb_err = await fcli.fetch_all_creator_works(target_u, max_pages=20)
             if fb_works:
                 source = "api"
                 return fb_works, ""
@@ -215,7 +220,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                         source = "api"
                         return [], perr
                 yt_works, yt_err = (
-                    await ycli.fetch_all_creator_works(target_u, max_pages=6)
+                    await ycli.fetch_all_creator_works(target_u, max_pages=20)
                     if target_u
                     else ([], "empty")
                 )

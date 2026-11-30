@@ -11,15 +11,17 @@ from app.browser import fetch_channels_works, fetch_ks_videos, fetch_videos
 from app.browser.tiktok_fetcher import fetch_tiktok_profile_works
 from app.db import get_session
 from app.engine.cadence import periodic_deadline, row_deadline
-from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_strategy, _round_robin_by_account, _select_channels_awemes, _select_douyin_awemes, _select_ks_awemes, _select_tiktok_awemes, _should_download_monitor_aweme, _tiktok_download_session
+from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_fetch_item_cap, _monitor_strategy, _round_robin_by_account, _select_channels_awemes, _select_douyin_awemes, _select_ks_awemes, _select_tiktok_awemes, _should_download_monitor_aweme, _tiktok_download_session, _utc_ts, log
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.channels import ChannelsProtocolClient, parse_self_user as parse_channels_self_user
+from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state
 from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
-from app.platforms.tiktok import tiktok_display_text
+from app.platforms.tiktok import TikTokNativeClient, tiktok_display_text
 from app.platforms.tiktok.urls import profile_url as tiktok_profile_url
-from app.risk import OperationKind
+from app.risk import OperationKind, RiskCategory, classify_platform_error
 from app.services import thumb_cache
 from app.settings import get_setting
+from app.transport_matrix import douyin_client_environment, resolve_transport
 
 
 class TargetScanMixin:
@@ -159,6 +161,12 @@ class TargetScanMixin:
                 return self._mark_target_skip(
                     target_id, "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP")
             identity, proxy = self._identity_proxy(acc)
+            dy_transport = resolve_transport(self.cfg, "douyin", "public_monitor", acc)
+            dy_mode = dy_transport["effective_mode"]
+            dy_state = acc.storage_state or acc.creator_storage_state or ""
+            dy_cookie = dy_cookie_from_state(dy_state) or (acc.cookie or "")
+            dy_ua = self._direct_request_ua(identity if identity is not None else acc)
+            dy_env = douyin_client_environment(identity if identity is not None else acc)
             # 只取 aweme_id 列,避免把整行作品都加载进内存
             known = set(s.exec(
                 select(ContentRecord.aweme_id)
@@ -172,7 +180,7 @@ class TargetScanMixin:
                 "download_dir", self.cfg.engine.media_dir)
             # 有效画质:目标自定义 > 全局默认 > highest
             quality = target.video_quality or get_setting("video_quality", "highest")
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = first_scan or (backfill_count != 0 and not known)
@@ -181,18 +189,80 @@ class TargetScanMixin:
             strategy = _monitor_strategy(
                 target, default_scrolls=12, default_items=0)
 
-        items, author, error = await fetch_videos(
-            self.browser, identity, sec_uid, known,
-            max_scrolls=strategy["max_scrolls"],
-            block_media=self.cfg.engine.block_media_resources,
-            # 默认只监控订阅后的作品；显式首次回填时允许继续向历史翻页。
-            stop_before=(0 if should_backfill and backfill_count != 0 else scan_since))
+        stop_before = 0 if should_backfill and backfill_count != 0 else scan_since
+        items: list = []
+        author = None
+        error = ""
+        use_browser = dy_mode == "browser"
+        api_items: list = []
+        api_author = None
+        if dy_mode in {"api", "hybrid"}:
+            api_err = ""
+            if not dy_cookie:
+                api_err = "api_missing_cookie"
+            else:
+                client = DouyinClient(
+                    dy_cookie,
+                    dy_ua,
+                    timeout=self.cfg.engine.request_timeout_seconds,
+                    proxy=proxy,
+                    **dy_env,
+                )
+                try:
+                    async with client.session_scope():
+                        api_items, api_author, api_err = await client.fetch_creator_videos(
+                            sec_uid,
+                            max_pages=strategy["max_scrolls"],
+                            known_ids=known,
+                            stop_before=stop_before,
+                        )
+                except Exception as exc:
+                    api_err = f"api:{type(exc).__name__}"
+            hard_block = (
+                bool(api_err)
+                and classify_platform_error(api_err)[0] in {RiskCategory.AUTH, RiskCategory.RISK}
+            )
+            if not api_err:
+                items, author, error = api_items, api_author, ""
+            elif dy_mode == "api" or hard_block:
+                items, author, error = api_items, api_author, api_err
+            else:
+                log.info(
+                    "抖音主页监控(target=%s) API 失败或中途截断(%s, 已拉=%d)，回退浏览器补全",
+                    target_id, api_err, len(api_items),
+                )
+                use_browser = True
+
+        if use_browser:
+            b_items, b_author, b_err = await fetch_videos(
+                self.browser, identity, sec_uid, known,
+                max_scrolls=strategy["max_scrolls"],
+                block_media=self.cfg.engine.block_media_resources,
+                # 默认只监控订阅后的作品；显式首次回填时允许继续向历史翻页。
+                stop_before=stop_before)
+            if api_items and b_items:
+                merged_by_id: dict[str, dict] = {}
+                for raw in (*b_items, *api_items):
+                    aid = str((raw or {}).get("aweme_id") or "")
+                    if aid:
+                        merged_by_id.setdefault(aid, raw)
+                items = list(merged_by_id.values())
+                author = b_author or api_author
+                error = ""
+            elif b_items:
+                items, author, error = b_items, (b_author or api_author), b_err
+            elif api_items:
+                items, author, error = api_items, (api_author or b_author), b_err
+            else:
+                items, author, error = [], (b_author or api_author), b_err
 
         new_records = []
         selected = _select_douyin_awemes(
             items, quality, should_backfill, scan_since, backfill_count)
         filtered_count = 0
         for aw in selected:
+            if aw.aweme_id in known:
+                continue
             if not _monitor_content_matches(aw, strategy):
                 filtered_count += 1
                 continue
@@ -283,7 +353,7 @@ class TargetScanMixin:
             base_dir = target.download_dir or get_setting(
                 "download_dir", self.cfg.engine.media_dir)
             quality = target.video_quality or get_setting("video_quality", "highest")
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = first_scan or (backfill_count != 0 and not known)
@@ -304,6 +374,8 @@ class TargetScanMixin:
         new_records = []
         filtered_count = 0
         for aw in selected:
+            if aw.aweme_id in known:
+                continue
             if not _monitor_content_matches(aw, strategy):
                 filtered_count += 1
                 continue
@@ -394,21 +466,100 @@ class TargetScanMixin:
             base_dir = target.download_dir or get_setting(
                 "download_dir", self.cfg.engine.media_dir)
             quality = target.video_quality or get_setting("video_quality", "highest")
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = first_scan or (backfill_count != 0 and not known)
             auto_download = target.download_enabled
             media_filter = target.media_filter or "all"
             strategy = _monitor_strategy(target, default_scrolls=12, default_items=0)
+            tk_state = acc.storage_state or acc.creator_storage_state or ""
+            tk_ua = self._direct_request_ua(identity if identity is not None else acc)
+            tk_locale = (
+                getattr(identity, "locale", "") if identity is not None else ""
+            ) or acc.locale or "en-US"
+            tk_tz = (
+                getattr(identity, "timezone_id", "") if identity is not None else ""
+            ) or acc.timezone_id or "America/New_York"
+            tk_vp = (
+                (getattr(identity, "viewport_w", 0) or acc.viewport_w or 1920),
+                (getattr(identity, "viewport_h", 0) or acc.viewport_h or 1080),
+            )
+            tk_seed = (
+                (getattr(identity, "fp_seed", "") if identity is not None else "")
+                or acc.fp_seed or str(acc.id or "creatorhub")
+            )
             download_ua, download_cookies = _tiktok_download_session(
                 acc, identity, self.cfg.engine.user_agent)
 
-        items, error = await fetch_tiktok_profile_works(
-            self.browser, identity, unique_id,
-            max_results=max(100, strategy["max_items"] or 0),
-            max_scrolls=strategy["max_scrolls"],
-            block_media=self.cfg.engine.block_media_resources)
+        tk_fetch_limit = _monitor_fetch_item_cap(
+            strategy,
+            pages=strategy["max_scrolls"],
+            per_page_estimate=35,
+            floor=100,
+            backfill_count=backfill_count,
+            should_backfill=should_backfill,
+        )
+        stop_before = 0 if should_backfill and backfill_count != 0 else scan_since
+        tk_mode = str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+        items: list = []
+        native_items: list = []
+        error = ""
+        use_browser = tk_mode == "browser"
+        if tk_mode in {"native", "auto"}:
+            native_client = TikTokNativeClient(
+                storage_state=tk_state,
+                user_agent=tk_ua,
+                proxy=proxy,
+                locale=tk_locale,
+                timezone=tk_tz,
+                viewport=tk_vp,
+                region="US",
+                device_seed=tk_seed,
+                timeout=max(10, int(self.cfg.engine.request_timeout_seconds)),
+            )
+            native = await native_client.profile_works(
+                unique_id,
+                max_results=tk_fetch_limit,
+                max_pages=strategy["max_scrolls"],
+                known_ids=known,
+                stop_before=stop_before,
+            )
+            native_items = list(native.items or [])
+            if native.compatible:
+                items = native_items
+                error = ""
+            elif tk_mode == "native" or native.category in {"auth_failure", "verification_required"}:
+                items = native_items
+                base_err = native.error or "TikTok 离线主页接口不可用"
+                error = (
+                    f"{base_err}（如需自动回退浏览器，可在设置中将 TikTok 读取模式设为 auto）"
+                    if tk_mode == "native" and native.category not in {"auth_failure", "verification_required"}
+                    else base_err
+                )
+            else:
+                log.info(
+                    "TikTok 主页监控(target=%s) 离线接口失败或截断(%s, HTTP=%s, 已拉=%d)，回退浏览器补全",
+                    target_id, native.category, native.http_status, len(native_items),
+                )
+                use_browser = True
+        if use_browser:
+            b_items, b_err = await fetch_tiktok_profile_works(
+                self.browser, identity, unique_id,
+                max_results=tk_fetch_limit,
+                max_scrolls=strategy["max_scrolls"],
+                block_media=self.cfg.engine.block_media_resources,
+                known_ids=known,
+                stop_before=stop_before)
+            if native_items and b_items:
+                items = list(b_items) + list(native_items)
+                error = ""
+            elif b_items:
+                items, error = b_items, b_err
+            elif native_items:
+                items, error = native_items, b_err
+            else:
+                items, error = [], b_err
         selected = _select_tiktok_awemes(
             items, quality, should_backfill, scan_since, backfill_count)
         new_records = []
@@ -521,7 +672,7 @@ class TargetScanMixin:
             base_dir = target.download_dir or get_setting(
                 "download_dir", self.cfg.engine.media_dir)
             quality = target.video_quality or get_setting("video_quality", "highest")
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = is_first_scan or (backfill_count != 0 and not known)
@@ -539,11 +690,19 @@ class TargetScanMixin:
         items: list = []
         author = None
         error = ""
+        channels_fetch_limit = _monitor_fetch_item_cap(
+            strategy,
+            pages=strategy["max_scrolls"],
+            per_page_estimate=25,
+            floor=60,
+            backfill_count=backfill_count,
+            should_backfill=should_backfill,
+        )
         if proto_client is not None:
             try:
                 items, author, error = await proto_client.fetch_user_feeds(
                     user_id,
-                    max_results=max(40, strategy["max_items"] or 40),
+                    max_results=channels_fetch_limit,
                     max_pages=strategy["max_scrolls"],
                     stop_before=(0 if should_backfill and backfill_count != 0 else scan_since),
                 )
@@ -553,13 +712,13 @@ class TargetScanMixin:
             if has_active_account and (not user_id or user_id == acc_sec_uid):
                 scan_pages = max(
                     int(strategy["max_scrolls"] or 8),
-                    ((max(40, int(strategy["max_items"] or 40)) + 4) // 5) + 1,
+                    ((channels_fetch_limit + 19) // 20) + 1,
                 )
                 items, author, browser_err = await fetch_channels_works(
                     self.browser, identity, known,
                     max_scrolls=strategy["max_scrolls"],
                     block_media=self.cfg.engine.block_media_resources,
-                    max_pages=min(80, scan_pages),
+                    max_pages=min(120, scan_pages),
                 )
                 error = browser_err or ("" if items else error)
             elif proto_client is None:

@@ -1271,7 +1271,7 @@ class DouyinClient:
         cursor = 0
         seen: Set[str] = set()
         pacer = PagePacer(0.55)
-        for _ in range(max(1, min(30, int(max_pages or 1)))):
+        for _ in range(max(1, min(100, int(max_pages or 1)))):
             await pacer.step()
             page = await self.fetch_video_list(sec_uid, cursor, count)
             items = page.get("items") or []
@@ -1414,11 +1414,111 @@ class DouyinClient:
         )
         if not data:
             return {"items": [], "has_more": False, "max_cursor": 0}
+        code = data.get("status_code")
+        if code not in (None, 0, "0"):
+            msg = str(data.get("status_msg") or data.get("message") or "")
+            marker = msg.casefold()
+            if str(code) in {"8", "2483"} or any(w in marker for w in ("未登录", "登录后", "login")):
+                self.last_error = "logged_out"
+            elif any(w in marker for w in ("verify", "captcha", "risk", "验证", "风控")):
+                self.last_error = "risk:verification_required"
+            else:
+                self.last_error = f"api_rejected:status_code={code}"
+            return {"items": [], "has_more": False, "max_cursor": 0}
         return {
             "items": data.get("aweme_list") or [],
             "has_more": bool(data.get("has_more")),
             "max_cursor": data.get("max_cursor", 0),
         }
+
+    async def fetch_creator_videos(
+        self,
+        sec_uid: str,
+        *,
+        max_pages: int = 12,
+        count: int = 20,
+        known_ids: Optional[Set[str]] = None,
+        stop_before: int = 0,
+        min_pages: int = 2,
+    ) -> tuple[List[dict], Optional[dict], str]:
+        """按游标分页直连读取创作者主页作品列表，返回 ``(new_items, author, error)``。
+
+        兼容置顶作品（至少翻满 ``min_pages`` 后才按整页已知/早于时间基线停止），
+        并在翻页中途遇到瞬态 ``empty_body`` 时自动温和退避重试。
+        """
+        from app.pacing import PagePacer
+        known = set(known_ids or ())
+        collected: Dict[str, dict] = {}
+        author: Optional[dict] = None
+        cursor = 0
+        pages_limit = max(1, min(100, int(max_pages or 1)))
+        min_rounds = max(1, min(int(min_pages or 1), pages_limit))
+        pacer = PagePacer(0.6)
+        last_err = ""
+
+        for page_idx in range(pages_limit):
+            await pacer.step()
+            page = await self.fetch_video_list(sec_uid, cursor, count)
+            err = self.last_error or ""
+            # 翻页中途偶发空响应时温和退避重试，降低长列表全量回填中途截断概率
+            if err in {"empty_body", "empty_response"} and page_idx > 0:
+                for delay in SEARCH_EMPTY_RETRY_DELAYS:
+                    await asyncio.sleep(delay * random.uniform(0.9, 1.2))
+                    page = await self.fetch_video_list(sec_uid, cursor, count)
+                    err = self.last_error or ""
+                    if not err and (page.get("items") or not page.get("has_more")):
+                        break
+            if err:
+                last_err = err
+                if page_idx > 0:
+                    logging.getLogger("creatorhub.douyin.client").warning(
+                        "抖音主页直连分页中途受阻: sec_uid=%s… page=%d collected=%d err=%s",
+                        sec_uid[:20], page_idx + 1, len(collected), err,
+                    )
+                break
+            items = page.get("items") or []
+            if not items:
+                if not page.get("has_more"):
+                    break
+                nxt = int(page.get("max_cursor") or 0)
+                if nxt == cursor:
+                    break
+                cursor = nxt
+                continue
+            batch_ids: List[str] = []
+            batch_times: List[int] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                aid = str(item.get("aweme_id") or "")
+                if not aid:
+                    continue
+                batch_ids.append(aid)
+                collected.setdefault(aid, item)
+                if author is None and isinstance(item.get("author"), dict):
+                    author = item["author"]
+                ts = int(item.get("create_time") or 0)
+                if ts:
+                    batch_times.append(ts)
+            if page_idx + 1 >= min_rounds and batch_ids:
+                if known and all(aid in known for aid in batch_ids):
+                    break
+                if stop_before and batch_times and all(ts < stop_before for ts in batch_times):
+                    break
+            if not page.get("has_more"):
+                break
+            nxt = int(page.get("max_cursor") or 0)
+            if nxt == cursor:
+                break
+            cursor = nxt
+
+        if author is None and not last_err and not collected:
+            try:
+                author = await self.fetch_profile(sec_uid)
+            except Exception:
+                author = None
+        new_items = [it for aid, it in collected.items() if aid not in known]
+        return new_items, author, last_err
 
     async def fetch_all_new_videos(self, sec_uid: str, known_ids: set,
                                    max_pages: int = 5) -> List[dict]:

@@ -855,7 +855,7 @@ class FacebookClient:
                 bsid = pg["bsid"]
 
         # 若只需 1 页或已满足上限，直接零浏览器高速返回
-        pages_limit = max(1, min(int(max_pages or 4), 20))
+        pages_limit = max(1, min(int(max_pages or 4), 100))
         if max_items and len(items_by_id) >= max_items:
             return list(items_by_id.values())[:max_items], ""
 
@@ -1004,7 +1004,7 @@ class FacebookClient:
             if author_info.get("nickname") and author_info.get("nickname") != user_ref and author_info.get("avatar"):
                 break
 
-        pages_limit = max(1, min(int(max_pages or 4), 20))
+        pages_limit = max(1, min(int(max_pages or 4), 100))
         if (known and any(k in items_by_id for k in known)) or (max_items and len(items_by_id) >= max_items):
             out = list(items_by_id.values())
             return (out[:max_items] if max_items else out), author_info, ""

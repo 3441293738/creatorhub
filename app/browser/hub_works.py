@@ -473,8 +473,8 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
                         raw_vids, _uinfo, cerr = await client.fetch_channel_videos(
                             target_ref,
                             tab="videos",
-                            max_items=max(30, max_scrolls * 10),
-                            max_pages=max(1, min(8, max_scrolls // 2 or 3)),
+                            max_items=max(60, max_scrolls * 20),
+                            max_pages=max(1, min(30, max_scrolls)),
                             include_shorts=True,
                         )
                         if raw_vids:
@@ -543,7 +543,7 @@ async def fetch_douyin_account_works_api(cookie: str, user_agent: str, uid: str,
         **(environment or {}))
     try:
         async with client.session_scope():
-            raw = await client.fetch_all_video_list(uid)
+            raw = await client.fetch_all_video_list(uid, max_pages=30)
     except Exception as exc:
         return [], f"api:{type(exc).__name__}"
     out = [w for w in (_norm_douyin_work(it) for it in raw) if w]

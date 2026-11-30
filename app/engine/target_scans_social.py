@@ -8,7 +8,7 @@ from sqlmodel import select
 
 from app.browser import fetch_bili_videos, fetch_facebook_comments, fetch_facebook_search, fetch_facebook_user_posts, fetch_ig_posts, fetch_twitter_comments, fetch_twitter_search, fetch_twitter_user_tweets, fetch_youtube_channel_videos, fetch_youtube_comments, fetch_youtube_search
 from app.db import get_session
-from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_strategy, _should_download_monitor_aweme
+from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_fetch_item_cap, _monitor_strategy, _should_download_monitor_aweme, _utc_ts
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.bilibili import BilibiliClient, cookie_map_from_state as bili_cookie_map, parse_bili_aweme
 from app.platforms.douyin.extract import Aweme
@@ -57,7 +57,7 @@ class SocialTargetScanMixin:
             sec_uid = (target.sec_uid or "").strip()
             base_dir = target.download_dir or get_setting("download_dir", self.cfg.engine.media_dir)
             quality = target.video_quality or get_setting("video_quality", "highest")
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = first_scan or (backfill_count != 0 and not known)
@@ -75,11 +75,12 @@ class SocialTargetScanMixin:
         error = ""
 
         async with bcli.session_scope():
+            stop_before = 0 if should_backfill and backfill_count != 0 else scan_since
+            bili_pages = max(1, min(100, int(strategy["max_scrolls"] or 4)))
             if mode in {"api", "hybrid"}:
                 from app.pacing import PagePacer
-                max_pages = max(1, min(6, strategy["max_scrolls"] or 2))
                 bili_pacer = PagePacer(0.65)
-                for pn in range(1, max_pages + 1):
+                for pn in range(1, bili_pages + 1):
                     await bili_pacer.step()
                     batch, has_more, err = await bcli.fetch_user_videos(
                         sec_uid, pn=pn, ps=30, order="pubdate"
@@ -88,13 +89,23 @@ class SocialTargetScanMixin:
                         error = err
                         break
                     raw_items.extend(batch)
-                    if not has_more or (known and batch and all(str(r.get("bvid") or "") in known for r in batch)):
+                    parsed_batch = [
+                        aw for r in batch
+                        if (aw := parse_bili_aweme(r, require_media=False)) is not None
+                    ]
+                    hit_known = bool(known and batch and all(str(r.get("bvid") or "") in known for r in batch))
+                    hit_cutoff = bool(
+                        stop_before
+                        and parsed_batch
+                        and all(aw.create_time and aw.create_time < stop_before for aw in parsed_batch)
+                    )
+                    if not has_more or hit_known or hit_cutoff:
                         break
 
             if (mode == "browser" or (mode == "hybrid" and not raw_items and error)) and identity is not None:
                 b_items, b_author, b_err = await fetch_bili_videos(
                     self.browser, identity, sec_uid, known,
-                    max_scrolls=max(1, min(4, strategy["max_scrolls"] or 2))
+                    max_scrolls=bili_pages
                 )
                 if b_items:
                     raw_items, author_name, error = b_items, b_author, ""
@@ -290,7 +301,7 @@ class SocialTargetScanMixin:
             )
             sec_uid = (target.sec_uid or "").strip()
             base_dir = target.download_dir or get_setting("download_dir", self.cfg.engine.media_dir)
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = first_scan or (backfill_count != 0 and not known)
@@ -313,33 +324,39 @@ class SocialTargetScanMixin:
         error = ""
 
         async with icli.session_scope():
+            stop_before = 0 if should_backfill and backfill_count != 0 else scan_since
+            ig_pages = max(1, min(100, int(strategy["max_scrolls"] or 4)))
             if mode in {"api", "hybrid"}:
-                max_pages = max(1, min(6, strategy["max_scrolls"] or 2))
                 from app.pacing import PagePacer
                 cursor = ""
                 ig_pacer = PagePacer(0.85)
-                for _ in range(max_pages):
+                for _ in range(ig_pages):
                     await ig_pacer.step()
                     batch, next_cursor, more, err = await icli.fetch_user_feed(
-                        sec_uid, max_id=cursor
+                        sec_uid, max_id=cursor, count=24
                     )
                     if err:
                         error = err
                         break
                     raw_items.extend(batch)
+                    parsed_batch = [
+                        aw for r in batch
+                        if (aw := parse_ig_aweme(r, require_media=False)) is not None
+                    ]
+                    hit_known = bool(
+                        known and parsed_batch and all(aw.aweme_id in known for aw in parsed_batch)
+                    )
+                    hit_cutoff = bool(
+                        stop_before
+                        and parsed_batch
+                        and all(aw.create_time and aw.create_time < stop_before for aw in parsed_batch)
+                    )
                     if (
                         not more
                         or not next_cursor
                         or next_cursor == cursor
-                        or (
-                            known
-                            and batch
-                            and all(
-                                (parse_ig_aweme(r, require_media=False) is not None)
-                                and parse_ig_aweme(r, require_media=False).aweme_id in known  # type: ignore[union-attr]
-                                for r in batch
-                            )
-                        )
+                        or hit_known
+                        or hit_cutoff
                     ):
                         break
                     cursor = next_cursor
@@ -350,9 +367,8 @@ class SocialTargetScanMixin:
                 mode == "browser"
                 or (mode == "hybrid" and not raw_items and error and not hard_block)
             ) and identity is not None:
-                scrolls = max(1, min(4, strategy["max_scrolls"] or 2))
                 b_items, b_author, b_err = await fetch_ig_posts(
-                    self.browser, identity, sec_uid, known, max_scrolls=scrolls
+                    self.browser, identity, sec_uid, known, max_scrolls=ig_pages
                 )
                 if b_items:
                     raw_items, error = b_items, ""
@@ -540,7 +556,16 @@ class SocialTargetScanMixin:
         return items, err
 
     async def _tw_read_user_tweets(
-        self, identity, user_ref: str, known: set[str] | None = None, *, max_pages: int = 3, state: str = "", ua: str = "", proxy: str = ""
+        self,
+        identity,
+        user_ref: str,
+        known: set[str] | None = None,
+        *,
+        max_pages: int = 3,
+        stop_before: int = 0,
+        state: str = "",
+        ua: str = "",
+        proxy: str = "",
     ) -> tuple[list[dict], dict, str]:
         mode = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
         tcli = self._make_twitter_client(identity, state=state, ua=ua, proxy=proxy)
@@ -549,7 +574,12 @@ class SocialTargetScanMixin:
         err = ""
         if mode in {"api", "hybrid"} and tcli.has_auth:
             async with tcli.session_scope():
-                items, uinfo, err = await tcli.fetch_user_tweets(user_ref, max_pages=max_pages)
+                items, uinfo, err = await tcli.fetch_user_tweets(
+                    user_ref,
+                    max_pages=max_pages,
+                    known_ids=known,
+                    stop_before=stop_before,
+                )
             if items or err.startswith(("logged_out:", "verification_required:", "rate_limit:")):
                 return items, uinfo, ("" if items else err)
         if (mode == "browser" or (mode == "hybrid" and not items)) and identity is not None:
@@ -633,7 +663,7 @@ class SocialTargetScanMixin:
             )
             sec_uid = (target.sec_uid or "").strip()
             base_dir = target.download_dir or get_setting("download_dir", self.cfg.engine.media_dir)
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = first_scan or (backfill_count != 0 and not known)
@@ -648,13 +678,14 @@ class SocialTargetScanMixin:
         author_name = ""
         author_avatar = ""
         error = ""
-        scrolls = max(1, min(6, strategy["max_scrolls"] or 3))
+        scrolls = max(1, min(100, int(strategy["max_scrolls"] or 4)))
 
         raw_items, b_author, error = await self._tw_read_user_tweets(
             identity,
             sec_uid,
             known,
             max_pages=scrolls,
+            stop_before=(0 if should_backfill and backfill_count != 0 else scan_since),
             state=state,
             ua=ua,
             proxy=proxy,
@@ -943,7 +974,7 @@ class SocialTargetScanMixin:
                     or (
                         not known_hit
                         and max_pages > 1
-                        and len(items) < min(max_items or 12, 8)
+                        and len(items) < (max_items or 12)
                         and get_slot_operation(slot) is None
                     )
                 )
@@ -1068,7 +1099,7 @@ class SocialTargetScanMixin:
             )
             sec_uid = (target.sec_uid or "").strip()
             base_dir = target.download_dir or get_setting("download_dir", self.cfg.engine.media_dir)
-            monitor_since = int(target.created_at.timestamp())
+            monitor_since = _utc_ts(target.created_at)
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             backfill_count = target.initial_backfill_count
             should_backfill = first_scan or (backfill_count != 0 and not known)
@@ -1084,14 +1115,22 @@ class SocialTargetScanMixin:
         author_name = ""
         author_avatar = ""
         error = ""
-        scrolls = max(1, min(6, strategy["max_scrolls"] or 3))
+        scrolls = max(1, min(100, int(strategy["max_scrolls"] or 4)))
+        fb_fetch_limit = _monitor_fetch_item_cap(
+            strategy,
+            pages=scrolls,
+            per_page_estimate=15,
+            floor=40,
+            backfill_count=backfill_count,
+            should_backfill=should_backfill,
+        )
 
         raw_items, b_author, error = await self._fb_read_user_posts(
             identity,
             sec_uid,
             known,
             max_pages=scrolls,
-            max_items=max(20, int(strategy.get("max_items") or 0) * 2 or 40),
+            max_items=fb_fetch_limit,
             state=state,
             ua=ua,
             proxy=proxy,
@@ -1433,7 +1472,7 @@ class SocialTargetScanMixin:
                 ).all()
             )
             should_backfill = first_scan or (backfill_count != 0 and not known)
-            monitor_since = int(target.created_at.timestamp()) if target.created_at else 0
+            monitor_since = _utc_ts(target.created_at) if target.created_at else 0
             scan_since = _douyin_scan_since(monitor_since, known_create_times)
             strategy = _monitor_strategy(target, default_scrolls=4, default_items=0)
 
@@ -1445,11 +1484,20 @@ class SocialTargetScanMixin:
         author_name = ""
         author_avatar = ""
         error = ""
+        yt_pages = max(1, min(100, int(strategy["max_scrolls"] or 4)))
+        yt_fetch_limit = _monitor_fetch_item_cap(
+            strategy,
+            pages=yt_pages,
+            per_page_estimate=35,
+            floor=60,
+            backfill_count=backfill_count,
+            should_backfill=should_backfill,
+        )
         raw_items, prof, error = await self._yt_read_channel_videos(
             identity,
             sec_uid,
-            max_pages=max(1, min(8, int(strategy["max_scrolls"] or 4))),
-            max_items=max(30, int(strategy["max_items"] or 30)),
+            max_pages=yt_pages,
+            max_items=yt_fetch_limit,
             include_shorts=True,
             state=state,
             ua=ua,

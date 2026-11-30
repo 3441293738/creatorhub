@@ -664,9 +664,9 @@ class InstagramClient:
         cursor = ""
         last_err = ""
         pacer = PagePacer(0.85)
-        for _ in range(max(1, min(15, int(max_pages)))):
+        for _ in range(max(1, min(100, int(max_pages)))):
             await pacer.step()
-            batch, next_cursor, more, err = await self.fetch_user_feed(user_ref, max_id=cursor)
+            batch, next_cursor, more, err = await self.fetch_user_feed(user_ref, max_id=cursor, count=24)
             if err:
                 last_err = err
                 break

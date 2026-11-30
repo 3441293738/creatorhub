@@ -241,10 +241,21 @@ class XhsInteractionPolicy:
                 expected, multiline=from_dom):
             raise RuntimeError("小红书文本输入结果与预期不一致")
 
-    async def scroll_step(self, page: Any, *, direction: int = 1) -> int:
-        amount = int(self.rng.triangular(350, 900, 610))
+    async def scroll_step(
+        self,
+        page: Any,
+        *,
+        direction: int = 1,
+        distance: int | None = None,
+        settle: bool = True,
+    ) -> int:
+        amount = (
+            int(distance)
+            if distance is not None and int(distance) > 0
+            else int(self.rng.triangular(350, 900, 610))
+        )
         return await self._human.scroll_wheel(
-            page, distance=amount, direction=direction, settle=True
+            page, distance=amount, direction=direction, settle=settle
         )
 
     async def scroll_until(

@@ -47,6 +47,7 @@ from .xhs_fetcher import (
     _favorite_notes,
     _is_search_notes_response,
     _scroll_collection,
+    _scroll_profile_notes,
     _visible_page_scope,
     _xhs_reading_pause,
     _xhs_search_value,
@@ -200,6 +201,8 @@ async def fetch_rednote_notes(
     """Open a Rednote creator profile on ``www.rednote.com`` and capture posted notes."""
     _ = block_media
     collected: Dict[str, dict] = {}
+    page_batches: List[List[str]] = []
+    last_has_more: Optional[bool] = None
     author: Optional[dict] = None
     error = ""
     page_failure = ""
@@ -223,17 +226,22 @@ async def fetch_rednote_notes(
             pass
 
     async def on_response(resp):
-        nonlocal author
+        nonlocal author, last_has_more
         url = str(resp.url or "")
         if not _is_rednote_api_url(url):
             return
         try:
             if USER_POSTED_API in url:
                 data = (await resp.json()).get("data") or {}
+                if "has_more" in data:
+                    last_has_more = bool(data.get("has_more"))
+                batch_ids: List[str] = []
                 for it in data.get("notes") or []:
                     nid = str(it.get("note_id") or it.get("id") or "")
                     if nid:
+                        batch_ids.append(nid)
                         collected[nid] = it
+                page_batches.append(batch_ids)
             elif OTHERINFO_API in url and author is None:
                 data = (await resp.json()).get("data") or {}
                 if data:
@@ -261,7 +269,12 @@ async def fetch_rednote_notes(
                 await _xhs_reading_pause(
                     mgr, content_length=min(1200, 120 + len(collected) * 90)
                 )
-                await _scroll_collection(mgr, page, collected, max_scrolls, known_ids)
+                await _scroll_profile_notes(
+                    mgr, page, collected, max_scrolls,
+                    page_batches=page_batches,
+                    get_has_more=lambda: last_has_more,
+                    stop_ids=known_ids,
+                )
             await _merge_ssr_notes(page)
             if author is None:
                 try:

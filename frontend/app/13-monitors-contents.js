@@ -144,10 +144,11 @@ async function editMonitor(id) {
   const depthOptions = numericSelectOptions(item.max_scrolls ?? 0, [
     [0, "平台默认"], [3, "3 次下滑"], [6, "6 次下滑"],
     [12, "12 次下滑"], [20, "20 次下滑"], [30, "30 次下滑"],
+    [50, "50 次下滑"], [100, "100 次下滑"],
   ]);
   const itemLimitOptions = numericSelectOptions(item.max_items_per_scan ?? 0, [
     [0, "平台默认"], [5, "5 条"], [12, "12 条"], [20, "20 条"],
-    [50, "50 条"], [100, "100 条"],
+    [50, "50 条"], [100, "100 条"], [200, "200 条"], [500, "500 条"], [1000, "1000 条"],
   ]);
   const syncEditMonitorDownload = () => {
     const dlMode = $("em-download")?.value || "all";
@@ -291,8 +292,12 @@ async function editMonitor(id) {
   toast("主页作品监控配置已更新", "ok"); refreshMonitors(); refreshContents();
 }
 function monitorStrategySummary(t) {
-  const depth = t.max_scrolls || (t.platform === "xhs" ? 6 : 12);
-  const limit = t.max_items_per_scan || (t.platform === "xhs" ? 12 : 0);
+  const defaultDepthByPlatform = {
+    xhs: 6, rednote: 6, shipinhao: 10,
+    bilibili: 4, instagram: 4, twitter: 4, facebook: 4, youtube: 4,
+  };
+  const depth = t.max_scrolls || defaultDepthByPlatform[t.platform] || 12;
+  const limit = t.max_items_per_scan || (["xhs", "rednote"].includes(t.platform) ? 12 : 0);
   const filters = [];
   if (t.record_media_filter && t.record_media_filter !== "all") filters.push(t.record_media_filter === "video" ? "视频" : "图文");
   if (t.recent_days) filters.push(`${t.recent_days}天内`);

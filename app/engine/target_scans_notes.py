@@ -107,8 +107,56 @@ class NoteTargetScanMixin:
                 if browser_error:
                     error = browser_error
             else:
-                d = await client.notes_by_creator(user_id, xsec_token=xsec_token)
-                briefs_raw = d.get("notes") or []
+                has_local_filters = bool(
+                    (strategy.get("media_type") or "all") != "all"
+                    or int(strategy.get("min_likes") or 0) > 0
+                    or int(strategy.get("min_comments") or 0) > 0
+                    or int(strategy.get("recent_days") or 0) > 0
+                    or strategy.get("includes")
+                    or strategy.get("excludes")
+                )
+                unseen_target = (
+                    detail_budget * (3 if has_local_filters else 1)
+                    if detail_budget > 0 else 0
+                )
+                max_list_pages = max(1, min(100, int(strategy["max_scrolls"] or 1)))
+                cursor = ""
+                seen_list_ids: set[str] = set()
+                unseen_list_count = 0
+                for page_idx in range(max_list_pages):
+                    if page_idx > 0:
+                        await self._xhs_gap()
+                    d = await client.notes_by_creator(
+                        user_id, cursor=cursor, xsec_token=xsec_token
+                    )
+                    batch = d.get("notes") or []
+                    if not batch:
+                        break
+                    page_ids: list[str] = []
+                    for raw_item in batch:
+                        nid = str(
+                            (raw_item.get("note_id") or raw_item.get("id") or "")
+                            if isinstance(raw_item, dict) else ""
+                        )
+                        if not nid or nid in seen_list_ids:
+                            continue
+                        seen_list_ids.add(nid)
+                        page_ids.append(nid)
+                        briefs_raw.append(raw_item)
+                        if nid not in known:
+                            unseen_list_count += 1
+                    has_more = bool(d.get("has_more"))
+                    next_cursor = str(d.get("cursor") or "")
+                    if (
+                        not has_more
+                        or not next_cursor
+                        or next_cursor == cursor
+                        or not page_ids
+                        or (known and all(nid in known for nid in page_ids))
+                        or (unseen_target and unseen_list_count >= unseen_target)
+                    ):
+                        break
+                    cursor = next_cursor
                 try:
                     author = await client.user_info(user_id)
                 except XhsApiError as e:
@@ -393,9 +441,57 @@ class NoteTargetScanMixin:
         briefs_raw: list = []
         try:
             if not use_browser and client is not None:
+                has_local_filters = bool(
+                    (strategy.get("media_type") or "all") != "all"
+                    or int(strategy.get("min_likes") or 0) > 0
+                    or int(strategy.get("min_comments") or 0) > 0
+                    or int(strategy.get("recent_days") or 0) > 0
+                    or strategy.get("includes")
+                    or strategy.get("excludes")
+                )
+                unseen_target = (
+                    detail_budget * (3 if has_local_filters else 1)
+                    if detail_budget > 0 else 0
+                )
+                max_list_pages = max(1, min(100, int(strategy["max_scrolls"] or 1)))
+                cursor = ""
+                seen_list_ids: set[str] = set()
+                unseen_list_count = 0
                 async with client.session_scope():
-                    d = await client.notes_by_creator(user_id, xsec_token=xsec_token)
-                    briefs_raw = d.get("notes") or []
+                    for page_idx in range(max_list_pages):
+                        if page_idx > 0:
+                            await self._xhs_gap()
+                        d = await client.notes_by_creator(
+                            user_id, cursor=cursor, xsec_token=xsec_token
+                        )
+                        batch = d.get("notes") or []
+                        if not batch:
+                            break
+                        page_ids: list[str] = []
+                        for raw_item in batch:
+                            nid = str(
+                                (raw_item.get("note_id") or raw_item.get("id") or "")
+                                if isinstance(raw_item, dict) else ""
+                            )
+                            if not nid or nid in seen_list_ids:
+                                continue
+                            seen_list_ids.add(nid)
+                            page_ids.append(nid)
+                            briefs_raw.append(raw_item)
+                            if nid not in known:
+                                unseen_list_count += 1
+                        has_more = bool(d.get("has_more"))
+                        next_cursor = str(d.get("cursor") or "")
+                        if (
+                            not has_more
+                            or not next_cursor
+                            or next_cursor == cursor
+                            or not page_ids
+                            or (known and all(nid in known for nid in page_ids))
+                            or (unseen_target and unseen_list_count >= unseen_target)
+                        ):
+                            break
+                        cursor = next_cursor
                     try:
                         author = await client.user_info(user_id)
                     except Exception:

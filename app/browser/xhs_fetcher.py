@@ -289,6 +289,70 @@ async def _scroll_collection(mgr: BrowserManager, page, collection: dict,
             stagnant = 0
 
 
+async def _scroll_profile_notes(
+    mgr: BrowserManager,
+    page,
+    collection: dict,
+    max_steps: int,
+    *,
+    page_batches: List[List[str]],
+    get_has_more,
+    stop_ids: Set[str] | None = None,
+    min_scrolls: int = 2,
+) -> None:
+    """Multi-stroke damped scrolling for XHS/Rednote creator profile feeds."""
+    steps = max(0, min(100, int(max_steps or 0)))
+    min_rounds = max(1, min(int(min_scrolls or 1), max(1, steps)))
+    stagnant = 0
+    for step_idx in range(steps):
+        before = len(collection)
+        batches_before = len(page_batches)
+        for _ in range(4):
+            amount = int(DEFAULT_HUMAN_ENGINE.rng.randint(800, 1300))
+            try:
+                await mgr.xhs_interaction.scroll_step(page, distance=amount, settle=False)
+            except TypeError:
+                await mgr.xhs_interaction.scroll_step(page)
+            await human_wait(page, 320)
+            if len(page_batches) > batches_before or len(collection) > before:
+                break
+        await human_wait(page, 650 if len(page_batches) > batches_before else 1300)
+        fresh_batches = page_batches[batches_before:]
+        if (
+            stop_ids
+            and step_idx + 1 >= min_rounds
+            and any(batch and all(nid in stop_ids for nid in batch) for batch in fresh_batches)
+        ):
+            return
+        if len(collection) == before:
+            has_more = get_has_more()
+            if collection and has_more is False:
+                return
+            if collection and has_more is True and stagnant < 3:
+                try:
+                    await mgr.xhs_interaction.scroll_step(
+                        page, direction=-1, distance=320, settle=False
+                    )
+                    await human_wait(page, 260)
+                    await mgr.xhs_interaction.scroll_step(
+                        page,
+                        distance=int(DEFAULT_HUMAN_ENGINE.rng.randint(950, 1400)),
+                        settle=False,
+                    )
+                except TypeError:
+                    await mgr.xhs_interaction.scroll_step(page)
+                await human_wait(page, 1200)
+                if len(collection) > before:
+                    stagnant = 0
+                    continue
+            stagnant += 1
+            limit = 4 if has_more is True else 3
+            if collection and step_idx + 1 >= min_rounds and stagnant >= limit:
+                return
+        else:
+            stagnant = 0
+
+
 async def _xhs_reading_pause(
         mgr: BrowserManager, *, content_length: int = 0) -> None:
     pause = getattr(getattr(mgr, "xhs_interaction", None),
@@ -362,22 +426,29 @@ async def fetch_xhs_notes(mgr: BrowserManager, identity: Identity, user_id: str,
     ssr_fallback=True 时额外直读 __INITIAL_STATE__ 里 SSR 直出的首屏笔记
     (本账号同步用:首屏不发 user_posted,纯拦截抓不到)。"""
     collected: Dict[str, dict] = {}
+    page_batches: List[List[str]] = []
+    last_has_more: Optional[bool] = None
     author: Optional[dict] = None
     error = ""
     api_seen = []
 
     async def on_response(resp):
-        nonlocal author
+        nonlocal author, last_has_more
         url = resp.url
         if "xiaohongshu.com" in url and "/api/sns/web/" in url and len(api_seen) < 40:
             api_seen.append(f"{resp.status} {url.split('?')[0].split('xiaohongshu.com')[-1]}")
         try:
             if USER_POSTED_API in url:
                 data = (await resp.json()).get("data") or {}
+                if "has_more" in data:
+                    last_has_more = bool(data.get("has_more"))
+                batch_ids: List[str] = []
                 for it in (data.get("notes") or []):
                     nid = str(it.get("note_id") or it.get("id") or "")
                     if nid:
+                        batch_ids.append(nid)
                         collected[nid] = it
+                page_batches.append(batch_ids)
             elif OTHERINFO_API in url and author is None:
                 data = (await resp.json()).get("data") or {}
                 if data:
@@ -403,8 +474,11 @@ async def fetch_xhs_notes(mgr: BrowserManager, identity: Identity, user_id: str,
             if not page_failure:
                 await _xhs_reading_pause(
                     mgr, content_length=min(1200, 120 + len(collected) * 90))
-                await _scroll_collection(
-                    mgr, page, collected, max_scrolls, known_ids)
+                await _scroll_profile_notes(
+                    mgr, page, collected, max_scrolls,
+                    page_batches=page_batches,
+                    get_has_more=lambda: last_has_more,
+                    stop_ids=known_ids)
             # SSR 兜底/补全:首屏笔记直出在页面状态里,和拦截结果合并(不覆盖)
             if ssr_fallback:
                 try:

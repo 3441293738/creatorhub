@@ -40,35 +40,50 @@ PROFILE_URL = "https://www.kuaishou.com/profile/{uid}"
 PHOTO_URL = "https://www.kuaishou.com/short-video/{pid}"
 SEARCH_URL = "https://www.kuaishou.com/search/video?searchKey={keyword}"
 
-# 快手新版页面把作品流/评论区放在可滚容器里；只读定位最大可滚容器包围盒，
-# 随后将鼠标移入容器并触发拟人惯性滚轮滚动，杜绝 scrollTo / scrollTop 机械跳变。
+# 快手新版页面把作品流/评论区放在可滚容器里；只读定位主内容区最大可滚容器包围盒，
+# 避免误入窄侧栏，随后将鼠标移入容器并触发拟人惯性滚轮滚动，杜绝 scrollTo / scrollTop 机械跳变。
 _FIND_KS_SCROLL_BOX_JS = """() => {
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const docEl = document.scrollingElement || document.documentElement;
+  const docRange = docEl ? Math.max(0, (docEl.scrollHeight || 0) - (docEl.clientHeight || vh)) : 0;
   let best = null;
   let bestRange = 0;
+  const minW = Math.max(360, vw * 0.4);
   for (const el of document.querySelectorAll('main,section,div,ul')) {
     const style = getComputedStyle(el);
     if (style.overflowY !== 'auto' && style.overflowY !== 'scroll' && style.overflowY !== 'overlay') continue;
     const r = el.getBoundingClientRect();
-    if (r.width < 140 || r.height < 140) continue;
+    if (r.width < minW || r.height < 220) continue;
     const range = (el.scrollHeight || 0) - (el.clientHeight || 0);
-    if (range > 20 && range > bestRange) {
+    if (range > 40 && range > bestRange) {
       best = r;
       bestRange = range;
     }
   }
-  return best ? { x: best.x, y: best.y, width: best.width, height: best.height } : null;
+  if (best && bestRange >= docRange) {
+    return { x: best.x, y: best.y, width: best.width, height: best.height };
+  }
+  return { x: vw * 0.25, y: vh * 0.2, width: vw * 0.55, height: vh * 0.6 };
 }"""
 
 
-async def _ks_human_scroll(page) -> None:
-    try:
-        box = await page.evaluate(_FIND_KS_SCROLL_BOX_JS)
-        if isinstance(box, dict) and box.get("width") and box.get("height"):
-            tx, ty = DEFAULT_HUMAN_ENGINE.sample_box_point(box)
-            await DEFAULT_HUMAN_ENGINE.move_mouse(page, tx, ty)
-    except Exception:
-        pass
-    await human_scroll(page, settle=False)
+async def _ks_human_scroll(
+    page,
+    *,
+    locate: bool = True,
+    distance: int | None = None,
+    direction: int = 1,
+) -> None:
+    if locate:
+        try:
+            box = await page.evaluate(_FIND_KS_SCROLL_BOX_JS)
+            if isinstance(box, dict) and box.get("width") and box.get("height"):
+                tx, ty = DEFAULT_HUMAN_ENGINE.sample_box_point(box)
+                await DEFAULT_HUMAN_ENGINE.move_mouse(page, tx, ty)
+        except Exception:
+            pass
+    await human_scroll(page, distance=distance, direction=direction, settle=False)
 
 
 def _rf(d: dict, *keys, default=""):
@@ -341,7 +356,34 @@ async def fetch_ks_videos(mgr: BrowserManager, identity: Identity, user_id: str,
     error = ""
     api_seen: list = []          # 诊断:看到的 GraphQL operation + 其它响应路径
     feed_sample: list = []       # 标定:REST feed 首个作品项样本(字段核对用)
+    last_has_more: Optional[bool] = None
     page = await mgr.new_page(identity, block_media)
+
+    def _update_ks_has_more(data: dict) -> None:
+        nonlocal last_has_more
+        if not isinstance(data, dict):
+            return
+        candidates = [data]
+        inner = data.get("data")
+        if isinstance(inner, dict):
+            candidates.append(inner)
+            for key in ("visionProfilePhotoList", "visionProfilePhotoListV2"):
+                sub = inner.get(key)
+                if isinstance(sub, dict):
+                    candidates.append(sub)
+        for obj in candidates:
+            if "pcursor" in obj:
+                pcursor = str(obj.get("pcursor") or "").strip()
+                if pcursor.lower() == "no_more":
+                    last_has_more = False
+                    return
+                if pcursor:
+                    last_has_more = True
+                    return
+            if "hasMore" in obj or "has_more" in obj:
+                raw_more = obj.get("hasMore") if "hasMore" in obj else obj.get("has_more")
+                last_has_more = bool(raw_more) and str(raw_more).strip().lower() not in {"0", "false"}
+                return
 
     async def on_response(resp):
         nonlocal author
@@ -352,6 +394,7 @@ async def fetch_ks_videos(mgr: BrowserManager, identity: Identity, user_id: str,
                 data = await resp.json()
             except Exception:
                 return
+            _update_ks_has_more(data)
             items = _dig_rest_feeds(data)
             batch: List[dict] = []
             for it in items:
@@ -392,6 +435,7 @@ async def fetch_ks_videos(mgr: BrowserManager, identity: Identity, user_id: str,
             data = await resp.json()
         except Exception:
             return
+        _update_ks_has_more(data)
         batch = []
         for feed in _dig_feeds(data):
             photo = (feed.get("photo") or {}) if isinstance(feed, dict) else {}
@@ -415,12 +459,24 @@ async def fetch_ks_videos(mgr: BrowserManager, identity: Identity, user_id: str,
                         wait_until="domcontentloaded", timeout=30000)
         await human_wait(page, settle_ms)
         stagnant = 0
-        min_scrolls = max(1, min(min_scrolls, max_scrolls))
-        for scroll_index in range(max_scrolls):
+        scroll_limit = max(1, min(100, int(max_scrolls or 1)))
+        min_scrolls = max(1, min(min_scrolls, scroll_limit))
+        for scroll_index in range(scroll_limit):
             before = len(collected)
             pages_before = len(pages)
-            await _ks_human_scroll(page)
-            await human_wait(page, settle_ms)
+            # 快手主页每页瀑布流高度常超 1800px，多段拟人阻尼滚轮脉冲触底加载，一有新响应即停手。
+            for stroke in range(4):
+                stroke_distance = int(DEFAULT_HUMAN_ENGINE.rng.randint(850, 1350))
+                await _ks_human_scroll(
+                    page, locate=(stroke == 0), distance=stroke_distance
+                )
+                await human_wait(page, 320)
+                if len(pages) > pages_before or len(collected) > before:
+                    break
+            await human_wait(
+                page,
+                min(settle_ms, 700) if len(pages) > pages_before else settle_ms,
+            )
             fresh_pages = pages[pages_before:]
             boundary = any(_ks_page_reaches_boundary(p, known_ids, stop_before)
                            for p in fresh_pages)
@@ -428,8 +484,23 @@ async def fetch_ks_videos(mgr: BrowserManager, identity: Identity, user_id: str,
             if scroll_index + 1 >= min_scrolls and boundary:
                 break
             if len(collected) == before:
+                if collected and last_has_more is False:
+                    break
+                if collected and last_has_more is True and stagnant < 3:
+                    await _ks_human_scroll(page, locate=False, distance=320, direction=-1)
+                    await human_wait(page, 280)
+                    await _ks_human_scroll(
+                        page,
+                        locate=True,
+                        distance=int(DEFAULT_HUMAN_ENGINE.rng.randint(1000, 1450)),
+                    )
+                    await human_wait(page, settle_ms)
+                    if len(collected) > before:
+                        stagnant = 0
+                        continue
                 stagnant += 1
-                if stagnant >= 2:
+                stagnant_limit = 4 if last_has_more is True else 3
+                if collected and scroll_index + 1 >= min_scrolls and stagnant >= stagnant_limit:
                     break
             else:
                 stagnant = 0

@@ -182,10 +182,12 @@ async def fetch_ig_posts(
     known = known_ids or set()
     collected: Dict[str, dict] = {}
     author_name = ""
+    feed_responses = 0
+    last_has_more: Optional[bool] = None
     page = await mgr.new_page(identity, block_media=True)
 
     async def on_response(resp):
-        nonlocal author_name
+        nonlocal author_name, feed_responses, last_has_more
         u = str(resp.url or "")
         if not any(k in u for k in ("/api/v1/users/web_profile_info/", "/api/v1/feed/user/", "/graphql/query")):
             return
@@ -193,9 +195,22 @@ async def fetch_ig_posts(
             payload = await resp.json()
         except Exception:
             return
+        before_n = len(collected)
         found_author = _collect_media_items_from_payload(payload, collected)
         if found_author and not author_name:
             author_name = found_author
+        if len(collected) > before_n or "/api/v1/feed/user/" in u:
+            feed_responses += 1
+        if isinstance(payload, Mapping):
+            if "more_available" in payload:
+                last_has_more = bool(payload.get("more_available"))
+            else:
+                data = payload.get("data") if isinstance(payload.get("data"), Mapping) else {}
+                conn = data.get("xdt_api__v1__feed__user_timeline_graphql_connection")
+                if isinstance(conn, Mapping) and isinstance(conn.get("page_info"), Mapping):
+                    pi = conn["page_info"]
+                    if "has_next_page" in pi:
+                        last_has_more = bool(pi.get("has_next_page"))
 
     page.on("response", on_response)
     try:
@@ -209,11 +224,28 @@ async def fetch_ig_posts(
         if page_err:
             return [], "", page_err
 
-        for _ in range(max(1, int(max_scrolls))):
-            if known and collected and all(k in known for k in collected):
+        stagnant = 0
+        scroll_limit = max(1, min(100, int(max_scrolls or 1)))
+        for scroll_idx in range(scroll_limit):
+            if known and collected and scroll_idx >= 1 and all(k in known for k in collected):
                 break
-            await human_scroll(page)
-            await human_wait(page, 950)
+            before = len(collected)
+            resp_before = feed_responses
+            for _ in range(4):
+                stroke_distance = int(DEFAULT_HUMAN_ENGINE.rng.randint(850, 1350))
+                await human_scroll(page, distance=stroke_distance, settle=False)
+                await human_wait(page, 320)
+                if feed_responses > resp_before or len(collected) > before:
+                    break
+            await human_wait(page, 650 if feed_responses > resp_before else 1100)
+            if len(collected) == before:
+                if collected and last_has_more is False:
+                    break
+                stagnant += 1
+                if collected and stagnant >= (4 if last_has_more is True else 3):
+                    break
+            else:
+                stagnant = 0
 
         if not collected:
             page_err = classify_ig_page_url(page.url)

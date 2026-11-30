@@ -483,13 +483,13 @@ class YouTubeClient:
             cont = next_cont
             pages += 1
 
-        # 可选追加抓取 Shorts 标签页，补全创作者短视频
+        # 可选追加抓取 Shorts 标签页，补全创作者短视频（支持续页）
         if include_shorts and tab == "videos" and len(items) < max_items:
             shorts_u = channel_url(key or base_url or channel_ref, tab="shorts")
             s_html, _, s_err = await self._get_html(shorts_u, referer=target_url, allow_anonymous_fallback=True)
             if not s_err and s_html:
                 s_init = extract_yt_initial_data(s_html)
-                s_items, _ = extract_channel_videos(
+                s_items, s_cont = extract_channel_videos(
                     s_init,
                     default_author=str(profile.get("nickname") or ""),
                     default_channel_id=str(profile.get("uid") or ""),
@@ -502,6 +502,36 @@ class YouTubeClient:
                         items.append(row)
                         if len(items) >= max_items:
                             break
+                s_pages = 1
+                s_page_limit = max(1, min(100, int(max_pages or 1)))
+                while s_cont and len(items) < max_items and s_pages < s_page_limit:
+                    await asyncio.sleep(random.uniform(0.35, 0.8))
+                    s_data, sp_err = await self._post_innertube(
+                        INNERTUBE_BROWSE_URL,
+                        {"continuation": s_cont},
+                        referer=shorts_u,
+                    )
+                    if sp_err or not s_data:
+                        break
+                    s_more, s_next = extract_channel_videos(
+                        s_data,
+                        default_author=str(profile.get("nickname") or ""),
+                        default_channel_id=str(profile.get("uid") or ""),
+                        default_handle=str(profile.get("unique_id") or ""),
+                        default_avatar=str(profile.get("avatar") or ""),
+                    )
+                    s_added = 0
+                    for row in s_more:
+                        if row["video_id"] not in seen:
+                            seen.add(row["video_id"])
+                            items.append(row)
+                            s_added += 1
+                            if len(items) >= max_items:
+                                break
+                    if not s_added or not s_next or s_next == s_cont:
+                        break
+                    s_cont = s_next
+                    s_pages += 1
 
         return items[:max_items], profile, ("" if items else "empty")
 

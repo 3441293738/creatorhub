@@ -86,10 +86,10 @@ def _validate_monitor_strategy(*, max_scrolls: int | None,
                                min_like_count: int | None,
                                min_comment_count: int | None,
                                recent_days: int | None) -> None:
-    if max_scrolls is not None and not 0 <= max_scrolls <= 30:
-        raise HTTPException(400, "抓取深度须为 0~30；0 表示使用平台默认值")
-    if max_items_per_scan is not None and not 0 <= max_items_per_scan <= 100:
-        raise HTTPException(400, "每轮作品上限须为 0~100；0 表示使用平台默认值")
+    if max_scrolls is not None and not 0 <= max_scrolls <= 100:
+        raise HTTPException(400, "抓取深度须为 0~100；0 表示使用平台默认值")
+    if max_items_per_scan is not None and not 0 <= max_items_per_scan <= 1000:
+        raise HTTPException(400, "每轮作品上限须为 0~1000；0 表示使用平台默认值")
     if record_media_filter is not None and record_media_filter not in (
             "all", "video", "images"):
         raise HTTPException(400, "作品类型筛选须为 all、video 或 images")

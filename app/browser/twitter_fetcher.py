@@ -298,9 +298,12 @@ async def fetch_twitter_user_tweets(
     known = known_ids or set()
     collected: Dict[str, dict] = {}
     author_info: Dict[str, Any] = {}
+    tweet_responses = 0
+    last_cursor = ""
     page = await mgr.new_page(identity, block_media=block_media)
 
     async def on_response(resp):
+        nonlocal tweet_responses, last_cursor
         u = str(resp.url or "")
         if not any(h in u for h in (*GQL_USER_TWEETS_HINTS, *GQL_USER_BY_SCREEN_NAME_HINTS)):
             return
@@ -313,7 +316,10 @@ async def fetch_twitter_user_tweets(
             if u_parsed.get("uid") or u_parsed.get("unique_id"):
                 author_info.update(u_parsed)
         if any(h in u for h in GQL_USER_TWEETS_HINTS):
-            tweets, _cursor = extract_graphql_tweets(payload)
+            tweet_responses += 1
+            tweets, cursor = extract_graphql_tweets(payload)
+            if cursor:
+                last_cursor = cursor
             for t in tweets:
                 tid = str(t.get("rest_id") or "")
                 if tid:
@@ -327,11 +333,26 @@ async def fetch_twitter_user_tweets(
         if risk_err:
             return [], author_info, risk_err
 
-        for _ in range(max(1, int(max_scrolls))):
-            if known and len(collected) >= 5 and all(tid in known for tid in list(collected.keys())[-5:]):
+        stagnant = 0
+        scroll_limit = max(1, min(100, int(max_scrolls or 1)))
+        for scroll_idx in range(scroll_limit):
+            if known and scroll_idx >= 1 and len(collected) >= 5 and all(tid in known for tid in list(collected.keys())[-5:]):
                 break
-            await human_scroll(page, settle=False)
-            await human_wait(page, 1300)
+            before = len(collected)
+            resp_before = tweet_responses
+            for _ in range(4):
+                stroke_distance = int(DEFAULT_HUMAN_ENGINE.rng.randint(900, 1400))
+                await human_scroll(page, distance=stroke_distance, settle=False)
+                await human_wait(page, 320)
+                if tweet_responses > resp_before or len(collected) > before:
+                    break
+            await human_wait(page, 700 if tweet_responses > resp_before else 1300)
+            if len(collected) == before:
+                stagnant += 1
+                if collected and stagnant >= 3:
+                    break
+            else:
+                stagnant = 0
 
         if not collected:
             dom_rows = await _extract_dom_tweets(page, fallback_screen_name=(target if not target.isdigit() else ""))

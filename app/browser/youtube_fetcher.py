@@ -330,7 +330,10 @@ async def fetch_youtube_channel_videos(
     profile: Dict[str, Any] = {}
 
     async with open_youtube_page(mgr, identity, headed=False, block_media=block_media) as page:
+        browse_responses = 0
+
         async def on_response(resp):
+            nonlocal browse_responses
             if "/youtubei/v1/browse" not in resp.url or resp.status >= 400:
                 return
             try:
@@ -346,6 +349,8 @@ async def fetch_youtube_channel_videos(
                 default_handle=str(profile.get("unique_id") or ""),
                 default_avatar=str(profile.get("avatar") or ""),
             )
+            if rows:
+                browse_responses += 1
             for r in rows:
                 collected.setdefault(r["video_id"], r)
 
@@ -371,20 +376,32 @@ async def fetch_youtube_channel_videos(
             for r in rows:
                 collected.setdefault(r["video_id"], r)
 
-        prev_n = len(collected)
-        stale = 0
-        for _ in range(max(0, int(max_scrolls))):
-            if len(collected) >= limit:
-                break
-            await human_scroll(page, distance=1800)
-            await human_wait(page, 1400)
-            if len(collected) == prev_n:
-                stale += 1
-                if stale >= 2:
+        async def _scroll_tab(rounds: int) -> None:
+            prev_n = len(collected)
+            stale = 0
+            for _ in range(max(0, min(100, int(rounds or 0)))):
+                if limit and len(collected) >= limit:
                     break
-            else:
-                stale = 0
-                prev_n = len(collected)
+                resp_before = browse_responses
+                for _ in range(3):
+                    await human_scroll(
+                        page,
+                        distance=int(DEFAULT_HUMAN_ENGINE.rng.randint(1100, 1550)),
+                        settle=False,
+                    )
+                    await human_wait(page, 360)
+                    if browse_responses > resp_before or (limit and len(collected) >= limit):
+                        break
+                await human_wait(page, 700 if browse_responses > resp_before else 1300)
+                if len(collected) == prev_n:
+                    stale += 1
+                    if stale >= 3:
+                        break
+                else:
+                    stale = 0
+                    prev_n = len(collected)
+
+        await _scroll_tab(max_scrolls)
 
         # DOM 兜底补充
         if not collected:
@@ -415,7 +432,7 @@ async def fetch_youtube_channel_videos(
                         "avatar": str(profile.get("avatar") or ""),
                     }
 
-        if include_shorts and tab == "videos" and len(collected) < limit:
+        if include_shorts and tab == "videos" and (not limit or len(collected) < limit):
             shorts_u = channel_url(key or base_u or channel_ref, tab="shorts")
             try:
                 await page.goto(shorts_u, wait_until="domcontentloaded", timeout=35000)
@@ -430,10 +447,13 @@ async def fetch_youtube_channel_videos(
                 )
                 for r in s_rows:
                     collected.setdefault(r["video_id"], r)
+                if s_rows and (not limit or len(collected) < limit):
+                    await _scroll_tab(max(1, min(int(max_scrolls or 1), 30)))
             except Exception:
                 pass
 
-    items = list(collected.values())[:limit]
+    out_items = list(collected.values())
+    items = out_items[:limit] if limit else out_items
     return items, profile, ("" if items else "empty")
 
 

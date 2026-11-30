@@ -670,9 +670,29 @@ class CommentWatchMixin:
     async def _cw_tiktok_user(self, watch_id, identity, state, unique_id,
                               name, first_scan, proxy):
         settings = self._comment_watch_settings(watch_id)
-        items, error = await fetch_tiktok_profile_works(
-            self.browser, identity, unique_id, max_results=100, max_scrolls=4,
-            block_media=self.cfg.engine.block_media_resources)
+        mode = str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+        items: list = []
+        error = ""
+        use_browser = mode == "browser"
+        if mode in {"auto", "native"}:
+            client = TikTokNativeClient(
+                storage_state=state, user_agent=identity.ua, proxy=proxy,
+                locale=identity.locale, timezone=identity.timezone_id,
+                viewport=(identity.viewport_w, identity.viewport_h), region="US",
+                device_seed=identity.fp_seed or str(identity.account_id or "creatorhub"),
+                timeout=max(10, int(self.cfg.engine.request_timeout_seconds)))
+            native = await client.profile_works(
+                unique_id, max_results=100, max_pages=4)
+            if native.items or native.category == "empty_valid":
+                items = native.items
+            elif mode == "native" or native.category in {"auth_failure", "verification_required"}:
+                error = native.error or "TikTok 离线主页接口不可用"
+            else:
+                use_browser = True
+        if use_browser:
+            items, error = await fetch_tiktok_profile_works(
+                self.browser, identity, unique_id, max_results=100, max_scrolls=4,
+                block_media=self.cfg.engine.block_media_resources)
         if error and not items:
             raise RuntimeError(error)
         works = []
