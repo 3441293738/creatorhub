@@ -8,7 +8,7 @@ import json
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field as PydanticField
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -157,6 +157,7 @@ async def get_keyword_collection(job_id: int):
 
 @router.get("/api/collections/{job_id}/contents")
 async def list_keyword_collection_contents(job_id: int, keyword: str = "",
+                                           q: str = "", download_status: str = "",
                                            page: int = 1, page_size: int = 20):
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
@@ -166,6 +167,18 @@ async def list_keyword_collection_contents(job_id: int, keyword: str = "",
         filters = [KeywordCollectionContent.job_id == job_id]
         if keyword:
             filters.append(KeywordCollectionContent.keyword == keyword)
+        if download_status:
+            filters.append(KeywordCollectionContent.download_status == download_status)
+        terms = contents_service._content_search_terms(q)
+        if terms:
+            clauses = []
+            for term in terms:
+                lowered = term.lower()
+                clauses.append(func.lower(KeywordCollectionContent.desc).contains(lowered, autoescape=True))
+                clauses.append(func.lower(KeywordCollectionContent.aweme_id).contains(lowered, autoescape=True))
+                clauses.append(func.lower(KeywordCollectionContent.author_name).contains(lowered, autoescape=True))
+                clauses.append(func.lower(KeywordCollectionContent.keyword).contains(lowered, autoescape=True))
+            filters.append(or_(*clauses))
         count_stmt = select(func.count(KeywordCollectionContent.id)).where(*filters)
         total = int(session.exec(count_stmt).one() or 0)
         rows = session.exec(
@@ -323,6 +336,36 @@ async def open_keyword_collection_content(job_id: int, content_id: int,
     except OSError as exc:
         raise HTTPException(500, f"打开文件失败：{exc}") from exc
     return {"ok": True}
+
+
+class CollectionContentBatchDownloadIn(BaseModel):
+    ids: list[int] = PydanticField(default_factory=list)
+
+
+@router.post("/api/collections/{job_id}/contents/{content_id}/download")
+async def download_keyword_collection_content(job_id: int, content_id: int):
+    """手动单条补下关键词采集作品的媒体文件。"""
+    if not app_runtime.engine or not getattr(app_runtime.engine, "keyword_collector", None):
+        raise HTTPException(503, "引擎未就绪")
+    with get_session() as session:
+        _get_collection_content(session, job_id, content_id)
+    return await app_runtime.engine.keyword_collector.download_collection_content(job_id, content_id)
+
+
+@router.post("/api/collections/{job_id}/contents/batch-download")
+async def batch_download_keyword_collection_contents(job_id: int, body: CollectionContentBatchDownloadIn):
+    """将关键词采集结果中的多条作品投入后台异步补下载队列。"""
+    if not app_runtime.engine or not getattr(app_runtime.engine, "keyword_collector", None):
+        raise HTTPException(503, "引擎未就绪")
+    content_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not content_ids:
+        raise HTTPException(400, "请先选择要下载的作品")
+    if len(content_ids) > 200:
+        raise HTTPException(400, "单次批量下载最多支持 200 条作品")
+    with get_session() as session:
+        if not session.get(KeywordCollectionJob, job_id):
+            raise HTTPException(404, "采集任务不存在")
+    return app_runtime.engine.keyword_collector.enqueue_batch_collection_downloads(job_id, content_ids)
 
 
 @router.get("/api/collections/{job_id}/comments")

@@ -156,8 +156,9 @@ async def all_contents(limit: int = 100, platform: str | None = None,
         stmt = metadata_service._report_window(stmt, ContentRecord, start, end)
         text_query = q.strip()
         if text_query:
-            stmt = stmt.where(or_(ContentRecord.desc.contains(text_query),
-                                  ContentRecord.aweme_id.contains(text_query)))
+            text_clause = contents_service._content_text_filter(text_query)
+            if text_clause is not None:
+                stmt = stmt.where(text_clause)
         if media_type in ("video", "images"):
             stmt = stmt.where(ContentRecord.media_type == media_type)
         if download_status:
@@ -342,6 +343,19 @@ async def retry_download(cid: int):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
     return await app_runtime.engine.retry_download(cid)
+
+
+@router.post("/api/contents/batch-download")
+async def batch_download_contents(body: contents_service.ContentBatchDownloadIn):
+    """批量异步下载选中的监控作品（跳过已完成或正在下载的记录，接入后台并发队列）。"""
+    if not app_runtime.engine:
+        raise HTTPException(503, "引擎未就绪")
+    record_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not record_ids:
+        raise HTTPException(400, "请先选择要下载的作品")
+    if len(record_ids) > 200:
+        raise HTTPException(400, "单次批量下载最多支持 200 条作品")
+    return app_runtime.engine.enqueue_batch_content_downloads(record_ids)
 
 
 def _delete_content_files(rec: ContentRecord):

@@ -11,7 +11,7 @@ from app.browser import fetch_channels_works, fetch_ks_videos, fetch_videos
 from app.browser.tiktok_fetcher import fetch_tiktok_profile_works
 from app.db import get_session
 from app.engine.cadence import periodic_deadline, row_deadline
-from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_strategy, _round_robin_by_account, _select_channels_awemes, _select_douyin_awemes, _select_ks_awemes, _select_tiktok_awemes, _tiktok_download_session
+from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_strategy, _round_robin_by_account, _select_channels_awemes, _select_douyin_awemes, _select_ks_awemes, _select_tiktok_awemes, _should_download_monitor_aweme, _tiktok_download_session
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.channels import ChannelsProtocolClient, parse_self_user as parse_channels_self_user
 from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
@@ -198,8 +198,12 @@ class TargetScanMixin:
                 continue
             if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                 break
-            should_download = auto_download and (
-                media_filter == "all" or aw.media_type == media_filter)
+            should_download = _should_download_monitor_aweme(
+                aw,
+                auto_download=auto_download,
+                media_filter=media_filter,
+                download_keywords=strategy["download_keywords"],
+            )
             media_json = json.dumps([{"url": m.url, "kind": m.kind, "ext": m.ext,
                                       "index": m.index} for m in aw.medias])
             rec = ContentRecord(
@@ -305,8 +309,12 @@ class TargetScanMixin:
                 continue
             if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                 break
-            should_download = auto_download and (
-                media_filter == "all" or aw.media_type == media_filter)
+            should_download = _should_download_monitor_aweme(
+                aw,
+                auto_download=auto_download,
+                media_filter=media_filter,
+                download_keywords=strategy["download_keywords"],
+            )
             media_json = json.dumps([{"url": m.url, "kind": m.kind, "ext": m.ext,
                                       "index": m.index} for m in aw.medias])
             rec = ContentRecord(
@@ -413,8 +421,12 @@ class TargetScanMixin:
                 continue
             if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                 break
-            wants_download = auto_download and (
-                media_filter == "all" or aw.media_type == media_filter)
+            wants_download = _should_download_monitor_aweme(
+                aw,
+                auto_download=auto_download,
+                media_filter=media_filter,
+                download_keywords=strategy["download_keywords"],
+            )
             should_download = wants_download and bool(aw.medias)
             media_json = json.dumps([{"url": m.url, "kind": m.kind,
                                       "ext": m.ext, "index": m.index}
@@ -568,8 +580,12 @@ class TargetScanMixin:
                 continue
             if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                 break
-            wants_download = auto_download and (
-                media_filter == "all" or aw.media_type == media_filter)
+            wants_download = _should_download_monitor_aweme(
+                aw,
+                auto_download=auto_download,
+                media_filter=media_filter,
+                download_keywords=strategy["download_keywords"],
+            )
             should_download = wants_download and bool(aw.medias)
             media_rows = []
             for m in aw.medias:

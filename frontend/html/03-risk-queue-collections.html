@@ -442,13 +442,18 @@
             </div>
           </div>
         </details>
-        <div class="form-field" id="col-dir-wrap" style="display:none">
-          <label for="col-download-dir">下载目录（可选）</label>
-          <input id="col-download-dir" placeholder="留空保存到 data/media/keyword-collections">
-        </div>
         <div class="option-grid" aria-label="采集选项">
           <label class="switch-row"><input type="checkbox" id="col-download" onchange="applyCollectionForm()"><span class="switch-copy"><b>下载媒体</b><span>保存视频、图集和封面来源</span></span></label>
           <label class="switch-row" id="col-replies-row"><input type="checkbox" id="col-replies"><span class="switch-copy"><b>包含二级评论</b><span id="col-replies-help">采集平台当前可返回的回复</span></span></label>
+        </div>
+        <div class="form-field" id="col-dl-keywords-wrap" style="display:none">
+          <label for="col-dl-keywords">下载关键词过滤（可选） <span class="field-scope">留空下载全部</span></label>
+          <input id="col-dl-keywords" maxlength="600" autocomplete="off" placeholder="多个关键词用逗号分隔（如：考研, 真题），任一命中即下载，不区分大小写">
+          <p class="hint">仅当作品标题/描述命中任一关键词时才下载媒体；未命中作品照常采集元数据与评论。</p>
+        </div>
+        <div class="form-field" id="col-dir-wrap" style="display:none">
+          <label for="col-download-dir">下载目录（可选）</label>
+          <input id="col-download-dir" placeholder="留空保存到 data/media/keyword-collections">
         </div>
         <div class="platform-callout" role="note">
           <svg aria-hidden="true"><use href="#i-info"/></svg>
@@ -492,8 +497,21 @@
       </div>
       <div class="collection-error" id="collection-results-error" role="alert" style="display:none"></div>
       <div class="collection-result-headline">
-        <div><b>作品与本地文件</b><span>点击封面可站内预览；已下载文件可直接打开或在目录中定位</span></div>
+        <div><b>作品与本地文件</b><span>点击封面可站内预览；支持多词筛选与按需补下媒体</span></div>
         <span id="collection-result-count" aria-live="polite"></span>
+      </div>
+      <div class="manage-toolbar" id="collection-result-toolbar">
+        <input type="search" id="col-result-search" placeholder="筛选作品标题 / 作者 / ID（逗号分隔多词 OR）" aria-label="筛选采集作品" oninput="scheduleCollectionContentFilter()">
+        <select id="col-result-status" aria-label="按下载状态筛选采集作品" onchange="loadCollectionContents(1)">
+          <option value="">全部状态</option>
+          <option value="done">已下载</option>
+          <option value="skipped">未下载</option>
+          <option value="failed">下载失败</option>
+          <option value="pending">等待下载</option>
+        </select>
+        <div class="toolbar-actions">
+          <button type="button" class="ghost sm" id="col-result-batch-dl" onclick="batchDownloadCurrentCollectionPage(this)" disabled><svg><use href="#i-download"/></svg>批量下载本页未下载</button>
+        </div>
       </div>
       <div class="collection-result-grid" id="collection-content-list" aria-label="关键词采集作品结果" aria-live="polite"></div>
       <div class="pager" id="collection-pager"></div>

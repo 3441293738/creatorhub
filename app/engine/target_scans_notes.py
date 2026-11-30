@@ -10,7 +10,7 @@ from sqlmodel import select
 
 from app.browser import fetch_rednote_note_detail, fetch_rednote_notes, fetch_xhs_note_detail, fetch_xhs_notes
 from app.db import get_session
-from app.engine.monitor_helpers import _loads, _monitor_content_matches, _monitor_strategy, log
+from app.engine.monitor_helpers import _loads, _monitor_content_matches, _monitor_strategy, _should_download_monitor_aweme, log
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.douyin.extract import Aweme
 from app.platforms.rednote import RednoteApiError, parse_rednote_brief, parse_rednote_detail, parse_rednote_self_user, cookie_str_from_state as rednote_cookie_str_from_state
@@ -220,8 +220,12 @@ class NoteTargetScanMixin:
             if aw.medias and not _monitor_content_matches(aw, strategy):
                 filtered_count += 1
                 continue
-            should_download = bool(aw.medias) and auto_download and (
-                media_filter == "all" or aw.media_type == media_filter)
+            should_download = bool(aw.medias) and _should_download_monitor_aweme(
+                aw,
+                auto_download=auto_download,
+                media_filter=media_filter,
+                download_keywords=strategy["download_keywords"],
+            )
             media_json = json.dumps([
                 {
                     "url": m.url,
@@ -522,8 +526,12 @@ class NoteTargetScanMixin:
             if aw.medias and not _monitor_content_matches(aw, strategy):
                 filtered_count += 1
                 continue
-            should_download = bool(aw.medias) and auto_download and (
-                media_filter == "all" or aw.media_type == media_filter)
+            should_download = bool(aw.medias) and _should_download_monitor_aweme(
+                aw,
+                auto_download=auto_download,
+                media_filter=media_filter,
+                download_keywords=strategy["download_keywords"],
+            )
             media_json = json.dumps([
                 {
                     "url": m.url,

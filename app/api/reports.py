@@ -435,8 +435,9 @@ def export_contents_report(
         if eligible_ids is not None:
             stmt = stmt.where(ContentRecord.target_id.in_(eligible_ids))
         if q:
-            stmt = stmt.where(or_(ContentRecord.desc.contains(q),
-                                  ContentRecord.aweme_id.contains(q)))
+            text_clause = contents_service._content_text_filter(q)
+            if text_clause is not None:
+                stmt = stmt.where(text_clause)
         if media_type in ("video", "images"):
             stmt = stmt.where(ContentRecord.media_type == media_type)
         if download_status:

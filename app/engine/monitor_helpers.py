@@ -52,7 +52,16 @@ def _monitor_terms(raw: str) -> list[str]:
     """Load case-insensitive monitor terms while tolerating legacy CSV values."""
     values = _loads_list(raw)
     if not values and raw and not str(raw).lstrip().startswith("["):
-        values = str(raw).replace("，", ",").split(",")
+        values = (
+            str(raw)
+            .replace("，", ",")
+            .replace("、", ",")
+            .replace("；", ",")
+            .replace(";", ",")
+            .replace("\r", "\n")
+            .replace("\n", ",")
+            .split(",")
+        )
     result: list[str] = []
     seen: set[str] = set()
     for value in values:
@@ -63,6 +72,29 @@ def _monitor_terms(raw: str) -> list[str]:
         seen.add(key)
         result.append(term)
     return result
+
+
+def _download_keyword_matches(text: str, keywords: list[str] | tuple[str, ...]) -> bool:
+    """Return True when no download keywords are set or any keyword matches text."""
+    if not keywords:
+        return True
+    folded = str(text or "").casefold()
+    return any(str(term).casefold() in folded for term in keywords if str(term).strip())
+
+
+def _should_download_monitor_aweme(
+    aw: Aweme,
+    *,
+    auto_download: bool,
+    media_filter: str = "all",
+    download_keywords: list[str] | None = None,
+) -> bool:
+    """Unified download gate for all 11 platform creator monitors."""
+    if not auto_download:
+        return False
+    if media_filter != "all" and aw.media_type != media_filter:
+        return False
+    return _download_keyword_matches(aw.desc, download_keywords or [])
 
 
 def _monitor_strategy(target: MonitorTarget, *, default_scrolls: int,
@@ -79,6 +111,7 @@ def _monitor_strategy(target: MonitorTarget, *, default_scrolls: int,
         "recent_days": max(0, int(getattr(target, "recent_days", 0) or 0)),
         "includes": _monitor_terms(getattr(target, "include_keywords", "[]") or "[]"),
         "excludes": _monitor_terms(getattr(target, "exclude_keywords", "[]") or "[]"),
+        "download_keywords": _monitor_terms(getattr(target, "download_keywords", "[]") or "[]"),
     }
 
 

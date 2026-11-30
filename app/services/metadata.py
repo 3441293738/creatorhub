@@ -130,6 +130,53 @@ def _dump_meta_tags(tags: list[str] | None) -> str:
     return json.dumps(tags or [], ensure_ascii=False, separators=(",", ":"))
 
 
+def _download_keywords(value: list[str] | str | None, *, max_items: int = 30,
+                       max_len: int = 60) -> list[str] | None:
+    """清理、展开并去重下载关键词；None 表示更新时不修改，支持中英文逗号/顿号/分号/换行。"""
+    if value is None:
+        return None
+    raw_items = [value] if isinstance(value, str) else list(value)
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_items:
+        expanded = (
+            str(raw or "")
+            .replace("，", ",")
+            .replace("、", ",")
+            .replace("；", ",")
+            .replace(";", ",")
+            .replace("\r", "\n")
+            .replace("\n", ",")
+        )
+        for part in expanded.split(","):
+            term = " ".join(part.strip().split())[:max_len]
+            key = term.casefold()
+            if not term or key in seen:
+                continue
+            seen.add(key)
+            result.append(term)
+            if len(result) >= max_items:
+                return result
+    return result
+
+
+def _load_download_keywords(raw: str | None) -> list[str]:
+    """兼容 JSON 数组与逗号分隔字符串的下载关键词反序列化。"""
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return _download_keywords([str(item) for item in data]) or []
+    except (TypeError, ValueError, json.JSONDecodeError):
+        pass
+    return _download_keywords(str(raw)) or []
+
+
+def _dump_download_keywords(terms: list[str] | None) -> str:
+    return json.dumps(terms or [], ensure_ascii=False, separators=(",", ":"))
+
+
 def _meta_matches(item: MonitorTarget | CommentWatch, group_name: str, tag: str) -> bool:
     if group_name and item.group_name != group_name:
         return False

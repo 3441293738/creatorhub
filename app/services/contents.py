@@ -8,7 +8,8 @@ import subprocess
 import sys
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field as PydanticField
+from sqlalchemy import func, or_
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -179,6 +180,50 @@ def _open_local_path(path: Path):
                      start_new_session=True)
 
 
+def _content_search_terms(q: str, *, max_terms: int = 20) -> list[str]:
+    """拆分搜索词，支持逗号/顿号/分号分隔的多关键词 OR 查询（保留词内空格）。"""
+    raw = str(q or "").strip()
+    if not raw:
+        return []
+    expanded = (
+        raw.replace("，", ",")
+        .replace("、", ",")
+        .replace("；", ",")
+        .replace(";", ",")
+        .replace("\r", "\n")
+        .replace("\n", ",")
+    )
+    terms: list[str] = []
+    seen: set[str] = set()
+    for part in expanded.split(","):
+        term = " ".join(part.strip().split())[:80]
+        key = term.casefold()
+        if not term or key in seen:
+            continue
+        seen.add(key)
+        terms.append(term)
+        if len(terms) >= max_terms:
+            break
+    return terms
+
+
+def _content_text_filter(q: str):
+    """构建作品描述/ID 的多关键词 OR 筛选条件（不区分大小写）。"""
+    terms = _content_search_terms(q)
+    if not terms:
+        return None
+    clauses = []
+    for term in terms:
+        lowered = term.lower()
+        clauses.append(func.lower(ContentRecord.desc).contains(lowered, autoescape=True))
+        clauses.append(func.lower(ContentRecord.aweme_id).contains(lowered, autoescape=True))
+    return or_(*clauses)
+
+
 class IdsIn(BaseModel):
     ids: list[int]
     with_file: bool = True
+
+
+class ContentBatchDownloadIn(BaseModel):
+    ids: list[int] = PydanticField(default_factory=list)

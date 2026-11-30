@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import math
 
@@ -10,14 +11,14 @@ from sqlmodel import select
 from app.browser import fetch_comments, fetch_ks_comments, fetch_xhs_comments
 from app.browser.tiktok_fetcher import fetch_tiktok_comments
 from app.db import get_session
-from app.engine.collection_helpers import _content_error_after_download, _media_json, _tiktok_download_session
+from app.engine.collection_helpers import _collection_should_download, _content_error_after_download, _media_json, _tiktok_download_session
 from app.engine.monitor_helpers import log
 from app.models import KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import cookie_map_from_state as bili_cookie_map
 from app.platforms.channels import ChannelsProtocolClient
 from app.platforms.douyin import DouyinClient, parse_comment, safe_title
-from app.platforms.douyin.extract import Aweme
+from app.platforms.douyin.extract import Aweme, MediaItem
 from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment
 from app.platforms.tiktok import parse_tiktok_comment
 from app.platforms.tiktok.client import TikTokNativeClient
@@ -56,33 +57,36 @@ class CollectionCommentsMixin:
             row.xsec_token = xsec_token
             row.xsec_source = xsec_source
             row.error = detail_error
-            if job.download_media and aweme.medias and row.download_status != "done":
+            wants_download = _collection_should_download(aweme, job)
+            if wants_download and aweme.medias and row.download_status != "done":
                 row.download_status = "pending"
-            elif (job.download_media and not aweme.medias
+            elif (wants_download and not aweme.medias
                   and job.platform == "shipinhao"):
                 row.download_status = "skipped"
                 row.error = detail_error or "视频号未提供可直接下载媒体，仅保存作品元数据"
-            elif (job.download_media and not aweme.medias
+            elif (wants_download and not aweme.medias
                   and job.platform in {"twitter", "facebook"} and not detail_error):
                 row.download_status = "skipped"
                 row.error = ""
-            elif job.download_media and not aweme.medias:
+            elif wants_download and not aweme.medias:
                 row.download_status = "failed"
                 row.error = detail_error or "未取得媒体地址"
-            elif not job.download_media:
+            elif not wants_download and row.download_status != "done":
                 row.download_status = "skipped"
             session.add(row)
             session.commit()
             session.refresh(row)
-        if aweme.cover and not (job.download_media and aweme.medias):
+        if aweme.cover and not (wants_download and aweme.medias):
             thumb_cache.schedule_thumb_prewarm([aweme.cover], platform=job.platform)
         return row
 
     async def _download(self, job: KeywordCollectionJob,
                         content: KeywordCollectionContent, aweme: Aweme,
-                        proxy: str, *, account=None, identity=None) -> None:
-        if not job.download_media or not aweme.medias or content.download_status == "done":
-            return
+                        proxy: str, *, account=None, identity=None,
+                        force: bool = False,
+                        record_job_error: bool = True) -> tuple[bool, str]:
+        if (not force and not _collection_should_download(aweme, job)) or not aweme.medias or (not force and content.download_status == "done"):
+            return (content.download_status == "done"), ""
         task_key = f"download:collection:{content.id}"
         title = (content.desc or aweme.desc or f"作品 {content.aweme_id}")[:80]
         with get_session() as session:
@@ -235,11 +239,183 @@ class CollectionCommentsMixin:
         if not ok:
             if aweme.cover:
                 thumb_cache.schedule_thumb_prewarm([aweme.cover], platform=job.platform, proxy=routed_proxy)
-            self._record_error(
-                job.id,
-                f"{content.keyword}/{content.aweme_id}: 媒体下载失败: "
-                f"{error or '下载器未返回成功状态'}",
+            if record_job_error:
+                self._record_error(
+                    job.id,
+                    f"{content.keyword}/{content.aweme_id}: 媒体下载失败: "
+                    f"{error or '下载器未返回成功状态'}",
+                )
+        return ok, str(error or "")
+
+    async def download_collection_content(self, job_id: int, content_id: int) -> dict:
+        """按单条采集作品记录手动补下媒体（用于未命中下载关键词、历史仅采数据或下载失败的条目）。"""
+        from app.models import DouyinAccount
+        from app.platforms.bilibili import BilibiliClient
+        from app.platforms.youtube import video_url as yt_video_url
+        from app.profiles import pick_ephemeral_proxy
+
+        with get_session() as session:
+            job = session.get(KeywordCollectionJob, job_id)
+            row = session.get(KeywordCollectionContent, content_id)
+            if not job or not row or row.job_id != job_id:
+                return {"ok": False, "error": "采集作品不存在"}
+            account = session.get(DouyinAccount, job.account_id) if job.account_id else None
+            proxy = (account.proxy or "") if account is not None else pick_ephemeral_proxy(
+                session, self.cfg, platform=job.platform
             )
+
+        if account is not None:
+            identity = self.browser.identity_for(account)
+        else:
+            try:
+                identity = self.browser.anon_identity(proxy=proxy, platform=job.platform)
+            except TypeError:
+                identity = self.browser.anon_identity()
+
+        aweme = Aweme(
+            aweme_id=row.aweme_id,
+            desc=row.desc,
+            create_time=row.create_time,
+            author_name=row.author_name,
+            media_type=row.media_type,
+            cover=row.cover_url or "",
+            object_nonce_id=row.xsec_token if row.platform == "shipinhao" else "",
+        )
+        aweme.platform = row.platform or job.platform or "douyin"
+        aweme.source_url = row.source_url or ""
+        aweme.quality_label = job.video_quality or "highest"
+        try:
+            raw_medias = json.loads(row.media_json or "[]")
+        except Exception:
+            raw_medias = []
+        for idx, item in enumerate(raw_medias if isinstance(raw_medias, list) else []):
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            aweme.medias.append(MediaItem(
+                url=str(item["url"]),
+                kind=str(item.get("kind") or "video"),
+                ext=str(item.get("ext") or "mp4"),
+                index=int(item.get("index", idx)),
+                decode_key=str(item.get("decode_key") or ""),
+                audio_url=str(item.get("audio_url") or ""),
+            ))
+
+        if not aweme.medias and aweme.platform == "youtube":
+            yt_url = aweme.source_url or yt_video_url(row.aweme_id)
+            aweme.source_url = yt_url
+            aweme.medias = [MediaItem(url=yt_url, kind="video", ext="mp4", index=0)]
+        elif not aweme.medias and aweme.platform == "bilibili":
+            bili_state = (account.storage_state or account.cookie) if account is not None else ""
+            bcli = BilibiliClient(
+                bili_state,
+                self._direct_request_ua(identity if identity is not None else account),
+                proxy=proxy,
+                timeout=self.cfg.engine.request_timeout_seconds,
+            )
+            async with bcli.session_scope():
+                full_aw, _ = await bcli.fetch_aweme_by_work(
+                    row.aweme_id,
+                    with_play_url=True,
+                    quality=job.video_quality or "highest",
+                )
+            if full_aw is not None and full_aw.medias:
+                aweme = full_aw
+                aweme.quality_label = job.video_quality or aweme.quality_label
+                with get_session() as session:
+                    cur = session.get(KeywordCollectionContent, content_id)
+                    if cur:
+                        cur.media_json = _media_json(aweme)
+                        session.add(cur)
+                        session.commit()
+
+        if not aweme.medias:
+            msg = "该作品无可用媒体直链快照（可能为纯文本帖或需重新采集）"
+            with get_session() as session:
+                cur = session.get(KeywordCollectionContent, content_id)
+                if cur:
+                    cur.download_status = "failed"
+                    cur.error = msg
+                    session.add(cur)
+                    session.commit()
+            return {"ok": False, "error": msg}
+
+        ok, err = await self._download(
+            job, row, aweme, proxy,
+            account=account, identity=identity,
+            force=True, record_job_error=False,
+        )
+        return {"ok": ok, "error": err}
+
+    def enqueue_batch_collection_downloads(self, job_id: int, content_ids: list[int]) -> dict:
+        """将关键词采集结果中的多条作品投入后台异步补下载队列。"""
+        from app import runtime as app_runtime
+        from app.pacing import download_stagger
+        from app.services import collections as collections_service
+
+        inflight: set[int] = self.__dict__.setdefault("_manual_col_dl_inflight", set())
+        sem: asyncio.Semaphore = self.__dict__.setdefault(
+            "_manual_col_dl_sem",
+            asyncio.Semaphore(max(1, min(3, int(getattr(self.cfg.engine, "worker_pool_size", 2) or 2)))),
+        )
+        queued_ids: list[int] = []
+        skipped_done = 0
+        skipped_running = 0
+        missing = 0
+
+        with get_session() as session:
+            job = session.get(KeywordCollectionJob, job_id)
+            if job is None:
+                return {"ok": False, "error": "采集任务不存在", "queued": 0, "queued_ids": []}
+            for cid in content_ids:
+                row = session.get(KeywordCollectionContent, cid)
+                if row is None or row.job_id != job_id:
+                    missing += 1
+                    continue
+                if cid in inflight or row.download_status == "downloading":
+                    skipped_running += 1
+                    continue
+                if row.download_status == "done" and collections_service._collection_local_media_paths(row):
+                    skipped_done += 1
+                    continue
+                row.download_status = "pending"
+                row.error = ""
+                session.add(row)
+                inflight.add(cid)
+                queued_ids.append(cid)
+            if queued_ids:
+                session.commit()
+
+        async def _run_one(cid: int) -> None:
+            try:
+                await download_stagger(0.15, 0.5)
+                async with sem:
+                    await self.download_collection_content(job_id, cid)
+            except asyncio.CancelledError:
+                with get_session() as session:
+                    cur = session.get(KeywordCollectionContent, cid)
+                    if cur and cur.download_status in {"pending", "downloading"}:
+                        cur.download_status = "skipped"
+                        session.add(cur)
+                        session.commit()
+                raise
+            except Exception as exc:
+                log.warning("采集结果批量补下载异常(job=%s content=%s): %s", job_id, cid, exc)
+            finally:
+                inflight.discard(cid)
+
+        for cid in queued_ids:
+            bg_task = asyncio.create_task(_run_one(cid))
+            app_runtime._background_tasks.add(bg_task)
+            bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+
+        return {
+            "ok": True,
+            "queued": len(queued_ids),
+            "queued_ids": queued_ids,
+            "skipped_done": skipped_done,
+            "skipped_running": skipped_running,
+            "missing": missing,
+        }
 
     async def _douyin_comments(self, account, client: DouyinClient,
                                 aweme: Aweme, limit: int,

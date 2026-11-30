@@ -29,6 +29,7 @@ async function addMonitor() {
           video_quality: QUALITY_PLATFORMS.includes(PLATFORM) && downloadMode !== "none" && downloadMode !== "images" ? $("t-quality").value : "",
           download_enabled: downloadMode !== "none",
           media_filter: downloadMode === "none" ? "all" : downloadMode,
+          download_keywords: downloadMode === "none" ? [] : parseDownloadKeywords($("t-dl-keywords")?.value),
           max_scrolls: +$("t-max-scrolls").value,
           max_items_per_scan: +$("t-max-items").value,
           record_media_filter: $("t-record-media").value,
@@ -41,7 +42,7 @@ async function addMonitor() {
           tags: parseTags(getMetaValue("t-tags")),
         }),
       });
-      ["t-url", "t-dir", "t-alias"].forEach(id => $(id).value = "");
+      ["t-url", "t-dir", "t-alias", "t-dl-keywords"].forEach(id => { if ($(id)) $(id).value = ""; });
       setMetaValue("t-group", ""); setMetaValue("t-tags", "");
       resetMonitorTargetState();
       $("add-msg").textContent = "已添加 ✓";
@@ -154,13 +155,26 @@ async function editMonitor(id) {
     const isNone = dlMode === "none";
     if ($("em-dir-wrap")) $("em-dir-wrap").style.display = isNone ? "none" : "";
     if ($("em-quality-wrap")) $("em-quality-wrap").style.display = (supportsQuality && !isNone && dlMode !== "images") ? "" : "none";
+    if ($("em-dl-keywords-wrap")) $("em-dl-keywords-wrap").style.display = isNone ? "none" : "";
     const warnEl = $("em-download-conflict");
     if (warnEl) {
-      const conflict = !isNone && ((recMedia === "video" && dlMode === "images") || (recMedia === "images" && dlMode === "video"));
-      warnEl.hidden = !conflict;
-      warnEl.textContent = conflict
-        ? `提示：入库类型（${recMedia === "video" ? "仅视频" : "仅图文"}）与自动下载范围（${dlMode === "images" ? "仅图集" : "仅视频"}）互斥，将不会触发媒体下载。`
-        : "";
+      const warnings = [];
+      if (!isNone && ((recMedia === "video" && dlMode === "images") || (recMedia === "images" && dlMode === "video"))) {
+        warnings.push(`入库类型（${recMedia === "video" ? "仅视频" : "仅图文"}）与自动下载范围（${dlMode === "images" ? "仅图集" : "仅视频"}）互斥，将不会触发媒体下载。`);
+      }
+      if (!isNone) {
+        const dlTerms = parseDownloadKeywords($("em-dl-keywords")?.value);
+        const excTerms = parseDanmakuKeywords($("em-exclude-keywords")?.value);
+        if (dlTerms.length && excTerms.length) {
+          const excSet = new Set(excTerms.map(x => x.toLocaleLowerCase()));
+          const overlap = dlTerms.filter(x => excSet.has(x.toLocaleLowerCase()));
+          if (overlap.length) {
+            warnings.push(`下载关键词「${overlap.join("、")}」同时位于入库排除关键词中，命中作品将被入库阶段丢弃。`);
+          }
+        }
+      }
+      warnEl.hidden = !warnings.length;
+      warnEl.textContent = warnings.length ? "提示：" + warnings.join(" ") : "";
     }
   };
   const value = await new Promise(res => {
@@ -179,6 +193,7 @@ async function editMonitor(id) {
         video_quality: $("em-quality") ? $("em-quality").value : "",
         download_enabled: downloadMode !== "none",
         media_filter: downloadMode === "none" ? "all" : downloadMode,
+        download_keywords: downloadMode === "none" ? [] : parseDownloadKeywords($("em-dl-keywords")?.value),
         max_scrolls: +$("em-max-scrolls").value,
         max_items_per_scan: +$("em-max-items").value,
         record_media_filter: $("em-record-media").value,
@@ -215,16 +230,16 @@ async function editMonitor(id) {
         <div class="form-grid cols-4">
           <div><label class="field" for="em-max-scrolls">抓取深度</label><select id="em-max-scrolls">${depthOptions}</select></div>
           <div><label class="field" for="em-max-items">每轮作品上限</label><select id="em-max-items">${itemLimitOptions}</select></div>
-          <div><label class="field" for="em-record-media">作品类型</label><select id="em-record-media"><option value="all">全部入库</option><option value="video">仅视频</option><option value="images">仅图文/图集</option></select></div>
+          <div><label class="field" for="em-record-media">入库作品类型</label><select id="em-record-media"><option value="all">全部入库</option><option value="video">仅视频</option><option value="images">仅图文/图集</option></select></div>
           <div><label class="field" for="em-recent-days">发布时间范围</label><input id="em-recent-days" type="number" min="0" max="3650" inputmode="numeric"><div class="field-help">最近 N 天；0 表示不限</div></div>
         </div>
         <div class="form-grid cols-4">
           <div><label class="field" for="em-min-likes">最低点赞数</label><input id="em-min-likes" type="number" min="0" max="1000000000" inputmode="numeric"></div>
           <div><label class="field" for="em-min-comments">最低评论数</label><input id="em-min-comments" type="number" min="0" max="1000000000" inputmode="numeric"></div>
-          <div><label class="field" for="em-include-keywords">必须包含</label><input id="em-include-keywords" maxlength="320" placeholder="多个词用逗号分隔"></div>
-          <div><label class="field" for="em-exclude-keywords">排除关键词</label><input id="em-exclude-keywords" maxlength="320" placeholder="多个词用逗号分隔"></div>
+          <div><label class="field" for="em-include-keywords">入库必须包含</label><input id="em-include-keywords" maxlength="320" placeholder="多个词用逗号分隔"></div>
+          <div><label class="field" for="em-exclude-keywords">入库排除关键词</label><input id="em-exclude-keywords" maxlength="320" placeholder="多个词用逗号分隔"></div>
         </div>
-        <div class="field-help">筛选决定是否入库；抓取深度越高，单轮耗时和账号访问频率越高。</div>
+        <div class="field-help">此处筛选决定是否入库；抓取深度越高，单轮耗时和账号访问频率越高。</div>
       </fieldset>
       <fieldset class="monitor-config-group">
         <legend>记录与下载</legend>
@@ -235,6 +250,9 @@ async function editMonitor(id) {
           ${supportsQuality ? `<div id="em-quality-wrap"><label class="field" for="em-quality">视频画质</label>
             <select id="em-quality"><option value="">跟随全局默认</option><option value="highest">原画/最高</option><option value="1080">1080P</option><option value="720">720P</option><option value="540">540P</option><option value="lowest">最低省流</option></select></div>` : ""}
         </div>
+        <div id="em-dl-keywords-wrap"><label class="field" for="em-dl-keywords">下载关键词过滤(可选) <span class="field-scope">留空下载全部</span></label>
+          <input id="em-dl-keywords" maxlength="600" placeholder="多个词用逗号分隔，任一命中即下载，不区分大小写">
+          <div class="field-help">未命中关键词的作品照常入库元数据（仅记录），不下载媒体。</div></div>
         <div id="em-dir-wrap"><label class="field" for="em-dir">下载目录</label>
           <input id="em-dir" value="${esc(item.download_dir || "")}" placeholder="留空跟随全局默认"></div>
       </fieldset>`;
@@ -245,6 +263,7 @@ async function editMonitor(id) {
     if ($("em-backfill")) $("em-backfill").value = String(item.initial_backfill_count ?? 0);
     if ($("em-quality")) $("em-quality").value = item.video_quality || "";
     $("em-download").value = item.download_enabled === false ? "none" : (item.media_filter || "all");
+    $("em-dl-keywords").value = (item.download_keywords || []).join(", ");
     $("em-max-scrolls").value = String(item.max_scrolls ?? 0);
     $("em-max-items").value = String(item.max_items_per_scan ?? 0);
     $("em-record-media").value = item.record_media_filter || "all";
@@ -255,6 +274,8 @@ async function editMonitor(id) {
     $("em-exclude-keywords").value = (item.exclude_keywords || []).join(", ");
     $("em-download")?.addEventListener("change", syncEditMonitorDownload);
     $("em-record-media")?.addEventListener("change", syncEditMonitorDownload);
+    $("em-dl-keywords")?.addEventListener("input", syncEditMonitorDownload);
+    $("em-exclude-keywords")?.addEventListener("input", syncEditMonitorDownload);
     ["em-interval", "em-account", "em-backfill", "em-quality", "em-download",
       "em-max-scrolls", "em-max-items", "em-record-media"]
       .forEach(key => { const el = $(key); if (el) enhanceSelect(el); });
@@ -279,8 +300,10 @@ function monitorStrategySummary(t) {
   if (t.min_comment_count) filters.push(`评≥${fmtNum(t.min_comment_count)}`);
   if ((t.include_keywords || []).length) filters.push(`含 ${t.include_keywords.join("/")}`);
   if ((t.exclude_keywords || []).length) filters.push(`排除 ${t.exclude_keywords.join("/")}`);
+  const dlKw = t.download_enabled !== false && Array.isArray(t.download_keywords) ? t.download_keywords : [];
+  const dlKwText = dlKw.length ? `下载词 ${dlKw.join("/")}` : "";
   const filterLabel = filters.length ? filters.join(" · ") : "无入库筛选";
-  return `<span class="pill q bare" title="${esc(filterLabel)}">深度 ${depth}</span><span class="pill q bare" title="${esc(filterLabel)}">上限 ${limit || "不限"}</span>${filters.length ? `<span class="pill q bare" title="${esc(filterLabel)}">${esc(filterLabel)}</span>` : ""}`;
+  return `${dlKwText ? `<span class="pill q bare" title="${esc(dlKwText)}">${esc(dlKwText)}</span>` : ""}<span class="pill q bare" title="${esc(filterLabel)}">深度 ${depth}</span><span class="pill q bare" title="${esc(filterLabel)}">上限 ${limit || "不限"}</span>${filters.length ? `<span class="pill q bare" title="${esc(filterLabel)}">${esc(filterLabel)}</span>` : ""}`;
 }
 const selMon = new Set();
 const MON_CBS = '#mon-table input[type="checkbox"][data-id]';
@@ -450,6 +473,7 @@ function renderInlineDownloadProgHtml(recordId, downloadStatus = "", liveTask = 
   if (eta) parts.push(eta);
   return `<div class="dl-inline-prog">${bar}<div class="dl-inline-prog-meta progress-num">${esc(parts.join(" · ") || "正在下载…")}</div></div>`;
 }
+let _CONTENT_DL_REFRESH_TIMER = null;
 window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task) return;
@@ -477,8 +501,14 @@ window.addEventListener("creatorhub:progress:update", e => {
     const recId = Number(task.extra?.record_id || String(task.task_key || "").split(":")[2] || 0);
     if (!recId) return;
     document.querySelectorAll(`[data-dl-prog="${recId}"]`).forEach(slot => {
-      slot.innerHTML = renderInlineDownloadProgHtml(recId, task.status === "running" ? "downloading" : "", task);
+      slot.innerHTML = renderInlineDownloadProgHtml(recId, ["queued", "running"].includes(task.status) ? "downloading" : "", task);
     });
+    if (["completed", "failed"].includes(task.status)) {
+      clearTimeout(_CONTENT_DL_REFRESH_TIMER);
+      _CONTENT_DL_REFRESH_TIMER = setTimeout(() => {
+        if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors") refreshContents(false);
+      }, 450);
+    }
   }
 });
 async function runNow(id) {
@@ -585,6 +615,33 @@ function updateContentSelBar() {
   const selectedOnPage = ids.filter(id => selContent.has(id)).length;
   const btn = $("content-selall-btn"); if (btn) btn.textContent = allSel ? "取消全选" : "全选";
   const sa = $("content-selall"); if (sa) { sa.checked = allSel; sa.indeterminate = selectedOnPage > 0 && !allSel; }
+}
+async function contentBatchDownload() {
+  if (!selContent.size) return;
+  const ids = [...selContent];
+  const btn = evtBtn() || $("content-batch-dl-btn");
+  await withBusy(btn, "提交中", async () => {
+    try {
+      const r = await api("/api/contents/batch-download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      const queued = Number(r.queued || 0);
+      const skipDone = Number(r.skipped_done || 0);
+      const skipRun = Number(r.skipped_running || 0);
+      const extras = [];
+      if (skipDone) extras.push(`跳过已下载 ${skipDone} 条`);
+      if (skipRun) extras.push(`下载中 ${skipRun} 条`);
+      if (queued > 0) {
+        toast(`已将 ${queued} 条作品加入后台下载队列${extras.length ? `（${extras.join("，")}）` : ""}，可在右上角「活动中心」查看进度`, "ok", 6000);
+      } else {
+        toast(`所选作品无需重复下载${extras.length ? `（${extras.join("，")}）` : ""}`, "info", 4500);
+      }
+      selContent.clear();
+      refreshContents(false);
+    } catch (e) { toast("批量下载失败:" + e.message, "err"); }
+  });
 }
 async function contentBatchDelete() {
   if (!selContent.size) return;

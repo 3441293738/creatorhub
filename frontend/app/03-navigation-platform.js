@@ -909,13 +909,26 @@ function applyMonitorDownloadLinkage() {
   const showQuality = QUALITY_PLATFORMS.includes(PLATFORM) && !isNone && dlMode !== "images";
   if ($("t-dir-wrap")) $("t-dir-wrap").style.display = isNone ? "none" : "";
   if ($("t-quality-wrap")) $("t-quality-wrap").style.display = showQuality ? "" : "none";
+  if ($("t-dl-keywords-wrap")) $("t-dl-keywords-wrap").style.display = isNone ? "none" : "";
   const conflictEl = $("t-download-conflict");
   if (conflictEl) {
-    const conflict = !isNone && ((recMedia === "video" && dlMode === "images") || (recMedia === "images" && dlMode === "video"));
-    conflictEl.hidden = !conflict;
-    conflictEl.textContent = conflict
-      ? `提示：高级筛选设为「${recMedia === "video" ? "仅视频入库" : "仅图文入库"}」，与自动下载范围「${dlMode === "images" ? "仅图集" : "仅视频"}」互斥，将不会下载任何媒体。`
-      : "";
+    const warnings = [];
+    if (!isNone && ((recMedia === "video" && dlMode === "images") || (recMedia === "images" && dlMode === "video"))) {
+      warnings.push(`高级筛选设为「${recMedia === "video" ? "仅视频入库" : "仅图文入库"}」，与自动下载范围「${dlMode === "images" ? "仅图集" : "仅视频"}」互斥，将不会下载任何媒体。`);
+    }
+    if (!isNone && typeof parseDownloadKeywords === "function" && typeof parseDanmakuKeywords === "function") {
+      const dlTerms = parseDownloadKeywords($("t-dl-keywords")?.value);
+      const excTerms = parseDanmakuKeywords($("t-exclude-keywords")?.value);
+      if (dlTerms.length && excTerms.length) {
+        const excSet = new Set(excTerms.map(x => x.toLocaleLowerCase()));
+        const overlap = dlTerms.filter(x => excSet.has(x.toLocaleLowerCase()));
+        if (overlap.length) {
+          warnings.push(`下载关键词「${overlap.join("、")}」同时位于入库排除关键词中，命中作品将在入库阶段被直接丢弃。`);
+        }
+      }
+    }
+    conflictEl.hidden = !warnings.length;
+    conflictEl.textContent = warnings.length ? "提示：" + warnings.join(" ") : "";
   }
 }
 

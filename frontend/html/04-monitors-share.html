@@ -64,6 +64,13 @@
               <option value="images">仅图集</option><option value="none">仅记录，不下载</option>
           </select><p id="t-download-conflict" class="field-help" style="color:var(--warn)" hidden></p></div>
         </div>
+        <div id="t-dl-keywords-wrap">
+          <label class="field" for="t-dl-keywords">下载关键词过滤(可选) <span class="field-scope">留空下载全部</span></label>
+          <input id="t-dl-keywords" maxlength="600" autocomplete="off"
+            placeholder="多个关键词用逗号分隔（如：考研, 考公），任一命中即下载，不区分大小写"
+            oninput="applyMonitorDownloadLinkage()">
+          <p class="field-help">仅当作品标题/描述命中任一关键词时才自动下载媒体；未命中作品照常入库元数据（仅记录），后续可在作品记录中二次筛选并批量补下。</p>
+        </div>
         <details class="collection-advanced monitor-advanced">
           <summary>高级抓取与筛选 <span>控制翻页深度、单轮上限和入库条件</span></summary>
           <div class="collection-advanced-body">
@@ -78,7 +85,7 @@
                 <option value="12">12 条</option><option value="20">20 条</option>
                 <option value="50">50 条</option><option value="100">100 条</option>
               </select></div>
-              <div class="form-field"><label for="t-record-media">作品类型</label><select id="t-record-media" onchange="applyMonitorDownloadLinkage()">
+              <div class="form-field"><label for="t-record-media">入库作品类型</label><select id="t-record-media" onchange="applyMonitorDownloadLinkage()">
                 <option value="all">全部入库</option><option value="video">仅视频</option>
                 <option value="images">仅图文/图集</option>
               </select></div>
@@ -91,12 +98,12 @@
                 <input id="t-min-likes" type="number" min="0" max="1000000000" value="0" inputmode="numeric"></div>
               <div class="form-field"><label for="t-min-comments">最低评论数</label>
                 <input id="t-min-comments" type="number" min="0" max="1000000000" value="0" inputmode="numeric"></div>
-              <div class="form-field"><label for="t-include-keywords">必须包含</label>
+              <div class="form-field"><label for="t-include-keywords">入库必须包含</label>
                 <input id="t-include-keywords" maxlength="320" placeholder="多个词用逗号分隔"></div>
-              <div class="form-field"><label for="t-exclude-keywords">排除关键词</label>
-                <input id="t-exclude-keywords" maxlength="320" placeholder="多个词用逗号分隔"></div>
+              <div class="form-field"><label for="t-exclude-keywords">入库排除关键词</label>
+                <input id="t-exclude-keywords" maxlength="320" placeholder="多个词用逗号分隔" oninput="applyMonitorDownloadLinkage()"></div>
             </div>
-            <div class="field-help">筛选只决定作品是否进入监控记录；“自动下载范围”仍单独控制下载行为。深度越高，请求耗时与账号访问频率越高。</div>
+            <div class="field-help">此处筛选只决定作品是否进入监控记录（未命中直接丢弃）；上方「自动下载范围」与「下载关键词过滤」单独控制已入库作品的下载行为。深度越高，请求耗时与账号访问频率越高。</div>
           </div>
         </details>
         <div class="form-actions">

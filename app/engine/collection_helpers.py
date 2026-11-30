@@ -259,6 +259,17 @@ def _collection_content_matches(aweme: Aweme, job: KeywordCollectionJob,
     return True
 
 
+def _collection_should_download(aweme: Aweme, job: KeywordCollectionJob) -> bool:
+    """Return True when the job enables media download and aweme matches download_keywords."""
+    if not bool(getattr(job, "download_media", False)):
+        return False
+    dl_keywords = _loads_keywords(getattr(job, "download_keywords", "[]"))
+    if not dl_keywords:
+        return True
+    folded = str(getattr(aweme, "desc", "") or "").casefold()
+    return any(term.casefold() in folded for term in dl_keywords)
+
+
 def _xhs_content_matches(aweme: Aweme, job: KeywordCollectionJob,
                          *, now: int | None = None) -> bool:
     """保留既有测试/调用名；筛选规则同样适用于已归一化的快手作品。"""

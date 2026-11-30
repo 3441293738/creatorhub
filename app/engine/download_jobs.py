@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import asyncio
 import json
 import random
 
@@ -699,6 +700,106 @@ class MediaDownloadMixin:
             extra={"record_id": record_id},
         )
         return {"ok": ok, "error": err}
+
+    def enqueue_batch_content_downloads(self, record_ids: list[int]) -> dict:
+        """把多条未下载/失败的监控作品投入后台异步下载队列，受下载信号量限流。"""
+        from app import runtime as app_runtime
+        from app.services import contents as contents_service
+
+        inflight: set[int] = self.__dict__.setdefault("_manual_dl_inflight", set())
+        queued_ids: list[int] = []
+        skipped_done = 0
+        skipped_running = 0
+        missing = 0
+
+        with get_session() as s:
+            for rid in record_ids:
+                rec = s.get(ContentRecord, rid)
+                if rec is None:
+                    missing += 1
+                    continue
+                if rid in inflight or rec.download_status == "downloading":
+                    skipped_running += 1
+                    continue
+                if rec.download_status == "done" and contents_service._content_local_media_paths(rec):
+                    skipped_done += 1
+                    continue
+                rec.download_status = "pending"
+                rec.error = ""
+                rec.next_retry_at = None
+                s.add(rec)
+                inflight.add(rid)
+                queued_ids.append(rid)
+                progress_hub.upsert(
+                    f"download:content:{rid}",
+                    immediate=True,
+                    category="monitor_download",
+                    title=str(rec.desc or rec.aweme_id or f"作品 #{rid}")[:120],
+                    platform=str(rec.platform or ""),
+                    source_tab="monitors",
+                    status="queued",
+                    phase="queued",
+                    phase_label="已加入批量下载队列",
+                    determinate=False,
+                    percent=None,
+                    unit="bytes",
+                    extra={"record_id": rid},
+                )
+            if queued_ids:
+                s.commit()
+
+        async def _run_one(rid: int) -> None:
+            try:
+                await download_stagger(0.15, 0.5)
+                async with self._sem:
+                    await self.retry_download(rid)
+            except asyncio.CancelledError:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, rid)
+                    if rec and rec.download_status in {"pending", "downloading"}:
+                        rec.download_status = "skipped"
+                        s.add(rec)
+                        s.commit()
+                raise
+            except Exception as exc:
+                log.warning("批量补下载异常(record=%s): %s", rid, exc)
+                with get_session() as s:
+                    rec = s.get(ContentRecord, rid)
+                    if rec and rec.download_status != "done":
+                        rec.download_status = "failed"
+                        rec.error = str(exc)[:300]
+                        s.add(rec)
+                        s.commit()
+                progress_hub.upsert(
+                    f"download:content:{rid}",
+                    immediate=True,
+                    category="monitor_download",
+                    title=f"作品 #{rid}",
+                    source_tab="monitors",
+                    status="failed",
+                    phase="failed",
+                    phase_label="下载失败",
+                    error=str(exc)[:300],
+                    determinate=False,
+                    percent=None,
+                    extra={"record_id": rid},
+                )
+            finally:
+                inflight.discard(rid)
+
+        for rid in queued_ids:
+            bg_task = asyncio.create_task(_run_one(rid))
+            app_runtime._background_tasks.add(bg_task)
+            bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+
+        return {
+            "ok": True,
+            "queued": len(queued_ids),
+            "queued_ids": queued_ids,
+            "skipped_done": skipped_done,
+            "skipped_running": skipped_running,
+            "missing": missing,
+        }
 
     async def _retry_failed(self):
         """自动重试可安全复用媒体快照的失败作品(带指数退避与单轮并发限流)。"""

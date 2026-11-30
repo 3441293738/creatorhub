@@ -44,6 +44,7 @@ class TargetIn(BaseModel):
     video_quality: str = ""
     download_enabled: bool = True
     media_filter: str = "all"
+    download_keywords: list[str] | str = PydanticField(default_factory=list)
     max_scrolls: int = 0
     max_items_per_scan: int = 0
     record_media_filter: str = "all"
@@ -64,6 +65,7 @@ class TargetUpdate(BaseModel):
     video_quality: str | None = None
     download_enabled: bool | None = None
     media_filter: str | None = None
+    download_keywords: list[str] | str | None = None
     max_scrolls: int | None = None
     max_items_per_scan: int | None = None
     record_media_filter: str | None = None
@@ -304,6 +306,8 @@ async def add_monitor(body: TargetIn, request: Request = None):
                               initial_backfill_count=backfill_count, video_quality=q,
                               download_enabled=body.download_enabled,
                               media_filter=body.media_filter,
+                              download_keywords=metadata_service._dump_download_keywords(
+                                  metadata_service._download_keywords(body.download_keywords)),
                               max_scrolls=body.max_scrolls,
                               max_items_per_scan=body.max_items_per_scan,
                               record_media_filter=body.record_media_filter,
@@ -365,6 +369,9 @@ async def update_monitor(tid: int, body: TargetUpdate):
             if body.media_filter not in ("all", "video", "images"):
                 raise HTTPException(400, "媒体筛选须为 all、video 或 images")
             t.media_filter = body.media_filter
+        if body.download_keywords is not None:
+            t.download_keywords = metadata_service._dump_download_keywords(
+                metadata_service._download_keywords(body.download_keywords))
         _validate_monitor_strategy(
             max_scrolls=body.max_scrolls,
             max_items_per_scan=body.max_items_per_scan,
@@ -629,6 +636,8 @@ def _target_dict(t: MonitorTarget) -> dict:
         "initial_backfill_count": t.initial_backfill_count,
         "download_dir": t.download_dir, "video_quality": t.video_quality,
         "download_enabled": t.download_enabled, "media_filter": t.media_filter,
+        "download_keywords": metadata_service._load_download_keywords(
+            getattr(t, "download_keywords", "[]")),
         "max_scrolls": t.max_scrolls,
         "max_items_per_scan": t.max_items_per_scan,
         "record_media_filter": t.record_media_filter,

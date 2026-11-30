@@ -38,6 +38,14 @@ function parseDanmakuKeywords(raw) {
     seen.add(key); return true;
   }).slice(0, 12);
 }
+function parseDownloadKeywords(raw) {
+  const seen = new Set();
+  return String(raw || "").split(/[,，、;；\n]+/).map(x => x.trim()).filter(x => {
+    const key = x.toLocaleLowerCase();
+    if (!x || seen.has(key)) return false;
+    seen.add(key); return true;
+  }).slice(0, 30);
+}
 function itemTags(item) { return Array.isArray(item && item.tags) ? item.tags : []; }
 let OPEN_META_COMBO = null;
 function metaCatalog(kind) {

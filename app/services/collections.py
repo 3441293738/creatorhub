@@ -39,6 +39,7 @@ class KeywordCollectionIn(BaseModel):
     max_comments_per_content: int = 20
     include_replies: bool = False
     download_media: bool = False
+    download_keywords: list[str] | str = PydanticField(default_factory=list)
     video_quality: str = "highest"
     download_dir: str = ""
 
@@ -103,6 +104,8 @@ def _validated_collection_input(body: KeywordCollectionIn) \
         "content_type": content_type,
         "min_likes": body.min_likes,
         "min_comments": body.min_comments,
+        "download_keywords": metadata_service._dump_download_keywords(
+            metadata_service._download_keywords(body.download_keywords)),
     }
     return platform, keywords, quality, download_dir, options
 
@@ -208,6 +211,8 @@ def _collection_job_dict(job: KeywordCollectionJob) -> dict:
         "max_comments_per_content": job.max_comments_per_content,
         "include_replies": job.include_replies,
         "download_media": job.download_media,
+        "download_keywords": metadata_service._load_download_keywords(
+            getattr(job, "download_keywords", "[]")),
         "video_quality": job.video_quality,
         "download_dir": job.download_dir,
         "status": job.status, "current_keyword": job.current_keyword,

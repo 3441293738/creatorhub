@@ -8,7 +8,7 @@ from sqlmodel import select
 
 from app.browser import fetch_bili_videos, fetch_facebook_comments, fetch_facebook_search, fetch_facebook_user_posts, fetch_ig_posts, fetch_twitter_comments, fetch_twitter_search, fetch_twitter_user_tweets, fetch_youtube_channel_videos, fetch_youtube_comments, fetch_youtube_search
 from app.db import get_session
-from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_strategy
+from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_strategy, _should_download_monitor_aweme
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.bilibili import BilibiliClient, cookie_map_from_state as bili_cookie_map, parse_bili_aweme
 from app.platforms.douyin.extract import Aweme
@@ -133,8 +133,11 @@ class SocialTargetScanMixin:
                     continue
                 if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                     break
-                should_download = auto_download and (
-                    media_filter == "all" or aw.media_type == media_filter
+                should_download = _should_download_monitor_aweme(
+                    aw,
+                    auto_download=auto_download,
+                    media_filter=media_filter,
+                    download_keywords=strategy["download_keywords"],
                 )
                 play_err = ""
                 if should_download and not aw.medias:
@@ -389,8 +392,11 @@ class SocialTargetScanMixin:
                     continue
                 if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                     break
-                should_download = auto_download and (
-                    media_filter == "all" or aw.media_type == media_filter
+                should_download = _should_download_monitor_aweme(
+                    aw,
+                    auto_download=auto_download,
+                    media_filter=media_filter,
+                    download_keywords=strategy["download_keywords"],
                 )
                 media_err = ""
                 if should_download and not aw.medias:
@@ -696,8 +702,11 @@ class SocialTargetScanMixin:
                     continue
                 if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                     break
-                should_download = auto_download and (
-                    media_filter == "all" or aw.media_type == media_filter
+                should_download = _should_download_monitor_aweme(
+                    aw,
+                    auto_download=auto_download,
+                    media_filter=media_filter,
+                    download_keywords=strategy["download_keywords"],
                 )
                 if should_download and not aw.medias:
                     full_aw, _raw_m, _m_err = await tcli.fetch_tweet_syndication(
@@ -1130,8 +1139,11 @@ class SocialTargetScanMixin:
                     continue
                 if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
                     break
-                should_download = auto_download and (
-                    media_filter == "all" or aw.media_type == media_filter
+                should_download = _should_download_monitor_aweme(
+                    aw,
+                    auto_download=auto_download,
+                    media_filter=media_filter,
+                    download_keywords=strategy["download_keywords"],
                 )
                 if should_download and not aw.medias and aw.source_url:
                     full_aw, _m_err = await fcli.fetch_post_detail(aw.source_url)
@@ -1515,7 +1527,12 @@ class SocialTargetScanMixin:
                 pass
 
         for aw in matched_awemes:
-            should_download = auto_download and (media_filter == "all" or aw.media_type == media_filter)
+            should_download = _should_download_monitor_aweme(
+                aw,
+                auto_download=auto_download,
+                media_filter=media_filter,
+                download_keywords=strategy["download_keywords"],
+            )
             media_json = json.dumps([
                 {"url": m.url, "kind": m.kind, "ext": m.ext, "index": m.index}
                 for m in aw.medias

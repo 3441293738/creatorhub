@@ -10,7 +10,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.db import get_session
-from app.engine.collection_helpers import _author_id, _collection_content_matches, _loads_keywords, _sort_ks_search_items, _xhs_count
+from app.engine.collection_helpers import _author_id, _collection_content_matches, _collection_should_download, _loads_keywords, _sort_ks_search_items, _xhs_count
 from app.models import KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import BilibiliClient, parse_bili_aweme
@@ -694,7 +694,7 @@ class KeywordCollector(
                 elif job.platform == "shipinhao":
                     aweme = parse_channels_feed(raw, job.video_quality or "highest")
                     if (aweme is not None and channels_client is not None
-                            and job.download_media and not aweme.medias
+                            and _collection_should_download(aweme, job) and not aweme.medias
                             and aweme.aweme_id):
                         detail_obj, _ = await channels_client.fetch_feed_detail(
                             object_id=aweme.aweme_id,
@@ -722,7 +722,7 @@ class KeywordCollector(
                     aweme = parse_bili_aweme(raw, require_media=False)
                     if (
                         aweme is not None
-                        and job.download_media
+                        and _collection_should_download(aweme, job)
                         and not aweme.medias
                         and bili_client is not None
                     ):
@@ -755,14 +755,14 @@ class KeywordCollector(
                         if full_aw is not None:
                             aweme = full_aw
                             detail_raw = full_raw
-                        elif info_err and job.download_media and not aweme.medias:
+                        elif info_err and _collection_should_download(aweme, job) and not aweme.medias:
                             detail_error = info_err
                     token = ""
                 elif job.platform == "twitter":
                     aweme = parse_twitter_aweme(raw)
                     if (
                         aweme is not None
-                        and job.download_media
+                        and _collection_should_download(aweme, job)
                         and not aweme.medias
                         and tw_client is not None
                         and not isinstance(raw.get("legacy"), dict)
@@ -778,7 +778,7 @@ class KeywordCollector(
                     aweme = parse_facebook_aweme(raw)
                     if (
                         aweme is not None
-                        and job.download_media
+                        and _collection_should_download(aweme, job)
                         and not aweme.medias
                         and fb_client is not None
                         and aweme.source_url
@@ -874,7 +874,7 @@ class KeywordCollector(
 
                 if self._cancel_requested(job_id):
                     return {"canceled": True, "errors": self._job(job_id).error_count}
-                if job.download_media and aweme.medias and content.download_status != "done":
+                if _collection_should_download(aweme, current) and aweme.medias and content.download_status != "done":
                     rt["dl_total"] = int(rt.get("dl_total", 0)) + 1
                     pending_downloads.append(asyncio.create_task(
                         _bg_download(current, content, aweme, proxy, account, identity)

@@ -53,7 +53,7 @@
       <p id="content-capture-help" role="status" aria-live="polite">按当前设备时区筛选，包含结束当天；抓取时间为首次入库时间。</p>
     </div>
     <div class="manage-toolbar">
-      <input type="search" id="content-search" placeholder="搜索作品描述 / ID" aria-label="搜索作品" oninput="refreshContents(true)">
+      <input type="search" id="content-search" placeholder="搜索作品描述 / ID（逗号分隔多词 OR 筛选）" aria-label="搜索作品" oninput="refreshContents(true)">
       <select id="content-group" onchange="onContentMetaFilter()" aria-label="按分组筛选作品"><option value="">全部分组</option></select>
       <select id="content-tag" onchange="onContentMetaFilter()" aria-label="按标签筛选作品"><option value="">全部标签</option></select>
       <select id="content-type" onchange="refreshContents(true)" aria-label="按作品类型筛选">
@@ -77,6 +77,7 @@
         <span id="content-selbar" style="display:none;align-items:center;gap:8px">
           <span class="mut" id="content-selcount">已选 0</span>
           <button class="ghost sm" onclick="contentSelClear()">取消</button>
+          <button class="sm" id="content-batch-dl-btn" onclick="contentBatchDownload()"><svg><use href="#i-download"/></svg>批量下载</button>
           <button class="sm danger" onclick="contentBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button>
         </span>
       </div>

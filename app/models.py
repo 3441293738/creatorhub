@@ -196,6 +196,7 @@ class MonitorTarget(SQLModel, table=True):
     video_quality: str = ""                 # 画质偏好(空=用全局默认)
     download_enabled: bool = True           # 新作品是否自动下载；关闭时仍保留作品记录
     media_filter: str = "all"               # all | video | images
+    download_keywords: str = "[]"           # JSON 字符串数组；非空时仅标题/描述命中任一词才下载媒体
     # 作品监控策略。0 表示使用平台默认值（小红书 6/12，其他平台 12/不限）。
     max_scrolls: int = 0                    # 单轮页面下滑深度
     max_items_per_scan: int = 0             # 单轮详情/入库上限
@@ -451,6 +452,7 @@ class KeywordCollectionJob(SQLModel, table=True):
     max_comments_per_content: int = 20
     include_replies: bool = False
     download_media: bool = False
+    download_keywords: str = "[]"           # JSON 字符串数组；非空时仅标题/描述命中任一词才下载媒体
     video_quality: str = "highest"
     download_dir: str = ""
     status: str = Field(default="pending", index=True)  # pending | running | done | partial | failed | canceled
