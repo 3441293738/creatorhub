@@ -290,7 +290,7 @@ function workCard(w) {
       <div class="ncard-actions">
         ${w.platform === "douyin" ? `<button class="ghost sm" onclick="monitorOwnWorkDanmaku(${jsArg(w.item_id)},${Number(w.account_id) || "null"})">${ic("i-msg")}弹幕</button>` : ""}
         <button class="ghost sm" onclick="openWorkComments(${Number(w.id)},${jsArg(w.platform)},${jsArg(w.desc || "无描述")})">${ic("i-msg")}评论</button>
-        ${w.platform === "rednote" ? `<button class="ghost sm" onclick="toggleRednoteWorkVisibility(${Number(w.id)},${jsArg(w.status || "")})">${w.status === "仅自己可见" ? "设为公开" : "设为私密"}</button><button class="ghost sm danger" onclick="deleteRednoteWork(${Number(w.id)})">${ic("i-trash")}</button>` : ""}
+        ${w.platform === "rednote" ? `<button class="ghost sm" onclick="toggleRednoteWorkVisibility(${Number(w.id)},${jsArg(w.status || "")})">${w.status === "仅自己可见" ? "设为公开" : "设为私密"}</button><button type="button" class="ghost sm danger ncard-icon-btn" onclick="deleteRednoteWork(${Number(w.id)})" title="删除" aria-label="删除">${ic("i-trash")}</button>` : ""}
       </div>
     </div>
   </div>`;

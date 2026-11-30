@@ -127,8 +127,11 @@
   .ncard-foot { display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--mut); }
   .ncard-foot .like { margin-left:auto; display:inline-flex; align-items:center; gap:3px; }
   .ncard-foot .like svg { width:13px; height:13px; color:var(--acc); }
-  .ncard-actions { display:flex; gap:6px; margin-top:10px; padding-top:10px; border-top:1px solid var(--line-soft); }
-  .ncard-actions button { flex:1; }
+  .ncard-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:10px; padding-top:10px; border-top:1px solid var(--line-soft); }
+  .ncard-actions button { flex:1 0 auto; max-width:100%; white-space:nowrap; }
+  .ncard-actions button.sm { padding:5px 8px; }
+  .ncard-actions .pill { flex:0 0 auto; margin-right:auto; justify-content:center; min-height:30px; padding:4px 10px; font-size:11.5px; line-height:1.2; white-space:nowrap; }
+  .ncard-actions button.ncard-icon-btn { flex:0 0 30px; width:30px; min-width:30px; height:30px; min-height:30px; padding:0; }
   /* 作品评论弹窗条目 */
   .wc-item { padding:10px 2px; border-bottom:1px solid var(--line-soft); }
   .wc-item.reply { margin-left:20px; border-left:2px solid var(--line); padding-left:10px; }
@@ -266,7 +269,7 @@
   .cmt-text { font-size:13px; color:var(--fg); line-height:1.55; margin-top:4px; white-space:pre-wrap; word-break:break-word; }
   .cmt-text .mut { color:var(--mut); }
   .cmt-time { font-size:11px; color:var(--mut); margin-top:5px; }
-  .ncard-actions .sm { flex:1; }
+
   @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(52,211,153,.5)} 70%{box-shadow:0 0 0 6px rgba(52,211,153,0)} 100%{box-shadow:0 0 0 0 rgba(52,211,153,0)} }
 
   /* ── 本账号:作品卡 foot 复用 ncard;关注/粉丝行 ── */
@@ -1030,6 +1033,7 @@
   .content-status-cell .local-path { margin-top:5px; }
   .content-action-cell { white-space:nowrap; text-align:right; }
   .content-status-row { display:flex; align-items:center; flex-wrap:wrap; gap:5px; min-height:22px; }
+  .content-status-row .pill { white-space:nowrap; }
   .content-status-row .warn-ic { display:inline-flex; }
   .content-action-buttons { display:inline-flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:5px; margin-top:0; }
   .content-action-buttons button { margin:0; }
@@ -2036,6 +2040,8 @@
   /* 触摸设备:放大可点区域到舒适尺寸(桌面端保持紧凑密度)*/
   @media (pointer:coarse) {
     button.sm { padding:8px 12px; }
+    .ncard-actions button.sm { padding:8px 10px; }
+    .ncard-actions button.ncard-icon-btn { flex:0 0 44px; width:44px; min-width:44px; height:44px; min-height:44px; padding:0; }
     .navitem, .tab { padding-top:11px; padding-bottom:11px; }
     input, textarea, select { padding-top:11px; padding-bottom:11px; }
     input[type="checkbox"], input[type="radio"] { padding:0; }
