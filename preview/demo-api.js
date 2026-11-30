@@ -68,6 +68,67 @@
     custom_prompt: "", custom_presets: [], api_key_set: false, presets: demoAiPresets,
     resolved: { ready: false, source: "channel", label: "示例默认渠道 · 未选模型", provider: "openai_compatible", model: "", channel_id: "default", channel_name: "示例默认渠道", following_active: true, reason: "在线演示不连接模型，请在本地配置共享渠道后启用" },
   };
+  const demoTranscriptPresets = [
+    { id: "clean_copy", name: "口播精校纯文案", description: "剔除口癖语气词、修复语音同音错别字、按语义自然分段标点，完整保留作者原意与核心信息。", output_kind: "clean_copy", system_prompt: "", builtin: true },
+    { id: "viral_breakdown", name: "爆款结构拆解", description: "深度拆解黄金前 3 秒钩子、核心痛点爽点、情绪节奏推进、转化话术及评论区观众关注点对照。", output_kind: "viral_breakdown", system_prompt: "", builtin: true },
+    { id: "storyboard_script", name: "分镜逐字脚本表", description: "结合时间轴分段与画面信息，还原可直接用于拍摄复刻的「时间段 / 画面要点 / 口播台词 / 剪辑建议」脚本表。", output_kind: "storyboard_script", system_prompt: "", builtin: true },
+    { id: "cross_platform_rewrite", name: "跨平台二创改写", description: "提炼原作品核心观点与高光信息，去重重构为可直接用于矩阵发布的「吸睛标题 + 结构化正文 + 推荐话题标签」。", output_kind: "cross_platform_rewrite", system_prompt: "", builtin: true },
+  ];
+  const demoTranscriptSettings = {
+    asr_mode: "openai_whisper", asr_source: "custom", asr_channel_id: "",
+    asr_base_url: "", asr_api_path_mode: "auto", asr_model: "FunAudioLLM/SenseVoiceSmall",
+    asr_language: "", asr_prompt: "", asr_timeout_seconds: 120, asr_concurrency: 2,
+    llm_enabled: true, llm_source: "channel", llm_channel_id: "", llm_model_override: "",
+    llm_provider: "openai_compatible", llm_base_url: "", llm_api_path_mode: "auto",
+    llm_model: "", llm_output_token_parameter: "max_tokens",
+    vision_enabled: true, vision_channel_id: "", vision_model: "",
+    temperature: 0.35, max_output_tokens: 3072, llm_timeout_seconds: 90,
+    proxy_mode: "direct", proxy_url: "", default_preset_id: "clean_copy",
+    custom_prompt: "", custom_presets: [], include_comments: true,
+    auto_sidecar_md: true, auto_sidecar_srt: true, sidecar_dir: "", max_concurrent_jobs: 2,
+    asr_api_key_set: false, llm_api_key_set: false,
+    presets: demoTranscriptPresets, ffmpeg_ready: true, system_proxy_detected: "",
+    ai_channels: demoAiChannels, auto_asr_candidate: null,
+    resolved: {
+      asr: { ready: false, mode: "smart_fallback", auto_reused: false, fallback_vision: true, label: "免额外配置（原生字幕 + 画面字幕视觉识别兜底）", model: "", reason: "在线演示模式不连接外部接口，请在本地配置后使用" },
+      llm: { ready: false, enabled: true, source: "channel", label: "示例默认渠道 · 未选模型", provider: "openai_compatible", model: "", channel_id: "default", channel_name: "示例默认渠道", reason: "在线演示不连接模型，请在本地配置共享渠道后启用" },
+    },
+  };
+  function demoTranscriptRecord(overrides = {}) {
+    const presetId = overrides.analysis_preset || "viral_breakdown";
+    const presetObj = demoTranscriptPresets.find(p => p.id === presetId) || demoTranscriptPresets[0];
+    return {
+      id: 901, source_kind: "monitor", source_id: 101, platform: "douyin", item_key: "DEMO_WORK_001",
+      media_sha256: "demo000000000000000000000000000000000000000000000000000000000901",
+      title: "把普通的一天剪成一段小电影", author_name: "示例创作者",
+      local_media_path: "data/media/demo/work-001.mp4", media_paths: ["data/media/demo/work-001.mp4"],
+      media_type: "video", duration_seconds: 42.0, language: "zh", extract_source: "subtitle",
+      asr_provider: "subtitle_shortcut", asr_model: "", llm_provider: "demo", llm_model: "demo-preview",
+      analysis_preset: presetObj.id, analysis_preset_name: presetObj.name,
+      sidecar_md_path: "data/media/demo/work-001.transcript.md", sidecar_srt_path: "data/media/demo/work-001.srt",
+      status: "done", error: "", usage: { prompt_tokens: 420, completion_tokens: 310, total_tokens: 730 },
+      created_at: iso(1200) + "Z", updated_at: iso(900) + "Z", finished_at: iso(900) + "Z",
+      raw_transcript: "你有没有发现，决定一条生活 vlog 质感的从来不是昂贵器材，而是前 3 秒的环境声和节奏留白。把普通的一天拆成清晨、通勤与傍晚三个情绪转场，再用一句克制的旁白收尾，手机也能拍出电影感。",
+      segments: [
+        { start: 0.0, end: 11.2, text: "你有没有发现，决定一条生活 vlog 质感的从来不是昂贵器材，而是前 3 秒的环境声和节奏留白。" },
+        { start: 11.2, end: 27.5, text: "把普通的一天拆成清晨、通勤与傍晚三个情绪转场，每个段落控制在 8 秒内并保持同一色调。" },
+        { start: 27.5, end: 42.0, text: "最后用一句克制的旁白收尾，哪怕只用手机，也能把日常拍出电影感。" },
+      ],
+      visual_ocr_text: "手机也能拍出电影感｜3个生活Vlog剪辑节奏技巧",
+      polished_text: "决定一条生活 Vlog 质感的，从来不是昂贵器材，而是前 3 秒的环境声与节奏留白。\n\n把普通的一天拆成「清晨 / 通勤 / 傍晚」三个情绪转场，每段控制在 8 秒以内并统一色调，最后以一句克制的旁白收尾，用手机也能拍出电影感。",
+      structured: {
+        summary: "以「器材误区反转」开篇，给出三段式日常 Vlog 剪辑与情绪收尾方法，适合短视频口播复刻。",
+        keywords: ["生活Vlog", "电影感剪辑", "前3秒钩子", "情绪转场"],
+        hook: "反常识提问开场：「决定质感的不是器材，而是前 3 秒环境声和留白」，3 秒内建立好奇与共鸣。",
+        pain_points: ["普通创作者误以为缺高端设备拍不出质感", "日常碎片素材堆砌缺乏叙事节奏"],
+        cta: "结尾引导收藏模板并评论区互动「下期想看哪种调色」。",
+        rewrite_title: "手机拍出电影感 Vlog：只需做好这 3 个节奏转场",
+        rewrite_body: "别再纠结器材了！普通日常想要拍出电影感，核心只有三步：先用 3 秒真实环境声拉入氛围，再按清晨、通勤、傍晚切分三段轻节奏画面，最后用克制旁白定调收束。",
+        rewrite_tags: ["Vlog剪辑", "手机摄影", "电影感", "创作干货"],
+      },
+      ...overrides,
+    };
+  }
   const demoRiskConfig = {
     risk_control: {
       enabled: true, mode: "custom",
@@ -480,7 +541,37 @@
       };
     }
     if (path === "/api/comment-rules") return ["shipinhao", "rednote", "tiktok"].includes(platform) ? [] : commentRules(platform);
+    if (path === "/api/comment-tasks/stats") {
+      const rows = ["shipinhao", "rednote", "tiktok"].includes(platform) ? [] : commentTasks(platform);
+      const draft = rows.filter(r => r.status === "draft").length;
+      const pending = rows.filter(r => r.status === "pending").length;
+      const done = rows.filter(r => r.status === "done").length;
+      return {
+        counts: { draft, pending, running: 0, uncertain: 0, done, failed: 0, canceled: 0 },
+        total: rows.length, canceled_failed: 0, finished: done, draft, pending, done,
+        removable: rows.length, protected: 0,
+      };
+    }
     if (path === "/api/comment-tasks") return ["shipinhao", "rednote", "tiktok"].includes(platform) ? [] : commentTasks(platform);
+    if (path === "/api/transcripts/settings") return { ...demoTranscriptSettings };
+    if (path === "/api/transcripts") {
+      const sk = url.searchParams.get("source_kind") || "";
+      const sid = Number(url.searchParams.get("source_id") || 0);
+      const rec = demoTranscriptRecord({
+        source_kind: sk || "monitor",
+        source_id: sid || 101,
+        platform: url.searchParams.get("platform") || "douyin",
+      });
+      return { items: [rec], latest: (sk && sid > 0) ? rec : null, total: 1, page: 1, page_size: 24, pages: 1 };
+    }
+    if (/^\/api\/transcripts\/\d+$/.test(path)) {
+      const tid = Number(path.split("/").pop() || 901);
+      return demoTranscriptRecord({ id: tid });
+    }
+    if (/^\/api\/transcripts\/batches\/\d+$/.test(path)) {
+      const bid = Number(path.split("/").pop() || 1);
+      return { id: bid, name: "在线演示批量文案提取", platform: "", source_kind: "monitor", items: [], preset_id: "clean_copy", total_count: 1, done_count: 1, failed_count: 0, skipped_count: 0, status: "done", cancel_requested: false, error: "" };
+    }
     if (path === "/api/share-download/history") return shareHistory;
     if (/^\/api\/share-download\/history\/\d+\/preview$/.test(path)) return { media_type: "video", cover_url: "", medias: [] };
     if (path === "/api/notifications") return [{ id: 91, name: "演示通知渠道", type: "bark", enabled: true, config: {} }];
@@ -590,22 +681,31 @@
       };
     }
     if (path === "/api/matrix/media-hub") {
-      const items = ["douyin", "xhs", "bilibili"].flatMap(pf => contents(pf).map(c => ({
+      let items = ["douyin", "xhs", "bilibili"].flatMap(pf => contents(pf).map((c, idx) => ({
         uid: `monitor:${c.id}-${pf}`, source_kind: "monitor", id: c.id, platform: pf, aweme_id: c.aweme_id,
         desc: c.desc, author_name: "示例创作者", group_name: "行业精选", source_label: "主页作品监控",
         media_type: c.media_type, cover_url: c.cover_url || "", duration: 42,
         like_count: c.like_count, comment_count: 28, play_count: 0, download_status: c.download_status,
         local_ready: c.download_status === "done", local_path: c.local_path || "", create_time: c.create_time, captured_at: c.captured_at,
+        transcript_id: pf === "douyin" && idx === 0 ? 901 : null,
+        transcript_status: pf === "douyin" && idx === 0 ? "done" : "",
+        transcript_preset: pf === "douyin" && idx === 0 ? "viral_breakdown" : "",
       })));
-      return { items, total: items.length, page: 1, page_size: 24, pages: 1, source_counts: { all: items.length, monitor: items.length, collection: 0, own: 0, share: 0 } };
+      if (url.searchParams.get("transcript_only") === "true") {
+        items = items.filter(it => it.transcript_status === "done");
+      }
+      return { items, total: items.length, page: 1, page_size: 24, pages: 1, source_counts: { all: items.length, monitor: items.length, collection: 0, own: 0, share: 0, local: 0 } };
     }
     if (path === "/api/matrix/media-hub/detail") {
       const base = contents("douyin")[0] || { id: 1, desc: "示例作品详情文案", cover_url: "", like_count: 520 };
+      const reqId = Number(url.searchParams.get("id") || base.id);
+      const reqKind = url.searchParams.get("source_kind") || "monitor";
       return {
-        source_kind: "monitor", id: base.id, platform: "douyin", aweme_id: "DEMO_WORK_001",
+        source_kind: reqKind, id: reqId, platform: "douyin", aweme_id: "DEMO_WORK_001",
         desc: base.desc, cover_url: base.cover_url || "", media_type: "images",
         like_count: base.like_count, comment_count: 12, local_path: "data/media/demo", local_file_paths: ["data/media/demo.jpg"],
         local_medias: [], remote_medias: [], source_url: "", can_repost: true,
+        transcript: demoTranscriptRecord({ source_kind: reqKind, source_id: reqId }),
         comments: comments("douyin").slice(0, 5),
       };
     }
@@ -756,6 +856,60 @@
     if (/^\/api\/comment-rules\/\d+\/duplicate$/.test(path)) return { ...commentRules("douyin")[0], id: 62, name: "示例自动回复规则（副本）" };
     if (/^\/api\/comment-tasks\/\d+\/regenerate$/.test(path)) return { ok: true, content: "感谢支持，后续会持续更新更多实用内容！", content_source: "template" };
     if (path === "/api/comment-tasks/batch-cancel") return { ok: true, canceled: 1 };
+    if (path === "/api/comment-tasks/batch-delete" || path === "/api/publish/batch-delete") {
+      const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => n > 0) : [];
+      return { ok: true, deleted: ids.length, archived: 0, removed: ids.length, skipped: 0, skipped_ids: [] };
+    }
+    if (path === "/api/comment-tasks/clear" || path === "/api/publish/clear") {
+      return { ok: true, platform: body.platform || "all", scope: body.scope || "finished", cleared: 1, archived: 0, removed: 1, skipped_protected: 0 };
+    }
+    if (path === "/api/contents/batch-download" || /^\/api\/collections\/\d+\/contents\/batch-download$/.test(path)) {
+      const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => n > 0) : [];
+      return { ok: true, queued: ids.length, queued_ids: ids, skipped_done: 0, skipped_running: 0, missing: 0 };
+    }
+    if (/^\/api\/collections\/\d+\/contents\/\d+\/download$/.test(path)) {
+      return { ok: true, status: "done", local_path: "data/media/demo/collection-001.mp4" };
+    }
+    if (path === "/api/transcripts/test-asr") {
+      return { ok: false, error: "在线演示模式不连接外部语音转写接口，请在本地运行后测试" };
+    }
+    if (path === "/api/transcripts/test-setup") {
+      return {
+        ok: false,
+        asr: { ok: true, skipped: true, detail: "在线演示：免语音接口演示模式" },
+        llm: { ok: false, error: "在线演示模式不连接外部模型，请在本地运行后自检" },
+        detail: "在线演示模式不连接外部接口",
+        error: "在线演示模式不连接外部模型，请在本地运行后自检",
+      };
+    }
+    if (path === "/api/transcripts/extract" || path === "/api/transcripts/extract-upload") {
+      const rec = demoTranscriptRecord({
+        source_kind: body.source_kind || (path.endsWith("upload") ? "local" : "monitor"),
+        source_id: Number(body.source_id || 101),
+        analysis_preset: body.preset_id || "viral_breakdown",
+      });
+      return { queued: true, already_running: false, reused_transcript: true, transcript: rec };
+    }
+    if (/^\/api\/transcripts\/\d+\/reanalyze$/.test(path)) {
+      const tid = Number(path.split("/")[3] || 901);
+      return { queued: true, already_running: false, transcript: demoTranscriptRecord({ id: tid, analysis_preset: body.preset_id || "viral_breakdown" }) };
+    }
+    if (/^\/api\/transcripts\/\d+\/cancel$/.test(path)) {
+      const tid = Number(path.split("/")[3] || 901);
+      return { ok: true, transcript: demoTranscriptRecord({ id: tid, status: "canceled" }) };
+    }
+    if (path === "/api/transcripts/batch") {
+      const items = Array.isArray(body.items) ? body.items : [];
+      const count = items.length || 1;
+      return {
+        queued: true,
+        batch: { id: 1, name: body.name || `批量文案提取（${count} 条）`, platform: "", source_kind: "mixed", items, preset_id: body.preset_id || "clean_copy", total_count: count, done_count: count, failed_count: 0, skipped_count: 0, status: "done", cancel_requested: false, error: "" },
+      };
+    }
+    if (/^\/api\/transcripts\/batches\/\d+\/cancel$/.test(path)) {
+      const bid = Number(path.split("/")[4] || 1);
+      return { ok: true, batch: { id: bid, status: "canceled", total_count: 1, done_count: 0, failed_count: 0, skipped_count: 0, cancel_requested: true } };
+    }
     if (path === "/api/collections/batch-delete") {
       const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => n > 0) : [];
       return { ok: true, deleted: ids.length, deleted_ids: ids, skipped_running: [] };
@@ -794,6 +948,50 @@
           "Content-Disposition": `attachment; filename="${filename}"`,
         },
       });
+    }
+    if (method === "POST" && url.pathname === "/api/transcripts/export.xlsx") {
+      return new Response("CreatorHub demo transcripts Excel export", {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": 'attachment; filename="creatorhub_transcripts_demo.xlsx"',
+        },
+      });
+    }
+    if (method === "GET" && /^\/api\/transcripts\/\d+\/export$/.test(url.pathname)) {
+      const fmt = (url.searchParams.get("format") || "md").toLowerCase();
+      const rec = demoTranscriptRecord();
+      const map = {
+        txt: { mime: "text/plain; charset=utf-8", ext: "txt", body: rec.polished_text },
+        srt: { mime: "application/x-subrip; charset=utf-8", ext: "srt", body: "1\n00:00:00,000 --> 00:00:11,200\n" + rec.segments[0].text + "\n" },
+        json: { mime: "application/json; charset=utf-8", ext: "json", body: JSON.stringify(rec, null, 2) },
+        md: { mime: "text/markdown; charset=utf-8", ext: "transcript.md", body: `# ${rec.title}\n\n${rec.polished_text}\n` },
+      };
+      const picked = map[fmt] || map.md;
+      return new Response(picked.body, {
+        status: 200,
+        headers: {
+          "Content-Type": picked.mime,
+          "Content-Disposition": `attachment; filename="creatorhub_transcript_demo.${picked.ext}"`,
+        },
+      });
+    }
+    if (method === "PUT" && url.pathname === "/api/transcripts/settings") {
+      try {
+        const body = JSON.parse(init && init.body ? init.body : "{}");
+        Object.assign(demoTranscriptSettings, body);
+      } catch (_) {}
+      return new Response(JSON.stringify({ ...demoTranscriptSettings }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "PUT" && /^\/api\/transcripts\/\d+$/.test(url.pathname)) {
+      let body = {};
+      try { body = JSON.parse(init && init.body ? init.body : "{}"); } catch (_) {}
+      const tid = Number(url.pathname.split("/").pop() || 901);
+      return new Response(JSON.stringify(demoTranscriptRecord({ id: tid, ...body })), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "DELETE" && /^\/api\/transcripts\/\d+$/.test(url.pathname)) {
+      const tid = Number(url.pathname.split("/").pop() || 901);
+      return new Response(JSON.stringify({ ok: true, deleted: tid }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "GET" && url.pathname === "/api/diagnostics/export.zip") {
       return new Response("CreatorHub sanitized diagnostic bundle (online preview placeholder)", {

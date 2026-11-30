@@ -238,6 +238,8 @@ def update_health_check() -> int:
             os.environ["CREATORHUB_CONFIG_PATH"] = str(Path(temp) / "absent.yaml")
             import app as app_pkg
             from app.main import app, WEB_DIR
+            from app.platforms.douyin import DouyinClient
+            from app.platforms.tiktok import TikTokNativeClient
             from app.platforms.bilibili import BilibiliClient, publish_bilibili, receive_bili_broadcast
             from app.platforms.rednote import RednoteApiClient, publish_rednote_browser
             from app.platforms.instagram import InstagramClient, publish_instagram
@@ -253,7 +255,21 @@ def update_health_check() -> int:
             from app.progress_hub import progress_hub
             from app.logging_setup import configure_logging, read_log_tail
             from app.diagnostics import build_diagnostic_summary, build_diagnostic_zip
-            from app.api import diagnostics as api_diagnostics, matrix as api_matrix, progress as api_progress
+            from app.transcript import (
+                analyzer as transcript_analyzer,
+                asr as transcript_asr,
+                config as transcript_config,
+                export as transcript_export,
+                media_prep as transcript_media_prep,
+                pipeline as transcript_pipeline,
+            )
+            from app.agent import mcp_server as agent_mcp_server, tools as agent_tools
+            from app.api import (
+                diagnostics as api_diagnostics,
+                matrix as api_matrix,
+                progress as api_progress,
+                transcripts as api_transcripts,
+            )
             from desktop.controller import Controller
             from desktop.installer_assets import render_brand_icon
             from desktop.update_network import build_ssl_context
@@ -268,14 +284,16 @@ def update_health_check() -> int:
             from imageio_ffmpeg import get_ffmpeg_exe
             import webview
             channels_js = Path(app_pkg.__file__).parent / "platforms" / "channels" / "js"
-            assert app and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
+            assert app and DouyinClient and TikTokNativeClient and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
             assert InstagramClient and publish_instagram
             assert TwitterClient and publish_twitter
             assert FacebookClient and publish_facebook
             assert YouTubeClient and publish_youtube and youtube_fetcher and youtube_actions
             assert HumanInteractionEngine and browser_storage_state.capture_context_storage_state and thumb_cache and session_keepalive and ai_copywriting and pacing.PagePacer and reporting._clean_xml_text and risk_admin and progress_hub
             assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account
-            assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_matrix and api_progress
+            assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_matrix and api_progress and api_transcripts
+            assert transcript_config.public_transcript_settings and transcript_media_prep.probe_media_streams and transcript_asr.test_asr_connection and transcript_analyzer.analyze_transcript and transcript_export.build_transcripts_workbook and transcript_pipeline.recover_interrupted_transcripts
+            assert agent_tools.list_media_transcripts and agent_tools.get_media_transcript and "list_media_transcripts" in agent_mcp_server.ALLOWED_TOOLS
             assert websockets.asyncio.client and Controller and ShellServer and SHELL_ASSET_TYPES.get("app.css") and webview
             assert httpx and socksio and Path(certifi.where()).is_file() and build_ssl_context().cert_store_stats().get("x509_ca", 0) > 0
             assert yt_dlp and yt_dlp_ejs_solver.core() and yt_dlp_ejs_solver.lib()
