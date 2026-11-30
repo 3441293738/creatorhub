@@ -6,6 +6,7 @@ import re
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field as PydanticField
+from sqlalchemy import func
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -575,7 +576,13 @@ async def del_comment_rule(rid: int, with_tasks: bool = True):
             return {"ok": True}
         if with_tasks:
             for t in s.exec(select(CommentTask).where(CommentTask.rule_id == rid)).all():
-                s.delete(t)
+                if t.status == "done":
+                    # 保留已发送记录用于当日/每小时风控计数，仅归档隐藏并解绑已删规则
+                    t.archived = True
+                    t.rule_id = None
+                    s.add(t)
+                else:
+                    s.delete(t)
         s.delete(r); s.commit()
     return {"ok": True}
 
@@ -647,11 +654,85 @@ async def run_comment_rule_now(rid: int, as_draft: bool = False):
     return await app_runtime.engine.run_comment_rule(rid, force_draft=as_draft)
 
 
+_VALID_COMMENT_PLATFORMS = {
+    "douyin", "xhs", "kuaishou", "shipinhao", "tiktok",
+    "bilibili", "instagram", "twitter", "facebook", "youtube", "rednote",
+}
+_PROTECTED_COMMENT_STATUSES = {"doing", "uncertain"}
+_CLEAR_SCOPE_STATUSES = {
+    "canceled_failed": ("canceled", "failed"),
+    "done": ("done",),
+    "finished": ("done", "failed", "canceled"),
+    "draft": ("draft",),
+    "all": ("draft", "pending", "failed", "done", "canceled"),
+}
+
+
+def _clean_comment_task_row(s, t: CommentTask, *, keep_dedupe: bool = True) -> str:
+    """安全清理单条评论任务：
+    - doing / uncertain 始终跳过保护；
+    - done 始终归档隐藏（不物理删），确保当日/每小时风控限额与去重不被破坏；
+    - 其余状态默认归档（draft/pending 同步转为 canceled 清空排期），避免规则下轮重新抓取；
+      当 keep_dedupe=False 时才物理删除非 done 记录。
+    """
+    if t.status in _PROTECTED_COMMENT_STATUSES:
+        return "skipped"
+    if t.archived:
+        return "already"
+    if t.status == "done" or keep_dedupe:
+        if t.status in ("draft", "pending"):
+            t.status = "canceled"
+            t.scheduled_at = None
+            t.blocked_reason = ""
+            t.blocked_signal = ""
+            t.blocked_operation = ""
+            t.blocked_at = None
+            t.next_allowed_at = None
+        t.archived = True
+        s.add(t)
+        return "archived"
+    s.delete(t)
+    return "removed"
+
+
+@router.get("/api/comment-tasks/stats")
+async def comment_task_stats(platform: str | None = None, rule_id: int | None = None):
+    """统计未归档评论任务在各状态下的精确数量，供一键清理与列表总数展示。"""
+    counts = {st: 0 for st in ("draft", "pending", "doing", "uncertain", "done", "failed", "canceled")}
+    with get_session() as s:
+        q = select(CommentTask.status, func.count(CommentTask.id)).where(
+            CommentTask.archived == False  # noqa: E712
+        )
+        if platform:
+            q = q.where(CommentTask.platform == platform)
+        if rule_id is not None:
+            q = q.where(CommentTask.rule_id == rule_id)
+        for st, cnt in s.exec(q.group_by(CommentTask.status)).all():
+            if st in counts:
+                counts[st] = int(cnt or 0)
+    canceled_failed = counts["canceled"] + counts["failed"]
+    finished = counts["done"] + canceled_failed
+    protected = counts["doing"] + counts["uncertain"]
+    removable = counts["draft"] + counts["pending"] + finished
+    return {
+        "counts": counts,
+        "total": removable + protected,
+        "canceled_failed": canceled_failed,
+        "finished": finished,
+        "draft": counts["draft"],
+        "pending": counts["pending"],
+        "done": counts["done"],
+        "removable": removable,
+        "protected": protected,
+    }
+
+
 @router.get("/api/comment-tasks")
 async def list_comment_tasks(platform: str | None = None, rule_id: int | None = None,
                              status: str | None = None, limit: int = 200):
+    limit = max(1, min(int(limit or 200), 1000))
     with get_session() as s:
-        q = select(CommentTask)
+        q = select(CommentTask).where(CommentTask.archived == False)  # noqa: E712
         if platform:
             q = q.where(CommentTask.platform == platform)
         if rule_id is not None:
@@ -679,7 +760,7 @@ async def run_comment_task_now(tid: int):
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
         t = s.get(CommentTask, tid)
-        if not t:
+        if not t or t.archived:
             raise HTTPException(404)
         if t.status not in ("pending", "failed"):
             raise HTTPException(400, f"任务状态为 {t.status}")
@@ -694,7 +775,7 @@ async def run_comment_task_now(tid: int):
 async def cancel_comment_task(tid: int):
     with get_session() as s:
         t = s.get(CommentTask, tid)
-        if not t:
+        if not t or t.archived:
             raise HTTPException(404)
         if t.status in ("draft", "pending", "failed"):
             t.status = "canceled"
@@ -704,6 +785,18 @@ async def cancel_comment_task(tid: int):
 
 class IdsIn2(BaseModel):
     ids: list[int] = []
+
+
+class CommentTaskBatchDeleteIn(BaseModel):
+    ids: list[int] = PydanticField(default_factory=list, max_length=1000)
+    keep_dedupe: bool = True
+
+
+class CommentTaskClearIn(BaseModel):
+    platform: str
+    scope: str = "canceled_failed"  # canceled_failed | done | finished | draft | all
+    keep_dedupe: bool = True
+    rule_id: int | None = None
 
 
 class TaskContentIn(BaseModel):
@@ -718,7 +811,7 @@ async def edit_comment_task(tid: int, body: TaskContentIn):
         raise HTTPException(400, "文案不能为空")
     with get_session() as s:
         t = s.get(CommentTask, tid)
-        if not t:
+        if not t or t.archived:
             raise HTTPException(404)
         if t.status not in ("draft", "pending", "failed"):
             raise HTTPException(400, f"任务状态为 {t.status},不可编辑")
@@ -732,7 +825,7 @@ async def edit_comment_task(tid: int, body: TaskContentIn):
 
 def _approve_one(s, t) -> bool:
     """把 draft 任务转为 pending(通过审核)。空文案草稿拒绝通过。"""
-    if t and t.status == "draft":
+    if t and not t.archived and t.status == "draft":
         if not (t.content or "").strip():
             return False
         # Approval changes review state, not the generated spacing/appointment.
@@ -747,7 +840,7 @@ async def approve_comment_task(tid: int):
     """通过单条草稿:draft -> pending,引擎随后按节流自动发出。"""
     with get_session() as s:
         t = s.get(CommentTask, tid)
-        if not t:
+        if not t or t.archived:
             raise HTTPException(404)
         if t.status != "draft":
             raise HTTPException(400, f"任务状态为 {t.status},非草稿")
@@ -776,7 +869,7 @@ async def batch_approve_comment_tasks(body: CommentBatchApproveIn):
     with get_session() as s:
         rows = s.exec(select(CommentTask).where(CommentTask.id.in_(ids))).all()
         if len(rows) != len(ids) or any(
-                t.status != "draft" or t.platform != body.platform
+                t.archived or t.status != "draft" or t.platform != body.platform
                 or (body.account_id is not None and t.account_id != body.account_id)
                 for t in rows):
             raise HTTPException(409, "所选草稿的状态或平台/账号范围已变化，本批次未审核，请刷新后重选")
@@ -798,35 +891,101 @@ async def batch_cancel_comment_tasks(body: IdsIn2):
         raise HTTPException(422, "请先选择要取消的任务")
     n = 0
     with get_session() as s:
-        rows = s.exec(select(CommentTask).where(CommentTask.id.in_(ids))).all()
+        rows = s.exec(
+            select(CommentTask)
+            .where(CommentTask.id.in_(ids))
+            .where(CommentTask.archived == False)  # noqa: E712
+        ).all()
         for t in rows:
             if t.status in ("draft", "pending", "failed"):
                 t.status = "canceled"
+                t.scheduled_at = None
                 s.add(t); n += 1
         s.commit()
     return {"ok": True, "canceled": n}
 
 
 @router.delete("/api/comment-tasks/{tid}")
-async def del_comment_task(tid: int):
+async def del_comment_task(tid: int, keep_dedupe: bool = True):
+    outcome = "missing"
     with get_session() as s:
         t = s.get(CommentTask, tid)
         if t:
-            if t.status in ("doing", "uncertain"):
+            if t.status in _PROTECTED_COMMENT_STATUSES:
                 raise HTTPException(409, "任务正在执行或结果待核对，请先确认平台结果")
-            s.delete(t); s.commit()
-    return {"ok": True}
+            outcome = _clean_comment_task_row(s, t, keep_dedupe=keep_dedupe)
+            s.commit()
+    return {"ok": True, "outcome": outcome}
 
 
 @router.post("/api/comment-tasks/batch-delete")
-async def batch_del_comment_tasks(body: IdsIn2):
-    n = 0
+async def batch_del_comment_tasks(body: CommentTaskBatchDeleteIn):
+    """批量清理选中的评论任务，自动跳过正在执行或结果待确认的任务。"""
+    ids = list(dict.fromkeys(int(i) for i in (body.ids or []) if int(i) > 0))
+    if not ids:
+        raise HTTPException(422, "请先选择要清理的任务")
+    archived = removed = 0
+    skipped_ids: list[int] = []
     with get_session() as s:
-        for tid in body.ids:
-            t = s.get(CommentTask, tid)
-            if t:
-                if t.status in ("doing", "uncertain"):
-                    raise HTTPException(409, f"任务 #{tid} 正在执行或结果待核对，本批次未删除")
-                s.delete(t); n += 1
+        rows = s.exec(select(CommentTask).where(CommentTask.id.in_(ids))).all()
+        for t in rows:
+            outcome = _clean_comment_task_row(s, t, keep_dedupe=body.keep_dedupe)
+            if outcome == "archived":
+                archived += 1
+            elif outcome == "removed":
+                removed += 1
+            elif outcome == "skipped" and t.id is not None:
+                skipped_ids.append(t.id)
         s.commit()
-    return {"ok": True, "deleted": n}
+    return {
+        "ok": True,
+        "deleted": archived + removed,
+        "archived": archived,
+        "removed": removed,
+        "skipped": len(skipped_ids),
+        "skipped_ids": skipped_ids,
+    }
+
+
+@router.post("/api/comment-tasks/clear")
+async def clear_comment_tasks(body: CommentTaskClearIn):
+    """按平台与状态范围一键清理评论任务；自动跳过 doing / uncertain。"""
+    platform = str(body.platform or "").strip().lower()
+    if platform not in _VALID_COMMENT_PLATFORMS:
+        raise HTTPException(422, "请指定有效的平台范围，禁止跨全平台无范围清空")
+    statuses = _CLEAR_SCOPE_STATUSES.get(str(body.scope or "").strip().lower())
+    if not statuses:
+        raise HTTPException(422, "清理范围无效，仅支持 canceled_failed / done / finished / draft / all")
+    archived = removed = protected = 0
+    with get_session() as s:
+        base_q = select(CommentTask).where(
+            CommentTask.platform == platform,
+            CommentTask.archived == False,  # noqa: E712
+        )
+        if body.rule_id is not None:
+            base_q = base_q.where(CommentTask.rule_id == body.rule_id)
+        rows = s.exec(base_q.where(CommentTask.status.in_(statuses))).all()
+        for t in rows:
+            outcome = _clean_comment_task_row(s, t, keep_dedupe=body.keep_dedupe)
+            if outcome == "archived":
+                archived += 1
+            elif outcome == "removed":
+                removed += 1
+        prot_q = select(func.count(CommentTask.id)).where(
+            CommentTask.platform == platform,
+            CommentTask.archived == False,  # noqa: E712
+            CommentTask.status.in_(tuple(_PROTECTED_COMMENT_STATUSES)),
+        )
+        if body.rule_id is not None:
+            prot_q = prot_q.where(CommentTask.rule_id == body.rule_id)
+        protected = int(s.exec(prot_q).one() or 0)
+        s.commit()
+    return {
+        "ok": True,
+        "platform": platform,
+        "scope": body.scope,
+        "cleared": archived + removed,
+        "archived": archived,
+        "removed": removed,
+        "skipped_protected": protected,
+    }

@@ -11,6 +11,7 @@ import uuid as _uuid
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field as PydanticField
+from sqlalchemy import func
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -273,7 +274,7 @@ async def get_publish_cover(tid: int):
 @router.get("/api/publish")
 async def list_publish(platform: str | None = None):
     with get_session() as s:
-        q = select(PublishTask)
+        q = select(PublishTask).where(PublishTask.archived == False)  # noqa: E712
         if platform:
             q = q.where(PublishTask.platform == platform)
         rows = s.exec(q.order_by(PublishTask.id.desc())).all()
@@ -421,7 +422,7 @@ async def add_publish(body: PublishIn, request: Request = None):
 async def update_publish(tid: int, body: PublishUpdate):
     with get_session() as s:
         t = s.get(PublishTask, tid)
-        if not t:
+        if not t or t.archived:
             raise HTTPException(404)
         if t.status not in ("draft", "pending", "failed", "canceled"):
             raise HTTPException(400, f"任务状态为 {t.status},不可编辑")
@@ -552,7 +553,7 @@ async def enqueue_publish_draft(tid: int):
     """将本地草稿（或失败/取消任务）一键转为 pending 加入自动发布/推送队列。"""
     with get_session() as s:
         t = s.get(PublishTask, tid)
-        if not t:
+        if not t or t.archived:
             raise HTTPException(404, "发布任务不存在")
         if t.status not in ("draft", "failed", "canceled"):
             raise HTTPException(400, f"任务状态为 {t.status}，无法重新入队")
@@ -588,7 +589,7 @@ async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bo
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
         t = s.get(PublishTask, tid)
-        if not t:
+        if not t or t.archived:
             return {"ok": False, "error": "任务不存在"}
         if t.status == "draft":
             if t.scheduled_at and not t.scheduled_at_is_utc:
@@ -672,12 +673,126 @@ async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bo
     return {"ok": True, "queued": True, "async": True, "task_id": tid}
 
 
+_VALID_PUBLISH_PLATFORMS = {
+    "xhs", "rednote", "kuaishou", "douyin", "shipinhao",
+    "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube",
+}
+_PROTECTED_PUBLISH_STATUSES = {"publishing", "uncertain"}
+_PUBLISH_CLEAR_SCOPES = {
+    "failed_canceled": ("failed", "canceled"),
+    "done": ("done",),
+    "finished": ("done", "failed", "canceled"),
+    "draft": ("draft",),
+    "all": ("draft", "pending", "failed", "done", "canceled"),
+}
+
+
+def _clean_publish_task_row(s, t: PublishTask) -> str:
+    """安全清理单条发布任务：
+    - publishing / uncertain 始终跳过保护；
+    - done 归档隐藏（不物理删），确保当日/每小时发布风控限额准确；
+    - 其余未完成状态物理删除。
+    """
+    if t.status in _PROTECTED_PUBLISH_STATUSES:
+        return "skipped"
+    if t.archived:
+        return "already"
+    if t.status == "done":
+        t.archived = True
+        s.add(t)
+        return "archived"
+    s.delete(t)
+    return "removed"
+
+
+class PublishBatchDeleteIn(BaseModel):
+    ids: list[int] = PydanticField(default_factory=list, max_length=1000)
+
+
+class PublishClearIn(BaseModel):
+    platform: str = ""                 # 空字符串表示全平台（仅全局视图显式传入）
+    scope: str = "finished"            # failed_canceled | done | finished | draft | all
+
+
 @router.delete("/api/publish/{tid}")
 async def del_publish(tid: int):
+    outcome = "missing"
     with get_session() as s:
         t = s.get(PublishTask, tid)
         if t:
-            if t.status in ("publishing", "uncertain"):
+            if t.status in _PROTECTED_PUBLISH_STATUSES:
                 raise HTTPException(409, "任务正在执行或结果待核对，请先确认平台结果")
-            s.delete(t); s.commit()
-    return {"ok": True}
+            outcome = _clean_publish_task_row(s, t)
+            s.commit()
+    return {"ok": True, "outcome": outcome}
+
+
+@router.post("/api/publish/batch-delete")
+async def batch_del_publish(body: PublishBatchDeleteIn):
+    """批量清理选中的发布任务，自动跳过执行中与结果待确认任务。"""
+    ids = list(dict.fromkeys(int(i) for i in (body.ids or []) if int(i) > 0))
+    if not ids:
+        raise HTTPException(422, "请先选择要清理的发布记录")
+    archived = removed = 0
+    skipped_ids: list[int] = []
+    with get_session() as s:
+        rows = s.exec(select(PublishTask).where(PublishTask.id.in_(ids))).all()
+        for t in rows:
+            outcome = _clean_publish_task_row(s, t)
+            if outcome == "archived":
+                archived += 1
+            elif outcome == "removed":
+                removed += 1
+            elif outcome == "skipped" and t.id is not None:
+                skipped_ids.append(t.id)
+        s.commit()
+    return {
+        "ok": True,
+        "deleted": archived + removed,
+        "archived": archived,
+        "removed": removed,
+        "skipped": len(skipped_ids),
+        "skipped_ids": skipped_ids,
+    }
+
+
+@router.post("/api/publish/clear")
+async def clear_publish_tasks(body: PublishClearIn):
+    """按平台与状态范围一键清理发布记录；自动跳过 publishing / uncertain。"""
+    platform = str(body.platform or "").strip().lower()
+    if platform == "all":
+        platform = ""
+    if platform and platform not in _VALID_PUBLISH_PLATFORMS:
+        raise HTTPException(422, "平台参数无效")
+    statuses = _PUBLISH_CLEAR_SCOPES.get(str(body.scope or "").strip().lower())
+    if not statuses:
+        raise HTTPException(422, "清理范围无效，仅支持 failed_canceled / done / finished / draft / all")
+    archived = removed = protected = 0
+    with get_session() as s:
+        base_q = select(PublishTask).where(PublishTask.archived == False)  # noqa: E712
+        if platform:
+            base_q = base_q.where(PublishTask.platform == platform)
+        rows = s.exec(base_q.where(PublishTask.status.in_(statuses))).all()
+        for t in rows:
+            outcome = _clean_publish_task_row(s, t)
+            if outcome == "archived":
+                archived += 1
+            elif outcome == "removed":
+                removed += 1
+        prot_q = select(func.count(PublishTask.id)).where(
+            PublishTask.archived == False,  # noqa: E712
+            PublishTask.status.in_(tuple(_PROTECTED_PUBLISH_STATUSES)),
+        )
+        if platform:
+            prot_q = prot_q.where(PublishTask.platform == platform)
+        protected = int(s.exec(prot_q).one() or 0)
+        s.commit()
+    return {
+        "ok": True,
+        "platform": platform or "all",
+        "scope": body.scope,
+        "cleared": archived + removed,
+        "archived": archived,
+        "removed": removed,
+        "skipped_protected": protected,
+    }

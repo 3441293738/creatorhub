@@ -362,8 +362,8 @@ class CommentRuleRunnerMixin:
         """对单条草稿/待发/失败评论任务使用 AI 重新生成一条不同表述的文案。"""
         with get_session() as s:
             t = s.get(CommentTask, task_id)
-            if not t:
-                return {"ok": False, "error": "任务不存在"}
+            if not t or getattr(t, "archived", False):
+                return {"ok": False, "error": "任务不存在或已清理"}
             if t.status not in ("draft", "pending", "failed"):
                 return {"ok": False, "error": f"任务状态为 {t.status}，不可重写"}
             rule = s.get(CommentRule, t.rule_id) if t.rule_id else None
@@ -396,8 +396,8 @@ class CommentRuleRunnerMixin:
             return {"ok": False, "error": str(exc) or exc.__class__.__name__}
         with get_session() as s:
             t = s.get(CommentTask, task_id)
-            if not t:
-                return {"ok": False, "error": "任务不存在"}
+            if not t or getattr(t, "archived", False):
+                return {"ok": False, "error": "任务不存在或已清理"}
             if t.status not in ("draft", "pending", "failed"):
                 return {"ok": False, "error": f"任务状态已变更为 {t.status}"}
             t.content = new_text[:300]

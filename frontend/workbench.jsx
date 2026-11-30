@@ -148,7 +148,6 @@ accountEmpty.querySelector("button").onclick = () => { $("wb-account-search").va
 // Local lookup explicitly searches loaded records, not an implied API-wide search.
 for (const [id, key, label, selector] of [
   ["collection-job-table", "collection", "关键词、任务状态", ".collection-task"],
-  ["pub-table", "publish", "发布标题、状态", "tr:not(:has([colspan]))"],
   ["ac-rule-table", "rule", "评论规则、目标", "tr:not(:has([colspan]))"],
   ["n-table", "channel", "通知渠道、类型", "tbody tr:not(:has([colspan]))"],
   ["proxy-table", "proxy", "代理备注、地址或归属地", "tbody tr:not(:has([colspan]))"],

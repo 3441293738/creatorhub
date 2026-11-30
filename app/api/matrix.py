@@ -172,12 +172,13 @@ def _compute_task_rollups(session, account_ids: list[int], now: datetime) -> dic
     )
     for model, pending_states, running_states in task_specs:
         statuses = list(pending_states | running_states | metadata_service._QUEUE_FAILED)
-        rows = session.exec(
-            select(model).where(
-                model.account_id.in_(account_ids),
-                model.status.in_(statuses),
-            )
-        ).all()
+        stmt = select(model).where(
+            model.account_id.in_(account_ids),
+            model.status.in_(statuses),
+        )
+        if hasattr(model, "archived"):
+            stmt = stmt.where(model.archived == False)  # noqa: E712
+        rows = session.exec(stmt).all()
         for row in rows:
             item = rollups.get(row.account_id)
             if item is None:
@@ -370,7 +371,11 @@ async def matrix_overview(platform: str = ""):
 
         # 待人工审核的评论/私信草稿任务
         pending_reviews = 0
-        for pf in session.exec(select(CommentTask.platform).where(CommentTask.status == "draft")).all():
+        for pf in session.exec(
+            select(CommentTask.platform)
+            .where(CommentTask.status == "draft")
+            .where(CommentTask.archived == False)  # noqa: E712
+        ).all():
             if not pf_filter or pf == pf_filter:
                 pending_reviews += 1
         for pf in session.exec(select(AccountActionTask.platform).where(AccountActionTask.status == "draft")).all():
@@ -538,7 +543,7 @@ async def matrix_overview(platform: str = ""):
         hot_contents = [{k: v for k, v in item.items() if k != "_sort_ts"} for item in preview_pool[:12]]
 
         # 发布排期与近期发布动态
-        p_stmt = select(PublishTask)
+        p_stmt = select(PublishTask).where(PublishTask.archived == False)  # noqa: E712
         if pf_filter:
             p_stmt = p_stmt.where(PublishTask.platform == pf_filter)
         pub_rows = session.exec(p_stmt.order_by(PublishTask.id.desc()).limit(40)).all()

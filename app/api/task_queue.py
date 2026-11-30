@@ -107,6 +107,8 @@ async def task_queue_summary(platform: str | None = None):
             stmt = select(state_expr, func.count()).where(
                 status_col.notin_(completed_set)
             ).group_by(state_expr)
+            if hasattr(model, "archived"):
+                stmt = stmt.where(model.archived == False)  # noqa: E712
             if platform:
                 stmt = stmt.where(model.platform == platform)
             for st_name, cnt in session.exec(stmt).all():
@@ -210,19 +212,25 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                                if value not in metadata_service._QUEUE_FAILED]
             failed_statuses = [value for value in current_statuses
                                if value in metadata_service._QUEUE_FAILED]
+            active_q = select(model).where(status_column.in_(active_statuses))
+            if hasattr(model, "archived"):
+                active_q = active_q.where(model.archived == False)  # noqa: E712
             rows = list(session.exec(
-                select(model).where(status_column.in_(active_statuses)).order_by(
-                    model.created_at.desc())).all())
+                active_q.order_by(model.created_at.desc())).all())
             # 活动任务必须完整展示；历史失败/完成记录只取每类最近 1000 条，
             # 避免长期运行后“已完成”筛选一次性加载全部媒体记录。
             if failed_statuses:
+                failed_q = select(model).where(status_column.in_(failed_statuses))
+                if hasattr(model, "archived"):
+                    failed_q = failed_q.where(model.archived == False)  # noqa: E712
                 rows.extend(session.exec(
-                    select(model).where(status_column.in_(failed_statuses)).order_by(
-                        model.created_at.desc()).limit(1000)).all())
+                    failed_q.order_by(model.created_at.desc()).limit(1000)).all())
             if include_completed:
+                done_q = select(model).where(status_column.in_(finished_statuses))
+                if hasattr(model, "archived"):
+                    done_q = done_q.where(model.archived == False)  # noqa: E712
                 rows.extend(session.exec(
-                    select(model).where(status_column.in_(finished_statuses)).order_by(
-                        model.created_at.desc()).limit(1000)).all())
+                    done_q.order_by(model.created_at.desc()).limit(1000)).all())
             loaded[model] = rows
 
         for row in loaded[KeywordCollectionJob]:
@@ -509,6 +517,8 @@ async def batch_stop_tasks(body: BatchStopIn):
                 raise HTTPException(422, "请选择任务，或指定账号/平台范围")
             for queue_type, model in specs.items():
                 stmt = select(model)
+                if hasattr(model, "archived"):
+                    stmt = stmt.where(model.archived == False)  # noqa: E712
                 if body.account_ids:
                     stmt = stmt.where(model.account_id.in_(body.account_ids))
                 if body.platform:
@@ -516,9 +526,9 @@ async def batch_stop_tasks(body: BatchStopIn):
                 for row in session.exec(stmt).all():
                     candidates.append((queue_type, row, row.id))
         for queue_type, row, task_id in candidates:
-            if row is None:
+            if row is None or getattr(row, "archived", False):
                 skipped.append({"queue_type": queue_type, "id": task_id,
-                                "reason": "任务不存在"})
+                                "reason": "任务不存在或已清理"})
                 continue
             if queue_type == "collections" and row.status == "running":
                 row.cancel_requested = True

@@ -99,9 +99,12 @@ async def accounts_workbench(platform: str = ""):
             (AccountActionTask, {"draft", "pending"}, {"doing"}),
         )
         for model, pending_states, running_states in task_specs:
-            rows = session.exec(select(model).where(
+            stmt = select(model).where(
                 model.account_id.in_(account_ids),
-                model.status.in_(list(pending_states | running_states | metadata_service._QUEUE_FAILED)))).all()
+                model.status.in_(list(pending_states | running_states | metadata_service._QUEUE_FAILED)))
+            if hasattr(model, "archived"):
+                stmt = stmt.where(model.archived == False)  # noqa: E712
+            rows = session.exec(stmt).all()
             for row in rows:
                 value = rollups[row.account_id]
                 value["total"] += 1

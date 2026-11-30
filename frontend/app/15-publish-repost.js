@@ -479,6 +479,60 @@ async function addPublish(opts = {}) {
 }
 const PUB_ST = { draft: "本地草稿", pending: "排队中", publishing: "发布中", uncertain: "结果待确认", done: "已发布", failed: "失败", canceled: "已取消" };
 const PUB_PILL = { draft: "draft", pending: "pending", publishing: "downloading", uncertain: "downloading", done: "done", failed: "failed", canceled: "invalid" };
+const PUB_SELECTED_TASKS = new Set();
+function pubIsRemovableTask(t) {
+  return Boolean(t && !["publishing", "uncertain"].includes(t.status));
+}
+function pubFilteredRows() {
+  const filter = $("pub-status-filter")?.value || "";
+  const query = ($("pub-task-search")?.value || "").trim().toLocaleLowerCase();
+  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  return allRows.filter(t => {
+    if (filter && t.status !== filter) return false;
+    if (!query) return true;
+    const accObj = (typeof findAnyAccount === "function" && findAnyAccount(t.account_id)) || ACCOUNTS.find(a => a.id === t.account_id);
+    const accName = accObj ? (accObj.alias || accObj.nickname || "") : "";
+    const pfName = PF_NAME[t.platform] || t.platform || "";
+    const stName = pubStatusLabel(t);
+    return [t.title, t.desc, t.topics, accName, pfName, stName, t.error].filter(Boolean).join(" ").toLocaleLowerCase().includes(query);
+  });
+}
+function syncPubSelectionBar() {
+  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const validIds = new Set(allRows.filter(pubIsRemovableTask).map(t => t.id));
+  for (const id of [...PUB_SELECTED_TASKS]) { if (!validIds.has(id)) PUB_SELECTED_TASKS.delete(id); }
+  const bar = $("pub-sel-bar"), info = $("pub-sel-info"), delBtn = $("pub-sel-delete-btn");
+  if (bar) bar.hidden = PUB_SELECTED_TASKS.size === 0;
+  if (info) info.textContent = `已选择 ${PUB_SELECTED_TASKS.size} 条发布记录`;
+  if (delBtn) delBtn.innerHTML = `${ic("i-trash")}批量删除${PUB_SELECTED_TASKS.size ? `（${PUB_SELECTED_TASKS.size}）` : ""}`;
+  const clearBtn = $("pub-clear-btn");
+  if (clearBtn) clearBtn.disabled = validIds.size === 0;
+  const allChk = $("pub-check-all");
+  if (allChk) {
+    const visibleRemovable = pubFilteredRows().filter(pubIsRemovableTask);
+    const chosen = visibleRemovable.filter(t => PUB_SELECTED_TASKS.has(t.id)).length;
+    allChk.disabled = visibleRemovable.length === 0;
+    allChk.checked = visibleRemovable.length > 0 && chosen === visibleRemovable.length;
+    allChk.indeterminate = chosen > 0 && chosen < visibleRemovable.length;
+  }
+}
+function onPubTaskSelect(id, checked) {
+  if (checked) PUB_SELECTED_TASKS.add(Number(id));
+  else PUB_SELECTED_TASKS.delete(Number(id));
+  const row = document.querySelector(`#pub-table tr[data-pub-id="${Number(id)}"]`);
+  if (row) row.classList.toggle("is-selected", checked);
+  syncPubSelectionBar();
+}
+function toggleSelectAllPubTasks(checked) {
+  pubFilteredRows().filter(pubIsRemovableTask).forEach(t => {
+    if (checked) PUB_SELECTED_TASKS.add(t.id); else PUB_SELECTED_TASKS.delete(t.id);
+  });
+  renderPublishRows();
+}
+function clearPubSelection() {
+  PUB_SELECTED_TASKS.clear();
+  renderPublishRows();
+}
 function pubStatusLabel(t) {
   if (!t) return "";
   if (t.status === "draft") return t.schedule_needs_confirmation ? "待确认预约" : "本地草稿";
@@ -742,9 +796,17 @@ function renderPublishRows() {
   const tbody = $("pub-table");
   if (!tbody) return;
   const filter = $("pub-status-filter")?.value || "";
+  const query = ($("pub-task-search")?.value || "").trim();
   const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
-  const rows = filter ? allRows.filter(t => t.status === filter) : allRows;
+  const rows = pubFilteredRows();
   if ($("tb-pub")) $("tb-pub").textContent = allRows.length;
+  if ($("pub-task-count")) {
+    $("pub-task-count").textContent = !allRows.length
+      ? ""
+      : (query || filter)
+        ? `显示 ${fmtNum(rows.length)} / ${fmtNum(allRows.length)} 条`
+        : `共 ${fmtNum(allRows.length)} 条`;
+  }
   tbody.innerHTML = rows.map(t => {
     const accObj = (typeof findAnyAccount === "function" && findAnyAccount(t.account_id)) || ACCOUNTS.find(a => a.id === t.account_id);
     const pubAcc = accObj ? (accObj.alias || accObj.nickname || `账号 #${t.account_id}`) : (t.account_id ? `账号 #${t.account_id}` : "—");
@@ -781,7 +843,10 @@ function renderPublishRows() {
         : ` <a href="${esc(safeHttpUrl(t.result_url))}" target="_blank" rel="noopener noreferrer">查看</a>`)
       : "";
     const runLabel = isPlatformDraft ? "立即存草稿" : "立即发布";
-    return `<tr>
+    const selectable = pubIsRemovableTask(t);
+    const checked = PUB_SELECTED_TASKS.has(t.id);
+    return `<tr data-pub-id="${t.id}"${checked ? ' class="is-selected"' : ""}>
+    <td class="task-check-cell"><input type="checkbox" ${selectable ? "" : "disabled"} ${checked ? "checked" : ""} onchange="onPubTaskSelect(${t.id}, this.checked)" aria-label="选择发布任务 #${t.id}"></td>
     <td class="wrap" style="max-width:250px"><b>${esc(t.title || "(无标题)")}</b>${metaBadges.length ? `<div class="pub-meta-badges">${metaBadges.join("")}</div>` : ""}</td>
     <td>${pfBadge}${esc(pubAcc)}</td>
     <td>${mediaCell}</td>
@@ -794,8 +859,8 @@ function renderPublishRows() {
       ${["draft", "pending", "failed", "canceled"].includes(t.status) ? `<button class="ghost sm" onclick="editPublish(${t.id})">${t.schedule_needs_confirmation ? "确认预约时间" : "编辑"}</button>` : ""}
       ${t.status === "uncertain" ? `<button class="ghost sm" onclick="resolveTaskResult('publishes',${t.id})">核对结果</button>` : t.status === "publishing" ? "" : `<button class="ghost sm danger" onclick="delPublish(${t.id})">${ic("i-trash")}删除</button>`}
     </td></tr>`;
-  }).join("") || empty(7, filter ? "当前筛选状态下暂无发布任务" : "暂无发布任务", "i-send",
-      filter ? "可切换顶部状态筛选查看本地草稿、排队中或已完成记录"
+  }).join("") || empty(8, (query || filter) ? "没有匹配的发布任务" : "暂无发布任务", "i-send",
+      (query || filter) ? "可调整搜索关键词或切换状态筛选"
       : PLATFORM === "kuaishou" ? "上传图集/视频加入队列或存为本地草稿(发布到快手创作平台)"
       : PLATFORM === "douyin" ? "上传图集/视频加入队列或存为本地草稿(发布到抖音创作平台)"
       : PLATFORM === "tiktok" ? "上传单个视频加入队列或存为本地草稿(发布到 TikTok Studio)"
@@ -805,6 +870,7 @@ function renderPublishRows() {
       : PLATFORM === "facebook" ? "编写纯文本帖子，或上传最多 20 图 / 单个视频加入队列(发布到 Facebook 主页/公共主页/群组/Story)"
       : PLATFORM === "youtube" ? "上传视频或 Shorts 加入队列(通过 YouTube Studio 自动完成填写与发布)"
       : "上传图集/视频加入队列、存为本地草稿，或在作品列表一键跨平台转发");
+  syncPubSelectionBar();
 }
 
 async function refreshPublish() {
@@ -870,9 +936,132 @@ async function runPublish(id, closeOpenBrowser = false) {
   refreshPublish();
 }
 async function delPublish(id) {
-  if (!await uiConfirm({ title: "删除发布任务", message: "删除该发布任务?", okText: "删除", danger: true })) return;
-  try { await api("/api/publish/" + id, { method: "DELETE" }); toast("已删除", "ok"); refreshPublish(); }
-  catch (e) { toast("删除失败:" + e.message, "err"); }
+  if (!await uiConfirm({ title: "删除发布任务", message: "确认从列表清理这条发布任务吗？已完成记录将自动归档以保留发布风控计数，不会删除本地源素材。", okText: "确认清理", danger: true })) return;
+  try {
+    await api("/api/publish/" + id, { method: "DELETE" });
+    PUB_SELECTED_TASKS.delete(id);
+    toast("已清理", "ok");
+    await refreshPublish();
+    refreshTaskQueueBadge();
+  } catch (e) { toast("删除失败:" + e.message, "err"); }
+}
+async function batchDeleteSelectedPubTasks() {
+  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const selected = allRows.filter(t => PUB_SELECTED_TASKS.has(t.id) && pubIsRemovableTask(t));
+  if (!selected.length) { toast("请先勾选要清理的发布记录", "info"); return; }
+  const ids = selected.map(t => t.id);
+  const pendingCnt = selected.filter(t => t.status === "pending").length;
+  const doneCnt = selected.filter(t => t.status === "done").length;
+  const msg = `即将清理已选的 ${selected.length} 条发布记录。`
+    + (pendingCnt ? `其中包含 ${pendingCnt} 条排队中任务，清理后将取消发布计划。` : "")
+    + (doneCnt ? `其中 ${doneCnt} 条已完成记录将自动归档以保留当日发布风控计数。` : "")
+    + "本操作不会删除本地源素材文件。";
+  if (!await uiConfirm({ title: `批量删除 ${selected.length} 条发布记录`, message: msg, okText: "确认清理", danger: true })) return;
+  try {
+    const res = await api("/api/publish/batch-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    ids.forEach(id => PUB_SELECTED_TASKS.delete(id));
+    toast(`已清理 ${res.deleted || 0} 条发布记录${res.skipped ? `（跳过 ${res.skipped} 条执行中/待确认任务）` : ""}`, "ok");
+    await refreshPublish();
+    refreshTaskQueueBadge();
+  } catch (e) { toast("批量删除失败:" + e.message, "err"); }
+}
+async function openPubClearModal() {
+  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const removable = allRows.filter(pubIsRemovableTask);
+  if (!removable.length) {
+    toast("当前没有可清理的发布记录", "info");
+    return;
+  }
+  const scopePlatform = GLOBAL_MODE ? "" : (pfHasPublish(PLATFORM) ? PLATFORM : "xhs");
+  const scopeLabel = GLOBAL_MODE ? "全平台（当前全局模式）" : (PF_NAME[scopePlatform] || scopePlatform);
+  const failedCanceledCnt = allRows.filter(t => t.status === "failed" || t.status === "canceled").length;
+  const finishedCnt = allRows.filter(t => ["done", "failed", "canceled"].includes(t.status)).length;
+  const draftCnt = allRows.filter(t => t.status === "draft").length;
+  const pendingCnt = allRows.filter(t => t.status === "pending").length;
+  const protectedCnt = allRows.length - removable.length;
+  const scopes = [
+    {
+      value: "failed_canceled",
+      title: "失败与已取消记录",
+      count: failedCanceledCnt,
+      desc: "清理发布失败或已取消的历史记录。",
+    },
+    {
+      value: "finished",
+      title: "全部已结束记录（已完成 + 失败 + 已取消）",
+      count: finishedCnt,
+      desc: "一键清空已结束记录，保留本地草稿与排队中任务；已完成记录自动归档保风控计数。",
+    },
+    {
+      value: "draft",
+      title: "全部本地草稿",
+      count: draftCnt,
+      desc: "删除当前范围内暂存的 CreatorHub 本地草稿。",
+    },
+    {
+      value: "all",
+      title: "全部可清理记录（草稿 + 排队中 + 历史）",
+      count: removable.length,
+      desc: pendingCnt
+        ? `包含 ${pendingCnt} 条排队中任务，清理后将取消发布计划（不触碰执行中/待确认任务）。`
+        : "清空当前范围全部非执行中发布记录。",
+      warn: pendingCnt > 0,
+    },
+  ];
+  const defaultScope = (scopes.find(s => s.count > 0) || scopes[0]).value;
+  let apiResult = null;
+  const confirmed = await new Promise(resolve => {
+    _uiResolve = resolve; _uiCancelVal = null;
+    _uiGetVal = () => {
+      const checked = $("ui-body").querySelector('input[name="pub-clear-scope"]:checked');
+      return { scope: checked ? checked.value : defaultScope };
+    };
+    $("ui-body").innerHTML = `
+      <div class="stack" style="gap:10px">
+        <div class="cleanup-scope-banner">
+          <span>清理范围：<b>${esc(scopeLabel)}</b></span>
+          <span>可清理共 <b>${fmtNum(removable.length)}</b> 条</span>
+        </div>
+        <div class="cleanup-scope-list" role="radiogroup" aria-label="选择发布记录清理范围">
+          ${scopes.map(s => `
+            <label class="cleanup-scope-opt${s.count === 0 ? " is-disabled" : ""}">
+              <input type="radio" name="pub-clear-scope" value="${esc(s.value)}"${s.value === defaultScope ? " checked" : ""}${s.count === 0 ? " disabled" : ""}>
+              <span class="cleanup-scope-copy">
+                <span class="cleanup-scope-head"><b>${esc(s.title)}</b><span class="cleanup-scope-count">${fmtNum(s.count)} 条</span></span>
+                <small${s.warn ? ' class="is-warn"' : ""}>${esc(s.desc)}</small>
+              </span>
+            </label>`).join("")}
+        </div>
+        <div class="cleanup-guard-note">${ic("i-info")}<span>仅清理任务记录，不删除本地源素材；已完成记录自动归档保留当日风控计数${protectedCnt ? `，并自动保护 <b>${fmtNum(protectedCnt)} 条</b>执行中/待确认任务` : ""}。</span></div>
+      </div>`;
+    _uiOpen("一键清理「发布记录」", "按状态批量清理发布任务记录，任务队列与总览排期将同步更新。", {
+      okText: "确认清理", danger: true, icon: "i-trash", busyText: "清理中",
+      noticeText: "",
+      submit: async val => {
+        apiResult = await api("/api/publish/clear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ platform: scopePlatform, scope: val.scope }),
+        });
+        return true;
+      },
+    });
+  });
+  if (!confirmed || !apiResult) return;
+  PUB_SELECTED_TASKS.clear();
+  const cleared = Number(apiResult.cleared || 0);
+  const prot = Number(apiResult.skipped_protected || 0);
+  toast(
+    `已清理 ${fmtNum(cleared)} 条发布记录${prot ? `（已自动保留 ${fmtNum(prot)} 条执行中/待确认任务）` : ""}`,
+    "ok",
+    5000,
+  );
+  await refreshPublish();
+  refreshTaskQueueBadge();
 }
 
 let PUB_NOTES = [], PUB_ACC = "", PUB_GOOD = false;

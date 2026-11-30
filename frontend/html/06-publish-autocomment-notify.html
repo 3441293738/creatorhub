@@ -328,19 +328,29 @@
       <div class="card-head">
         <span class="card-ic"><svg><use href="#i-list"/></svg></span>
         <h2>发布记录 <span class="sub">本地草稿、排队中与历史发布任务</span></h2>
-        <div class="right" style="margin-left:auto">
-          <select id="pub-status-filter" aria-label="按状态筛选发布记录" onchange="renderPublishRows()" style="min-width:130px">
-            <option value="">全部状态</option>
-            <option value="draft">本地草稿</option>
-            <option value="pending">排队中</option>
-            <option value="publishing">执行中</option>
-            <option value="done">已完成</option>
-            <option value="failed">失败</option>
-            <option value="uncertain">结果待确认</option>
-          </select>
-        </div>
+      </div>
+      <div class="wb-list-tools">
+        <label class="wb-search-field"><svg aria-hidden="true"><use href="#i-logo"/></svg><input type="search" id="pub-task-search" placeholder="搜索发布标题、账号或状态" aria-label="搜索发布记录" oninput="renderPublishRows()"></label>
+        <select id="pub-status-filter" aria-label="按状态筛选发布记录" onchange="renderPublishRows()">
+          <option value="">全部状态</option>
+          <option value="draft">本地草稿</option>
+          <option value="pending">排队中</option>
+          <option value="publishing">执行中</option>
+          <option value="done">已完成</option>
+          <option value="failed">失败</option>
+          <option value="canceled">已取消</option>
+          <option value="uncertain">结果待确认</option>
+        </select>
+        <span class="filter-count" id="pub-task-count" role="status" aria-live="polite"></span>
+        <button type="button" class="ghost wb-toolbar-clear" id="pub-clear-btn" onclick="openPubClearModal()"><svg><use href="#i-trash"/></svg>一键清理</button>
+      </div>
+      <div id="pub-sel-bar" class="ac-sel-bar" hidden>
+        <span id="pub-sel-info" style="flex:1;font-size:12.5px">已选 0 条</span>
+        <button type="button" class="sm danger" id="pub-sel-delete-btn" onclick="batchDeleteSelectedPubTasks()"><svg><use href="#i-trash"/></svg>批量删除</button>
+        <button type="button" class="ghost sm" onclick="clearPubSelection()">清空选择</button>
       </div>
       <div class="table-wrap"><table aria-label="发布任务列表"><thead><tr>
+        <th class="task-check-col"><input type="checkbox" id="pub-check-all" aria-label="全选当前列表发布记录" onchange="toggleSelectAllPubTasks(this.checked)"></th>
         <th>标题</th><th>发布账号</th><th>类型 / 素材</th><th>来源</th><th>计划时间</th><th>状态</th><th style="text-align:right">操作</th>
       </tr></thead><tbody id="pub-table"></tbody></table></div>
     </div>
@@ -579,10 +589,13 @@
 
     <!-- 任务列表 -->
     <div class="card" data-section="tasks">
-      <div class="card-head"><span class="card-ic"><svg><use href="#i-msg"/></svg></span><h2>任务与审核 <span class="sub">原文与拟发文案对照审核 · 支持单条 AI 重写与批量处理</span></h2></div>
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-msg"/></svg></span>
+        <h2>任务与审核 <span class="sub">原文与拟发文案对照审核 · 支持单条 AI 重写、批量处理与一键清理</span></h2>
+      </div>
       <div class="wb-list-tools">
         <label class="wb-search-field"><svg aria-hidden="true"><use href="#i-logo"/></svg><input type="search" id="ac-task-search" placeholder="搜索对方原文、拟发文案、作品 ID 或昵称" aria-label="搜索评论任务" oninput="renderCommentTaskRows()"></label>
-        <select id="ac-task-filter" onchange="refreshCommentTasks()" style="max-width:170px;flex:0 0 auto" aria-label="按状态筛选评论任务">
+        <select id="ac-task-filter" onchange="refreshCommentTasks()" aria-label="按状态筛选评论任务">
           <option value="">全部状态</option>
           <option value="draft">草稿待审</option>
           <option value="pending">排队中</option>
@@ -592,11 +605,13 @@
           <option value="canceled">已取消</option>
         </select>
         <span class="filter-count" id="ac-task-count" role="status" aria-live="polite"></span>
+        <button type="button" class="ghost wb-toolbar-clear" id="ac-clear-btn" onclick="openAcClearModal()"><svg><use href="#i-trash"/></svg>一键清理</button>
       </div>
       <div id="ac-sel-bar" class="ac-sel-bar" hidden>
         <span id="ac-sel-info" style="flex:1;font-size:12.5px">已选 0 条</span>
-        <button type="button" class="sm" onclick="approveSelectedDrafts()"><svg><use href="#i-check"/></svg>通过所选草稿</button>
-        <button type="button" class="ghost sm danger" onclick="cancelSelectedTasks()">批量弃用/取消</button>
+        <button type="button" class="sm" id="ac-sel-approve-btn" onclick="approveSelectedDrafts()"><svg><use href="#i-check"/></svg>通过所选草稿</button>
+        <button type="button" class="ghost sm" id="ac-sel-cancel-btn" onclick="cancelSelectedTasks()">批量弃用/取消</button>
+        <button type="button" class="sm danger" id="ac-sel-delete-btn" onclick="batchDeleteSelectedAcTasks()"><svg><use href="#i-trash"/></svg>批量删除</button>
         <button type="button" class="ghost sm" onclick="clearAcTaskSelection()">清空选择</button>
       </div>
       <div id="ac-draft-bar" class="hint" style="display:none;align-items:center;gap:10px;border-left:3px solid var(--info);padding:8px 12px;margin-bottom:10px;background:var(--info-soft);border-radius:var(--r-xs)">
@@ -604,7 +619,7 @@
         <button type="button" class="sm" onclick="approveAllDrafts()"><svg><use href="#i-check"/></svg>通过全部可发草稿</button>
       </div>
       <div class="table-wrap"><table aria-label="自动评论任务记录"><thead><tr>
-        <th style="width:34px"><input type="checkbox" id="ac-task-check-all" aria-label="全选当前列表任务" onchange="toggleSelectAllAcTasks(this.checked)"></th>
+        <th class="task-check-col"><input type="checkbox" id="ac-task-check-all" aria-label="全选当前列表任务" onchange="toggleSelectAllAcTasks(this.checked)"></th>
         <th>原文与拟发文案</th><th>目标与账号</th><th>互动类型</th><th>计划时间</th><th>执行通道</th><th>状态</th><th style="text-align:right">操作</th>
       </tr></thead><tbody id="ac-task-table"></tbody></table></div>
     </div>

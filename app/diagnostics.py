@@ -354,6 +354,7 @@ def collect_recent_issues(*, limit: int = 30) -> dict[str, Any]:
 
             for pub in session.exec(
                 select(PublishTask)
+                .where(PublishTask.archived == False)  # noqa: E712
                 .where(PublishTask.status.in_(["failed", "uncertain"]))
                 .order_by(PublishTask.id.desc())
                 .limit(15)
@@ -392,6 +393,7 @@ def collect_recent_issues(*, limit: int = 30) -> dict[str, Any]:
 
             for cmt in session.exec(
                 select(CommentTask)
+                .where(CommentTask.archived == False)  # noqa: E712
                 .where(CommentTask.status.in_(["failed", "uncertain"]))
                 .order_by(CommentTask.id.desc())
                 .limit(15)

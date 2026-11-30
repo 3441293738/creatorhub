@@ -3733,6 +3733,54 @@
     background:color-mix(in srgb, var(--acc-soft) 50%, var(--surface));
   }
   .ac-sel-bar[hidden] { display:none; }
+  .cleanup-scope-banner {
+    display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+    padding:7px 10px; border-radius:var(--r-xs);
+    background:var(--surface-2); border:1px solid var(--line);
+    font-size:12px; color:var(--mut);
+  }
+  .cleanup-scope-banner b { color:var(--fg-strong); }
+  .cleanup-scope-list { display:flex; flex-direction:column; gap:8px; }
+  .cleanup-scope-opt {
+    display:flex; align-items:flex-start; gap:10px; padding:11px 13px;
+    border-radius:var(--r-sm); border:1px solid var(--line); background:var(--surface-2);
+    cursor:pointer; transition:border-color .15s var(--ease), background .15s var(--ease), box-shadow .15s var(--ease);
+  }
+  .cleanup-scope-opt:hover:not(.is-disabled) { border-color:var(--acc-ring); background:var(--surface); }
+  .cleanup-scope-opt:has(input:checked) {
+    border-color:var(--acc);
+    background:var(--selected-surface, color-mix(in srgb, var(--acc-soft) 55%, var(--surface)));
+    box-shadow:0 0 0 1px color-mix(in srgb, var(--acc) 22%, transparent);
+  }
+  .cleanup-scope-opt.is-disabled { opacity:.46; cursor:not-allowed; }
+  .cleanup-scope-opt input[type="radio"] { margin:2px 0 0; flex:0 0 auto; }
+  .cleanup-scope-copy { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+  .cleanup-scope-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .cleanup-scope-head b { font-size:13px; color:var(--fg-strong); font-weight:600; }
+  .cleanup-scope-count {
+    font:600 11.5px/1.2 var(--mono); padding:2px 8px; border-radius:999px;
+    background:var(--surface-3); color:var(--fg); white-space:nowrap;
+  }
+  .cleanup-scope-opt:has(input:checked) .cleanup-scope-count {
+    background:var(--acc-soft); color:var(--acc);
+  }
+  .cleanup-scope-copy small { font-size:12px; color:var(--mut); line-height:1.45; }
+  .cleanup-scope-copy small.is-warn { color:var(--warn); }
+  .cleanup-check-row {
+    display:flex; align-items:flex-start; gap:10px; padding:10px 12px;
+    border-radius:var(--r-sm); border:1px solid var(--line); background:var(--surface-2);
+    cursor:pointer;
+  }
+  .cleanup-check-row input[type="checkbox"] { margin:2px 0 0; flex:0 0 auto; }
+  .cleanup-check-copy { display:flex; flex-direction:column; gap:2px; }
+  .cleanup-check-copy b { font-size:12.5px; color:var(--fg-strong); font-weight:600; }
+  .cleanup-check-copy small { font-size:12px; color:var(--mut); line-height:1.45; }
+  .cleanup-guard-note {
+    display:flex; align-items:flex-start; gap:8px; padding:9px 11px;
+    border-radius:var(--r-sm); background:var(--info-soft);
+    border-left:3px solid var(--info); font-size:12px; color:var(--fg); line-height:1.5;
+  }
+  .cleanup-guard-note svg { width:15px; height:15px; color:var(--info); flex:0 0 auto; margin-top:2px; }
   @media(max-width:680px) {
     .ai-source-seg { grid-template-columns:1fr; }
   }
@@ -6797,19 +6845,29 @@
       <div class="card-head">
         <span class="card-ic"><svg><use href="#i-list"/></svg></span>
         <h2>发布记录 <span class="sub">本地草稿、排队中与历史发布任务</span></h2>
-        <div class="right" style="margin-left:auto">
-          <select id="pub-status-filter" aria-label="按状态筛选发布记录" onchange="renderPublishRows()" style="min-width:130px">
-            <option value="">全部状态</option>
-            <option value="draft">本地草稿</option>
-            <option value="pending">排队中</option>
-            <option value="publishing">执行中</option>
-            <option value="done">已完成</option>
-            <option value="failed">失败</option>
-            <option value="uncertain">结果待确认</option>
-          </select>
-        </div>
+      </div>
+      <div class="wb-list-tools">
+        <label class="wb-search-field"><svg aria-hidden="true"><use href="#i-logo"/></svg><input type="search" id="pub-task-search" placeholder="搜索发布标题、账号或状态" aria-label="搜索发布记录" oninput="renderPublishRows()"></label>
+        <select id="pub-status-filter" aria-label="按状态筛选发布记录" onchange="renderPublishRows()">
+          <option value="">全部状态</option>
+          <option value="draft">本地草稿</option>
+          <option value="pending">排队中</option>
+          <option value="publishing">执行中</option>
+          <option value="done">已完成</option>
+          <option value="failed">失败</option>
+          <option value="canceled">已取消</option>
+          <option value="uncertain">结果待确认</option>
+        </select>
+        <span class="filter-count" id="pub-task-count" role="status" aria-live="polite"></span>
+        <button type="button" class="ghost wb-toolbar-clear" id="pub-clear-btn" onclick="openPubClearModal()"><svg><use href="#i-trash"/></svg>一键清理</button>
+      </div>
+      <div id="pub-sel-bar" class="ac-sel-bar" hidden>
+        <span id="pub-sel-info" style="flex:1;font-size:12.5px">已选 0 条</span>
+        <button type="button" class="sm danger" id="pub-sel-delete-btn" onclick="batchDeleteSelectedPubTasks()"><svg><use href="#i-trash"/></svg>批量删除</button>
+        <button type="button" class="ghost sm" onclick="clearPubSelection()">清空选择</button>
       </div>
       <div class="table-wrap"><table aria-label="发布任务列表"><thead><tr>
+        <th class="task-check-col"><input type="checkbox" id="pub-check-all" aria-label="全选当前列表发布记录" onchange="toggleSelectAllPubTasks(this.checked)"></th>
         <th>标题</th><th>发布账号</th><th>类型 / 素材</th><th>来源</th><th>计划时间</th><th>状态</th><th style="text-align:right">操作</th>
       </tr></thead><tbody id="pub-table"></tbody></table></div>
     </div>
@@ -7048,10 +7106,13 @@
 
     <!-- 任务列表 -->
     <div class="card" data-section="tasks">
-      <div class="card-head"><span class="card-ic"><svg><use href="#i-msg"/></svg></span><h2>任务与审核 <span class="sub">原文与拟发文案对照审核 · 支持单条 AI 重写与批量处理</span></h2></div>
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-msg"/></svg></span>
+        <h2>任务与审核 <span class="sub">原文与拟发文案对照审核 · 支持单条 AI 重写、批量处理与一键清理</span></h2>
+      </div>
       <div class="wb-list-tools">
         <label class="wb-search-field"><svg aria-hidden="true"><use href="#i-logo"/></svg><input type="search" id="ac-task-search" placeholder="搜索对方原文、拟发文案、作品 ID 或昵称" aria-label="搜索评论任务" oninput="renderCommentTaskRows()"></label>
-        <select id="ac-task-filter" onchange="refreshCommentTasks()" style="max-width:170px;flex:0 0 auto" aria-label="按状态筛选评论任务">
+        <select id="ac-task-filter" onchange="refreshCommentTasks()" aria-label="按状态筛选评论任务">
           <option value="">全部状态</option>
           <option value="draft">草稿待审</option>
           <option value="pending">排队中</option>
@@ -7061,11 +7122,13 @@
           <option value="canceled">已取消</option>
         </select>
         <span class="filter-count" id="ac-task-count" role="status" aria-live="polite"></span>
+        <button type="button" class="ghost wb-toolbar-clear" id="ac-clear-btn" onclick="openAcClearModal()"><svg><use href="#i-trash"/></svg>一键清理</button>
       </div>
       <div id="ac-sel-bar" class="ac-sel-bar" hidden>
         <span id="ac-sel-info" style="flex:1;font-size:12.5px">已选 0 条</span>
-        <button type="button" class="sm" onclick="approveSelectedDrafts()"><svg><use href="#i-check"/></svg>通过所选草稿</button>
-        <button type="button" class="ghost sm danger" onclick="cancelSelectedTasks()">批量弃用/取消</button>
+        <button type="button" class="sm" id="ac-sel-approve-btn" onclick="approveSelectedDrafts()"><svg><use href="#i-check"/></svg>通过所选草稿</button>
+        <button type="button" class="ghost sm" id="ac-sel-cancel-btn" onclick="cancelSelectedTasks()">批量弃用/取消</button>
+        <button type="button" class="sm danger" id="ac-sel-delete-btn" onclick="batchDeleteSelectedAcTasks()"><svg><use href="#i-trash"/></svg>批量删除</button>
         <button type="button" class="ghost sm" onclick="clearAcTaskSelection()">清空选择</button>
       </div>
       <div id="ac-draft-bar" class="hint" style="display:none;align-items:center;gap:10px;border-left:3px solid var(--info);padding:8px 12px;margin-bottom:10px;background:var(--info-soft);border-radius:var(--r-xs)">
@@ -7073,7 +7136,7 @@
         <button type="button" class="sm" onclick="approveAllDrafts()"><svg><use href="#i-check"/></svg>通过全部可发草稿</button>
       </div>
       <div class="table-wrap"><table aria-label="自动评论任务记录"><thead><tr>
-        <th style="width:34px"><input type="checkbox" id="ac-task-check-all" aria-label="全选当前列表任务" onchange="toggleSelectAllAcTasks(this.checked)"></th>
+        <th class="task-check-col"><input type="checkbox" id="ac-task-check-all" aria-label="全选当前列表任务" onchange="toggleSelectAllAcTasks(this.checked)"></th>
         <th>原文与拟发文案</th><th>目标与账号</th><th>互动类型</th><th>计划时间</th><th>执行通道</th><th>状态</th><th style="text-align:right">操作</th>
       </tr></thead><tbody id="ac-task-table"></tbody></table></div>
     </div>

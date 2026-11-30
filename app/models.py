@@ -410,6 +410,7 @@ class PublishTask(SQLModel, table=True):
     next_allowed_at: Optional[datetime] = Field(default=None, index=True)
     source_platform: str = ""      # 来源(如 douyin),跨平台转发时填
     source_content_id: Optional[int] = None            # 来源作品记录 id
+    archived: bool = Field(default=False, index=True)  # 清理历史时归档隐藏,保留风控统计口径
     created_at: datetime = Field(default_factory=datetime.utcnow)
     done_at: Optional[datetime] = None
 
@@ -776,6 +777,7 @@ class CommentTask(SQLModel, table=True):
     blocked_at: Optional[datetime] = None
     next_allowed_at: Optional[datetime] = Field(default=None, index=True)
     method: str = ""               # 实际走的通道:manual | api | browser
+    archived: bool = Field(default=False, index=True)  # 清理时归档隐藏,保留去重与风控计数
     created_at: datetime = Field(default_factory=datetime.utcnow)
     done_at: Optional[datetime] = None
 
