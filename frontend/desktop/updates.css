@@ -140,10 +140,58 @@
 .update-plan {
   margin: 0 0 14px;
 }
+.update-select,
+.update-input {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--subtle-bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color .14s, background .14s, box-shadow .14s;
+}
+.update-select {
+  min-width: 170px;
+  cursor: pointer;
+}
+.update-select option {
+  background: var(--surface);
+  color: var(--fg);
+}
+.update-select:focus-visible,
+.update-input:focus-visible {
+  outline: none;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 28%, transparent);
+}
+.update-select:disabled,
+.update-input:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.update-proxy-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0 0 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.update-proxy-row .update-input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.update-proxy-row .button {
+  min-height: 40px;
+}
 @media (max-width: 480px) {
   .update-banner { padding: 16px; gap: 10px; }
   .update-banner .update-actions > .button { flex: 1 1 auto; }
   .desktop-updates .update-actions > .button { flex: 1 1 auto; }
   .update-detail .update-actions > .button { min-height: 44px; }
   .update-progress { padding: 12px; }
+  .update-select { width: 100%; }
+  .update-proxy-row .button { width: 100%; }
 }

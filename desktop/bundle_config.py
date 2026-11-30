@@ -15,8 +15,9 @@ def dependency_options(target):
         options += ["--exclude-module", package]
     for package in ("app", "xhshow", "uvicorn", "websockets", "yt_dlp_ejs"):
         options += ["--collect-submodules", package]
-    for package in ("app", "patchright", "xhshow", "imageio_ffmpeg", "tzdata", "webview", "yt_dlp_ejs"):
+    for package in ("app", "patchright", "xhshow", "imageio_ffmpeg", "tzdata", "webview", "yt_dlp_ejs", "certifi"):
         options += ["--collect-data", package]
+    options += ["--hidden-import", "socksio"]
     # collect-all used to copy distribution metadata implicitly. Preserve
     # version information and upstream license files when collecting precisely.
     for distribution in ("patchright", "xhshow", "imageio-ffmpeg", "tzdata", "pywebview",

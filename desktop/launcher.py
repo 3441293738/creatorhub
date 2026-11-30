@@ -256,7 +256,11 @@ def update_health_check() -> int:
             from app.api import diagnostics as api_diagnostics, matrix as api_matrix, progress as api_progress
             from desktop.controller import Controller
             from desktop.installer_assets import render_brand_icon
+            from desktop.update_network import build_ssl_context
             from desktop.web_shell import SHELL_ASSET_TYPES, ShellServer
+            import certifi
+            import httpx
+            import socksio
             import websockets.asyncio.client
             import yt_dlp
             from yt_dlp_ejs.yt import solver as yt_dlp_ejs_solver
@@ -273,6 +277,7 @@ def update_health_check() -> int:
             assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account
             assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_matrix and api_progress
             assert websockets.asyncio.client and Controller and ShellServer and SHELL_ASSET_TYPES.get("app.css") and webview
+            assert httpx and socksio and Path(certifi.where()).is_file() and build_ssl_context().cert_store_stats().get("x509_ca", 0) > 0
             assert yt_dlp and yt_dlp_ejs_solver.core() and yt_dlp_ejs_solver.lib()
             assert render_brand_icon(32).size == (32, 32)
             for web_asset in ("index.html", "app.js", "engine-settings.js", "workbench.js", "workbench.css", "agent.css"):

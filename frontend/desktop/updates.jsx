@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import "./updates.css";
 
 const busyStatuses = ["checking", "downloading", "verifying", "preparing", "installing"];
@@ -8,6 +8,12 @@ const megabytes = bytes => `${((Number(bytes) || 0) / 1024 / 1024).toFixed(1)} M
 export default function Updates({ state, disabled, act, Modal, Button, Icon, showSettings = true }) {
   const [dialog, setDialog] = useState(null), [selectedTag, setSelectedTag] = useState(null);
   const update = state.updates || { status: "idle", message: "手动检查正式版更新。" };
+  const savedProxyMode = update.proxy_mode || "auto";
+  const savedProxyUrl = update.proxy_url || "";
+  const [proxyMode, setProxyMode] = useState(savedProxyMode);
+  const [proxyUrl, setProxyUrl] = useState(savedProxyUrl);
+  useEffect(() => { setProxyMode(savedProxyMode); }, [savedProxyMode]);
+  useEffect(() => { setProxyUrl(savedProxyUrl); }, [savedProxyUrl]);
   const checking = update.status === "checking";
   const downloading = ["downloading", "verifying"].includes(update.status);
   const installing = ["preparing", "installing"].includes(update.status);
@@ -45,6 +51,39 @@ export default function Updates({ state, disabled, act, Modal, Button, Icon, sho
     <h2 id="updates-title">版本与更新</h2>
     <div className="setting-row"><div><b>CreatorHub {state.version}</b><span>下载不中断任务，安装前再次确认。</span></div><Button disabled={disabled || busy || ready} icon={checking ? "loader-circle" : "refresh-cw"} onClick={() => act("check_updates")}>{checking ? "正在检查…" : "检查更新"}</Button></div>
     <div className="setting-row"><label htmlFor="auto-check-updates"><b>自动检查新版本</b><span>安装版启动后在后台检查，每天最多一次。只提醒，不自动下载。</span></label><input id="auto-check-updates" className="switch" type="checkbox" role="switch" checked={update.auto_check !== false} disabled={disabled} onChange={e => act("update_preferences", { auto_check: e.target.checked })} /></div>
+    <div className="setting-row">
+      <label htmlFor="update-proxy-mode"><b>更新网络代理</b><span>默认自动识别系统代理（含 PAC / SOCKS5）并在需要时回退直连；如仅浏览器开启代理，可手动指定。</span></label>
+      <select id="update-proxy-mode" className="update-select" value={proxyMode} disabled={disabled || busy} onChange={async e => {
+        const next = e.target.value;
+        setProxyMode(next);
+        if (next !== "custom") {
+          const ok = await act("update_preferences", { proxy_mode: next }, "更新代理设置已保存");
+          if (!ok) setProxyMode(savedProxyMode);
+        }
+      }}>
+        <option value="auto">自动（跟随系统）</option>
+        <option value="direct">直连（不使用代理）</option>
+        <option value="custom">自定义代理</option>
+      </select>
+    </div>
+    {proxyMode === "custom" && <div className="update-proxy-row">
+      <input
+        type="text"
+        className="update-input"
+        aria-label="自定义更新代理地址"
+        placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:10808"
+        value={proxyUrl}
+        disabled={disabled || busy}
+        onChange={e => setProxyUrl(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !disabled && !busy) {
+            e.preventDefault();
+            act("update_preferences", { proxy_mode: "custom", proxy_url: proxyUrl }, "更新代理设置已保存");
+          }
+        }}
+      />
+      <Button disabled={disabled || busy} onClick={() => act("update_preferences", { proxy_mode: "custom", proxy_url: proxyUrl }, "更新代理设置已保存")}>保存代理</Button>
+    </div>}
     <div className={`update-status ${["error", "download_error", "install_error"].includes(update.status) ? "update-error" : ""}`} role="status" aria-live="polite" aria-busy={checking}>
       <span>{update.message}</span>{update.checked_at && <small>上次检查：{new Date(update.checked_at * 1000).toLocaleString("zh-CN", { hour12: false })}</small>}
     </div>

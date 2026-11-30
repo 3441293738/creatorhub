@@ -6,15 +6,18 @@ failed automatic timestamp writes still throttle this session.
 import json
 import math
 from pathlib import Path
+from desktop.update_network import normalize_proxy_url
 
 CHECK_INTERVAL = 24 * 60 * 60
+PROXY_MODES = {"auto", "direct", "custom"}
 
 
 class UpdatePolicy:
     def __init__(self, path=None):
         self.path = Path(path) if path else None
         self.data = {"auto_check": True, "last_check": 0, "skipped_tag": "",
-                     "deferred_tag": "", "deferred_until": 0}
+                     "deferred_tag": "", "deferred_until": 0,
+                     "proxy_mode": "auto", "proxy_url": ""}
         try:
             if not self.path or self.path.stat().st_size > 8192:
                 return
@@ -31,6 +34,16 @@ class UpdatePolicy:
                 value = saved.get(key)
                 if isinstance(value, str) and len(value) <= 64:
                     self.data[key] = value
+            mode = saved.get("proxy_mode")
+            if mode in PROXY_MODES:
+                self.data["proxy_mode"] = mode
+            raw_proxy = saved.get("proxy_url")
+            if isinstance(raw_proxy, str) and raw_proxy.strip():
+                normalized = normalize_proxy_url(raw_proxy)
+                if normalized:
+                    self.data["proxy_url"] = normalized
+            if self.data["proxy_mode"] == "custom" and not self.data["proxy_url"]:
+                self.data["proxy_mode"] = "auto"
         except (OSError, ValueError, OverflowError):
             pass
 

@@ -52,7 +52,8 @@ class Controller:
         self.export_file = None
         self.exiting = False
         self.install_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
-        self.updates = UpdateChecker(version(), home / "runtime" / "updates", self.install_dir)
+        self.updates = UpdateChecker(version(), home / "runtime" / "updates", self.install_dir,
+                                     log_path=home / "logs" / "update-check.log")
         self.installing_update = False
         self.install_worker = None
         self._consume_update_result()
@@ -288,11 +289,13 @@ class Controller:
                 "service_state": self.phase,
                 "uptime_seconds": int(time.monotonic() - self.started_at) if self.started_at else 0,
                 "exit_code": self.process.poll() if self.process else None,
+                "update_check": self.updates.diagnostic(),
                 "recent_events": recent_events,
             }
         summary["error_log_tail"] = read_log_tail(logs_dir / "error.log", max_lines=80, max_bytes=32768, for_export=True)
         summary["app_log_tail"] = read_log_tail(logs_dir / "app.log", max_lines=80, max_bytes=32768, for_export=True)
         summary["stdio_log_tail"] = read_log_tail(logs_dir / "service-stdio.log", max_lines=60, max_bytes=24576, for_export=True)
+        summary["update_check_log_tail"] = read_log_tail(logs_dir / "update-check.log", max_lines=60, max_bytes=16384, for_export=True)
         return summary
 
     def install_update(self, tag):
@@ -399,7 +402,12 @@ class Controller:
         if name == "check_updates":
             self.updates.check()
         elif name == "update_preferences":
-            self.updates.configure(data.get("auto_check"))
+            kwargs = {}
+            if "proxy_mode" in data:
+                kwargs["proxy_mode"] = data.get("proxy_mode")
+            if "proxy_url" in data:
+                kwargs["proxy_url"] = data.get("proxy_url")
+            self.updates.configure(data.get("auto_check") if "auto_check" in data else None, **kwargs)
         elif name in {"defer_update", "skip_update"}:
             self.updates.dismiss(data.get("tag"), skip=name == "skip_update")
             return {"ok": True, "message": "已忽略此版本，仍可在偏好设置中手动更新。" if name == "skip_update" else
