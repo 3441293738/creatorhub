@@ -12,7 +12,7 @@
 - 每个渠道的表单依次为显示名称、API 地址、API 协议、API 密钥、模型目录。「添加模型」支持 ID 与可选显示名称，保存后保留目录；「取消」恢复上次保存的表单。启用开关、工具调用、调用限制和 MCP 开关随渠道保存与切换。列表显示配置状态，不伪装成已通过连通测试。
 - 获取成功后先打开「选择模型」弹窗：搜索、勾选、全选搜索结果或取消全选，然后显式「更新目录」。首次默认勾选全部返回项；已有目录时保留原选择与别名，未出现在本次上游结果的手动条目也可继续勾选。取消或 Esc 不修改目录。模型行支持编辑显示名称、配置 ID、移除；当前使用的模型独立选择，移除快捷项不清空可直接使用的 ID。
 - 工作流：为抖音、小红书、海外小红书、快手、TikTok、哔哩哔哩、Instagram、Twitter、Facebook、YouTube 生成最多五步的关键词采集 / 主页作品监控草稿，查看参数后明确确认创建；视频号支持只读分析，暂不支持生成创建计划。
-- MCP：可选的官方 Python SDK stdio 桥接，只开放五个本地查询工具，不调用付费模型、不加载数据库或启动浏览器。
+- MCP：可选的官方 Python SDK stdio 桥接，只开放七个本地只读查询工具（`list_accounts`、`list_tasks`、`get_task`、`get_metrics`、`get_risk_events`、`list_media_transcripts`、`get_media_transcript`），不调用付费模型、不加载数据库或启动浏览器。
 - 不包含定时 AI 巡检 / 日报发送、自动修复配置、发布 / 私信 / 删除、源码修改、多模态上传、外部 MCP Client。这些不是首版的隐式执行能力。
 
 用户操作与 MCP 安装说明见 `guide/index.html#ai-agent`。模型与 MCP 开关均默认关闭；与原有自动评论 AI 配置独立。
@@ -94,7 +94,7 @@ Windows 安装包的 AI 助手无新增 Python 依赖。MCP SDK 放在独立环�
 - `GET /runs/{id}/events`：只读 SSE 订阅，先返回当前 `snapshot`，变化时继续推送；终态快照后返回 `done`。重连获取持久化的最新状态，不触发模型调用。不存在返回 404，访问边界与其他本地 API 一致。
 - `GET /runs/{id}/conversation`：该消息所在分支最近 30 轮（含证据 / 工作流）、`has_more` 和 `context_limit`；不调用模型。
 - `POST /workflows/{id}/apply`：`{confirmed: true, plan_hash}`。没有通用执行 / SQL / shell 工具。
-- `GET /tools`、`POST /tools/{name}`：MCP 开关开启后可用的只读工具；没有工作流提交工具。
+- `GET /tools`、`POST /tools/{name}`：MCP 开关开启后可用的只读工具（含账号、任务、指标、风控事件及已提取媒体文案检索 `list_media_transcripts` / `get_media_transcript`）；没有工作流提交工具。
 
 `mode` 为 `chat / diagnose / workflow`；诊断必须指定 `task_type`（`collections / publishes / comments / actions / monitors`）和数字任务 ID。
 工具字段不能扩大已选择的平台 / 账号范围。每次分析单独收集当前证据；只有显式提供合法 `parent_run_id` 才会带上有界、同范围的历史问答。

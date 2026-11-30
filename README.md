@@ -13,7 +13,7 @@
   </a>
 </p>
 
-统一管理多平台账号矩阵、汇总预览全站内容、采集与监控动态、下载素材并执行跨平台发布与互动任务。账号登录态、数据库与媒体文件保存在本地，各平台能力以[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)为准。
+统一管理多平台账号矩阵、汇总预览全站内容、采集与监控动态、下载素材、提取视频/图文文案与 AI 拆解，并执行跨平台发布与互动任务。账号登录态、数据库与媒体文件保存在本地，各平台能力以[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)为准。
 
 > 在线预览使用脱敏示例数据，仅展示界面与交互；真实登录、采集、下载和发布需要在本地运行。
 
@@ -74,7 +74,7 @@ chmod +x start.sh
 详细功能、平台差异、操作步骤和配置统一维护在 **[使用指南](https://3441293738.github.io/creatorhub/guide/)**：
 
 - 按平台上手：[抖音](https://3441293738.github.io/creatorhub/guide/douyin/) · [小红书](https://3441293738.github.io/creatorhub/guide/xhs/) · [海外小红书](https://3441293738.github.io/creatorhub/guide/rednote/) · [快手](https://3441293738.github.io/creatorhub/guide/kuaishou/) · [视频号](https://3441293738.github.io/creatorhub/guide/shipinhao/) · [TikTok](https://3441293738.github.io/creatorhub/guide/tiktok/) · [哔哩哔哩](https://3441293738.github.io/creatorhub/guide/bilibili/) · [Instagram](https://3441293738.github.io/creatorhub/guide/instagram/) · [Twitter](https://3441293738.github.io/creatorhub/guide/twitter/) · [Facebook](https://3441293738.github.io/creatorhub/guide/facebook/) · [YouTube](https://3441293738.github.io/creatorhub/guide/youtube/)
-- 日常使用：[全平台矩阵与汇总预览](https://3441293738.github.io/creatorhub/guide/#matrix) · [功能手册](https://3441293738.github.io/creatorhub/guide/#monitor) · [配置与账号环境](https://3441293738.github.io/creatorhub/guide/#settings) · [更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)
+- 日常使用：[全平台矩阵与汇总预览](https://3441293738.github.io/creatorhub/guide/#matrix) · [文案提取与 AI 拆解](https://3441293738.github.io/creatorhub/guide/#transcripts) · [功能手册](https://3441293738.github.io/creatorhub/guide/#monitor) · [配置与账号环境](https://3441293738.github.io/creatorhub/guide/#settings) · [更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)
 - 开发参考：[配置示例](config.example.yaml) · [更新日志](CHANGELOG.md) · [文档维护](guide/README.md)
 
 ## 技术栈

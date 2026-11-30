@@ -24,6 +24,7 @@
       <a href="#first-task">03 · 完成第一个任务</a>
       <p>按功能查阅</p>
       <a href="#matrix">全平台矩阵与汇总预览</a>
+      <a href="#transcripts">视频/图文文案提取</a>
       <a href="#monitor">主页作品监控</a><a href="#collection">关键词采集</a>
       <a href="#comments">评论与弹幕监控</a><a href="#download">链接下载</a>
       <a href="#publish">发布、转发与矩阵群发</a><a href="#my-content">矩阵数据、私信与单号管理</a>
@@ -66,6 +67,7 @@
       <tr><th scope="row">关键词采集</th><td>关键词搜索</td><td>关键词搜索</td><td>关键词搜索</td><td>关键词搜索</td><td>关键词搜索（微信通道）</td><td>关键词视频</td><td>关键词搜索</td><td>关键词 / 话题（#hashtag）</td><td>关键词 / 搜索算子 / #hashtag</td><td>关键词动态搜索</td><td>关键词视频（含上传时间/时长/排序筛选）</td></tr>
       <tr><th scope="row">视频弹幕</th><td>支持</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>支持（XML 时间轴弹幕）</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
       <tr><th scope="row">内容下载</th><td>可选画质</td><td>图集 / 视频</td><td>图集 / 视频</td><td>支持</td><td>分享链接；加密视频需连接微信通道</td><td>视频；可随采集 / 监控下载</td><td>可选画质（含 1080P 无损合成）/ 图文动态</td><td>单图 / 轮播图集 / Reels / 视频</td><td>原图（最多 4 图）/ 最高码率 MP4 视频</td><td>帖子图片 / Reels / Watch 视频（fb.watch）</td><td>视频 / Shorts（yt-dlp + FFmpeg 无损合流 MP4）</td></tr>
+      <tr><th scope="row">文案提取与 AI 拆解</th><td>视频 / 图文 / 评论融合</td><td>视频 / 多图笔记 / 评论融合</td><td>视频 / 多图笔记 / 评论融合</td><td>视频 / 图文 / 评论融合</td><td>解密视频 / 图文 / 评论融合</td><td>视频 / 字幕 / 评论融合</td><td>视频（含内封字幕）/ 图文动态</td><td>Reels / 轮播图集 / 单图</td><td>视频 / 多图 / 纯文本推文</td><td>Reels / Watch / 图文帖子</td><td>长视频 / Shorts（原生字幕优先）</td></tr>
       <tr><th scope="row">发布</th><td>支持</td><td>图集 / 视频 / 定时</td><td>图集 / 视频 / 定时（页面 / 协议）</td><td>支持</td><td>支持</td><td>单视频 / 本地定时队列</td><td>分区视频投稿 / 图文动态 / 定时</td><td>单图 / 轮播 / Reels / Story / 首评 / 定时</td><td>纯文本 / 最多 4 图 / 单视频 / 回复权限 / 首评串推 / 定时</td><td>个人动态 / 公共主页（i_user）/ 群组 / Story / 首评 / 定时</td><td>YouTube Studio 视频 / Shorts / 多频道 / Tags / 播单 / 缩略图 / 首评</td></tr>
       <tr><th scope="row">自动评论规则</th><td>支持</td><td>支持</td><td>—</td><td>支持</td><td>—</td><td>—；使用手动评论 / 回复任务</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td></tr>
       <tr><th scope="row">本账号管理</th><td>作品 / 关注 / 粉丝 / 私信</td><td>作品 / 关注 / 粉丝 / 私信</td><td>本账号作品 / 可见性 / 删除</td><td>作品 / 关注 / 粉丝</td><td>作品 / 数据 / 评论</td><td>本账号作品 / 数据</td><td>作品 / 关注 / 粉丝 / 私信 / 诊断数据</td><td>作品 / 关注 / 粉丝 / Direct 私信</td><td>推文 / 关注 / 粉丝 / 私信</td><td>动态 / 好友与关注 / 公共主页与群组 / Messenger 私信</td><td>频道视频 / 订阅列表 / 数据分析</td></tr>
@@ -150,10 +152,10 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
         <li><strong>十一平台态势矩阵卡：</strong>一屏查看十一个平台的在线账号数、粉丝净增、启用监控数、今日入库作品与评论，支持勾选「折叠空平台」精简顶部切换栏，点击卡片即可切入对应平台。</li>
         <li><strong>近期捕获与发布排期：</strong>同屏预览最新高赞入库内容、今日待发/发布中队列与近 7 日采集发布趋势。</li>
       </ul>
-      <h3>2. 汇总预览库（四源合一分栏快览）</h3>
+      <h3>2. 汇总预览库（五源合一预览与提文案工作台）</h3>
       <ul>
-        <li><strong>统一内容源：</strong>将「主页作品监控」「关键词采集」「自有账号作品」「分享链接下载」四类记录汇总到同一视觉画廊（支持切换紧凑列表），可按平台、内容源、视频/图集、点赞门槛、仅看本地已就绪与关键词组合筛选。</li>
-        <li><strong>右侧固定快览器：</strong>点击任一作品即可在右侧分栏直接播放本地视频、左右翻阅多图图集、查阅完整文案与本地已抓取的高赞评论，无需频繁弹窗；支持键盘 <kbd>J</kbd> / <kbd>K</kbd> 上下快速切换审阅，以及一键打开所在文件夹或带入矩阵群发。</li>
+        <li><strong>统一内容源：</strong>将「主页作品监控」「关键词采集」「自有账号作品」「分享链接下载」「本地提取（上传音视频/图集）」五类记录汇总到同一视觉画廊（支持切换紧凑列表），可按平台、内容源、视频/图集、点赞门槛、仅看本地已就绪、仅看已提文案与关键词组合筛选，并支持勾选多条批量提文案或导出 Excel 文案总表。</li>
+        <li><strong>沉浸式媒体预览与 AI 文案工作台：</strong>点击任一作品即可打开预览与 AI 文案拆解工作台，同屏播放本地视频、翻阅多图图集、一键提取精校文案与 AI 爆款拆解（点击逐字稿时间点可联动视频跳转播放），无需离开页面即可打开极速配置弹窗；支持键盘 <kbd>J</kbd> / <kbd>K</kbd> 快速切换上/下一条审阅，以及一键将精校文案或二创改写稿连同素材带入矩阵群发。</li>
       </ul>
       <h3>3. 账号矩阵与批量运维</h3>
       <ul>
@@ -166,6 +168,29 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
         <li><strong>矩阵数据与私信：</strong>默认展示全矩阵账号粉丝/播放/获赞排行、跨账号已发作品墙（支持一键筛选 0 播预警或异常状态作品）以及<strong>全平台聚合私信收件箱</strong>；切换到具体平台后，点击「单账号精细管理」即可操作单账号作品同步、关注/粉丝列表与会话回复。</li>
         <li><strong>矩阵多号错峰群发：</strong>在全平台「矩阵群发」或单平台「内容发布 → 矩阵多号群发」中，上传一次视频或图文素材与主文案，即可按矩阵组或「创作主号」一键勾选多平台目标账号（误选采集小号自动提示），设置<strong>错峰间隔分钟数</strong>（各账号按序顺延定时入队），并在右侧按平台实时核对标题字数上限、单独覆盖特定平台标题与可见范围。</li>
       </ul>
+    </section>
+
+    <section id="transcripts">
+      <h2>视频/图文文案提取与 AI 爆款拆解</h2>
+      <p class="path">入口：全平台或单平台 → 汇总预览库（点击作品打开「AI 文案与拆解」工作台 / 顶部「上传本地文件提文案」）；作品记录 / 采集结果 / 链接下载历史 →「提文案」或「批量提文案」；配置在「系统设置 → 文案提取」</p>
+      <p><strong>适用：</strong>覆盖全部十一个平台已下载到本地的视频、音频与多图图文作品、通用分享链接下载记录，以及直接从电脑上传的本地 MP4 / MOV / MP3 / M4A / JPG / PNG 等素材（Twitter、Facebook 纯文字动态亦可直接做结构拆解与改写）。无需安装显卡驱动或重型离线模型权重，统一复用内置 FFmpeg 与云端/本地兼容接口。</p>
+      <h3>1. 三步极简配置（点选卡片即用）</h3>
+      <p>首次使用可在「系统设置 → 文案提取」或汇总预览库右侧的<strong>「接口配置」</strong>弹窗中按需点选一种方案：</p>
+      <ul>
+        <li><strong>仅用现有 AI 渠道（免配语音 Key）：</strong>零额外密钥立即可用。自动优先直读原生软字幕（0 成本），对无软字幕视频通过快速关键帧采样交由现有渠道的视觉大模型识别画面硬字幕/花字与图文卡片，并完成 AI 拆解。</li>
+        <li><strong>硅基流动 SenseVoice（国内纯口播推荐）：</strong>已内置接口地址与中文高速 <code>FunAudioLLM/SenseVoiceSmall</code> 模型，只需粘贴 1 个硅基流动 API Key 即可转写无字幕口播视频，并自动按语速与标点停顿拆句对轨。</li>
+        <li><strong>本地离线语音服务（免费免 Key）：</strong>连接本机自建的 <code>faster-whisper-server</code> 或 <code>whisper.cpp --server</code>（默认 <code>http://127.0.0.1:8000/v1</code>），全程免密钥且自动绕过系统代理。</li>
+        <li><strong>Groq / OpenAI / 共享渠道复用：</strong>一键套用海外高速 <code>whisper-large-v3-turbo</code>、OpenAI 官方转写或直接复用含语音模型的共享渠道。</li>
+      </ul>
+      <p>在第二步选择共享模型渠道后，系统会<strong>自动过滤隐藏画图（如 <code>gpt-image</code>）、向量、TTS 与专用代码审查模型</strong>，仅列出可用的对话/多模态拆解模型供点选；若电脑开启了 Clash / v2ray 等代理软件（尤其是 Fake-IP 模式），请将「网络访问方式」选为<strong>「跟随本机系统代理」</strong>，点击「一键检测当前配置」确认通过后保存。</p>
+      <h3>2. 提取、换模板重解析与导出联动</h3>
+      <ol>
+        <li>在「汇总预览库」选中作品，选择预设模板（内置<strong>口播精校纯文案 / 爆款结构拆解 / 分镜逐字脚本表 / 跨平台二创改写</strong> 4 套模板，支持自定义预设）并点击<strong>「一键提取」</strong>；也可在作品记录、采集结果或下载历史直接点击「提文案」或勾选多条「批量提文案」（实时进度显示在右上角「活动中心」）。</li>
+        <li>相同媒体通过 <code>SHA-256</code> 指纹自动复用已有转写结果，绝不重复消耗语音额度；提取完成后切换其他预设模板点击<strong>「换模板解析」</strong>可 0 语音成本重新执行 AI 拆解（可附加自定义补充指令）。</li>
+        <li>在右侧面板可在线微调并保存「精校文案」、在「逐字稿 / 画面文字」中点击任意时间戳联动上方视频跳转播放、在「AI 拆解」查看前 3 秒钩子 / 痛点 / 分镜表 / 高赞评论对照，或点击<strong>「带入群发」</strong>将精校文案或二创改写成品一键填入矩阵发布编辑器。</li>
+        <li>支持单条导出 <code>TXT</code>、<code>SRT</code>（可直接拖入剪映 / Premiere）、<code>Markdown</code>、<code>JSON</code> 及批量导出结构化 <code>.xlsx</code> 文案总表；默认自动在原媒体同目录（或指定归档目录）同步生成 <code>.transcript.md</code> 与 <code>.srt</code> 旁路文件，外部 Codex / Claude Code / Cursor 可直接读取或通过本地 MCP 工具检索。</li>
+      </ol>
+      <div class="success"><strong>完成标志：</strong>作品卡片显示「已提文案」，右侧可切换查看精校文案、可点击跳转的逐字稿或画面文字与 AI 结构拆解，对应目录按开关生成 <code>.transcript.md</code> / <code>.srt</code> 文件。</div>
     </section>
 
     <section id="monitor">
@@ -305,7 +330,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
 
     <section id="settings">
       <h2>设置与账号环境</h2><p class="path">入口：系统设置；账号环境在“账号矩阵 → 浏览器内核 / 代理池”</p>
-      <dl><dt>外观与体验</dt><dd>切换浅色、深色等显示选项；平台配色与主题分别控制。</dd><dt>下载设置</dt><dd>调整保存目录与默认下载选项。改动后用一条内容确认实际落盘位置。</dd><dt>AI 文案</dt><dd>按页面字段配置自己的服务地址、模型和密钥，在实际生成文案时核对效果。服务可能产生第三方费用，发送前检查生成内容；不用 AI 时可跳过。</dd><dt>采集与运行</dt><dd>调整浏览器、调度等运行参数。新手先保留默认，修改前记录原值，一次只调整一项。</dd><dt>视频号微信通道</dt><dd>连接本机已登录的桌面微信，开启视频号搜索、他人主页、评论与视频下载。只用本账号功能时可以不配置，步骤见<a href="#channels-wechat">视频号微信通道</a>。</dd></dl>
+      <dl><dt>外观与体验</dt><dd>切换浅色、深色等显示选项；平台配色与主题分别控制。</dd><dt>下载设置</dt><dd>调整保存目录与默认下载选项。改动后用一条内容确认实际落盘位置。</dd><dt>AI 文案</dt><dd>按页面字段配置自动评论与回复的文案生成渠道、模型与人设预设，在实际生成文案时核对效果。服务可能产生第三方费用，发送前检查生成内容；不用 AI 时可跳过。</dd><dt>文案提取</dt><dd>通过四选一场景卡片配置视频/图文语音转写与 AI 爆款拆解渠道（支持免额外语音 Key 视觉兜底、硅基流动 SenseVoice、Groq/OpenAI 与本地免 Key 服务），管理自定义拆解预设及 <code>.transcript.md</code> / <code>.srt</code> 自动落盘开关；步骤见<a href="#transcripts">视频/图文文案提取</a>。</dd><dt>采集与运行</dt><dd>调整浏览器、调度等运行参数。新手先保留默认，修改前记录原值，一次只调整一项。</dd><dt>视频号微信通道</dt><dd>连接本机已登录的桌面微信，开启视频号搜索、他人主页、评论与视频下载。只用本账号功能时可以不配置，步骤见<a href="#channels-wechat">视频号微信通道</a>。</dd></dl>
       <h3 id="browser-environment">账号隔离与代理</h3><p>每个账号有独立的持久化浏览器 Profile、底层语言首选项、确定性硬件指纹种子与 TLS 握手指纹，Cookie、缓存和本地存储互不共享，也与日常个人 Chrome 配置完全分开。浏览器环境默认阻断非代理 WebRTC UDP 旁路泄露；Profile 带有跨进程占用保护，不要让其他 Chrome 进程同时打开项目账号的 Profile，也不要随意删除它。</p>
       <p><strong>弹性代理、跨区防错配与防关联风险提醒：</strong>系统不强制要求「一号一代理」，也不阻断「本机直连」——无论是无代理直接走本机网络，还是在同区代理节点较少时多个账号复用同一代理，均可正常完成登录、浏览器打开与读写任务。自动分配严格区分国内与海外平台（国内平台仅自动匹配中国大陆或未测节点，海外平台仅自动匹配非中国大陆或未测节点，绝不将反方向地区节点自动错配以免连接被拒）。当检测到<strong>海外平台本机直连</strong>、<strong>同平台多账号共用本机 IP</strong>或<strong>同平台多账号共用同一代理 / 出口 IP</strong>时，结构化代理选择器、全局大盘、账号矩阵与风控中心会自动高亮防关联提醒，建议多账号矩阵与海外平台尽量配置独立住宅代理以降低同 IP 连坐风险。<code>socks5://</code> 代理在协议与下载通道会自动升级为远程 DNS 解析（<code>socks5h://</code>）以防本地 DNS 污染。</p>
       <p><strong>代理池管理与批量导入：</strong>支持 HTTP、HTTPS、SOCKS5 及账号密码认证。除标准代理 URL 外，单条添加和批量导入均原生识别服务商常见的六种导出格式：<code>主机:端口:用户名:密码</code>、<code>主机,端口,用户名,密码</code>、<code>主机:端口@用户名:密码</code>、<code>用户名:密码:主机:端口</code>、<code>用户名:密码@主机:端口</code>、<code>主机:端口##用户名##密码</code>；未填备注时可按探测到的出口归属地自动命名，批量导入支持自动并发测速补齐归属地。代理池面板支持按连通状态、空闲/已绑、大陆/境外快速筛选及多选批量测速、按地区命名、启停与删除，并直接展示每个节点绑定的具体账号胶囊与网关通道特征标识；节点“编辑”支持同时修改备注、完整代理地址与账密并自动同步给关联账号。同出口多个账号集中触发风险时，可进入出口组熔断。不要把代理密码或账号 Profile 分享到公开反馈中。</p>
@@ -355,7 +380,8 @@ proxies: []</code></pre>
       <p>默认数据布局如下；若配置了自定义路径，以实际目录为准。配置文件、数据库、登录态与媒体默认不提交到 Git。</p>
       <pre><code>data/
 ├─ creatorhub.db   # SQLite 数据库
-├─ media/          # 下载内容（含视频旁路 .cover.jpg 封面）
+├─ media/          # 下载内容（含视频旁路 .cover.jpg 封面与可选 .transcript.md / .srt 文案字幕）
+├─ uploads/        # 本地上传待发布与文案提取素材
 ├─ thumbs/         # 全平台封面与头像本地持久化缓存
 └─ profiles/       # 账号浏览器配置与登录态</code></pre>
       <p>完整配置字段见 <a href="https://github.com/3441293738/creatorhub/blob/main/config.example.yaml">config.example.yaml</a>。需要手动改配置时先停止服务并备份 <code>config.yaml</code>，注意 YAML 缩进，用空格而不是 Tab，保存后重启验证。</p>
@@ -383,7 +409,7 @@ proxies: []</code></pre>
       <p>每次分析最多 180 秒、12 次工具调用，轮数和单次输出上限可配置；同时最多两项分析。超时、停止或服务重启后不会自动重新付费调用模型。分析和草稿保存在本地数据库，包含问题、脱敏证据和工具记录。API Key 不回传到页面，但与现有设置一样保存在本机数据库中，请保护数据库与备份，不要公开分享。</p>
       <p>更换模型地址或协议时须重新输入或明确清除密钥，避免把旧密钥发送到新服务。对兼容接口可选择 <code>max_tokens</code> 或 <code>max_completion_tokens</code>。Gemini 等服务可通过其兼容接口或自行部署的协议适配网关接入；这不代表所有模型均支持工具调用或多模态输入。当前助手处理文本与结构化业务数据。</p>
       <h3>连接外部 MCP 客户端</h3>
-      <p>首版提供独立 stdio 服务，仅开放 <code>list_accounts</code>、<code>list_tasks</code>、<code>get_task</code>、<code>get_metrics</code> 和 <code>get_risk_events</code>。先启动本地工作台并保存「开放本机 MCP 查询」。MCP 查询本身不调用模型，外部客户端使用模型时按其配置计费。</p>
+      <p>提供独立 stdio 服务，仅开放 <code>list_accounts</code>、<code>list_tasks</code>、<code>get_task</code>、<code>get_metrics</code>、<code>get_risk_events</code>、<code>list_media_transcripts</code> 和 <code>get_media_transcript</code> 共 7 个本地只读查询工具（外部 Codex / Claude Code / Cursor 可直接按平台、来源或关键词检索已提取的视频/图文逐字稿、精校文案、AI 拆解结论与本地媒体路径）。先启动本地工作台并保存「开放本机 MCP 查询」。MCP 查询本身不调用模型，外部客户端使用模型时按其配置计费。</p>
       <p>源码用户在项目根目录创建独立环境安装可选依赖；无需更改主程序依赖：</p>
       <pre><code>.venv\Scripts\python.exe -m venv .venv-mcp
 .venv-mcp\Scripts\python.exe -m pip install -r requirements-mcp.txt</code></pre>
@@ -432,6 +458,7 @@ proxies: []</code></pre>
       <details><summary>视频号提示“需要连接本机已登录微信”</summary><p>关键词搜索、他人主页、评论监控和视频下载都依赖<a href="#channels-wechat">本机微信通道</a>。到“设置 → 视频号微信通道”确认根证书已安装、代理已启动，并在桌面微信里打开过一次视频号页面；状态显示“等待模块加载”时稍等再点“检测微信连通”。读取策略设为 <code>browser</code> 时不会使用本机微信。</p></details>
       <details><summary>开启视频号代理后网页打不开 / 系统代理没恢复</summary><p>先在“视频号微信通道”点击“停止”，会恢复启动前备份的系统代理。软件异常退出时，下次启动会自动恢复。仍不正常时，到 Windows“设置 → 网络和 Internet → 代理”检查并关闭指向 <code>127.0.0.1</code> 的手动代理。</p></details>
       <details><summary>下载成功但找不到文件 / 没声音 / 画质不够</summary><p>查看下载记录与当前保存目录，默认文件在 <code>data/media/</code> 下。媒体处理异常先更新依赖；项目可使用 Python 依赖附带的 ffmpeg，也可使用加入 PATH 的系统 ffmpeg。画质还受源资源限制。</p></details>
+      <details><summary>文案提取提示“连接语音转写接口超时”，或逐字稿时间轴怎么选？</summary><p>若电脑开启了 Clash / Mihomo / v2ray 等代理软件（特别是 Fake-IP DNS 模式），直连会被虚拟 IP 拦截超时，请在「系统设置 → 文案提取」（或预览库右侧「接口配置」弹窗）将「网络访问方式」切换为<strong>「跟随本机系统代理」</strong>后保存重试（连接本机 <code>127.0.0.1</code> 离线语音服务会自动绕过代理）。硅基流动 <code>SenseVoiceSmall</code> 等纯文本高速模型不返回原生时间戳，系统已自动按音节与标点停顿拆句对轨；如需字词级原声时间轴，可选用 Groq <code>whisper-large-v3-turbo</code> 或本地 <code>faster-whisper</code> 模型。</p></details>
       <details><summary>看到“本机直连提醒”或“共用代理提醒”会影响任务运行吗？</summary><p>不会拦截任务。这两项属于非阻断式的防关联风险提醒，登录、浏览器与自动任务均可照常执行；仅当账号已显式绑定了代理且该代理连接故障或被停用时，任务才会暂停等待修复（也可在账号“代理”中清除代理改走本机直连）。若同平台运营多个核心账号，仍建议尽量在“代理池”配置独立住宅代理实现一号一 IP。</p></details>
       <details><summary>登录报错 ERR_SOCKS_CONNECTION_FAILED，或代理池显示“可连接”但打不开抖音 / 小红书？</summary><p>代理池通用测试访问的是海外公共测速接口（<code>ipinfo.io</code> / <code>ipify.org</code>），而绝大多数海外住宅代理服务商（如 IPWO 等）出于合规策略会在服务端拦截发往中国大陆域名（<code>douyin.com</code>、<code>xiaohongshu.com</code>、<code>bilibili.com</code> 等）的连接请求，导致浏览器报 <code>ERR_SOCKS_CONNECTION_FAILED</code>。登录抖音、小红书、快手、视频号、哔哩哔哩等国内平台时，请使用<strong>本机直连</strong>或配置<strong>中国大陆出口代理</strong>；海外住宅代理专供 TikTok、Instagram、Twitter、海外小红书使用。</p></details>
       <details><summary>任务一直等待，重启后也没有立即执行</summary><p>查看“任务队列”和“风控中心”的账号状态，确认审核、活跃时段、限额、共享间隔、代理和风险冷却。等待不是卡死的充分证据，重复提交可能制造重复任务。</p></details>
