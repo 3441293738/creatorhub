@@ -36,6 +36,7 @@ from app.models import (
     CommentRecord,
     CommentTask,
     ContentRecord,
+    ContentTranscript,
     DmConversation,
     DouyinAccount,
     FollowEdge,
@@ -79,9 +80,11 @@ ALL_PLATFORMS: tuple[str, ...] = (
 GROUP_COLORS = {"blue", "rose", "emerald", "amber", "violet", "cyan", "slate"}
 MEDIA_EXTENSIONS = {
     ".mp4", ".mov", ".webm", ".mkv", ".m4v",
+    ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac",
     ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif",
 }
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
+AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac"}
 
 
 def _norm_platform(platform: str | None) -> str:
@@ -1519,61 +1522,9 @@ async def matrix_hub_analytics(
 # ─────────────────── 统一内容素材画廊与右侧分栏快览 ───────────────────
 
 def _resolve_record_local_files(source_kind: str, rec: Any) -> list[Path]:
-    """安全解析数据库记录对应的本地媒体文件列表（视频或图集多图）。"""
-    files: list[Path] = []
-    if source_kind in {"monitor", "collection"}:
-        raw = str(getattr(rec, "local_path", "") or "").strip()
-        if not raw:
-            return []
-        try:
-            p = Path(raw).expanduser().resolve(strict=True)
-        except (OSError, RuntimeError):
-            return []
-        if p.is_file() and p.stat().st_size > 0:
-            aweme_id = str(getattr(rec, "aweme_id", "") or "").strip()
-            if getattr(rec, "media_type", "") == "images" and aweme_id and p.parent.is_dir():
-                siblings = sorted(
-                    f for f in p.parent.glob(f"{aweme_id}_*")
-                    if f.is_file()
-                    and ".cover." not in f.name.lower()
-                    and f.suffix.lower() in MEDIA_EXTENSIONS
-                    and f.stat().st_size > 0
-                )
-                if siblings:
-                    return siblings
-            return [p]
-        if p.is_dir():
-            aweme_id = str(getattr(rec, "aweme_id", "") or "").strip()
-            pattern = f"{aweme_id}_*" if aweme_id else "*"
-            for f in sorted(p.glob(pattern)):
-                try:
-                    if (
-                        f.is_file()
-                        and ".cover." not in f.name.lower()
-                        and f.suffix.lower() in MEDIA_EXTENSIONS
-                        and f.stat().st_size > 0
-                    ):
-                        files.append(f)
-                except OSError:
-                    continue
-            return files
-    elif source_kind == "share":
-        try:
-            raw_list = json.loads(getattr(rec, "files_json", "[]") or "[]")
-        except Exception:
-            raw_list = []
-        if isinstance(raw_list, list):
-            for entry in raw_list:
-                candidate = entry.get("path") if isinstance(entry, dict) else entry
-                if not candidate:
-                    continue
-                try:
-                    p = Path(str(candidate)).expanduser().resolve(strict=True)
-                    if p.is_file() and p.suffix.lower() in MEDIA_EXTENSIONS and p.stat().st_size > 0:
-                        files.append(p)
-                except (OSError, RuntimeError):
-                    continue
-    return files
+    """安全解析数据库记录对应的本地媒体文件列表（复用 app.transcript.media_prep 统一实现）。"""
+    from app.transcript.media_prep import resolve_record_local_files
+    return resolve_record_local_files(source_kind, rec)
 
 
 @router.get("/api/matrix/media-hub")
@@ -1582,6 +1533,7 @@ async def list_media_hub(
     source_kind: str = "all",
     media_type: str = "",
     local_only: bool = False,
+    transcript_only: bool = False,
     min_likes: int = 0,
     q: str = "",
     sort: str = "latest",
@@ -1590,7 +1542,7 @@ async def list_media_hub(
 ):
     pf_filter = _norm_platform(platform)
     src = str(source_kind or "all").strip().lower()
-    if src not in {"all", "monitor", "collection", "own", "share"}:
+    if src not in {"all", "monitor", "collection", "own", "share", "local"}:
         src = "all"
     m_type = str(media_type or "").strip().lower()
     query_text = str(q or "").strip().lower()
@@ -1599,9 +1551,25 @@ async def list_media_hub(
     page_size = max(1, min(120, int(page_size or 24)))
 
     unified: list[dict[str, Any]] = []
-    source_counts = {"monitor": 0, "collection": 0, "own": 0, "share": 0}
+    source_counts = {"monitor": 0, "collection": 0, "own": 0, "share": 0, "local": 0}
 
     with get_session() as session:
+        # 一次性加载最新文案状态索引，供卡片徽章和「仅已提文案」快筛使用
+        tr_map: dict[tuple[str, int], dict[str, Any]] = {}
+        for tr_id, tr_sk, tr_sid, tr_st, tr_pr in session.exec(
+            select(
+                ContentTranscript.id,
+                ContentTranscript.source_kind,
+                ContentTranscript.source_id,
+                ContentTranscript.status,
+                ContentTranscript.analysis_preset,
+            ).order_by(ContentTranscript.id.asc())
+        ).all():
+            tr_map[(str(tr_sk), int(tr_sid or 0))] = {
+                "transcript_id": int(tr_id or 0),
+                "transcript_status": str(tr_st or ""),
+                "transcript_preset": str(tr_pr or ""),
+            }
         mon_map = {}
         for m in session.exec(select(MonitorTarget)).all():
             if m.id is not None:
@@ -1797,6 +1765,68 @@ async def list_media_hub(
                 "_captured_ts": r.created_at.timestamp() if r.created_at else 0,
             })
 
+        # 5) 本地直接上传提取记录 (source_kind == 'local')
+        l_stmt = select(ContentTranscript).where(ContentTranscript.source_kind == "local")
+        if pf_filter:
+            l_stmt = l_stmt.where(ContentTranscript.platform == pf_filter)
+        for r in session.exec(l_stmt).all():
+            source_counts["local"] += 1
+            if src not in {"all", "local"}:
+                continue
+            local_files = _resolve_record_local_files("local", r)
+            local_ready = len(local_files) > 0
+            if local_only and not local_ready:
+                continue
+            norm_mtype = "images" if r.media_type == "images" else "video"
+            if m_type in {"video", "images"} and norm_mtype != m_type:
+                continue
+            if min_likes > 0:
+                continue
+            if query_text and query_text not in f"{r.title} {r.polished_text} {r.raw_transcript} {r.item_key}".lower():
+                continue
+            first_img_cover = (
+                f"/api/matrix/media-hub/local-file?source_kind=local&id={r.id}&index=0"
+                if (local_files and r.media_type == "images")
+                else ""
+            )
+            unified.append({
+                "uid": f"local:{r.id}",
+                "source_kind": "local",
+                "id": r.id,
+                "platform": r.platform if r.platform in ALL_PLATFORMS else "douyin",
+                "aweme_id": r.item_key or "",
+                "desc": r.title or "（本地上传媒体）",
+                "author_name": r.author_name or "本地上传",
+                "group_name": "",
+                "source_label": "本地上传提取",
+                "media_type": norm_mtype,
+                "cover_url": first_img_cover,
+                "duration": int(round(float(r.duration_seconds or 0))),
+                "like_count": 0,
+                "comment_count": 0,
+                "play_count": 0,
+                "download_status": "done" if local_ready else "skipped",
+                "local_ready": local_ready,
+                "local_path": r.local_media_path or "",
+                "create_time": int(r.created_at.timestamp()) if r.created_at else 0,
+                "captured_at": utc_iso(r.created_at),
+                "_captured_ts": r.created_at.timestamp() if r.created_at else 0,
+            })
+
+    # 附加文案提取状态标记并支持「仅已提文案」筛选
+    filtered_unified: list[dict[str, Any]] = []
+    for row in unified:
+        tr_info = tr_map.get((row["source_kind"], int(row["id"] or 0)))
+        if row["source_kind"] == "local" and not tr_info:
+            tr_info = tr_map.get(("local", int(row["id"] or 0)))
+        row["transcript_id"] = tr_info["transcript_id"] if tr_info else None
+        row["transcript_status"] = tr_info["transcript_status"] if tr_info else ""
+        row["transcript_preset"] = tr_info["transcript_preset"] if tr_info else ""
+        if transcript_only and row["transcript_status"] != "done":
+            continue
+        filtered_unified.append(row)
+    unified = filtered_unified
+
     if sort == "likes_desc":
         unified.sort(key=lambda x: (x["like_count"], x["_captured_ts"]), reverse=True)
     elif sort == "comments_desc":
@@ -1913,6 +1943,26 @@ async def media_hub_detail(source_kind: str, id: int):
             can_repost = bool(local_files)
             like_count = 0
             comment_count = 0
+        elif kind == "local":
+            rec = session.get(ContentTranscript, id)
+            if not rec:
+                raise HTTPException(404, "本地提取记录不存在")
+            local_files = _resolve_record_local_files("local", rec)
+            platform = rec.platform if rec.platform in ALL_PLATFORMS else "douyin"
+            aweme_id = rec.item_key or ""
+            desc = rec.title or ""
+            cover_url = (
+                f"/api/matrix/media-hub/local-file?source_kind=local&id={rec.id}&index=0"
+                if (local_files and rec.media_type == "images")
+                else ""
+            )
+            remote_medias = []
+            media_type = "images" if rec.media_type == "images" else "video"
+            local_path = rec.local_media_path or ""
+            source_url = ""
+            can_repost = bool(local_files and rec.media_type in {"video", "images"})
+            like_count = 0
+            comment_count = 0
         else:
             raise HTTPException(400, "未知内容来源类型")
 
@@ -1933,7 +1983,7 @@ async def media_hub_detail(source_kind: str, id: int):
 
         local_medias = [
             {
-                "kind": "video" if f.suffix.lower() in VIDEO_EXTENSIONS else "image",
+                "kind": "video" if f.suffix.lower() in (VIDEO_EXTENSIONS | AUDIO_EXTENSIONS) else "image",
                 "url": f"/api/matrix/media-hub/local-file?source_kind={kind}&id={id}&index={idx}",
                 "name": f.name,
                 "local_path": str(f),
@@ -1988,6 +2038,15 @@ async def media_hub_detail(source_kind: str, id: int):
                 })
         comments_out.sort(key=lambda x: x["like_count"], reverse=True)
 
+        from app.transcript.pipeline import serialize_transcript
+        latest_tr = session.exec(
+            select(ContentTranscript)
+            .where(ContentTranscript.source_kind == kind, ContentTranscript.source_id == id)
+            .order_by(ContentTranscript.id.desc())
+        ).first()
+        if latest_tr is None and kind == "local":
+            latest_tr = session.get(ContentTranscript, id)
+
         return {
             "source_kind": kind,
             "id": id,
@@ -2005,6 +2064,7 @@ async def media_hub_detail(source_kind: str, id: int):
             "source_url": source_url,
             "can_repost": can_repost,
             "comments": comments_out[:30],
+            "transcript": serialize_transcript(latest_tr, include_heavy=True) if latest_tr else None,
         }
 
 
@@ -2019,6 +2079,8 @@ async def serve_media_hub_local_file(source_kind: str, id: int, index: int = 0):
             if kind == "collection"
             else session.get(ShareDownloadRecord, id)
             if kind == "share"
+            else session.get(ContentTranscript, id)
+            if kind == "local"
             else None
         )
         if not rec:
@@ -2052,12 +2114,18 @@ async def reveal_media_hub_file(body: MediaRevealIn, request: Request):
             if kind == "collection"
             else session.get(ShareDownloadRecord, body.id)
             if kind == "share"
+            else session.get(ContentTranscript, body.id)
+            if kind == "local"
             else None
         )
         if not rec:
             raise HTTPException(404, "记录不存在")
         files = _resolve_record_local_files(kind, rec)
-        fallback_raw = getattr(rec, "local_path", "") or getattr(rec, "output_dir", "")
+        fallback_raw = (
+            getattr(rec, "local_path", "")
+            or getattr(rec, "output_dir", "")
+            or getattr(rec, "local_media_path", "")
+        )
     target: Path | None = files[0] if files else None
     if target is None and fallback_raw:
         try:

@@ -13,6 +13,8 @@
     matrix_batch: { label: "矩阵批处理", tab: "accounts" },
     works_sync: { label: "作品同步", tab: "hub" },
     comment_rule: { label: "自动评论", tab: "autocomment" },
+    transcript: { label: "文案提取", tab: "media-hub" },
+    transcript_batch: { label: "批量提文案", tab: "media-hub" },
     runtime: { label: "系统组件", tab: "accounts" },
     task: { label: "后台任务", tab: "queue" },
   };
@@ -422,8 +424,22 @@
     if (!task) return;
     const cat = CATEGORY_META[task.category] || CATEGORY_META.task;
     const targetTab = task.source_tab || cat.tab || "queue";
-    if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && targetTab !== "share-download" && targetTab !== "accounts" && targetTab !== "queue") {
+    if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !["share-download", "accounts", "queue", "media-hub"].includes(targetTab)) {
       if (typeof switchPlatform === "function") switchPlatform(task.platform);
+    }
+    if (task.category === "transcript" && task.extra?.source_kind && task.extra?.source_id) {
+      const preset = {
+        uid: `${task.extra.source_kind}:${task.extra.source_id}`,
+        source_kind: task.extra.source_kind,
+        id: Number(task.extra.source_id),
+      };
+      window.__chMediaPreset = preset;
+      if (typeof switchTab === "function") switchTab("media-hub", true);
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent("creatorhub:media-select", { detail: preset }));
+      }, 60);
+      toggleDrawer(false);
+      return;
     }
     if (typeof switchTab === "function") switchTab(targetTab, true);
     toggleDrawer(false);

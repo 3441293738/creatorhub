@@ -305,6 +305,314 @@
       </div>
     </div>
   </div>
+
+  <!-- 全平台视频/图文文案提取与 AI 拆解设置（极简三步向导） -->
+  <div class="card" data-section="transcript">
+    <div class="card-head">
+      <span class="card-ic"><svg><use href="#i-captions"/></svg></span>
+      <h2>视频/图文文案提取 <span class="sub">点选方案即用 · 自动过滤不可用模型 · 支持零额外 Key 视觉字幕兜底</span></h2>
+    </div>
+    <div class="stack">
+      <div class="ai-status-strip" id="tr-status-strip" data-state="ready">
+        <div class="ai-status-copy">
+          <b id="tr-status-title">正在读取文案提取配置状态…</b>
+          <p id="tr-status-desc">选择下方任一方案即可开始提取，无需手动拼写复杂接口地址与模型名称。</p>
+        </div>
+        <div class="ai-status-actions" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="sm" id="tr-auto-reuse-btn" hidden onclick="applyTrAutoAsrChannel()"><svg><use href="#i-bolt"/></svg><span id="tr-auto-reuse-label">一键复用已有语音渠道</span></button>
+          <button type="button" class="ghost sm" onclick="openAiChannelsManager()"><svg><use href="#i-settings"/></svg>管理共享模型渠道 →</button>
+        </div>
+      </div>
+
+      <!-- 第一步：4 张场景卡片一键选方案 -->
+      <div class="ac-section-box">
+        <div class="ac-section-title">
+          <span>第一步：选择语音提取方案（点选卡片自动填好参数）</span>
+        </div>
+        <div class="tr-scene-grid" role="radiogroup" aria-label="选择语音提取方案">
+          <button type="button" class="tr-scene-card" data-tr-scene="no_asr" onclick="selectTrQuickScene('no_asr')">
+            <div class="tr-scene-top">
+              <b>✨ 仅用现有 AI 渠道</b>
+              <span class="tr-scene-badge ok">零配置 · 免语音 Key</span>
+            </div>
+            <p>不申请额外语音接口；自动直读原生软字幕 + 视觉识别视频画面硬字幕/图文文字 + AI 拆解。</p>
+          </button>
+
+          <button type="button" class="tr-scene-card" data-tr-scene="siliconflow" onclick="selectTrQuickScene('siliconflow')">
+            <div class="tr-scene-top">
+              <b>🎙️ 硅基流动 SenseVoice</b>
+              <span class="tr-scene-badge accent">国内纯口播推荐</span>
+            </div>
+            <p>已内置接口与中文高速语音模型，只需粘贴 1 个硅基流动 API Key 即可精准转写无字幕口播视频。</p>
+          </button>
+
+          <button type="button" class="tr-scene-card" data-tr-scene="local" onclick="selectTrQuickScene('local')">
+            <div class="tr-scene-top">
+              <b>💻 本地离线语音服务</b>
+              <span class="tr-scene-badge">免费免 Key</span>
+            </div>
+            <p>连接本机自建 <code>faster-whisper-server</code> 或 <code>whisper.cpp</code>，全程免密钥零费用。</p>
+          </button>
+
+          <button type="button" class="tr-scene-card" data-tr-scene="custom_asr" onclick="selectTrQuickScene('custom_asr')">
+            <div class="tr-scene-top">
+              <b>🌐 Groq / OpenAI / 其他</b>
+              <span class="tr-scene-badge">海外或共享渠道</span>
+            </div>
+            <p>一键填入 Groq Whisper、OpenAI 官方转写、复用共享渠道语音模型或自定义兼容地址。</p>
+          </button>
+        </div>
+
+        <!-- 免配语音模式说明条 -->
+        <div id="tr-scene-no-asr-note" class="tr-scene-inline-box" hidden>
+          <span>✓ 当前无需填写任何语音转写地址或密钥：带字幕视频 0 成本直出；抖音/小红书等画面自带硬字幕或图文作品将由下方所选 AI 模型直接识别拆解。</span>
+        </div>
+
+        <!-- 硅基流动极简单输入框 -->
+        <div id="tr-scene-sf-box" class="tr-scene-inline-box" hidden>
+          <div class="form-field" style="margin:0">
+            <label for="tr-sf-key">硅基流动 API Key <span class="mut" style="font-weight:400">（自动使用 <code>api.siliconflow.cn/v1</code> · <code>FunAudioLLM/SenseVoiceSmall</code>）</span></label>
+            <div class="input-affix">
+              <input id="tr-sf-key" type="password" autocomplete="new-password" placeholder="粘贴 sk-... 密钥；若已保存留空即可" oninput="syncTrInlineKeyToMain(this.value)">
+              <button class="input-action" type="button" onclick="toggleSecretInput('tr-sf-key',this)" aria-label="显示硅基流动密钥"><svg><use href="#i-eye"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 本地离线服务简洁双框 -->
+        <div id="tr-scene-local-box" class="tr-scene-inline-box" hidden>
+          <div class="form-grid" style="margin:0">
+            <div class="form-field" style="margin:0">
+              <label for="tr-local-base">本机语音服务地址（免 API Key）</label>
+              <input id="tr-local-base" type="url" placeholder="http://127.0.0.1:8000/v1" oninput="syncTrLocalFields()">
+            </div>
+            <div class="form-field" style="margin:0">
+              <label for="tr-local-model">本机语音模型名</label>
+              <input id="tr-local-model" placeholder="Systran/faster-whisper-small" oninput="syncTrLocalFields()">
+            </div>
+          </div>
+        </div>
+
+        <!-- Groq / OpenAI / 复用渠道 / 完整自定义语音配置区 -->
+        <div id="tr-scene-custom-box" class="tr-scene-inline-box stack" hidden>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <span class="mut" style="font-size:12px">快捷填入：</span>
+            <button type="button" class="ghost sm" onclick="applyTrAsrQuickPreset('groq')">Groq Whisper（极速）</button>
+            <button type="button" class="ghost sm" onclick="applyTrAsrQuickPreset('openai')">OpenAI 官方转写</button>
+            <button type="button" class="ghost sm" onclick="applyTrAsrQuickPreset('reuse_channel')">复用共享渠道地址与密钥</button>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="tr-asr-mode">语音提取底层协议</label>
+              <select id="tr-asr-mode" onchange="onTrAsrModeChange()">
+                <option value="openai_whisper">OpenAI 兼容 /audio/transcriptions（主流标准）</option>
+                <option value="multimodal_audio">多模态大模型原生音频直出（Gemini / Qwen-Omni）</option>
+                <option value="subtitle_only">仅原生软字幕 + 画面视觉提取（跳过语音 ASR）</option>
+              </select>
+            </div>
+            <div class="form-field" id="tr-asr-source-wrap">
+              <label for="tr-asr-source">ASR 凭证来源</label>
+              <select id="tr-asr-source" onchange="onTrAsrModeChange()">
+                <option value="custom">独立填写 ASR 地址与密钥</option>
+                <option value="channel">复用共享模型渠道的地址与密钥</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="tr-asr-channel-box" class="form-grid" hidden>
+            <div class="form-field">
+              <label for="tr-asr-channel-id">选择支持语音接口的共享渠道</label>
+              <select id="tr-asr-channel-id" onchange="onTrAsrChannelChange()"></select>
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-model-ch">ASR 语音模型名称</label>
+              <input id="tr-asr-model-ch" placeholder="FunAudioLLM/SenseVoiceSmall 或 whisper-1" oninput="syncTrMirrorModel(this.value)">
+            </div>
+          </div>
+
+          <div id="tr-asr-custom-box" class="form-grid">
+            <div class="form-field">
+              <label for="tr-asr-base">ASR 接口基础地址</label>
+              <input id="tr-asr-base" type="url" inputmode="url" placeholder="https://api.groq.com/openai/v1" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-model">ASR 语音模型名称</label>
+              <input id="tr-asr-model" placeholder="whisper-large-v3-turbo / whisper-1" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-key">ASR API Key</label>
+              <div class="input-affix">
+                <input id="tr-asr-key" type="password" autocomplete="new-password" placeholder="输入密钥；留空保留已存密钥">
+                <button class="input-action" type="button" onclick="toggleSecretInput('tr-asr-key',this)" aria-label="显示 ASR API Key"><svg><use href="#i-eye"/></svg></button>
+              </div>
+              <label class="mut" id="tr-clear-asr-key-wrap" style="display:none;align-items:center;gap:6px;margin-top:6px;font-size:12px">
+                <input type="checkbox" id="tr-clear-asr-key" style="width:auto" onchange="onTrClearKeyToggle('asr')"> 清除已保存的 ASR 密钥
+              </label>
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-lang">默认识别语种</label>
+              <select id="tr-asr-lang">
+                <option value="">自动检测语种（推荐）</option>
+                <option value="zh">中文 (zh)</option>
+                <option value="en">英文 (en)</option>
+                <option value="ja">日文 (ja)</option>
+                <option value="ko">韩文 (ko)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 第二步：AI 拆解渠道与智能模型点选（无需手敲模型名） -->
+      <div class="ac-section-box">
+        <div class="ac-section-title">
+          <span>第二步：选择 AI 精校与爆款拆解模型（自动识别渠道内支持模型）</span>
+          <button type="button" class="ghost sm" onclick="refreshTrSharedChannels()"><svg><use href="#i-refresh"/></svg>刷新渠道模型</button>
+        </div>
+        <div class="form-grid">
+          <div class="form-field" id="tr-llm-channel-wrap">
+            <label for="tr-llm-channel-id">使用共享模型渠道</label>
+            <select id="tr-llm-channel-id" onchange="onTrLlmChannelSelectChange()"></select>
+          </div>
+          <div class="form-field" id="tr-llm-picker-wrap">
+            <label for="tr-llm-model-select">选择可用对话/多模态模型（点选即可）</label>
+            <select id="tr-llm-model-select" onchange="onTrLlmModelPickerChange()"></select>
+          </div>
+          <div class="form-field">
+            <label for="tr-proxy-mode">网络访问方式（开启 Clash/v2ray 请选跟随系统代理）</label>
+            <select id="tr-proxy-mode" onchange="onTrProxyModeChange()">
+              <option value="direct">直连（本机未开代理软件时选用）</option>
+              <option value="system" id="tr-proxy-sys-opt">跟随本机系统代理（开启代理软件时必选）</option>
+              <option value="custom">自定义代理地址</option>
+            </select>
+          </div>
+          <div class="form-field" id="tr-proxy-url-wrap" hidden>
+            <label for="tr-proxy-url">自定义代理地址</label>
+            <input id="tr-proxy-url" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080">
+          </div>
+        </div>
+        <div class="form-field" id="tr-llm-override-wrap" hidden style="margin-top:8px">
+          <label for="tr-llm-model-override">手动输入模型 ID</label>
+          <input id="tr-llm-model-override" placeholder="输入该渠道支持的对话模型 ID（如 gpt-6.2-sol / deepseek-chat）" oninput="syncTrStatusBanner()">
+        </div>
+        <div class="field-help" id="tr-model-filter-hint" style="margin-top:6px">
+          自动过滤画图（如 gpt-image）、向量、TTS 等不适用模型，仅展示可用于文案精校与视觉识别的模型。
+        </div>
+      </div>
+
+      <!-- 第三步：默认模板与输出习惯 -->
+      <div class="ac-section-box">
+        <div class="ac-section-title">
+          <span>第三步：默认拆解模板与本地文件同步</span>
+          <button type="button" class="ghost sm" onclick="manageTranscriptPresets()">管理自定义预设</button>
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="tr-default-preset">默认分析预设模板</label>
+            <select id="tr-default-preset" onchange="onTrPresetSelectChange()"></select>
+            <div class="field-help" id="tr-preset-desc">提取时可随时切换「口播精校 / 爆款拆解 / 分镜脚本 / 二创改写」。</div>
+          </div>
+          <div class="form-field">
+            <label>常用联动开关</label>
+            <div class="stack" style="gap:6px;padding-top:2px">
+              <label class="switch-row" style="padding:7px 10px">
+                <input type="checkbox" id="tr-include-comments" checked>
+                <span class="switch-copy"><b>融合高赞评论 Top 15 辅助拆解</b></span>
+              </label>
+              <label class="switch-row" style="padding:7px 10px">
+                <input type="checkbox" id="tr-sidecar-md" checked>
+                <span class="switch-copy"><b>自动在原视频旁生成 <code>.transcript.md</code>（供本地 Codex / AI 直接读取）</b></span>
+              </label>
+              <label class="switch-row" style="padding:7px 10px">
+                <input type="checkbox" id="tr-sidecar-srt" checked>
+                <span class="switch-copy"><b>自动生成 <code>.srt</code> 字幕文件（可直接拖入剪映）</b></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 高级折叠区：低频专家设置全部收纳于此 -->
+      <details class="collection-advanced">
+        <summary>高级选项（独立解析接口 / 视觉模型覆盖 / 归档目录 / 代理与并发，一般无需修改）</summary>
+        <div class="collection-advanced-body stack">
+          <label class="switch-row">
+            <input type="checkbox" id="tr-llm-enabled" checked onchange="syncTrStatusBanner()">
+            <span class="switch-copy"><b>启用 AI 精校与结构化拆解</b><span>关闭后仅输出原始转写逐字稿或原生字幕，不调用大模型。</span></span>
+          </label>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="tr-llm-source">AI 解析接口来源</label>
+              <select id="tr-llm-source" onchange="onTrLlmSourceChange()">
+                <option value="channel">复用共享模型渠道（默认推荐）</option>
+                <option value="custom">单独填写独立解析接口</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="tr-vision-model">图文/画面字幕 专用视觉模型覆盖（可选）</label>
+              <input id="tr-vision-model" placeholder="留空默认复用第二步所选模型">
+            </div>
+          </div>
+
+          <div id="tr-llm-custom-box" class="form-grid" hidden>
+            <div class="form-field">
+              <label for="tr-llm-provider">独立接口协议</label>
+              <select id="tr-llm-provider" onchange="syncTrStatusBanner()">
+                <option value="openai_compatible">OpenAI Chat Completions</option>
+                <option value="openai_responses">OpenAI Responses</option>
+                <option value="anthropic">Anthropic Messages (Claude)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="tr-llm-base">独立接口地址</label>
+              <input id="tr-llm-base" type="url" placeholder="https://api.deepseek.com/v1" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-llm-model">独立解析模型 ID</label>
+              <input id="tr-llm-model" placeholder="deepseek-chat / gpt-4o-mini" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-llm-key">独立接口 API Key</label>
+              <div class="input-affix">
+                <input id="tr-llm-key" type="password" autocomplete="new-password" placeholder="留空保留已保存密钥">
+                <button class="input-action" type="button" onclick="toggleSecretInput('tr-llm-key',this)" aria-label="显示解析密钥"><svg><use href="#i-eye"/></svg></button>
+              </div>
+              <label class="mut" id="tr-clear-llm-key-wrap" style="display:none;align-items:center;gap:6px;margin-top:6px;font-size:12px">
+                <input type="checkbox" id="tr-clear-llm-key" style="width:auto" onchange="onTrClearKeyToggle('llm')"> 清除已保存的解析密钥
+              </label>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="tr-sidecar-dir">Sidecar 统一归档目录（可选）</label>
+              <input id="tr-sidecar-dir" placeholder="留空默认保存在原视频同目录">
+            </div>
+            <div class="form-field">
+              <label for="tr-concurrency">批量最大并发数</label>
+              <input id="tr-concurrency" type="number" min="1" max="4" value="2">
+            </div>
+            <div class="form-field">
+              <label for="tr-max-tokens">最大输出 Token</label>
+              <input id="tr-max-tokens" type="number" min="256" max="8192" step="256" value="3072">
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="tr-custom-prompt">全局补充拆解要求（可选）</label>
+            <textarea id="tr-custom-prompt" rows="2" placeholder="例如：输出统一使用简体中文；二创改写保持干货口吻…"></textarea>
+          </div>
+        </div>
+      </details>
+
+      <div id="tr-asr-test-out" class="ai-test-result" hidden></div>
+
+      <div class="form-actions">
+        <span class="status-text" id="tr-msg" role="status" aria-live="polite"></span>
+        <button type="button" class="ghost" onclick="testTranscriptSetup()"><svg><use href="#i-bolt"/></svg>一键检测当前配置</button>
+        <button type="button" onclick="saveTranscriptSettings()"><svg><use href="#i-check"/></svg>保存设置</button>
+      </div>
+    </div>
+  </div>
   <div class="card eng-card" id="engine-settings-card" data-section="engine">
     <div class="card-head">
       <span class="card-ic"><svg aria-hidden="true"><use href="#i-settings"/></svg></span>

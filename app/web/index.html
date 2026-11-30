@@ -2901,10 +2901,11 @@
   }
   .mx-detail-empty { padding:42px 18px; text-align:center; display:grid; justify-items:center; gap:8px; color:var(--mut); font-size:12.5px; }
   .mx-detail-empty svg { width:28px; height:28px; opacity:.55; }
-  .mx-detail-inner { display:grid; gap:13px; }
+  .mx-detail-inner { display:grid; gap:12px; }
   .mx-detail-player {
-    position:relative; border-radius:12px; overflow:hidden; background:#090b10;
-    aspect-ratio:9/12; max-height:390px; display:grid; place-items:center;
+    position:relative; width:100%; height:248px; border-radius:12px; overflow:hidden;
+    background:#090b10; display:flex; align-items:center; justify-content:center;
+    border:1px solid rgba(255,255,255,.06);
   }
   .mx-detail-player video, .mx-detail-player img { width:100%; height:100%; object-fit:contain; display:block; }
   .mx-slide-bar {
@@ -2912,16 +2913,28 @@
     display:inline-flex; align-items:center; gap:8px; padding:3px 10px; border-radius:999px;
     background:rgba(0,0,0,.68); color:#fff; font-size:12px;
   }
+  .mx-detail-meta {
+    display:grid; gap:9px; padding:11px 12px; border-radius:12px;
+    background:var(--surface-2); border:1px solid var(--line-soft);
+  }
   .mx-detail-badges { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; }
   .mx-detail-caption {
-    margin-top:8px; padding:10px 12px; border-radius:10px; background:var(--surface-2);
-    border:1px solid var(--line-soft); font-size:12.5px; line-height:1.55; max-height:132px; overflow-y:auto; white-space:pre-wrap;
+    padding:8px 10px; border-radius:8px; background:var(--surface);
+    border:1px solid var(--line-soft); font-size:12.5px; line-height:1.52;
+    max-height:92px; overflow-y:auto; white-space:pre-wrap; color:var(--fg);
   }
-  .mx-detail-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:9px; }
+  .mx-detail-actions-grid {
+    display:grid; grid-template-columns:repeat(auto-fit, minmax(76px, 1fr)); gap:6px;
+  }
+  .mx-detail-actions-grid > button,
+  .mx-detail-actions-grid > a {
+    width:100%; justify-content:center; padding:0 8px; min-height:30px; font-size:12px; white-space:nowrap;
+  }
   .mx-btn-link {
     display:inline-flex; align-items:center; gap:5px; text-decoration:none; padding:6px 10px;
-    border-radius:var(--r-sm); border:1px solid var(--line); color:var(--fg); font-size:12px; font-weight:600;
+    border-radius:var(--r-sm); border:1px solid var(--line); background:var(--surface); color:var(--fg); font-size:12px; font-weight:600;
   }
+  .mx-btn-link:hover { border-color:var(--acc-ring); color:var(--acc); background:var(--acc-soft); }
   .mx-cmt-list { display:grid; gap:7px; max-height:260px; overflow-y:auto; }
   .mx-cmt-row { padding:8px 10px; border-radius:9px; background:var(--surface-2); font-size:12px; }
   .mx-cmt-top { display:flex; align-items:center; gap:5px; margin-bottom:3px; }
@@ -2933,6 +2946,160 @@
     white-space:normal; overflow-wrap:anywhere;
   }
   .mx-dense-table td > .mx-clamp-2 { min-width:160px; }
+
+  /* ── Media Hub Transcript & AI Breakdown Inspector ── */
+  .mx-gcard-check {
+    position:absolute; top:8px; left:8px; z-index:3; width:24px; height:24px;
+    border-radius:7px; background:rgba(15,23,42,.56); backdrop-filter:blur(6px);
+    display:grid; place-items:center; cursor:pointer;
+  }
+  .mx-gcard-check input { width:14px; height:14px; margin:0; cursor:pointer; }
+  .mx-gcard-cover .mx-mini-pf { left:38px; }
+  .mx-mini-tr {
+    position:absolute; bottom:8px; right:8px; display:inline-flex; align-items:center; gap:4px;
+    padding:2px 7px; border-radius:999px; font-size:11px; font-weight:650; color:#fff;
+    background:rgba(16,185,129,.88); backdrop-filter:blur(4px);
+  }
+  .mx-mini-tr.running { background:rgba(59,130,246,.88); }
+  .mx-mini-tr svg { width:11.5px !important; height:11.5px !important; }
+  .mx-st-pill.tr-ok { background:color-mix(in srgb,var(--success) 14%,var(--surface)); color:var(--success); border:1px solid color-mix(in srgb,var(--success) 32%,transparent); }
+  .mx-st-pill.tr-run { background:var(--acc-soft); color:var(--acc); border:1px solid var(--acc-ring); }
+
+  .mx-batch-strip {
+    display:flex; align-items:center; gap:9px; flex-wrap:wrap; padding:9px 14px;
+    border-radius:12px; background:color-mix(in srgb,var(--acc-soft) 65%,var(--surface));
+    border:1px solid var(--acc-ring); font-size:12.5px;
+  }
+  .mx-batch-cnt b { color:var(--acc); font-family:var(--mono); }
+
+  .mx-tr-panel {
+    display:grid; gap:10px; padding:12px; border-radius:12px;
+    background:var(--surface-2); border:1px solid var(--line);
+  }
+  .mx-tr-head-row {
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+  }
+  .mx-tr-head-title {
+    display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap;
+  }
+  .mx-tr-head-title h4 { margin:0; font-size:13.5px; font-weight:700; color:var(--fg-strong); }
+  .mx-tr-head-title svg { width:15px !important; height:15px !important; color:var(--acc); flex:0 0 15px; }
+  .mx-tr-cfg-btn { padding:0 9px; min-height:27px; font-size:11.5px; background:var(--surface); }
+  .mx-tr-extract-bar {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center;
+  }
+  .mx-tr-extract-bar.has-rerun {
+    grid-template-columns:minmax(0,1fr) auto auto;
+  }
+  .mx-icon-sq-btn {
+    width:32px; min-width:32px; padding:0; justify-content:center; background:var(--surface);
+  }
+  .mx-tr-src-badge {
+    padding:1.5px 7px; border-radius:999px; font-size:11px; font-weight:600;
+    background:var(--acc-soft); color:var(--acc); border:1px solid var(--acc-ring);
+  }
+  .mx-tr-prog-box {
+    display:grid; gap:7px; padding:10px 12px; border-radius:10px;
+    background:var(--surface); border:1px solid var(--acc-ring); font-size:12px;
+  }
+  .mx-tr-prog-top { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .mx-tr-err-box {
+    display:grid; gap:8px; padding:10px 12px; border-radius:10px;
+    background:var(--danger-soft); border:1px solid color-mix(in srgb,var(--danger) 30%,transparent); font-size:12px;
+  }
+  .mx-tr-err-msg { display:flex; align-items:flex-start; gap:7px; color:var(--danger); line-height:1.45; }
+  .mx-tr-err-msg svg { width:15px !important; height:15px !important; flex:0 0 15px; margin-top:1px; }
+  .mx-tr-err-actions { display:flex; gap:6px; justify-content:flex-end; }
+  .mx-tr-empty-hint {
+    padding:9px 11px; border-radius:9px; background:var(--surface); border:1px dashed var(--line);
+    color:var(--mut); font-size:12px; line-height:1.5;
+  }
+
+  .mx-tr-body { display:grid; gap:9px; }
+  .mx-tr-tabs {
+    display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:3px; padding:3px;
+    border-radius:9px; background:var(--surface); border:1px solid var(--line-soft);
+  }
+  .mx-tr-tabs button {
+    min-height:28px; padding:4px 8px; border:0; border-radius:6px; background:transparent;
+    color:var(--mut); font-size:12px; font-weight:600; box-shadow:none; justify-content:center;
+  }
+  .mx-tr-tabs button.active { background:var(--acc-soft); color:var(--acc); font-weight:700; }
+
+  .mx-tr-pane { display:grid; gap:8px; }
+  .mx-tr-editor {
+    width:100%; min-height:148px; max-height:260px; resize:vertical; padding:10px 11px;
+    border-radius:10px; background:var(--surface); border:1px solid var(--line);
+    font-size:12.5px; line-height:1.6; color:var(--fg);
+  }
+  .mx-tr-pane-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .mx-tr-hint-row { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11.5px; }
+
+  .mx-tr-seg-list { display:grid; gap:5px; max-height:240px; overflow-y:auto; padding-right:2px; }
+  .mx-tr-seg-item {
+    display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; align-items:start;
+    padding:6px 9px; border-radius:8px; background:var(--surface); border:1px solid var(--line-soft);
+    cursor:pointer; font-size:12px; line-height:1.5; transition:border-color .14s, background-color .14s;
+  }
+  .mx-tr-seg-item:hover { border-color:var(--acc-ring); background:color-mix(in srgb,var(--acc-soft) 35%,var(--surface)); }
+  .mx-tr-seg-item.is-current { border-color:var(--acc); background:var(--acc-soft); }
+  .mx-tr-time {
+    display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:5px;
+    background:var(--surface-2); border:1px solid var(--line-soft); color:var(--acc);
+    font:600 11px/1.4 var(--mono); white-space:nowrap;
+  }
+  .mx-tr-time svg { width:10px !important; height:10px !important; }
+  .mx-tr-ocr-clean-card { display:grid; gap:6px; }
+  .mx-tr-raw-box pre, .mx-tr-ocr-body pre {
+    margin:0; padding:10px 11px; border-radius:9px; background:var(--surface); border:1px solid var(--line-soft);
+    white-space:pre-wrap; word-break:break-word; font:400 12.5px/1.6 var(--sans); max-height:220px; overflow-y:auto; color:var(--fg);
+  }
+  .mx-tr-ocr-details { border-radius:9px; border:1px solid var(--line-soft); background:var(--surface); padding:7px 10px; font-size:12px; }
+  .mx-tr-ocr-details summary { cursor:pointer; font-weight:600; color:var(--fg-strong); }
+  .mx-tr-ocr-body { display:grid; gap:6px; margin-top:7px; }
+
+  .mx-tr-breakdown { max-height:310px; overflow-y:auto; padding-right:2px; }
+  .mx-tr-card {
+    display:grid; gap:5px; padding:9px 11px; border-radius:9px;
+    background:var(--surface); border:1px solid var(--line-soft); font-size:12px; line-height:1.52;
+  }
+  .mx-tr-card.accent { border-color:var(--acc-ring); background:color-mix(in srgb,var(--acc-soft) 38%,var(--surface)); }
+  .mx-tr-card b { color:var(--fg-strong); font-size:12.5px; }
+  .mx-tr-card p { margin:0; color:var(--fg); }
+  .mx-tr-card ul { margin:0; padding-left:17px; display:grid; gap:3px; }
+  .mx-tr-kws { display:flex; gap:5px; flex-wrap:wrap; margin-top:2px; }
+  .mx-tr-kws span { padding:1px 7px; border-radius:999px; background:var(--surface-2); border:1px solid var(--line); color:var(--acc); font-size:11px; }
+
+  .mx-tr-sb-wrap { overflow-x:auto; }
+  .mx-tr-sb-table { width:100%; border-collapse:collapse; font-size:11.5px; }
+  .mx-tr-sb-table th, .mx-tr-sb-table td { padding:5px 6px; border-bottom:1px solid var(--line-soft); text-align:left; vertical-align:top; }
+  .mx-tr-time-btn {
+    padding:1px 6px; min-height:20px; border-radius:5px; border:1px solid var(--acc-ring);
+    background:var(--acc-soft); color:var(--acc); font:600 10.5px var(--mono); box-shadow:none;
+  }
+  .mx-tr-rw-head { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+  .mx-tr-rw-title { font-weight:650; color:var(--acc); }
+
+  .mx-tr-extra-prompt input { width:100%; font-size:12px; background:var(--surface); }
+  .mx-tr-footer { padding-top:8px; border-top:1px solid var(--line-soft); }
+  .mx-tr-footer-bar {
+    display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+  }
+  .mx-tr-export-pills {
+    display:inline-flex; align-items:center; gap:2px; padding:2px 4px; border-radius:8px;
+    background:var(--surface); border:1px solid var(--line-soft); font-size:11px;
+  }
+  .mx-tr-export-pills > span { padding:0 3px; font-size:11px; }
+  .mx-tr-export-pills button {
+    min-height:22px; padding:0 5px; border:0; border-radius:5px; font-size:11px; font-weight:600; background:transparent;
+  }
+  .mx-tr-export-pills button:hover { background:var(--acc-soft); color:var(--acc); }
+  .mx-tr-footer-cta { display:inline-flex; align-items:center; gap:6px; margin-left:auto; }
+  .mx-cmt-empty-strip {
+    display:flex; align-items:center; gap:6px; padding:8px 11px; border-radius:10px;
+    background:var(--surface-2); border:1px solid var(--line-soft); color:var(--mut); font-size:11.5px;
+  }
+  .mx-cmt-empty-strip svg { width:13.5px !important; height:13.5px !important; flex:0 0 13.5px; opacity:.7; }
 
   /* ── Matrix Batch Publisher & Modals ── */
   .mx-pub-wrap { display:grid; gap:16px; }
@@ -3929,6 +4096,100 @@
   .ep-cover-meta { flex:1 1 160px; min-width:0; display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--mut); }
   .ep-cover-meta b { color:var(--fg-strong); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .pill.draft { background:color-mix(in srgb,var(--mut) 16%,transparent); color:var(--fg-strong); border:1px solid color-mix(in srgb,var(--mut) 35%,transparent); }
+
+/* ─── 文案提取极简向导场景卡片 & 快速配置弹窗（严格对称 2x2 网格，统一品牌色变量） ─── */
+.tr-scene-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.tr-scene-grid.is-compact {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 680px) {
+  .tr-scene-grid, .tr-scene-grid.is-compact { grid-template-columns: 1fr; }
+}
+.tr-scene-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 6px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  color: var(--fg);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  min-height: 82px;
+  height: 100%;
+  white-space: normal;
+  font-weight: 400;
+  box-shadow: none;
+}
+.tr-scene-card:hover {
+  border-color: var(--acc-ring);
+  background: color-mix(in srgb, var(--acc-soft) 35%, var(--surface));
+}
+.tr-scene-card.active {
+  border-color: var(--acc);
+  background: color-mix(in srgb, var(--acc-soft) 65%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--acc) 22%, transparent);
+}
+.tr-scene-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.tr-scene-top b {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg-strong);
+}
+.tr-scene-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--mut);
+}
+.tr-scene-badge {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--mut);
+  border: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+.tr-scene-badge.ok {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 30%, transparent);
+}
+.tr-scene-badge.accent {
+  background: var(--acc-soft);
+  color: var(--acc);
+  border-color: var(--acc-ring);
+}
+.tr-scene-inline-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  font-size: 12.5px;
+}
+.mx-quick-setup-modal {
+  max-width: 640px !important;
+  width: min(94vw, 640px) !important;
+}
 </style>
 <link rel="stylesheet" href="/static/appearance.css">
 <link rel="stylesheet" href="/static/workbench.css">
@@ -5281,6 +5542,7 @@
           <span id="sd-history-selbar" style="display:none;align-items:center;gap:8px">
             <span class="mut" id="sd-history-selcount">已选 0</span>
             <button class="ghost sm" onclick="shareHistorySelClear()">取消</button>
+            <button class="ghost sm" type="button" onclick="batchExtractFromModule('share', selShareHistory)"><svg><use href="#i-captions"/></svg>批量提文案</button>
             <button class="sm danger" onclick="shareHistoryBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button>
           </span>
           <div class="export-actions" role="group" aria-label="链接下载历史 Excel 导出">
@@ -5625,6 +5887,314 @@
         <span class="status-text" id="ai-msg" role="status" aria-live="polite"></span>
         <button type="button" class="ghost" onclick="testAi()"><svg><use href="#i-bolt"/></svg>实景测试生成</button>
         <button type="button" onclick="saveAiSettings()"><svg><use href="#i-check"/></svg>保存 AI 文案设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全平台视频/图文文案提取与 AI 拆解设置（极简三步向导） -->
+  <div class="card" data-section="transcript">
+    <div class="card-head">
+      <span class="card-ic"><svg><use href="#i-captions"/></svg></span>
+      <h2>视频/图文文案提取 <span class="sub">点选方案即用 · 自动过滤不可用模型 · 支持零额外 Key 视觉字幕兜底</span></h2>
+    </div>
+    <div class="stack">
+      <div class="ai-status-strip" id="tr-status-strip" data-state="ready">
+        <div class="ai-status-copy">
+          <b id="tr-status-title">正在读取文案提取配置状态…</b>
+          <p id="tr-status-desc">选择下方任一方案即可开始提取，无需手动拼写复杂接口地址与模型名称。</p>
+        </div>
+        <div class="ai-status-actions" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="sm" id="tr-auto-reuse-btn" hidden onclick="applyTrAutoAsrChannel()"><svg><use href="#i-bolt"/></svg><span id="tr-auto-reuse-label">一键复用已有语音渠道</span></button>
+          <button type="button" class="ghost sm" onclick="openAiChannelsManager()"><svg><use href="#i-settings"/></svg>管理共享模型渠道 →</button>
+        </div>
+      </div>
+
+      <!-- 第一步：4 张场景卡片一键选方案 -->
+      <div class="ac-section-box">
+        <div class="ac-section-title">
+          <span>第一步：选择语音提取方案（点选卡片自动填好参数）</span>
+        </div>
+        <div class="tr-scene-grid" role="radiogroup" aria-label="选择语音提取方案">
+          <button type="button" class="tr-scene-card" data-tr-scene="no_asr" onclick="selectTrQuickScene('no_asr')">
+            <div class="tr-scene-top">
+              <b>✨ 仅用现有 AI 渠道</b>
+              <span class="tr-scene-badge ok">零配置 · 免语音 Key</span>
+            </div>
+            <p>不申请额外语音接口；自动直读原生软字幕 + 视觉识别视频画面硬字幕/图文文字 + AI 拆解。</p>
+          </button>
+
+          <button type="button" class="tr-scene-card" data-tr-scene="siliconflow" onclick="selectTrQuickScene('siliconflow')">
+            <div class="tr-scene-top">
+              <b>🎙️ 硅基流动 SenseVoice</b>
+              <span class="tr-scene-badge accent">国内纯口播推荐</span>
+            </div>
+            <p>已内置接口与中文高速语音模型，只需粘贴 1 个硅基流动 API Key 即可精准转写无字幕口播视频。</p>
+          </button>
+
+          <button type="button" class="tr-scene-card" data-tr-scene="local" onclick="selectTrQuickScene('local')">
+            <div class="tr-scene-top">
+              <b>💻 本地离线语音服务</b>
+              <span class="tr-scene-badge">免费免 Key</span>
+            </div>
+            <p>连接本机自建 <code>faster-whisper-server</code> 或 <code>whisper.cpp</code>，全程免密钥零费用。</p>
+          </button>
+
+          <button type="button" class="tr-scene-card" data-tr-scene="custom_asr" onclick="selectTrQuickScene('custom_asr')">
+            <div class="tr-scene-top">
+              <b>🌐 Groq / OpenAI / 其他</b>
+              <span class="tr-scene-badge">海外或共享渠道</span>
+            </div>
+            <p>一键填入 Groq Whisper、OpenAI 官方转写、复用共享渠道语音模型或自定义兼容地址。</p>
+          </button>
+        </div>
+
+        <!-- 免配语音模式说明条 -->
+        <div id="tr-scene-no-asr-note" class="tr-scene-inline-box" hidden>
+          <span>✓ 当前无需填写任何语音转写地址或密钥：带字幕视频 0 成本直出；抖音/小红书等画面自带硬字幕或图文作品将由下方所选 AI 模型直接识别拆解。</span>
+        </div>
+
+        <!-- 硅基流动极简单输入框 -->
+        <div id="tr-scene-sf-box" class="tr-scene-inline-box" hidden>
+          <div class="form-field" style="margin:0">
+            <label for="tr-sf-key">硅基流动 API Key <span class="mut" style="font-weight:400">（自动使用 <code>api.siliconflow.cn/v1</code> · <code>FunAudioLLM/SenseVoiceSmall</code>）</span></label>
+            <div class="input-affix">
+              <input id="tr-sf-key" type="password" autocomplete="new-password" placeholder="粘贴 sk-... 密钥；若已保存留空即可" oninput="syncTrInlineKeyToMain(this.value)">
+              <button class="input-action" type="button" onclick="toggleSecretInput('tr-sf-key',this)" aria-label="显示硅基流动密钥"><svg><use href="#i-eye"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 本地离线服务简洁双框 -->
+        <div id="tr-scene-local-box" class="tr-scene-inline-box" hidden>
+          <div class="form-grid" style="margin:0">
+            <div class="form-field" style="margin:0">
+              <label for="tr-local-base">本机语音服务地址（免 API Key）</label>
+              <input id="tr-local-base" type="url" placeholder="http://127.0.0.1:8000/v1" oninput="syncTrLocalFields()">
+            </div>
+            <div class="form-field" style="margin:0">
+              <label for="tr-local-model">本机语音模型名</label>
+              <input id="tr-local-model" placeholder="Systran/faster-whisper-small" oninput="syncTrLocalFields()">
+            </div>
+          </div>
+        </div>
+
+        <!-- Groq / OpenAI / 复用渠道 / 完整自定义语音配置区 -->
+        <div id="tr-scene-custom-box" class="tr-scene-inline-box stack" hidden>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <span class="mut" style="font-size:12px">快捷填入：</span>
+            <button type="button" class="ghost sm" onclick="applyTrAsrQuickPreset('groq')">Groq Whisper（极速）</button>
+            <button type="button" class="ghost sm" onclick="applyTrAsrQuickPreset('openai')">OpenAI 官方转写</button>
+            <button type="button" class="ghost sm" onclick="applyTrAsrQuickPreset('reuse_channel')">复用共享渠道地址与密钥</button>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="tr-asr-mode">语音提取底层协议</label>
+              <select id="tr-asr-mode" onchange="onTrAsrModeChange()">
+                <option value="openai_whisper">OpenAI 兼容 /audio/transcriptions（主流标准）</option>
+                <option value="multimodal_audio">多模态大模型原生音频直出（Gemini / Qwen-Omni）</option>
+                <option value="subtitle_only">仅原生软字幕 + 画面视觉提取（跳过语音 ASR）</option>
+              </select>
+            </div>
+            <div class="form-field" id="tr-asr-source-wrap">
+              <label for="tr-asr-source">ASR 凭证来源</label>
+              <select id="tr-asr-source" onchange="onTrAsrModeChange()">
+                <option value="custom">独立填写 ASR 地址与密钥</option>
+                <option value="channel">复用共享模型渠道的地址与密钥</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="tr-asr-channel-box" class="form-grid" hidden>
+            <div class="form-field">
+              <label for="tr-asr-channel-id">选择支持语音接口的共享渠道</label>
+              <select id="tr-asr-channel-id" onchange="onTrAsrChannelChange()"></select>
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-model-ch">ASR 语音模型名称</label>
+              <input id="tr-asr-model-ch" placeholder="FunAudioLLM/SenseVoiceSmall 或 whisper-1" oninput="syncTrMirrorModel(this.value)">
+            </div>
+          </div>
+
+          <div id="tr-asr-custom-box" class="form-grid">
+            <div class="form-field">
+              <label for="tr-asr-base">ASR 接口基础地址</label>
+              <input id="tr-asr-base" type="url" inputmode="url" placeholder="https://api.groq.com/openai/v1" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-model">ASR 语音模型名称</label>
+              <input id="tr-asr-model" placeholder="whisper-large-v3-turbo / whisper-1" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-key">ASR API Key</label>
+              <div class="input-affix">
+                <input id="tr-asr-key" type="password" autocomplete="new-password" placeholder="输入密钥；留空保留已存密钥">
+                <button class="input-action" type="button" onclick="toggleSecretInput('tr-asr-key',this)" aria-label="显示 ASR API Key"><svg><use href="#i-eye"/></svg></button>
+              </div>
+              <label class="mut" id="tr-clear-asr-key-wrap" style="display:none;align-items:center;gap:6px;margin-top:6px;font-size:12px">
+                <input type="checkbox" id="tr-clear-asr-key" style="width:auto" onchange="onTrClearKeyToggle('asr')"> 清除已保存的 ASR 密钥
+              </label>
+            </div>
+            <div class="form-field">
+              <label for="tr-asr-lang">默认识别语种</label>
+              <select id="tr-asr-lang">
+                <option value="">自动检测语种（推荐）</option>
+                <option value="zh">中文 (zh)</option>
+                <option value="en">英文 (en)</option>
+                <option value="ja">日文 (ja)</option>
+                <option value="ko">韩文 (ko)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 第二步：AI 拆解渠道与智能模型点选（无需手敲模型名） -->
+      <div class="ac-section-box">
+        <div class="ac-section-title">
+          <span>第二步：选择 AI 精校与爆款拆解模型（自动识别渠道内支持模型）</span>
+          <button type="button" class="ghost sm" onclick="refreshTrSharedChannels()"><svg><use href="#i-refresh"/></svg>刷新渠道模型</button>
+        </div>
+        <div class="form-grid">
+          <div class="form-field" id="tr-llm-channel-wrap">
+            <label for="tr-llm-channel-id">使用共享模型渠道</label>
+            <select id="tr-llm-channel-id" onchange="onTrLlmChannelSelectChange()"></select>
+          </div>
+          <div class="form-field" id="tr-llm-picker-wrap">
+            <label for="tr-llm-model-select">选择可用对话/多模态模型（点选即可）</label>
+            <select id="tr-llm-model-select" onchange="onTrLlmModelPickerChange()"></select>
+          </div>
+          <div class="form-field">
+            <label for="tr-proxy-mode">网络访问方式（开启 Clash/v2ray 请选跟随系统代理）</label>
+            <select id="tr-proxy-mode" onchange="onTrProxyModeChange()">
+              <option value="direct">直连（本机未开代理软件时选用）</option>
+              <option value="system" id="tr-proxy-sys-opt">跟随本机系统代理（开启代理软件时必选）</option>
+              <option value="custom">自定义代理地址</option>
+            </select>
+          </div>
+          <div class="form-field" id="tr-proxy-url-wrap" hidden>
+            <label for="tr-proxy-url">自定义代理地址</label>
+            <input id="tr-proxy-url" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080">
+          </div>
+        </div>
+        <div class="form-field" id="tr-llm-override-wrap" hidden style="margin-top:8px">
+          <label for="tr-llm-model-override">手动输入模型 ID</label>
+          <input id="tr-llm-model-override" placeholder="输入该渠道支持的对话模型 ID（如 gpt-6.2-sol / deepseek-chat）" oninput="syncTrStatusBanner()">
+        </div>
+        <div class="field-help" id="tr-model-filter-hint" style="margin-top:6px">
+          自动过滤画图（如 gpt-image）、向量、TTS 等不适用模型，仅展示可用于文案精校与视觉识别的模型。
+        </div>
+      </div>
+
+      <!-- 第三步：默认模板与输出习惯 -->
+      <div class="ac-section-box">
+        <div class="ac-section-title">
+          <span>第三步：默认拆解模板与本地文件同步</span>
+          <button type="button" class="ghost sm" onclick="manageTranscriptPresets()">管理自定义预设</button>
+        </div>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="tr-default-preset">默认分析预设模板</label>
+            <select id="tr-default-preset" onchange="onTrPresetSelectChange()"></select>
+            <div class="field-help" id="tr-preset-desc">提取时可随时切换「口播精校 / 爆款拆解 / 分镜脚本 / 二创改写」。</div>
+          </div>
+          <div class="form-field">
+            <label>常用联动开关</label>
+            <div class="stack" style="gap:6px;padding-top:2px">
+              <label class="switch-row" style="padding:7px 10px">
+                <input type="checkbox" id="tr-include-comments" checked>
+                <span class="switch-copy"><b>融合高赞评论 Top 15 辅助拆解</b></span>
+              </label>
+              <label class="switch-row" style="padding:7px 10px">
+                <input type="checkbox" id="tr-sidecar-md" checked>
+                <span class="switch-copy"><b>自动在原视频旁生成 <code>.transcript.md</code>（供本地 Codex / AI 直接读取）</b></span>
+              </label>
+              <label class="switch-row" style="padding:7px 10px">
+                <input type="checkbox" id="tr-sidecar-srt" checked>
+                <span class="switch-copy"><b>自动生成 <code>.srt</code> 字幕文件（可直接拖入剪映）</b></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 高级折叠区：低频专家设置全部收纳于此 -->
+      <details class="collection-advanced">
+        <summary>高级选项（独立解析接口 / 视觉模型覆盖 / 归档目录 / 代理与并发，一般无需修改）</summary>
+        <div class="collection-advanced-body stack">
+          <label class="switch-row">
+            <input type="checkbox" id="tr-llm-enabled" checked onchange="syncTrStatusBanner()">
+            <span class="switch-copy"><b>启用 AI 精校与结构化拆解</b><span>关闭后仅输出原始转写逐字稿或原生字幕，不调用大模型。</span></span>
+          </label>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="tr-llm-source">AI 解析接口来源</label>
+              <select id="tr-llm-source" onchange="onTrLlmSourceChange()">
+                <option value="channel">复用共享模型渠道（默认推荐）</option>
+                <option value="custom">单独填写独立解析接口</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="tr-vision-model">图文/画面字幕 专用视觉模型覆盖（可选）</label>
+              <input id="tr-vision-model" placeholder="留空默认复用第二步所选模型">
+            </div>
+          </div>
+
+          <div id="tr-llm-custom-box" class="form-grid" hidden>
+            <div class="form-field">
+              <label for="tr-llm-provider">独立接口协议</label>
+              <select id="tr-llm-provider" onchange="syncTrStatusBanner()">
+                <option value="openai_compatible">OpenAI Chat Completions</option>
+                <option value="openai_responses">OpenAI Responses</option>
+                <option value="anthropic">Anthropic Messages (Claude)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="tr-llm-base">独立接口地址</label>
+              <input id="tr-llm-base" type="url" placeholder="https://api.deepseek.com/v1" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-llm-model">独立解析模型 ID</label>
+              <input id="tr-llm-model" placeholder="deepseek-chat / gpt-4o-mini" oninput="syncTrStatusBanner()">
+            </div>
+            <div class="form-field">
+              <label for="tr-llm-key">独立接口 API Key</label>
+              <div class="input-affix">
+                <input id="tr-llm-key" type="password" autocomplete="new-password" placeholder="留空保留已保存密钥">
+                <button class="input-action" type="button" onclick="toggleSecretInput('tr-llm-key',this)" aria-label="显示解析密钥"><svg><use href="#i-eye"/></svg></button>
+              </div>
+              <label class="mut" id="tr-clear-llm-key-wrap" style="display:none;align-items:center;gap:6px;margin-top:6px;font-size:12px">
+                <input type="checkbox" id="tr-clear-llm-key" style="width:auto" onchange="onTrClearKeyToggle('llm')"> 清除已保存的解析密钥
+              </label>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="tr-sidecar-dir">Sidecar 统一归档目录（可选）</label>
+              <input id="tr-sidecar-dir" placeholder="留空默认保存在原视频同目录">
+            </div>
+            <div class="form-field">
+              <label for="tr-concurrency">批量最大并发数</label>
+              <input id="tr-concurrency" type="number" min="1" max="4" value="2">
+            </div>
+            <div class="form-field">
+              <label for="tr-max-tokens">最大输出 Token</label>
+              <input id="tr-max-tokens" type="number" min="256" max="8192" step="256" value="3072">
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="tr-custom-prompt">全局补充拆解要求（可选）</label>
+            <textarea id="tr-custom-prompt" rows="2" placeholder="例如：输出统一使用简体中文；二创改写保持干货口吻…"></textarea>
+          </div>
+        </div>
+      </details>
+
+      <div id="tr-asr-test-out" class="ai-test-result" hidden></div>
+
+      <div class="form-actions">
+        <span class="status-text" id="tr-msg" role="status" aria-live="polite"></span>
+        <button type="button" class="ghost" onclick="testTranscriptSetup()"><svg><use href="#i-bolt"/></svg>一键检测当前配置</button>
+        <button type="button" onclick="saveTranscriptSettings()"><svg><use href="#i-check"/></svg>保存设置</button>
       </div>
     </div>
   </div>
@@ -7278,6 +7848,7 @@
         <span id="content-selbar" style="display:none;align-items:center;gap:8px">
           <span class="mut" id="content-selcount">已选 0</span>
           <button class="ghost sm" onclick="contentSelClear()">取消</button>
+          <button class="ghost sm" type="button" onclick="batchExtractFromModule('monitor', selContent)"><svg><use href="#i-captions"/></svg>批量提文案</button>
           <button class="sm" id="content-batch-dl-btn" onclick="contentBatchDownload()"><svg><use href="#i-download"/></svg>批量下载</button>
           <button class="sm danger" onclick="contentBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button>
         </span>

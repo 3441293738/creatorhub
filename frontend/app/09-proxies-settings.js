@@ -1024,6 +1024,7 @@ async function loadSettings() {
   globalThis.CreatorHubEngineSettings?.load();
   globalThis.CreatorHubChannelsProtocol?.load?.();
   globalThis.CreatorHubDiagnostics?.load?.();
+  if (typeof loadTranscriptSettings === "function") loadTranscriptSettings();
   refreshTransportMatrix();
   try {
     const s = await api("/api/settings");

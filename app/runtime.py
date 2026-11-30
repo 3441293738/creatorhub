@@ -30,6 +30,7 @@ _share_download_jobs: Dict[str, dict] = {}
 _share_download_tasks: Dict[str, asyncio.Task] = {}
 _matrix_batch_jobs: Dict[str, dict] = {}
 _matrix_batch_tasks: Dict[str, asyncio.Task] = {}
+_transcript_tasks: Dict[str, asyncio.Task] = {}
 _background_tasks: set[asyncio.Task] = set()
 _webhook_delivery_task: asyncio.Task | None = None
 WEB_DIR = Path(__file__).parent / "web"

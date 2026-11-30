@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { Icon, SelectBox } from "../ui/primitives";
 import {
   PLATFORMS,
@@ -17,7 +17,41 @@ const SOURCE_TABS = [
   { key: "collection", label: "关键词采集" },
   { key: "own", label: "自有已发" },
   { key: "share", label: "链接下载" },
+  { key: "local", label: "本地提取" },
 ];
+
+const FALLBACK_PRESETS = [
+  { id: "clean_copy", name: "口播精校纯文案" },
+  { id: "viral_breakdown", name: "爆款结构拆解" },
+  { id: "storyboard_script", name: "分镜逐字脚本表" },
+  { id: "cross_platform_rewrite", name: "跨平台二创改写" },
+];
+
+const ACTIVE_TR_STATES = new Set(["queued", "preparing", "transcribing", "analyzing"]);
+
+const EXTRACT_SOURCE_LABELS = {
+  subtitle_native: "原生字幕 · 0成本",
+  asr_api: "ASR 语音转写",
+  multimodal_llm: "多模态音频直出",
+  ocr_vlm: "视觉画面提取",
+  metadata_only: "原作品文案",
+};
+
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  const h = Math.floor(m / 60);
+  const pad = n => String(n).padStart(2, "0");
+  return h > 0 ? `${pad(h)}:${pad(m % 60)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
+}
+
+function parseStartSecondsFromRange(raw) {
+  const m = String(raw || "").match(/(?:(\d{1,2}):)?(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = m[1] ? Number(m[1]) : 0;
+  return h * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
 
 export function MediaHubGallery({ ctx }) {
   const bridge = window.CreatorHubBridge;
@@ -25,6 +59,7 @@ export function MediaHubGallery({ ctx }) {
   const [pfFilter, setPfFilter] = useState("auto");
   const [mediaType, setMediaType] = useState("");
   const [localOnly, setLocalOnly] = useState(false);
+  const [transcriptOnly, setTranscriptOnly] = useState(false);
   const [minLikes, setMinLikes] = useState("");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("latest");
@@ -38,13 +73,75 @@ export function MediaHubGallery({ ctx }) {
     window.__chMediaPreset = null;
     return p;
   });
+  const [checkedMap, setCheckedMap] = useState(() => new Map()); // uid -> { source_kind, source_id, transcript_id }
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [slideIdx, setSlideIdx] = useState(0);
 
+  // Transcript & AI Breakdown state
+  const [presets, setPresets] = useState(FALLBACK_PRESETS);
+  const [presetId, setPresetId] = useState("clean_copy");
+  const [transcript, setTranscript] = useState(null);
+  const [trTab, setTrTab] = useState("polished"); // polished | segments | breakdown
+  const [editedPolished, setEditedPolished] = useState("");
+  const [polishedDirty, setPolishedDirty] = useState(false);
+  const [savingPolished, setSavingPolished] = useState(false);
+  const [extractBusy, setExtractBusy] = useState(false);
+  const [extraInstruction, setExtraInstruction] = useState("");
+  const [showPromptBox, setShowPromptBox] = useState(false);
+  const [liveProgress, setLiveProgress] = useState(null);
+  const [videoTime, setVideoTime] = useState(0);
+
+  // Local Upload Modal state
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadFiles, setUploadFiles] = useState([]);
+  const [uploadTitle, setUploadTitle] = useState("");
+  const [uploadPreset, setUploadPreset] = useState("clean_copy");
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
+
+  // Quick Inline Setup Modal state (免跳走极速配置向导)
+  const [trMeta, setTrMeta] = useState(null);
+  const [quickSetupOpen, setQuickSetupOpen] = useState(false);
+  const [qsScene, setQsScene] = useState("no_asr"); // no_asr | siliconflow | local | groq
+  const [qsSfKey, setQsSfKey] = useState("");
+  const [qsLocalBase, setQsLocalBase] = useState("http://127.0.0.1:8000/v1");
+  const [qsGroqKey, setQsGroqKey] = useState("");
+  const [qsChannelId, setQsChannelId] = useState("");
+  const [qsModelOverride, setQsModelOverride] = useState("");
+  const [qsProxyMode, setQsProxyMode] = useState("direct");
+  const [qsSaving, setQsSaving] = useState(false);
+  const [qsTesting, setQsTesting] = useState(false);
+  const [qsTestMsg, setQsTestMsg] = useState(null);
+
+  const videoRef = useRef(null);
+  const autoExtractRef = useRef(null);
+
   const pfName = PF_MAP[ctx.platform]?.name || ctx.platform || "当前平台";
   const effectivePf = ctx.globalMode ? (pfFilter === "auto" ? "all" : pfFilter) : ctx.platform;
   const scopeKeyRef = useRef(`${ctx.globalMode ? "all" : ctx.platform}`);
+
+  // Load presets & channel metadata from transcript settings
+  const loadTranscriptMeta = useCallback(async () => {
+    try {
+      const s = await matrixApi("/api/transcripts/settings");
+      setTrMeta(s);
+      if (Array.isArray(s.presets) && s.presets.length) {
+        setPresets(s.presets.map(p => ({ id: p.id, name: p.name })));
+      }
+      if (s.default_preset_id) {
+        setPresetId(prev => prev || s.default_preset_id);
+        setUploadPreset(s.default_preset_id);
+      }
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    loadTranscriptMeta();
+    const onSettingsUpdated = () => loadTranscriptMeta();
+    window.addEventListener("creatorhub:transcript-settings:updated", onSettingsUpdated);
+    return () => window.removeEventListener("creatorhub:transcript-settings:updated", onSettingsUpdated);
+  }, [loadTranscriptMeta]);
 
   useEffect(() => {
     const nextScope = `${ctx.globalMode ? "all" : ctx.platform}`;
@@ -54,11 +151,13 @@ export function MediaHubGallery({ ctx }) {
       scopeKeyRef.current = nextScope;
       setSelected(null);
       setDetail(null);
+      setTranscript(null);
+      setCheckedMap(new Map());
     }
   }, [ctx.platform, ctx.globalMode]);
 
-  const loadList = useCallback(async () => {
-    setLoading(true);
+  const loadList = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     try {
       const params = new URLSearchParams({
         platform: effectivePf,
@@ -69,45 +168,129 @@ export function MediaHubGallery({ ctx }) {
       });
       if (mediaType) params.set("media_type", mediaType);
       if (localOnly) params.set("local_only", "true");
+      if (transcriptOnly) params.set("transcript_only", "true");
       if (Number(minLikes) > 0) params.set("min_likes", String(Math.floor(Number(minLikes))));
       if (query.trim()) params.set("q", query.trim());
       const res = await matrixApi(`/api/matrix/media-hub?${params.toString()}`);
       setData(res);
       if (res.items?.length) {
-        setSelected(prev => (prev && res.items.some(item => item.uid === prev.uid)
-          ? prev
-          : { uid: res.items[0].uid, source_kind: res.items[0].source_kind, id: res.items[0].id }));
-      } else {
+        setSelected(prev => {
+          if (prev?.uid && (res.items.some(item => item.uid === prev.uid) || prev.keepSelection)) {
+            return prev;
+          }
+          return { uid: res.items[0].uid, source_kind: res.items[0].source_kind, id: res.items[0].id };
+        });
+      } else if (!selected?.keepSelection) {
         setSelected(null);
         setDetail(null);
+        setTranscript(null);
       }
     } catch (e) {
-      matrixToast("加载汇总预览库失败：" + e.message, "err");
+      if (!silent) matrixToast("加载汇总预览库失败：" + e.message, "err");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [effectivePf, sourceKind, mediaType, localOnly, minLikes, query, sort, page]);
+  }, [effectivePf, sourceKind, mediaType, localOnly, transcriptOnly, minLikes, query, sort, page]);
 
   useEffect(() => {
     if (ctx.tab === "media-hub") loadList();
   }, [loadList, ctx.tab]);
 
+  const syncTranscriptState = useCallback(tr => {
+    setTranscript(tr || null);
+    if (tr) {
+      setEditedPolished(tr.polished_text || tr.raw_transcript || "");
+      setPolishedDirty(false);
+      if (tr.analysis_preset) setPresetId(tr.analysis_preset);
+      if (tr.analysis_preset === "viral_breakdown" || tr.analysis_preset === "storyboard_script") {
+        setTrTab(prev => (prev === "polished" && tr.structured && (tr.structured.hook || tr.structured.storyboard?.length) ? "breakdown" : prev));
+      }
+    } else {
+      setEditedPolished("");
+      setPolishedDirty(false);
+    }
+  }, []);
+
+  const refreshSelectedTranscript = useCallback(async (sk, sid) => {
+    if (!sk || !sid) return;
+    try {
+      const res = await matrixApi(`/api/transcripts?source_kind=${encodeURIComponent(sk)}&source_id=${encodeURIComponent(sid)}&page_size=1`);
+      if (res?.latest) {
+        syncTranscriptState(res.latest);
+        setData(prev => ({
+          ...prev,
+          items: (prev.items || []).map(it =>
+            it.source_kind === sk && Number(it.id) === Number(sid)
+              ? { ...it, transcript_id: res.latest.id, transcript_status: res.latest.status, transcript_preset: res.latest.analysis_preset }
+              : it
+          ),
+        }));
+      }
+    } catch (_) {}
+  }, [syncTranscriptState]);
+
   useEffect(() => {
-    const onRefresh = () => { if (ctx.tab === "media-hub") loadList(); };
+    const onRefresh = () => { if (ctx.tab === "media-hub") loadList({ silent: true }); };
     const onSelect = e => {
       if (e.detail?.source_kind && e.detail?.id) {
         setSourceKind("all");
         if (ctx.globalMode) setPfFilter("all");
-        setSelected(e.detail);
+        const target = {
+          uid: `${e.detail.source_kind}:${e.detail.id}`,
+          source_kind: e.detail.source_kind,
+          id: Number(e.detail.id),
+          keepSelection: true,
+        };
+        if (e.detail.autoExtract) {
+          autoExtractRef.current = {
+            uid: target.uid,
+            preset_id: e.detail.preset_id || "",
+          };
+        }
+        setSelected(target);
       }
     };
+    const onTrEvent = e => {
+      const payload = e.detail || {};
+      if (!payload.source_kind || !payload.source_id) return;
+      setData(prev => ({
+        ...prev,
+        items: (prev.items || []).map(it =>
+          it.source_kind === payload.source_kind && Number(it.id) === Number(payload.source_id)
+            ? { ...it, transcript_id: payload.id, transcript_status: payload.status, transcript_preset: payload.analysis_preset }
+            : it
+        ),
+      }));
+      if (selected?.source_kind === payload.source_kind && Number(selected?.id) === Number(payload.source_id)) {
+        refreshSelectedTranscript(payload.source_kind, payload.source_id);
+      }
+    };
+    const onProg = e => {
+      const task = e.detail?.task;
+      if (!task) return;
+      if (task.category === "transcript" && selected?.source_kind === task.extra?.source_kind && Number(selected?.id) === Number(task.extra?.source_id)) {
+        if (["queued", "running"].includes(task.status)) {
+          setLiveProgress(task);
+        } else {
+          setLiveProgress(null);
+          refreshSelectedTranscript(selected.source_kind, selected.id);
+        }
+      } else if (task.category === "transcript_batch" && ["completed", "failed", "canceled"].includes(task.status)) {
+        if (ctx.tab === "media-hub") loadList({ silent: true });
+      }
+    };
+
     window.addEventListener("creatorhub:matrix:refresh", onRefresh);
     window.addEventListener("creatorhub:media-select", onSelect);
+    window.addEventListener("creatorhub:sse:transcript_updated", onTrEvent);
+    window.addEventListener("creatorhub:progress:update", onProg);
     return () => {
       window.removeEventListener("creatorhub:matrix:refresh", onRefresh);
       window.removeEventListener("creatorhub:media-select", onSelect);
+      window.removeEventListener("creatorhub:sse:transcript_updated", onTrEvent);
+      window.removeEventListener("creatorhub:progress:update", onProg);
     };
-  }, [loadList, ctx.tab, ctx.globalMode]);
+  }, [loadList, ctx.tab, ctx.globalMode, selected?.source_kind, selected?.id, refreshSelectedTranscript]);
 
   // Load Quick-Look Detail whenever selected item changes
   useEffect(() => {
@@ -115,9 +298,32 @@ export function MediaHubGallery({ ctx }) {
     let alive = true;
     setDetailLoading(true);
     setSlideIdx(0);
+    setVideoTime(0);
+    setLiveProgress(null);
     matrixApi(`/api/matrix/media-hub/detail?source_kind=${encodeURIComponent(selected.source_kind)}&id=${encodeURIComponent(selected.id)}`)
-      .then(res => { if (alive) setDetail(res); })
-      .catch(() => { if (alive) setDetail(null); })
+      .then(res => {
+        if (!alive) return;
+        setDetail(res);
+        syncTranscriptState(res.transcript || null);
+        if (res.transcript?.id && ACTIVE_TR_STATES.has(res.transcript.status)) {
+          const live = window.CreatorHubProgress?.getTask?.(`transcript:${res.transcript.id}`);
+          if (live) setLiveProgress(live);
+        }
+        // Handle cross-page auto-extract trigger
+        if (autoExtractRef.current && autoExtractRef.current.uid === `${res.source_kind}:${res.id}`) {
+          const reqPreset = autoExtractRef.current.preset_id || "";
+          autoExtractRef.current = null;
+          if (!res.transcript || res.transcript.status === "failed" || res.transcript.status === "canceled") {
+            triggerExtract(res.source_kind, res.id, { overridePreset: reqPreset });
+          }
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setDetail(null);
+          setTranscript(null);
+        }
+      })
       .finally(() => { if (alive) setDetailLoading(false); });
     return () => { alive = false; };
   }, [selected?.uid, selected?.source_kind, selected?.id, ctx.tab]);
@@ -144,14 +350,120 @@ export function MediaHubGallery({ ctx }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [ctx.tab, data.items, selected?.uid]);
 
-  const copyCaption = () => {
-    if (!detail?.desc) return;
-    if (typeof window.copyTextValue === "function") {
-      window.copyTextValue(detail.desc, "作品文案已复制");
-    } else {
-      navigator.clipboard?.writeText(detail.desc);
-      matrixToast("作品文案已复制", "ok");
+  const triggerExtract = async (sk, sid, { forceAsr = false, overridePreset = "" } = {}) => {
+    if (!sk || !sid) return;
+    setExtractBusy(true);
+    try {
+      const chosenPreset = overridePreset || presetId || "clean_copy";
+      const res = await matrixApi("/api/transcripts/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_kind: sk,
+          source_id: Number(sid),
+          preset_id: chosenPreset,
+          custom_instruction: extraInstruction.trim(),
+          force_asr: Boolean(forceAsr),
+        }),
+      });
+      if (res.transcript) {
+        syncTranscriptState(res.transcript);
+      }
+      matrixToast(
+        res.already_running
+          ? "该作品正在提取文案中，请稍候"
+          : (res.reused_transcript ? "已复用本地转写缓存，正在执行 AI 拆解…" : "已开始提取文案与 AI 拆解"),
+        "info",
+        3000
+      );
+    } catch (e) {
+      matrixToast("发起文案提取失败：" + e.message, "err", 6500);
+    } finally {
+      setExtractBusy(false);
     }
+  };
+
+  const triggerReanalyze = async () => {
+    if (!transcript?.id) return;
+    setExtractBusy(true);
+    try {
+      const res = await matrixApi(`/api/transcripts/${transcript.id}/reanalyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          preset_id: presetId || "clean_copy",
+          custom_instruction: extraInstruction.trim(),
+        }),
+      });
+      if (res.transcript) syncTranscriptState(res.transcript);
+      matrixToast("已复用转写文本，正在按所选预设重新 AI 拆解（0 语音成本）", "info", 3200);
+    } catch (e) {
+      matrixToast("重新解析失败：" + e.message, "err", 6000);
+    } finally {
+      setExtractBusy(false);
+    }
+  };
+
+  const cancelRunningTranscript = async () => {
+    if (!transcript?.id) return;
+    try {
+      const res = await matrixApi(`/api/transcripts/${transcript.id}/cancel`, { method: "POST" });
+      if (res.transcript) syncTranscriptState(res.transcript);
+      setLiveProgress(null);
+      matrixToast("已取消本次文案提取", "info");
+    } catch (e) {
+      matrixToast("取消失败：" + e.message, "err");
+    }
+  };
+
+  const saveEditedPolished = async () => {
+    if (!transcript?.id) return;
+    setSavingPolished(true);
+    try {
+      const updated = await matrixApi(`/api/transcripts/${transcript.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ polished_text: editedPolished }),
+      });
+      syncTranscriptState(updated);
+      matrixToast("精校文案已保存（已同步更新本地 .transcript.md）", "ok");
+    } catch (e) {
+      matrixToast("保存失败：" + e.message, "err");
+    } finally {
+      setSavingPolished(false);
+    }
+  };
+
+  const seekVideoTo = sec => {
+    const v = videoRef.current;
+    if (!v || !Number.isFinite(Number(sec))) {
+      matrixToast("当前预览不是可跳转的时间轴音视频", "info", 2200);
+      return;
+    }
+    try {
+      v.currentTime = Math.max(0, Number(sec));
+      v.play?.().catch(() => {});
+    } catch (_) {}
+  };
+
+  const copyText = (text, okLabel = "已复制到剪贴板") => {
+    if (!text) return;
+    if (typeof window.copyTextValue === "function") {
+      window.copyTextValue(text, okLabel);
+    } else {
+      navigator.clipboard?.writeText(text);
+      matrixToast(okLabel, "ok");
+    }
+  };
+
+  const exportSingleFormat = fmt => {
+    if (!transcript?.id) return;
+    const a = document.createElement("a");
+    a.href = `/api/transcripts/${transcript.id}/export?format=${encodeURIComponent(fmt)}`;
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   };
 
   const revealLocal = async () => {
@@ -168,18 +480,40 @@ export function MediaHubGallery({ ctx }) {
     }
   };
 
-  const sendToMatrixPublish = () => {
-    if (!detail?.local_file_paths?.length) {
-      matrixToast("请先下载该素材到本地后再转入矩阵群发", "info");
-      return;
+  const sendToMatrixPublish = (mode = "original") => {
+    const rw = transcript?.structured?.rewrite || {};
+    let pubTitle = "";
+    let pubDesc = "";
+    let pubTopics = "";
+
+    if (mode === "rewrite" && (rw.title || rw.body)) {
+      pubTitle = (rw.title || "").slice(0, 40);
+      pubDesc = rw.body || editedPolished || "";
+      pubTopics = Array.isArray(rw.topics) ? rw.topics.join(", ") : "";
+    } else if (mode === "transcript" && (editedPolished || transcript?.polished_text || transcript?.raw_transcript)) {
+      const bodyTxt = editedPolished || transcript.polished_text || transcript.raw_transcript || "";
+      pubTitle = (rw.title || bodyTxt.split(/\r?\n/)[0] || detail?.desc || "").slice(0, 30);
+      pubDesc = bodyTxt;
+      pubTopics = Array.isArray(rw.topics) && rw.topics.length
+        ? rw.topics.join(", ")
+        : (Array.isArray(transcript?.structured?.keywords) ? transcript.structured.keywords.slice(0, 5).join(", ") : "");
+    } else {
+      if (!detail?.local_file_paths?.length) {
+        matrixToast("请先下载该素材到本地，或先提取文案后再转入矩阵群发", "info");
+        return;
+      }
+      pubTitle = (detail.desc || "").split(/\r?\n/)[0].slice(0, 30);
+      pubDesc = detail.desc || "";
     }
+
     const preset = {
-      media_type: detail.media_type === "images" ? "images" : "video",
-      media_paths: detail.local_file_paths,
-      title: (detail.desc || "").split(/\r?\n/)[0].slice(0, 30),
-      desc: detail.desc || "",
-      source_platform: detail.platform || "",
-      source_content_id: detail.source_kind === "monitor" ? detail.id : null,
+      media_type: detail?.media_type === "images" ? "images" : "video",
+      media_paths: detail?.local_file_paths || [],
+      title: pubTitle,
+      desc: pubDesc,
+      topics: pubTopics,
+      source_platform: detail?.platform || "",
+      source_content_id: detail?.source_kind === "monitor" ? detail.id : null,
     };
     window.__chPublishMediaPreset = preset;
     window.dispatchEvent(new CustomEvent("creatorhub:publish-preset", { detail: preset }));
@@ -187,11 +521,297 @@ export function MediaHubGallery({ ctx }) {
     setTimeout(() => window.CreatorHubWorkbench?.showSection?.("publish", "matrix"), 0);
     matrixToast(
       ctx.globalMode
-        ? "已将本地素材与文案载入「矩阵多号群发」编辑器"
-        : `已将本地素材与文案载入「${pfName} 同平台多号群发」编辑器`,
+        ? "已将文案与素材带入「矩阵多号群发」编辑器"
+        : `已将文案与素材带入「${pfName} 同平台多号群发」编辑器`,
       "ok"
     );
   };
+
+  // Batch check helpers
+  const toggleCheckItem = (item, e) => {
+    if (e) e.stopPropagation();
+    setCheckedMap(prev => {
+      const next = new Map(prev);
+      if (next.has(item.uid)) {
+        next.delete(item.uid);
+      } else {
+        next.set(item.uid, {
+          source_kind: item.source_kind,
+          source_id: item.id,
+          transcript_id: item.transcript_id || null,
+        });
+      }
+      return next;
+    });
+  };
+
+  const toggleCheckPage = () => {
+    const list = data.items || [];
+    if (!list.length) return;
+    const allIn = list.every(it => checkedMap.has(it.uid));
+    setCheckedMap(prev => {
+      const next = new Map(prev);
+      list.forEach(it => {
+        if (allIn) next.delete(it.uid);
+        else next.set(it.uid, { source_kind: it.source_kind, source_id: it.id, transcript_id: it.transcript_id || null });
+      });
+      return next;
+    });
+  };
+
+  const submitBatchExtract = async () => {
+    const items = [...checkedMap.values()];
+    if (!items.length) return;
+    try {
+      const res = await matrixApi("/api/transcripts/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items,
+          preset_id: presetId || "clean_copy",
+        }),
+      });
+      matrixToast(`已创建批量文案提取队列（共 ${res.batch?.total_count || items.length} 条），可在顶栏「活动中心」查看实时进度`, "ok", 5000);
+      setCheckedMap(new Map());
+    } catch (e) {
+      matrixToast("创建批量提取失败：" + e.message, "err");
+    }
+  };
+
+  const exportTranscriptsExcel = async ({ selectedOnly = false } = {}) => {
+    setExportingXlsx(true);
+    try {
+      const ids = selectedOnly
+        ? [...checkedMap.values()].map(x => x.transcript_id).filter(Boolean)
+        : [];
+      if (selectedOnly && !ids.length) {
+        matrixToast("所选记录中尚无已完成提取的文案，请先执行提取", "info");
+        return;
+      }
+      const resp = await fetch("/api/transcripts/export.xlsx", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ids,
+          platform: effectivePf === "all" ? "" : effectivePf,
+          source_kind: sourceKind === "all" ? "" : sourceKind,
+          q: query.trim(),
+        }),
+      });
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody.detail || `导出失败 (${resp.status})`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `creatorhub_transcripts_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      matrixToast("文案提取总表 Excel 已导出", "ok");
+    } catch (e) {
+      matrixToast("导出 Excel 失败：" + e.message, "err");
+    } finally {
+      setExportingXlsx(false);
+    }
+  };
+
+  const submitLocalUploadExtract = async e => {
+    e.preventDefault();
+    if (!uploadFiles.length) {
+      matrixToast("请先选择本地视频、音频或图片文件", "err");
+      return;
+    }
+    setUploadBusy(true);
+    try {
+      const fd = new FormData();
+      uploadFiles.forEach(f => fd.append("files", f));
+      if (uploadTitle.trim()) fd.append("title", uploadTitle.trim());
+      fd.append("platform", ctx.globalMode ? "generic" : (ctx.platform || "generic"));
+      fd.append("preset_id", uploadPreset || presetId || "clean_copy");
+      const res = typeof window.apiUploadWithProgress === "function"
+        ? await window.apiUploadWithProgress("/api/transcripts/extract-upload", fd)
+        : await matrixApi("/api/transcripts/extract-upload", { method: "POST", body: fd });
+      const tr = res.transcript;
+      setUploadModalOpen(false);
+      setUploadFiles([]);
+      setUploadTitle("");
+      if (tr?.id) {
+        setSourceKind("local");
+        setPage(1);
+        setSelected({ uid: `local:${tr.id}`, source_kind: "local", id: tr.id, keepSelection: true });
+      }
+      loadList({ silent: true });
+      matrixToast("本地文件已上传并开始提取文案", "ok");
+    } catch (err) {
+      matrixToast("上传提取失败：" + err.message, "err");
+    } finally {
+      setUploadBusy(false);
+    }
+  };
+
+  const jumpToFullTranscriptSettings = () => {
+    setQuickSetupOpen(false);
+    if (typeof window.openTranscriptSettingsSection === "function") {
+      window.openTranscriptSettingsSection();
+    } else {
+      bridge?.navigate?.("settings", true);
+      setTimeout(() => window.CreatorHubWorkbench?.showSection?.("settings", "transcript"), 50);
+    }
+  };
+
+  const openQuickSetupModal = async () => {
+    let s = trMeta;
+    try {
+      s = await matrixApi("/api/transcripts/settings");
+      setTrMeta(s);
+    } catch (_) {}
+    if (s) {
+      const base = String(s.asr_base_url || "").toLowerCase();
+      if (s.asr_mode === "subtitle_only" || (!base && s.asr_source === "custom")) {
+        setQsScene("no_asr");
+      } else if (base.includes("siliconflow.cn")) {
+        setQsScene("siliconflow");
+      } else if (base.includes("127.0.0.1") || base.includes("localhost")) {
+        setQsScene("local");
+        setQsLocalBase(s.asr_base_url || "http://127.0.0.1:8000/v1");
+      } else {
+        setQsScene("groq");
+      }
+      setQsChannelId(s.llm_channel_id || "");
+      setQsModelOverride(s.llm_model_override || "");
+      setQsProxyMode(
+        s.proxy_mode === "direct" && s.system_proxy_detected ? "system" : (s.proxy_mode || "direct")
+      );
+      setQsSfKey("");
+      setQsGroqKey("");
+    }
+    setQsTestMsg(null);
+    setQuickSetupOpen(true);
+  };
+
+  const buildQuickSetupPayload = () => {
+    const base = trMeta ? { ...trMeta } : {};
+    delete base.presets;
+    delete base.ffmpeg_ready;
+    delete base.ai_channels;
+    delete base.auto_asr_candidate;
+    delete base.resolved;
+    delete base.asr_api_key_set;
+    delete base.llm_api_key_set;
+
+    const oldAsrBase = String(trMeta?.asr_base_url || "").trim();
+    let asrMode = "subtitle_only";
+    let asrBase = "";
+    let asrModel = "FunAudioLLM/SenseVoiceSmall";
+    let asrKey = "";
+    let proxyMode = qsProxyMode || base.proxy_mode || "direct";
+
+    if (qsScene === "siliconflow") {
+      asrMode = "openai_whisper";
+      asrBase = "https://api.siliconflow.cn/v1";
+      asrModel = "FunAudioLLM/SenseVoiceSmall";
+      asrKey = qsSfKey.trim();
+    } else if (qsScene === "local") {
+      asrMode = "openai_whisper";
+      asrBase = qsLocalBase.trim() || "http://127.0.0.1:8000/v1";
+      asrModel = "Systran/faster-whisper-small";
+      asrKey = "";
+    } else if (qsScene === "groq") {
+      asrMode = "openai_whisper";
+      asrBase = "https://api.groq.com/openai/v1";
+      asrModel = "whisper-large-v3-turbo";
+      asrKey = qsGroqKey.trim();
+      if (proxyMode === "direct") proxyMode = "system";
+    }
+
+    const clearAsrKey = Boolean(trMeta?.asr_api_key_set && oldAsrBase && oldAsrBase !== asrBase && !asrKey);
+
+    return {
+      ...base,
+      asr_mode: asrMode,
+      asr_source: "custom",
+      asr_base_url: asrBase,
+      asr_model: asrModel,
+      asr_api_key: asrKey,
+      clear_asr_api_key: clearAsrKey,
+      llm_enabled: true,
+      llm_source: "channel",
+      llm_channel_id: qsChannelId || "",
+      llm_model_override: qsModelOverride || "",
+      llm_api_key: "",
+      clear_llm_api_key: false,
+      proxy_mode: proxyMode,
+    };
+  };
+
+  const handleQuickSetupTest = async () => {
+    setQsTesting(true);
+    setQsTestMsg(null);
+    const payload = buildQuickSetupPayload();
+    try {
+      let res;
+      let needRestart = false;
+      try {
+        res = await matrixApi("/api/transcripts/test-setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ settings: payload }),
+        });
+      } catch (firstErr) {
+        if (/Method Not Allowed|Not Found|404|405/i.test(String(firstErr?.message || ""))) {
+          needRestart = true;
+          if (payload.asr_mode === "subtitle_only" || !payload.asr_base_url) {
+            res = { ok: true, detail: "免语音接口模式就绪（请重启 CreatorHub 后端进程加载最新接口）" };
+          } else {
+            res = await matrixApi("/api/transcripts/test-asr", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ settings: payload }),
+            });
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+      const suffix = needRestart ? "（建议重启后端进程以生效全部新优化）" : "";
+      if (res.ok) {
+        setQsTestMsg({ ok: true, text: "✓ " + (res.detail || "检测通过") + suffix });
+      } else {
+        setQsTestMsg({ ok: false, text: "✗ " + (res.error || "检测未通过") + suffix });
+      }
+    } catch (e) {
+      setQsTestMsg({ ok: false, text: "✗ " + e.message });
+    } finally {
+      setQsTesting(false);
+    }
+  };
+
+  const handleQuickSetupSave = async e => {
+    e?.preventDefault?.();
+    setQsSaving(true);
+    try {
+      const saved = await matrixApi("/api/transcripts/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildQuickSetupPayload()),
+      });
+      setTrMeta(saved);
+      setQuickSetupOpen(false);
+      window.dispatchEvent(new CustomEvent("creatorhub:transcript-settings:updated", { detail: { from: "quick" } }));
+      matrixToast("文案提取配置已保存，现在可直接点击「提取文案」", "ok", 3500);
+    } catch (err) {
+      matrixToast("保存失败：" + err.message, "err", 5500);
+    } finally {
+      setQsSaving(false);
+    }
+  };
+
+  const openTranscriptSettings = openQuickSetupModal;
 
   // Assemble playable / viewable slides for Quick-Look right pane
   const mediaSlides = (() => {
@@ -205,6 +825,19 @@ export function MediaHubGallery({ ctx }) {
   const activeSlide = mediaSlides[Math.min(slideIdx, Math.max(0, mediaSlides.length - 1))];
   const counts = data.source_counts || {};
   const extUrl = detail ? (detail.source_url || platformExternalWorkUrl(detail.platform, detail.aweme_id)) : "";
+  const isTrRunning = Boolean(transcript && ACTIVE_TR_STATES.has(transcript.status));
+  const hasTrContent = Boolean(
+    transcript && (transcript.polished_text || transcript.raw_transcript || transcript.visual_ocr_text)
+  );
+  const segments = useMemo(() => (Array.isArray(transcript?.segments) ? transcript.segments : []), [transcript]);
+  const structured = transcript?.structured || {};
+  const rewriteObj = structured.rewrite || {};
+  const presetOptions = useMemo(
+    () => presets.map(p => ({ value: p.id, label: p.name, icon: "sparkles" })),
+    [presets]
+  );
+
+  const pageAllChecked = data.items.length > 0 && data.items.every(it => checkedMap.has(it.uid));
 
   return (
     <div className="mx-media-hub">
@@ -278,7 +911,16 @@ export function MediaHubGallery({ ctx }) {
             checked={localOnly}
             onChange={e => { setLocalOnly(e.target.checked); setPage(1); }}
           />
-          <span>仅已下载本地</span>
+          <span>仅已下载</span>
+        </label>
+
+        <label className="mx-inline-check">
+          <input
+            type="checkbox"
+            checked={transcriptOnly}
+            onChange={e => { setTranscriptOnly(e.target.checked); setPage(1); }}
+          />
+          <span>仅已提文案</span>
         </label>
 
         <SelectBox
@@ -293,6 +935,18 @@ export function MediaHubGallery({ ctx }) {
           ]}
         />
 
+        <button type="button" className="ghost sm" onClick={toggleCheckPage} disabled={!data.items.length}>
+          {pageAllChecked ? "取消本页" : "全选本页"}
+        </button>
+
+        <button type="button" className="ghost sm" onClick={() => setUploadModalOpen(true)}>
+          <Icon name="plus" /><span>本地文件提文案</span>
+        </button>
+
+        <button type="button" className="ghost sm" disabled={exportingXlsx} onClick={() => exportTranscriptsExcel({ selectedOnly: false })}>
+          <Icon name="download" /><span>{exportingXlsx ? "导出中…" : "导出文案表"}</span>
+        </button>
+
         <div className="mx-view-seg" role="group" aria-label="布局切换">
           <button type="button" className={layout === "grid" ? "active" : ""} onClick={() => setLayout("grid")}>
             <Icon name="grid" /><span>画廊</span>
@@ -303,6 +957,28 @@ export function MediaHubGallery({ ctx }) {
         </div>
       </div>
 
+      {/* Batch Transcript Action Bar */}
+      {checkedMap.size > 0 && (
+        <div className="mx-batch-strip" role="region" aria-label="批量文案提取操作栏">
+          <span className="mx-batch-cnt">已选 <b>{checkedMap.size}</b> 条素材</span>
+          <SelectBox
+            value={presetId}
+            onChange={setPresetId}
+            ariaLabel="批量分析预设模板"
+            options={presetOptions}
+          />
+          <button type="button" className="sm" onClick={submitBatchExtract}>
+            <Icon name="captions" />批量提取文案与拆解
+          </button>
+          <button type="button" className="ghost sm" disabled={exportingXlsx} onClick={() => exportTranscriptsExcel({ selectedOnly: true })}>
+            <Icon name="download" />导出所选文案 (.xlsx)
+          </button>
+          <button type="button" className="ghost sm" onClick={() => setCheckedMap(new Map())}>
+            清空选择
+          </button>
+        </div>
+      )}
+
       {/* Split Master-Detail Body */}
       <div className="mx-split-layout">
         <div className="mx-split-master">
@@ -312,13 +988,15 @@ export function MediaHubGallery({ ctx }) {
             <div className="mx-empty-box">
               <Icon name="image" />
               <b>没有匹配的内容记录</b>
-              <span>调整筛选条件，或前往「主页作品监控 / 关键词采集 / 链接下载」捕获新内容。</span>
+              <span>调整筛选条件，点击上方「本地文件提文案」，或前往「主页作品监控 / 关键词采集 / 链接下载」捕获新内容。</span>
             </div>
           ) : layout === "grid" ? (
             <div className="mx-gallery-grid">
               {data.items.map(item => {
-                const pf = PF_MAP[item.platform] || { short: item.platform, color: "#64748b" };
+                const pf = PF_MAP[item.platform] || { short: item.platform === "generic" ? "本地" : item.platform, color: "#64748b" };
                 const active = selected?.uid === item.uid;
+                const isChecked = checkedMap.has(item.uid);
+                const trSt = item.transcript_status;
                 return (
                   <article
                     key={item.uid}
@@ -329,6 +1007,14 @@ export function MediaHubGallery({ ctx }) {
                     onKeyDown={e => { if (e.key === "Enter") setSelected({ uid: item.uid, source_kind: item.source_kind, id: item.id }); }}
                   >
                     <div className="mx-gcard-cover">
+                      <label className="mx-gcard-check" onClick={e => e.stopPropagation()} title="勾选用于批量提取文案">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={e => toggleCheckItem(item, e)}
+                          aria-label={`选择作品 ${item.desc}`}
+                        />
+                      </label>
                       {item.cover_url ? (
                         <>
                           <img
@@ -354,7 +1040,13 @@ export function MediaHubGallery({ ctx }) {
                       )}
                       <span className="mx-mini-pf" style={{ "--pf-c": pf.color }}>{pf.short}</span>
                       <span className="mx-mini-kind">{(item.platform === "twitter" || item.platform === "facebook") && !item.cover_url && !item.local_ready && item.media_type !== "video" ? "纯文本" : (item.media_type === "images" ? "图集" : "视频")}</span>
-                      {item.local_ready && <span className="mx-mini-local">已存本地</span>}
+                      {trSt === "done" ? (
+                        <span className="mx-mini-tr done"><Icon name="captions" />已提文案</span>
+                      ) : ACTIVE_TR_STATES.has(trSt) ? (
+                        <span className="mx-mini-tr running">提取中…</span>
+                      ) : item.local_ready ? (
+                        <span className="mx-mini-local">已存本地</span>
+                      ) : null}
                     </div>
                     <div className="mx-gcard-body">
                       <p className="mx-gcard-title">{item.desc}</p>
@@ -379,17 +1071,21 @@ export function MediaHubGallery({ ctx }) {
               <table className="mx-dense-table">
                 <thead>
                   <tr>
+                    <th style={{ width: "34px" }}>
+                      <input type="checkbox" checked={pageAllChecked} onChange={toggleCheckPage} aria-label="全选本页" />
+                    </th>
                     <th>平台 / 来源</th>
                     <th>作品内容</th>
                     <th>作者 / 任务</th>
                     <th>互动指标</th>
-                    <th>状态</th>
+                    <th>媒体与文案状态</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.items.map(item => {
                     const pf = PF_MAP[item.platform] || { short: item.platform, color: "#64748b" };
                     const active = selected?.uid === item.uid;
+                    const isChecked = checkedMap.has(item.uid);
                     return (
                       <tr
                         key={item.uid}
@@ -397,6 +1093,9 @@ export function MediaHubGallery({ ctx }) {
                         style={{ cursor: "pointer" }}
                         onClick={() => setSelected({ uid: item.uid, source_kind: item.source_kind, id: item.id })}
                       >
+                        <td onClick={e => e.stopPropagation()}>
+                          <input type="checkbox" checked={isChecked} onChange={e => toggleCheckItem(item, e)} aria-label="选择此行" />
+                        </td>
                         <td>
                           <span className="mx-mini-pf inline" style={{ "--pf-c": pf.color }}>{pf.short}</span>
                           <div className="mut" style={{ fontSize: "11px", marginTop: "2px" }}>{item.source_label}</div>
@@ -412,9 +1111,17 @@ export function MediaHubGallery({ ctx }) {
                           </span>
                         </td>
                         <td>
-                          <span className={`mx-st-pill ${item.local_ready ? "ok" : "muted"}`}>
-                            {item.local_ready ? "已存本地" : (item.download_status === "own" ? "自有作品" : "仅元数据")}
-                          </span>
+                          <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
+                            <span className={`mx-st-pill ${item.local_ready ? "ok" : "muted"}`}>
+                              {item.local_ready ? "已存本地" : (item.download_status === "own" ? "自有作品" : "仅元数据")}
+                            </span>
+                            {item.transcript_status === "done" && (
+                              <span className="mx-st-pill tr-ok">已提文案</span>
+                            )}
+                            {ACTIVE_TR_STATES.has(item.transcript_status) && (
+                              <span className="mx-st-pill tr-run">提取中</span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -443,23 +1150,25 @@ export function MediaHubGallery({ ctx }) {
           {!selected ? (
             <div className="mx-detail-empty">
               <Icon name="eye" />
-              <b>点击左侧任意卡片预览</b>
-              <span>支持本地视频直放、多图轮播、文案复制、高赞评论同屏查看与一键二创转发。</span>
+              <b>点击左侧任意卡片预览与提文案</b>
+              <span>支持本地视频直放、口播逐字稿时间戳点按跳转、AI 爆款结构拆解、高赞评论快览与一键带入矩阵群发。</span>
             </div>
           ) : detailLoading && !detail ? (
-            <div className="mx-detail-empty"><span>正在载入媒体与评论详情…</span></div>
+            <div className="mx-detail-empty"><span>正在载入媒体与文案详情…</span></div>
           ) : detail ? (
             <div className="mx-detail-inner">
               <div className="mx-detail-player">
                 {activeSlide ? (
                   activeSlide.kind === "video" ? (
                     <video
+                      ref={videoRef}
                       key={activeSlide.url}
                       src={activeSlide.url}
                       poster={safeThumb(detail.cover_url)}
                       controls
                       playsInline
                       preload="metadata"
+                      onTimeUpdate={e => setVideoTime(e.currentTarget.currentTime || 0)}
                     />
                   ) : (
                     <img
@@ -495,38 +1204,436 @@ export function MediaHubGallery({ ctx }) {
                     <b><Icon name="heart" />{fmtCount(detail.like_count)}</b>
                     <span><Icon name="msg" />{fmtCount(detail.comment_count)}</span>
                   </span>
-                  {detail.local_file_paths?.length > 0 && <span className="mx-st-pill ok">本地文件就绪 ({detail.local_file_paths.length})</span>}
+                  {detail.local_file_paths?.length > 0 && (
+                    <span className="mx-st-pill ok" style={{ marginLeft: "auto" }}>
+                      本地文件 ({detail.local_file_paths.length})
+                    </span>
+                  )}
                 </div>
 
-                <div className="mx-detail-caption">{detail.desc || "（无正文文案）"}</div>
+                {detail.desc && (
+                  <div className="mx-detail-caption">{detail.desc}</div>
+                )}
 
-                <div className="mx-detail-actions">
-                  <button type="button" className="ghost sm" onClick={copyCaption}>
-                    <Icon name="copy" />复制文案
+                <div className="mx-detail-actions-grid">
+                  <button type="button" className="ghost sm" onClick={() => copyText(detail.desc, "原作品描述已复制")} disabled={!detail.desc}>
+                    <Icon name="copy" /><span>复制描述</span>
                   </button>
                   {detail.local_file_paths?.length > 0 && (
                     <button type="button" className="ghost sm" onClick={revealLocal}>
-                      <Icon name="folder" />定位文件
+                      <Icon name="folder" /><span>定位文件</span>
                     </button>
                   )}
                   {extUrl && (
                     <a className="mx-btn-link ghost sm" href={extUrl} target="_blank" rel="noopener noreferrer">
-                      <Icon name="external" />原网页
+                      <Icon name="external" /><span>原网页</span>
                     </a>
                   )}
                   {detail.can_repost && (
-                    <button type="button" className="sm" onClick={sendToMatrixPublish}>
-                      <Icon name="send" />{ctx.globalMode ? "转入矩阵群发" : "转入同平台群发"}
+                    <button type="button" className="ghost sm" onClick={() => sendToMatrixPublish("original")}>
+                      <Icon name="send" /><span>原样群发</span>
                     </button>
                   )}
                 </div>
               </div>
 
-              <div className="mx-detail-comments">
-                <div className="mx-sec-head">
-                  <h4><Icon name="msg" />同屏高赞评论快览 ({detail.comments?.length || 0})</h4>
+              {/* ── 一体化 AI 文案提取与拆解工作台卡片 ── */}
+              <div className="mx-tr-panel">
+                <div className="mx-tr-head-row">
+                  <div className="mx-tr-head-title">
+                    <Icon name="captions" />
+                    <h4>AI 文案与拆解</h4>
+                    {transcript?.extract_source && (
+                      <span className="mx-tr-src-badge">
+                        {EXTRACT_SOURCE_LABELS[transcript.extract_source] || transcript.extract_source}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost sm mx-tr-cfg-btn"
+                    onClick={openQuickSetupModal}
+                    title="极速配置语音与 AI 拆解模型"
+                  >
+                    <Icon name="settings" />
+                    <span>接口配置</span>
+                  </button>
                 </div>
-                {detail.comments?.length > 0 ? (
+
+                {/* 模板选择 + 主操作合并为清爽单行 */}
+                <div className={`mx-tr-extract-bar ${hasTrContent ? "has-rerun" : ""}`}>
+                  <SelectBox
+                    value={presetId}
+                    onChange={setPresetId}
+                    ariaLabel="选择文案分析预设模板"
+                    options={presetOptions}
+                  />
+                  <button
+                    type="button"
+                    className="sm"
+                    disabled={extractBusy || isTrRunning}
+                    onClick={() => (hasTrContent ? triggerReanalyze() : triggerExtract(detail.source_kind, detail.id))}
+                    title={hasTrContent ? "复用已提取文本，按所选预设重新 AI 拆解（0语音成本）" : "开始提取文案并执行 AI 拆解"}
+                  >
+                    <Icon name={hasTrContent ? "sparkles" : "captions"} />
+                    <span>{isTrRunning ? "提取中…" : (hasTrContent ? "换模板解析" : "一键提取")}</span>
+                  </button>
+                  {hasTrContent && (
+                    <button
+                      type="button"
+                      className="ghost sm mx-icon-sq-btn"
+                      disabled={extractBusy || isTrRunning}
+                      onClick={() => triggerExtract(detail.source_kind, detail.id, { forceAsr: true })}
+                      title="重新提取媒体字幕/语音与画面"
+                      aria-label="重新提取媒体"
+                    >
+                      <Icon name="refresh" />
+                    </button>
+                  )}
+                </div>
+
+                {isTrRunning && (
+                  <div className="mx-tr-prog-box" role="status" aria-live="polite">
+                    <div className="mx-tr-prog-top">
+                      <b>{liveProgress?.phase_label || (transcript?.status === "analyzing" ? "正在执行 AI 深度拆解…" : "正在快速采样媒体与识别内容…")}</b>
+                      <button type="button" className="ghost sm danger" onClick={cancelRunningTranscript}>取消</button>
+                    </div>
+                    <div className={`progress-track is-compact ${liveProgress?.percent != null ? "" : "is-indeterminate"}`}>
+                      <div className="progress-fill" style={liveProgress?.percent != null ? { width: `${Math.min(100, Math.max(3, liveProgress.percent))}%` } : undefined} />
+                    </div>
+                  </div>
+                )}
+
+                {!isTrRunning && transcript?.status === "failed" && (
+                  <div className="mx-tr-err-box" role="alert">
+                    <div className="mx-tr-err-msg">
+                      <Icon name="alert" />
+                      <span>{transcript.error || "提取未完成，请检查媒体文件或模型接口设置"}</span>
+                    </div>
+                    <div className="mx-tr-err-actions">
+                      <button type="button" className="sm" onClick={() => triggerExtract(detail.source_kind, detail.id, { forceAsr: true })}>
+                        <Icon name="refresh" /><span>立即重试</span>
+                      </button>
+                      <button type="button" className="ghost sm" onClick={openQuickSetupModal}>
+                        <Icon name="settings" /><span>检查配置</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {hasTrContent ? (
+                  <div className="mx-tr-body">
+                    {/* Sub-tabs */}
+                    <div className="mx-tr-tabs" role="tablist" aria-label="文案与拆解视图切换">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={trTab === "polished"}
+                        className={trTab === "polished" ? "active" : ""}
+                        onClick={() => setTrTab("polished")}
+                      >
+                        精校文案
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={trTab === "segments"}
+                        className={trTab === "segments" ? "active" : ""}
+                        onClick={() => setTrTab("segments")}
+                      >
+                        {segments.length > 0 ? `逐字稿 (${segments.length})` : (transcript.visual_ocr_text ? "画面文字" : "原稿")}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={trTab === "breakdown"}
+                        className={trTab === "breakdown" ? "active" : ""}
+                        onClick={() => setTrTab("breakdown")}
+                      >
+                        AI 拆解
+                      </button>
+                    </div>
+
+                    {/* Tab 1: Editable Polished Copy */}
+                    {trTab === "polished" && (
+                      <div className="mx-tr-pane">
+                        <textarea
+                          className="mx-tr-editor"
+                          rows={7}
+                          value={editedPolished}
+                          onChange={e => { setEditedPolished(e.target.value); setPolishedDirty(true); }}
+                          placeholder="精校后的口播/图文纯文案，可直接在线微调并保存…"
+                          aria-label="精校文案编辑框"
+                        />
+                        <div className="mx-tr-pane-actions">
+                          <span className="mut" style={{ fontSize: "11.5px" }}>
+                            {editedPolished.length} 字
+                            {transcript.sidecar_md_path ? " · 已存 .md" : ""}
+                          </span>
+                          <div style={{ display: "flex", gap: "6px", marginLeft: "auto" }}>
+                            {polishedDirty && (
+                              <button type="button" className="sm" disabled={savingPolished} onClick={saveEditedPolished}>
+                                <Icon name="save" /><span>{savingPolished ? "保存中…" : "保存"}</span>
+                              </button>
+                            )}
+                            <button type="button" className="ghost sm" onClick={() => copyText(editedPolished, "精校文案已复制")}>
+                              <Icon name="copy" /><span>复制文案</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tab 2: Interactive Timestamped Segments & Clean Visual OCR */}
+                    {trTab === "segments" && (() => {
+                      const cleanOcr = String(transcript.visual_ocr_text || "")
+                        .replace(/^#{1,4}\s*/gm, "【")
+                        .replace(/^【(.+)$/gm, (_, rest) => (rest.includes("】") ? `【${rest}` : `【${rest.trim()}】`))
+                        .replace(/\*\*(.*?)\*\*/g, "$1")
+                        .trim();
+                      return (
+                        <div className="mx-tr-pane">
+                          {segments.length > 0 ? (
+                            <>
+                              <div className="mx-tr-hint-row">
+                                <span className="mut">
+                                  点击时间跳转播放{/sensevoice|mini-transcribe/i.test(transcript.asr_model || "") ? "（语速智能对轨）" : ""}
+                                </span>
+                                <button type="button" className="ghost sm" onClick={() => copyText(transcript.raw_transcript, "逐字稿已复制")}>
+                                  <Icon name="copy" /><span>复制全文</span>
+                                </button>
+                              </div>
+                              <div className="mx-tr-seg-list">
+                                {segments.map((seg, idx) => {
+                                  const st = Number(seg.start || 0);
+                                  const ed = Number(seg.end || st + 2);
+                                  const isCurrent = videoTime >= st && videoTime < ed && videoTime > 0;
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className={`mx-tr-seg-item ${isCurrent ? "is-current" : ""}`}
+                                      onClick={() => seekVideoTo(st)}
+                                      role="button"
+                                      tabIndex={0}
+                                      onKeyDown={e => { if (e.key === "Enter") seekVideoTo(st); }}
+                                    >
+                                      <span className="mx-tr-time"><Icon name="play" />{fmtClock(st)}</span>
+                                      <span className="mx-tr-seg-txt">{seg.text}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                              {cleanOcr && (
+                                <details className="mx-tr-ocr-details">
+                                  <summary>补充画面识别文字</summary>
+                                  <div className="mx-tr-ocr-body">
+                                    <pre>{cleanOcr}</pre>
+                                  </div>
+                                </details>
+                              )}
+                            </>
+                          ) : cleanOcr ? (
+                            <div className="mx-tr-ocr-clean-card">
+                              <div className="mx-tr-hint-row">
+                                <span className="mut">关键帧画面文字与视觉要点</span>
+                                <button type="button" className="ghost sm" onClick={() => copyText(cleanOcr, "画面文字已复制")}>
+                                  <Icon name="copy" /><span>复制内容</span>
+                                </button>
+                              </div>
+                              <div className="mx-tr-raw-box">
+                                <pre>{cleanOcr}</pre>
+                              </div>
+                            </div>
+                          ) : transcript.raw_transcript ? (
+                            <div className="mx-tr-raw-box">
+                              <pre>{transcript.raw_transcript}</pre>
+                            </div>
+                          ) : (
+                            <p className="mut" style={{ fontSize: "12px", margin: "4px 0" }}>暂无分段文本，请查看「精校文案」或「AI 拆解」。</p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Tab 3: Structured AI Breakdown / Storyboard / Rewrite */}
+                    {trTab === "breakdown" && (
+                      <div className="mx-tr-pane mx-tr-breakdown">
+                        {structured.summary && (
+                          <div className="mx-tr-card">
+                            <b>核心摘要</b>
+                            <p>{structured.summary}</p>
+                            {Array.isArray(structured.keywords) && structured.keywords.length > 0 && (
+                              <div className="mx-tr-kws">
+                                {structured.keywords.map((kw, i) => <span key={i}>#{kw}</span>)}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {structured.hook && (
+                          <div className="mx-tr-card accent">
+                            <b>黄金前 3 秒钩子 (Hook)</b>
+                            <p>{structured.hook}</p>
+                          </div>
+                        )}
+
+                        {Array.isArray(structured.pain_points) && structured.pain_points.length > 0 && (
+                          <div className="mx-tr-card">
+                            <b>核心痛点与高光价值点</b>
+                            <ul>
+                              {structured.pain_points.map((pt, i) => <li key={i}>{pt}</li>)}
+                            </ul>
+                          </div>
+                        )}
+
+                        {Array.isArray(structured.sections) && structured.sections.map((sec, i) => (
+                          <div key={i} className="mx-tr-card">
+                            <b>{sec.title}</b>
+                            <p>{sec.content}</p>
+                          </div>
+                        ))}
+
+                        {structured.comment_insights && (
+                          <div className="mx-tr-card">
+                            <b>评论区观众关注点对照</b>
+                            <p>{structured.comment_insights}</p>
+                          </div>
+                        )}
+
+                        {Array.isArray(structured.storyboard) && structured.storyboard.length > 0 && (
+                          <div className="mx-tr-card">
+                            <b>分镜逐字脚本表（点击时间跳转播放）</b>
+                            <div className="mx-tr-sb-wrap">
+                              <table className="mx-tr-sb-table">
+                                <thead>
+                                  <tr>
+                                    <th>时间</th>
+                                    <th>画面/花字</th>
+                                    <th>口播台词</th>
+                                    <th>剪辑建议</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {structured.storyboard.map((row, idx) => {
+                                    const startSec = parseStartSecondsFromRange(row.time);
+                                    return (
+                                      <tr key={idx}>
+                                        <td>
+                                          {startSec !== null ? (
+                                            <button type="button" className="mx-tr-time-btn" onClick={() => seekVideoTo(startSec)}>
+                                              {row.time}
+                                            </button>
+                                          ) : (
+                                            <span>{row.time}</span>
+                                          )}
+                                        </td>
+                                        <td>{row.visual}</td>
+                                        <td>{row.lines}</td>
+                                        <td className="mut">{row.notes}</td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+
+                        {(rewriteObj.title || rewriteObj.body) && (
+                          <div className="mx-tr-card mx-tr-rw-box">
+                            <div className="mx-tr-rw-head">
+                              <b>跨平台二创改写成品</b>
+                              <div style={{ display: "flex", gap: "6px" }}>
+                                <button
+                                  type="button"
+                                  className="ghost sm"
+                                  onClick={() => {
+                                    const full = [
+                                      rewriteObj.title,
+                                      rewriteObj.body,
+                                      Array.isArray(rewriteObj.topics) && rewriteObj.topics.length
+                                        ? rewriteObj.topics.map(t => `#${t}`).join(" ")
+                                        : "",
+                                    ].filter(Boolean).join("\n\n");
+                                    copyText(full, "二创标题+正文+话题已复制");
+                                  }}
+                                >
+                                  <Icon name="copy" />复制全套
+                                </button>
+                                <button type="button" className="sm" onClick={() => sendToMatrixPublish("rewrite")}>
+                                  <Icon name="send" />用此改写群发
+                                </button>
+                              </div>
+                            </div>
+                            {rewriteObj.title && <div className="mx-tr-rw-title">标题：{rewriteObj.title}</div>}
+                            {rewriteObj.body && <p style={{ whiteSpace: "pre-wrap" }}>{rewriteObj.body}</p>}
+                            {Array.isArray(rewriteObj.topics) && rewriteObj.topics.length > 0 && (
+                              <div className="mx-tr-kws">
+                                {rewriteObj.topics.map((t, i) => <span key={i}>#{t}</span>)}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {!structured.summary && !structured.hook && !(structured.sections?.length) && !(structured.storyboard?.length) && !rewriteObj.body && (
+                          <p className="mut" style={{ fontSize: "12px", margin: "4px 0" }}>
+                            可在上方下拉框切换为「爆款结构拆解 / 分镜逐字脚本表 / 跨平台二创改写」后点击「换模板解析」。
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Optional Extra Instruction for Re-analysis */}
+                    {showPromptBox && (
+                      <div className="mx-tr-extra-prompt">
+                        <input
+                          type="text"
+                          value={extraInstruction}
+                          onChange={e => setExtraInstruction(e.target.value)}
+                          placeholder="输入附加要求（如“改成小红书种草语气，200字内”），再点上方「换模板解析」…"
+                        />
+                      </div>
+                    )}
+
+                    {/* 紧凑对齐底部栏：左侧胶囊导出，右侧指令与群发 */}
+                    <div className="mx-tr-footer">
+                      <div className="mx-tr-footer-bar">
+                        <div className="mx-tr-export-pills" role="group" aria-label="导出格式">
+                          <span className="mut">导出</span>
+                          <button type="button" className="ghost sm" onClick={() => exportSingleFormat("txt")}>TXT</button>
+                          <button type="button" className="ghost sm" onClick={() => exportSingleFormat("srt")}>SRT</button>
+                          <button type="button" className="ghost sm" onClick={() => exportSingleFormat("md")}>MD</button>
+                          <button type="button" className="ghost sm" onClick={() => exportSingleFormat("json")}>JSON</button>
+                        </div>
+                        <div className="mx-tr-footer-cta">
+                          <button
+                            type="button"
+                            className="ghost sm"
+                            onClick={() => setShowPromptBox(v => !v)}
+                            title="添加自定义补充拆解指令"
+                          >
+                            {showPromptBox ? "收起指令" : "+指令"}
+                          </button>
+                          <button type="button" className="sm" onClick={() => sendToMatrixPublish("transcript")}>
+                            <Icon name="send" /><span>带入群发</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : !isTrRunning && transcript?.status !== "failed" ? (
+                  <div className="mx-tr-empty-hint">
+                    选择上方预设模板后点击「一键提取」，自动直读原生字幕或快速识别语音/画面文字。
+                  </div>
+                ) : null}
+              </div>
+
+              {/* 同屏高赞评论快览（有评论展开列表，无评论精简为单行提示条） */}
+              {detail.comments?.length > 0 ? (
+                <div className="mx-detail-comments">
+                  <div className="mx-sec-head">
+                    <h4><Icon name="msg" />高赞评论快览 ({detail.comments.length})</h4>
+                  </div>
                   <div className="mx-cmt-list">
                     {detail.comments.map(c => (
                       <div key={c.id} className="mx-cmt-row">
@@ -539,16 +1646,227 @@ export function MediaHubGallery({ ctx }) {
                       </div>
                     ))}
                   </div>
-                ) : (
-                  <p className="mut" style={{ fontSize: "12px", margin: "6px 0" }}>
-                    本地暂未抓取该作品的评论明细（开启评论监控或批量采集评论后会自动关联合并展示）。
-                  </p>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div className="mx-cmt-empty-strip">
+                  <Icon name="msg" />
+                  <span>暂无本地评论明细（抓取评论后会自动融入 AI 爆款拆解）</span>
+                </div>
+              )}
             </div>
           ) : null}
         </aside>
       </div>
+
+      {/* Local Media Upload for Transcript Modal */}
+      {uploadModalOpen && (
+        <div className="mx-modal-backdrop" role="dialog" aria-modal="true" aria-label="上传本地文件提取文案" onClick={e => { if (e.target === e.currentTarget && !uploadBusy) setUploadModalOpen(false); }}>
+          <form className="mx-modal-card" onSubmit={submitLocalUploadExtract}>
+            <div className="mx-modal-head">
+              <h3>本地音视频 / 图集文案提取</h3>
+              <button type="button" className="ghost sm" disabled={uploadBusy} onClick={() => setUploadModalOpen(false)} aria-label="关闭">
+                <Icon name="x" />
+              </button>
+            </div>
+            <div className="stack">
+              <div className="form-field">
+                <label>选择本地视频、音频或多张图文图片</label>
+                <label className="mx-file-drop">
+                  <input
+                    type="file"
+                    multiple
+                    accept="video/*,audio/*,image/*"
+                    onChange={e => setUploadFiles(Array.from(e.target.files || []))}
+                  />
+                  <Icon name="download" />
+                  <span>{uploadFiles.length ? `已选择 ${uploadFiles.length} 个文件（${uploadFiles.map(f => f.name).join("、").slice(0, 46)}）` : "点击选择本地 MP4 / MOV / MP3 / M4A / JPG / PNG 等文件"}</span>
+                </label>
+              </div>
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>备注标题（可选）</label>
+                  <input
+                    type="text"
+                    value={uploadTitle}
+                    onChange={e => setUploadTitle(e.target.value)}
+                    placeholder="留空默认使用文件名"
+                  />
+                </div>
+                <div className="form-field">
+                  <label>AI 拆解预设</label>
+                  <SelectBox
+                    full
+                    value={uploadPreset}
+                    onChange={setUploadPreset}
+                    ariaLabel="选择拆解预设"
+                    options={presetOptions}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="mx-modal-foot">
+              <button type="button" className="ghost" disabled={uploadBusy} onClick={() => setUploadModalOpen(false)}>取消</button>
+              <button type="submit" disabled={uploadBusy || !uploadFiles.length}>
+                <Icon name="captions" /><span>{uploadBusy ? "正在上传并提交…" : "上传并开始提取"}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 免跳走极速配置向导弹窗 */}
+      {quickSetupOpen && (() => {
+        const chList = trMeta?.ai_channels?.channels || [];
+        const activeChId = trMeta?.ai_channels?.active_channel_id || "default";
+        const curCh = chList.find(c => c.id === (qsChannelId || activeChId)) || chList[0] || null;
+        const llmModels = curCh?.llm_models || [];
+        const exCount = curCh?.excluded_count || 0;
+        const recModel = curCh?.recommended_llm_model || curCh?.model || "";
+        const sfKeySaved = Boolean(trMeta?.asr_api_key_set && String(trMeta?.asr_base_url || "").includes("siliconflow.cn"));
+        const groqKeySaved = Boolean(trMeta?.asr_api_key_set && String(trMeta?.asr_base_url || "").includes("groq.com"));
+
+        return (
+          <div className="mx-modal-backdrop" role="dialog" aria-modal="true" aria-label="文案提取极速配置" onClick={e => { if (e.target === e.currentTarget && !qsSaving) setQuickSetupOpen(false); }}>
+            <form className="mx-modal-card mx-quick-setup-modal" onSubmit={handleQuickSetupSave}>
+              <div className="mx-modal-head">
+                <h3><Icon name="captions" /> 文案提取极速配置（选完即用）</h3>
+                <button type="button" className="ghost sm" disabled={qsSaving} onClick={() => setQuickSetupOpen(false)} aria-label="关闭">
+                  <Icon name="x" />
+                </button>
+              </div>
+              <div className="stack" style={{ gap: "12px" }}>
+                <div className="form-field" style={{ margin: 0 }}>
+                  <label>1. 选择语音提取方式</label>
+                  <div className="tr-scene-grid is-compact">
+                    <button type="button" className={`tr-scene-card ${qsScene === "no_asr" ? "active" : ""}`} onClick={() => setQsScene("no_asr")}>
+                      <div className="tr-scene-top"><b>✨ 仅用现有 AI 渠道</b><span className="tr-scene-badge ok">免配 Key</span></div>
+                      <p>直读原生字幕 + 画面硬字幕/图文视觉提取，0 额外密钥立即可用</p>
+                    </button>
+                    <button type="button" className={`tr-scene-card ${qsScene === "siliconflow" ? "active" : ""}`} onClick={() => setQsScene("siliconflow")}>
+                      <div className="tr-scene-top"><b>🎙️ 硅基流动语音</b><span className="tr-scene-badge accent">国内口播</span></div>
+                      <p>内置 SenseVoice 高速中文转写，只需粘贴 1 个硅基流动 Key</p>
+                    </button>
+                    <button type="button" className={`tr-scene-card ${qsScene === "local" ? "active" : ""}`} onClick={() => setQsScene("local")}>
+                      <div className="tr-scene-top"><b>💻 本地离线服务</b><span className="tr-scene-badge">免费免 Key</span></div>
+                      <p>连接本机 faster-whisper / whisper.cpp 本地端口</p>
+                    </button>
+                    <button type="button" className={`tr-scene-card ${qsScene === "groq" ? "active" : ""}`} onClick={() => setQsScene("groq")}>
+                      <div className="tr-scene-top"><b>🌐 Groq Whisper</b><span className="tr-scene-badge">海外极速</span></div>
+                      <p>使用 Groq Whisper-Large-V3-Turbo 高速语音转写</p>
+                    </button>
+                  </div>
+                </div>
+
+                {qsScene === "siliconflow" && (
+                  <div className="form-field" style={{ margin: 0 }}>
+                    <label>粘贴硅基流动 API Key</label>
+                    <input
+                      type="password"
+                      value={qsSfKey}
+                      onChange={e => setQsSfKey(e.target.value)}
+                      placeholder={sfKeySaved ? "✓ 已保存密钥（留空保持不变）" : "粘贴 sk-... 密钥"}
+                    />
+                  </div>
+                )}
+
+                {qsScene === "local" && (
+                  <div className="form-field" style={{ margin: 0 }}>
+                    <label>本机语音服务地址（免 API Key）</label>
+                    <input
+                      type="url"
+                      value={qsLocalBase}
+                      onChange={e => setQsLocalBase(e.target.value)}
+                      placeholder="http://127.0.0.1:8000/v1"
+                    />
+                  </div>
+                )}
+
+                {qsScene === "groq" && (
+                  <div className="form-field" style={{ margin: 0 }}>
+                    <label>粘贴 Groq API Key</label>
+                    <input
+                      type="password"
+                      value={qsGroqKey}
+                      onChange={e => setQsGroqKey(e.target.value)}
+                      placeholder={groqKeySaved ? "✓ 已保存密钥（留空保持不变）" : "粘贴 gsk_... 密钥"}
+                    />
+                  </div>
+                )}
+
+                <div className="form-grid" style={{ margin: 0 }}>
+                  <div className="form-field" style={{ margin: 0 }}>
+                    <label>2. AI 拆解共享渠道</label>
+                    <SelectBox
+                      full
+                      value={qsChannelId}
+                      onChange={val => { setQsChannelId(val); setQsModelOverride(""); }}
+                      ariaLabel="选择共享模型渠道"
+                      options={[
+                        { value: "", label: `跟随当前激活渠道${curCh ? `（${curCh.display_name}）` : ""}` },
+                        ...chList.map(c => ({ value: c.id, label: `${c.display_name} · ${c.recommended_llm_model || c.model || "未选模型"}` })),
+                      ]}
+                    />
+                  </div>
+                  <div className="form-field" style={{ margin: 0 }}>
+                    <label>点选拆解模型{exCount > 0 ? `（已过滤 ${exCount} 个画图/专用模型）` : ""}</label>
+                    <SelectBox
+                      full
+                      value={qsModelOverride}
+                      onChange={setQsModelOverride}
+                      ariaLabel="选择拆解模型"
+                      options={[
+                        { value: "", label: `自动推荐（${recModel || "渠道默认"}）` },
+                        ...llmModels.map(m => ({
+                          value: m.id,
+                          label: `${m.id}${m.vision_likely ? " · 视觉" : ""}`,
+                        })),
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-field" style={{ margin: 0 }}>
+                  <label>3. 网络访问方式</label>
+                  <SelectBox
+                    full
+                    value={qsProxyMode}
+                    onChange={setQsProxyMode}
+                    ariaLabel="选择网络访问方式"
+                    options={[
+                      {
+                        value: "system",
+                        label: trMeta?.system_proxy_detected
+                          ? `跟随本机系统代理（已检测 ${trMeta.system_proxy_detected}，推荐）`
+                          : "跟随本机系统代理（开启 Clash/v2ray 时必选）",
+                      },
+                      { value: "direct", label: "直连（未开代理软件时选用）" },
+                    ]}
+                  />
+                </div>
+
+                {qsTestMsg && (
+                  <div className="ai-test-result" data-tone={qsTestMsg.ok ? "ok" : "err"} style={{ margin: 0 }}>
+                    {qsTestMsg.text}
+                  </div>
+                )}
+              </div>
+              <div className="mx-modal-foot" style={{ justifyContent: "space-between" }}>
+                <button type="button" className="ghost sm" onClick={jumpToFullTranscriptSettings}>
+                  打开完整高级设置 →
+                </button>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button type="button" className="ghost" disabled={qsTesting || qsSaving} onClick={handleQuickSetupTest}>
+                    <Icon name="bolt" /><span>{qsTesting ? "检测中…" : "一键检测"}</span>
+                  </button>
+                  <button type="submit" disabled={qsSaving}>
+                    <Icon name="check" /><span>{qsSaving ? "保存中…" : "保存并应用"}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
 }

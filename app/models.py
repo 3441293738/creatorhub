@@ -974,5 +974,69 @@ class ShareDownloadRecord(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
 
 
+class ContentTranscript(SQLModel, table=True):
+    """全平台视频/图文内容文案提取与 AI 深度拆解记录。"""
+    __table_args__ = (
+        Index("ix_contenttranscript_source_lookup", "source_kind", "source_id", "id"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    source_kind: str = Field(default="monitor", index=True)  # monitor | collection | share | own | local
+    source_id: int = Field(default=0, index=True)
+    platform: str = Field(default="generic", index=True)     # 11 platforms | generic
+    item_key: str = Field(default="", index=True)            # aweme_id / note_id / item_id
+    media_sha256: str = Field(default="", index=True)        # 本地媒体指纹，用于免重复调用 ASR
+    # ── 媒体与上下文快照 ──
+    title: str = ""
+    author_name: str = ""
+    local_media_path: str = ""
+    media_paths_json: str = "[]"                             # 多图图集或本地多文件完整路径快照
+    media_type: str = "video"                                # video | images | audio | text
+    duration_seconds: float = 0.0
+    language: str = ""
+    # ── 提取配置快照 ──
+    extract_source: str = ""                                 # subtitle_native | asr_api | multimodal_llm | ocr_vlm | metadata_only
+    asr_provider: str = ""
+    asr_model: str = ""
+    llm_provider: str = ""
+    llm_model: str = ""
+    analysis_preset: str = "clean_copy"
+    # ── 产物字段 ──
+    raw_transcript: str = ""
+    segments_json: str = "[]"                                # [{"start": 0.0, "end": 4.2, "text": "..."}]
+    visual_ocr_text: str = ""
+    polished_text: str = ""
+    structured_json: str = "{}"
+    sidecar_md_path: str = ""
+    sidecar_srt_path: str = ""
+    # ── 状态与统计 ──
+    status: str = Field(default="queued", index=True)        # queued | preparing | transcribing | analyzing | done | failed | canceled
+    error: str = ""
+    usage_json: str = "{}"
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    finished_at: Optional[datetime] = None
+
+
+class TranscriptBatchJob(SQLModel, table=True):
+    """批量视频/图文文案提取与 AI 拆解队列任务。"""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = ""
+    platform: str = Field(default="", index=True)
+    source_kind: str = Field(default="", index=True)
+    item_refs_json: str = "[]"                               # [{"source_kind": "monitor", "source_id": 1}, ...]
+    preset_id: str = "clean_copy"
+    total_count: int = 0
+    done_count: int = 0
+    failed_count: int = 0
+    skipped_count: int = 0
+    status: str = Field(default="queued", index=True)        # queued | running | done | partial | failed | canceled
+    cancel_requested: bool = False
+    error: str = ""
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+
 # 语义化多平台账号模型别名（底层物理表名保留 douyinaccount 以兼容存量 SQLite 数据库）
 PlatformAccount = DouyinAccount

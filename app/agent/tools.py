@@ -10,12 +10,14 @@ from sqlmodel import select
 
 from ..db import get_session
 from ..models import (AccountActionTask, AccountOperationLog, AccountStatSnapshot,
-                      AccountWork, CommentTask, DouyinAccount, KeywordCollectionJob,
+                      AccountWork, CommentTask, ContentTranscript, DouyinAccount, KeywordCollectionJob,
                       MonitorTarget, PublishTask, RiskEvent)
 from ..risk import classify_platform_error
 from .privacy import redact
 
 Platform = Literal["", "douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"]
+TranscriptPlatform = Literal["", "douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "generic"]
+TranscriptSourceKind = Literal["", "monitor", "collection", "share", "own", "local"]
 TaskType = Literal["collections", "publishes", "comments", "actions", "monitors"]
 TASK_MODELS = {"collections": KeywordCollectionJob, "publishes": PublishTask,
                "comments": CommentTask, "actions": AccountActionTask, "monitors": MonitorTarget}
@@ -38,6 +40,25 @@ class MetricsArgs(Scope):
 class TaskArgs(Scope):
     task_type: TaskType
     task_id: int = Field(gt=0)
+
+
+class ListTranscriptsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    platform: TranscriptPlatform = ""
+    account_id: int | None = Field(default=None, gt=0)
+    source_kind: TranscriptSourceKind = ""
+    status: Literal["", "done", "failed", "queued", "preparing", "transcribing", "analyzing", "canceled"] = "done"
+    q: str = Field(default="", max_length=120)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class GetTranscriptArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    platform: TranscriptPlatform = ""
+    account_id: int | None = Field(default=None, gt=0)
+    transcript_id: int | None = Field(default=None, gt=0)
+    source_kind: TranscriptSourceKind = ""
+    source_id: int | None = Field(default=None, gt=0)
 
 
 def iso(value):
@@ -168,12 +189,103 @@ def get_metrics(args: MetricsArgs) -> dict:
                                 "未主动访问平台；数据新鲜度以各记录同步时间为准"]}
 
 
+def list_media_transcripts(args: ListTranscriptsArgs) -> dict:
+    import json as _json
+
+    q_low = args.q.strip().lower()
+    with get_session() as s:
+        query = select(ContentTranscript)
+        if args.platform:
+            query = query.where(ContentTranscript.platform == args.platform)
+        if args.source_kind:
+            query = query.where(ContentTranscript.source_kind == args.source_kind)
+        if args.status:
+            query = query.where(ContentTranscript.status == args.status)
+        rows = s.exec(query.order_by(ContentTranscript.id.desc()).limit(250 if q_low else args.limit + 1)).all()
+        if q_low:
+            rows = [
+                r for r in rows
+                if q_low in f"{r.title} {r.author_name} {r.item_key} {r.polished_text} {r.raw_transcript}".lower()
+            ]
+        out = []
+        for row in rows[:args.limit]:
+            try:
+                st_obj = _json.loads(row.structured_json or "{}")
+                summary = str(st_obj.get("summary") or "")[:240] if isinstance(st_obj, dict) else ""
+            except Exception:
+                summary = ""
+            item = fields(
+                row,
+                "id source_kind source_id platform item_key title author_name media_type "
+                "duration_seconds extract_source analysis_preset status local_media_path "
+                "sidecar_md_path sidecar_srt_path created_at finished_at",
+            )
+            item["summary"] = redact(summary)
+            item["polished_preview"] = redact((row.polished_text or row.raw_transcript or "")[:260])
+            item["evidence_id"] = f"transcript:{row.id}"
+            out.append(item)
+        return {
+            "transcripts": out,
+            "truncated": len(rows) > args.limit,
+            "note": "仅返回本地已提取的文案记录，不触发付费语音转写或访问外部平台",
+        }
+
+
+def get_media_transcript(args: GetTranscriptArgs) -> dict:
+    import json as _json
+
+    if args.transcript_id is None and not (args.source_kind and args.source_id):
+        raise ValueError("请提供 transcript_id，或同时提供 source_kind 与 source_id")
+    with get_session() as s:
+        query = select(ContentTranscript)
+        if args.platform:
+            query = query.where(ContentTranscript.platform == args.platform)
+        if args.transcript_id is not None:
+            query = query.where(ContentTranscript.id == args.transcript_id)
+        else:
+            query = query.where(
+                ContentTranscript.source_kind == args.source_kind,
+                ContentTranscript.source_id == args.source_id,
+            ).order_by(ContentTranscript.id.desc())
+        row = s.exec(query).first()
+        if row is None:
+            raise ValueError("所选范围内没有找到对应的媒体文案提取记录")
+        try:
+            segs = _json.loads(row.segments_json or "[]")
+            if not isinstance(segs, list):
+                segs = []
+        except Exception:
+            segs = []
+        try:
+            structured = _json.loads(row.structured_json or "{}")
+            if not isinstance(structured, dict):
+                structured = {}
+        except Exception:
+            structured = {}
+        record = fields(
+            row,
+            "id source_kind source_id platform item_key title author_name media_type "
+            "duration_seconds language extract_source asr_model llm_model analysis_preset "
+            "status error local_media_path sidecar_md_path sidecar_srt_path created_at finished_at",
+        )
+        record["raw_transcript"] = redact((row.raw_transcript or "")[:24000])
+        record["visual_ocr_text"] = redact((row.visual_ocr_text or "")[:12000])
+        record["polished_text"] = redact((row.polished_text or "")[:24000])
+        record["segments"] = redact(segs[:400])
+        record["segments_truncated"] = len(segs) > 400
+        record["structured"] = redact(structured)
+        record["evidence_id"] = f"transcript:{row.id}"
+        return {"transcript": record}
+
+
 READ_TOOLS = {
     "list_accounts": (ListArgs, list_accounts, "查询本地账号状态，不读取凭据或刷新平台。"),
     "list_tasks": (ListArgs, list_tasks, "查询最近的任务和监控状态；用于选择待诊断任务。"),
     "get_task": (TaskArgs, get_task, "读取指定任务证据、操作流水、账号风险事件和规则初步分类。"),
     "get_metrics": (MetricsArgs, get_metrics, "计算本地任务统计、已同步作品和账号快照，包含统计口径与数据缺口。"),
     "get_risk_events": (ListArgs, get_risk_events, "读取范围内账号的风险事件；不解除风险状态。"),
+    "list_media_transcripts": (ListTranscriptsArgs, list_media_transcripts, "按平台、来源或关键词查询本地已提取的视频/图文文案与 AI 拆解摘要。"),
+    "get_media_transcript": (GetTranscriptArgs, get_media_transcript, "获取指定记录的完整逐字稿、时间戳分段、精校文案、AI 拆解结果及本地媒体/Sidecar 路径。"),
 }
 
 

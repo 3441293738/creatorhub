@@ -14,7 +14,15 @@ from urllib.parse import urlsplit
 
 import httpx
 
-ALLOWED_TOOLS = frozenset({"list_accounts", "list_tasks", "get_task", "get_metrics", "get_risk_events"})
+ALLOWED_TOOLS = frozenset({
+    "list_accounts",
+    "list_tasks",
+    "get_task",
+    "get_metrics",
+    "get_risk_events",
+    "list_media_transcripts",
+    "get_media_transcript",
+})
 
 
 def validate_base(value: str) -> str:

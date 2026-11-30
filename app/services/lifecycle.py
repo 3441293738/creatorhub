@@ -46,6 +46,13 @@ async def lifespan(app: FastAPI):
         init_db(app_runtime.cfg.db_path)
         from app.agent.runtime import recover_interrupted, shutdown as shutdown_agent
         recover_interrupted()
+        try:
+            from app.transcript.pipeline import recover_interrupted_transcripts
+            recovered_tr = recover_interrupted_transcripts()
+            if recovered_tr:
+                startup_notes.append(f"恢复中断文案提取={recovered_tr}")
+        except Exception as e:
+            log.warning("文案提取中断任务恢复跳过(不影响启动): %r", e)
 
         try:
             with get_session() as session:
@@ -214,6 +221,7 @@ async def lifespan(app: FastAPI):
             for pool in (
                 app_runtime._share_download_tasks.values(),
                 app_runtime._matrix_batch_tasks.values(),
+                app_runtime._transcript_tasks.values(),
                 list(app_runtime._background_tasks),
             )
             for task in pool

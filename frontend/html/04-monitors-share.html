@@ -209,6 +209,7 @@
           <span id="sd-history-selbar" style="display:none;align-items:center;gap:8px">
             <span class="mut" id="sd-history-selcount">已选 0</span>
             <button class="ghost sm" onclick="shareHistorySelClear()">取消</button>
+            <button class="ghost sm" type="button" onclick="batchExtractFromModule('share', selShareHistory)"><svg><use href="#i-captions"/></svg>批量提文案</button>
             <button class="sm danger" onclick="shareHistoryBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button>
           </span>
           <div class="export-actions" role="group" aria-label="链接下载历史 Excel 导出">

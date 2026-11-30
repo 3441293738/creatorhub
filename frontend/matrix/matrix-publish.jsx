@@ -46,10 +46,13 @@ export function MatrixBatchPublisher({ ctx }) {
         setSelectedAccIds(new Set(preset.accountIds));
       }
       if (preset.media_paths?.length) {
-        setMediaType(preset.media_type || "video");
+        setMediaType(preset.media_type === "images" ? "images" : "video");
         setUploadedFiles(preset.media_paths.map(p => ({ path: p, name: String(p).split(/[\\/]/).pop() || p })));
-        if (preset.title !== undefined) setTitle(preset.title);
-        if (preset.desc !== undefined) setDesc(preset.desc);
+      }
+      if (preset.title !== undefined) setTitle(preset.title);
+      if (preset.desc !== undefined) setDesc(preset.desc);
+      if (preset.topics !== undefined) setTopics(preset.topics);
+      if (preset.source_platform !== undefined || preset.source_content_id !== undefined) {
         setSourceMeta({
           source_platform: preset.source_platform || "",
           source_content_id: preset.source_content_id || null,
