@@ -425,6 +425,7 @@ def dynosaur_payload(
     canvas_hash: str | None = None,
     webgl_hash: str | None = None,
     device_hash: str | None = None,
+    page: str = PAGE,
 ) -> bytes:
     """The environment report, 25 TLV fields with keys 0x20..0x38 ascending.
 
@@ -438,6 +439,7 @@ def dynosaur_payload(
     eff_canvas = def_canvas if canvas_hash is None else str(canvas_hash)
     eff_webgl = def_webgl if webgl_hash is None else str(webgl_hash)
     eff_device = def_device if device_hash is None else str(device_hash)
+    eff_page = str(page or "").strip() or PAGE
 
     fields: dict[int, bytes] = {
         0x21: encode_field("1", ENCODER_B),
@@ -460,7 +462,7 @@ def dynosaur_payload(
         0x32: encode_field(COMPONENT_VERSION, ENCODER_A),
         0x33: encode_field(eff_device, ENCODER_A),
         0x34: encode_field(str(nonce), ENCODER_A),
-        0x35: encode_field(PAGE, ENCODER_A),
+        0x35: encode_field(eff_page, ENCODER_A),
         0x36: encode_field(str(ub_code), ENCODER_A),
         0x37: encode_field("0", ENCODER_A),
         0x38: _be(VM_STATE_HASH, 4),
@@ -601,6 +603,7 @@ def sign(
     canvas_hash: str | None = None,
     webgl_hash: str | None = None,
     device_hash: str | None = None,
+    page: str = PAGE,
     rng: random.Random | None = None,
     key: Sequence[int] | None = None,
     key2: Sequence[int] | None = None,
@@ -641,6 +644,7 @@ def sign(
             canvas_hash=canvas_hash,
             webgl_hash=webgl_hash,
             device_hash=device_hash,
+            page=page,
         ),
         key if key is not None else _random_key(source),
     )

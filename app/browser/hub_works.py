@@ -135,21 +135,22 @@ def _norm_channels_work(it: dict) -> Optional[dict]:
 
 
 def _norm_tiktok_work(it: dict) -> Optional[dict]:
-    from app.platforms.tiktok import parse_tiktok_aweme
+    from app.platforms.tiktok import extract_tiktok_work_stats, parse_tiktok_aweme
     aweme = parse_tiktok_aweme(it)
     if aweme is None:
         return None
+    wstats = extract_tiktok_work_stats(it)
     return {
         "item_id": aweme.aweme_id,
         "desc": aweme.desc,
         "media_type": aweme.media_type,
         "cover_url": aweme.cover,
         "create_time": aweme.create_time,
-        "like_count": aweme.like_count,
-        "comment_count": aweme.comment_count,
-        "collect_count": 0,
-        "share_count": 0,
-        "play_count": 0,
+        "like_count": aweme.like_count or wstats["like_count"],
+        "comment_count": aweme.comment_count or wstats["comment_count"],
+        "collect_count": wstats["collect_count"],
+        "share_count": wstats["share_count"],
+        "play_count": wstats["play_count"],
         "status": "",
     }
 
@@ -232,7 +233,9 @@ def _norm_youtube_work(it: dict) -> Optional[dict]:
 
 
 async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid: str,
-                              max_scrolls: int = 14) -> Tuple[List[dict], str]:
+                              max_scrolls: int = 14, *,
+                              block_media: bool = False,
+                              author_stats_out: dict | None = None) -> Tuple[List[dict], str]:
     """抓取登录账号自己发布的作品(复用各平台已有的主页拦截抓取)。
     返回 (归一后的作品 dict 列表, error)。需要账号已知自身 uid/sec_uid。
     入参用 identity/platform/uid 原语(由调用方在 session 活跃时取出),避免 ORM 实例失效。"""
@@ -500,8 +503,16 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
             norm = _norm_youtube_work
         elif platform == "tiktok":
             from app.browser.tiktok_fetcher import fetch_tiktok_profile_works
+            from app.platforms.tiktok import extract_tiktok_author_stats
             items, err = await fetch_tiktok_profile_works(
-                mgr, identity, uid, max_scrolls=max_scrolls)
+                mgr, identity, uid, max_scrolls=max_scrolls,
+                block_media=block_media,
+                author_stats_out=author_stats_out)
+            if author_stats_out is not None and not author_stats_out.get("has_stats") and items:
+                astats = extract_tiktok_author_stats(items)
+                if astats:
+                    author_stats_out.clear()
+                    author_stats_out.update(astats)
             norm = _norm_tiktok_work
         elif platform == "xhs":
             items, _author, err = await fetch_xhs_notes(mgr, identity, uid, known,

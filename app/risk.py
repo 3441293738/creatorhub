@@ -155,6 +155,9 @@ def classify_platform_error(
         "proxyerror", "proxy error", "proxy_auth", "connection timeout",
         "connecttimeout", "readtimeout", "timed out", "dns", "tls",
         "connection reset", "connection refused", "networkerror", "network_error:",
+        "err_http_response_code_failure", "err_socks_", "err_proxy_",
+        "err_connection_", "err_empty_response", "err_timed_out",
+        "err_http2_protocol_error", "net::err_",
     )
     if any(marker in text for marker in network_markers):
         return RiskCategory.NETWORK, "network_failure"

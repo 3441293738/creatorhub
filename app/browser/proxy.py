@@ -10,11 +10,68 @@ import asyncio
 import base64
 import csv
 import hashlib
+import logging
 import re
+import socket as _socket
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Dict, Literal, Optional
 from urllib.parse import quote, unquote, urlparse
+
+_log = logging.getLogger("creatorhub.proxy")
+
+_RELAY_HANDSHAKE_TIMEOUT = 15.0
+_RELAY_HALF_CLOSE_GRACE = 5.0
+
+
+async def _pipe_one_way(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+) -> None:
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    finally:
+        if writer.can_write_eof():
+            with suppress(Exception):
+                writer.write_eof()
+
+
+async def _relay_streams(
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    upstream_reader: asyncio.StreamReader,
+    upstream_writer: asyncio.StreamWriter,
+    *,
+    half_close_grace: float = _RELAY_HALF_CLOSE_GRACE,
+) -> None:
+    """Bidirectional TCP relay that preserves clean half-close drainage."""
+    downstream = asyncio.create_task(_pipe_one_way(client_reader, upstream_writer))
+    upstream = asyncio.create_task(_pipe_one_way(upstream_reader, client_writer))
+    done, pending = await asyncio.wait(
+        {downstream, upstream},
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    if pending:
+        failed = False
+        for task in done:
+            if task.cancelled():
+                failed = True
+            else:
+                with suppress(Exception):
+                    if task.exception() is not None:
+                        failed = True
+        still_pending: set[asyncio.Task] = set(pending)
+        if not failed and half_close_grace > 0:
+            _, still_pending = await asyncio.wait(
+                pending, timeout=float(half_close_grace)
+            )
+        for task in still_pending:
+            task.cancel()
+        await asyncio.gather(*done, *pending, return_exceptions=True)
+    else:
+        await asyncio.gather(*done, return_exceptions=True)
 
 
 ProxyScheme = Literal["http", "https", "socks5"]
@@ -284,33 +341,38 @@ class HttpProxyAuthRelay:
                 b"",
                 b"",
             ])
-            upstream_reader, upstream_writer = await asyncio.open_connection(
-                self.plan.host, self.plan.port,
-                ssl=(self.plan.scheme == "https"),
-                server_hostname=(self.plan.host if self.plan.scheme == "https" else None),
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection(
+                    self.plan.host, self.plan.port,
+                    ssl=(self.plan.scheme == "https"),
+                    server_hostname=(self.plan.host if self.plan.scheme == "https" else None),
+                ),
+                timeout=_RELAY_HANDSHAKE_TIMEOUT,
             )
             upstream_writer.write(outbound)
-            await upstream_writer.drain()
+            await asyncio.wait_for(upstream_writer.drain(), timeout=_RELAY_HANDSHAKE_TIMEOUT)
             if parts[0].upper() == b"CONNECT":
                 response = await asyncio.wait_for(
                     upstream_reader.readuntil(b"\r\n\r\n"), timeout=20)
                 writer.write(response)
-                await writer.drain()
+                await asyncio.wait_for(writer.drain(), timeout=_RELAY_HANDSHAKE_TIMEOUT)
                 status = response.split(b"\r\n", 1)[0].split(b" ", 2)
                 if len(status) < 2 or status[1] != b"200":
+                    _log.warning(
+                        "HTTP 代理中继 CONNECT 被拒 proxy=%s status=%s",
+                        self.plan.redacted,
+                        (status[1].decode("ascii", "ignore") if len(status) >= 2 else "unknown"),
+                    )
                     return
-            downstream = asyncio.create_task(self._pipe(reader, upstream_writer))
-            upstream = asyncio.create_task(self._pipe(upstream_reader, writer))
-            done, pending = await asyncio.wait(
-                {downstream, upstream}, return_when=asyncio.FIRST_COMPLETED)
-            for pending_task in pending:
-                pending_task.cancel()
-            await asyncio.gather(*done, *pending, return_exceptions=True)
+            await _relay_streams(reader, writer, upstream_reader, upstream_writer)
         except asyncio.CancelledError:
             raise
         except (ConnectionError, OSError, asyncio.IncompleteReadError,
-                asyncio.LimitOverrunError, asyncio.TimeoutError):
-            pass
+                asyncio.LimitOverrunError, asyncio.TimeoutError) as exc:
+            _log.warning(
+                "HTTP 代理中继异常 proxy=%s err=%s: %s",
+                self.plan.redacted, type(exc).__name__, exc,
+            )
         finally:
             if upstream_writer is not None:
                 upstream_writer.close()
@@ -324,9 +386,7 @@ class HttpProxyAuthRelay:
 
     @staticmethod
     async def _pipe(reader, writer) -> None:
-        while data := await reader.read(65536):
-            writer.write(data)
-            await writer.drain()
+        await _pipe_one_way(reader, writer)
 
 
 class Socks5AuthRelay:
@@ -395,47 +455,76 @@ class Socks5AuthRelay:
         if task is not None:
             self._connections.add(task)
         upstream_writer: asyncio.StreamWriter | None = None
+        tunnel_established = False
+        stage = "local_greeting"
+        target_desc = ""
         try:
-            if not await self._accept_local_greeting(reader, writer):
+            if not await asyncio.wait_for(
+                self._accept_local_greeting(reader, writer),
+                timeout=_RELAY_HANDSHAKE_TIMEOUT,
+            ):
                 return
-            request_head = await reader.readexactly(4)
+            stage = "local_request"
+            request_head = await asyncio.wait_for(
+                reader.readexactly(4), timeout=_RELAY_HANDSHAKE_TIMEOUT)
             if request_head[0] != 5:
                 return
             if request_head[1] != 1:  # TCP CONNECT only
-                await self._reply(writer, 7)
+                await asyncio.wait_for(
+                    self._reply(writer, 7), timeout=_RELAY_HANDSHAKE_TIMEOUT)
                 return
-            address = await self._read_address(reader, request_head[3])
-
-            upstream_reader, upstream_writer = await asyncio.open_connection(
-                self.plan.host, self.plan.port)
-            await self._authenticate_upstream(upstream_reader, upstream_writer)
-            upstream_writer.write(b"\x05\x01\x00" + address)
-            await upstream_writer.drain()
-            response_head = await upstream_reader.readexactly(4)
-            response_address = await self._read_address(
-                upstream_reader, response_head[3])
-            writer.write(response_head[:3] + response_address)
-            await writer.drain()
-            if response_head[0] != 5 or response_head[1] != 0:
-                return
-
-            downstream = asyncio.create_task(
-                self._pipe(reader, upstream_writer))
-            upstream = asyncio.create_task(
-                self._pipe(upstream_reader, writer))
-            done, pending = await asyncio.wait(
-                {downstream, upstream},
-                return_when=asyncio.FIRST_COMPLETED,
+            address = await asyncio.wait_for(
+                self._read_address(reader, request_head[3]),
+                timeout=_RELAY_HANDSHAKE_TIMEOUT,
             )
-            for pending_task in pending:
-                pending_task.cancel()
-            await asyncio.gather(*done, *pending, return_exceptions=True)
+            target_desc = self._format_address(address)
+
+            stage = "upstream_connect"
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection(self.plan.host, self.plan.port),
+                timeout=_RELAY_HANDSHAKE_TIMEOUT,
+            )
+            stage = "upstream_auth"
+            await asyncio.wait_for(
+                self._authenticate_upstream(upstream_reader, upstream_writer),
+                timeout=_RELAY_HANDSHAKE_TIMEOUT,
+            )
+            stage = "upstream_connect_cmd"
+            upstream_writer.write(b"\x05\x01\x00" + address)
+            await asyncio.wait_for(
+                upstream_writer.drain(), timeout=_RELAY_HANDSHAKE_TIMEOUT)
+            response_head = await asyncio.wait_for(
+                upstream_reader.readexactly(4), timeout=_RELAY_HANDSHAKE_TIMEOUT)
+            response_address = await asyncio.wait_for(
+                self._read_address(upstream_reader, response_head[3]),
+                timeout=_RELAY_HANDSHAKE_TIMEOUT,
+            )
+            writer.write(response_head[:3] + response_address)
+            await asyncio.wait_for(
+                writer.drain(), timeout=_RELAY_HANDSHAKE_TIMEOUT)
+            if response_head[0] != 5 or response_head[1] != 0:
+                _log.warning(
+                    "SOCKS5 上游 CONNECT 被拒 proxy=%s target=%s rep=0x%02x",
+                    self.plan.redacted, target_desc or "-", response_head[1],
+                )
+                return
+
+            tunnel_established = True
+            stage = "relay"
+            await _relay_streams(reader, writer, upstream_reader, upstream_writer)
         except asyncio.CancelledError:
             raise
         except (ConnectionError, OSError, asyncio.IncompleteReadError,
-                ProxyConfigError):
-            with suppress(Exception):
-                await self._reply(writer, 1)
+                asyncio.TimeoutError, ProxyConfigError) as exc:
+            _log.warning(
+                "SOCKS5 本地转发失败 proxy=%s target=%s stage=%s err=%s: %s",
+                self.plan.redacted, target_desc or "-", stage,
+                type(exc).__name__, exc,
+            )
+            if not tunnel_established:
+                with suppress(Exception):
+                    await asyncio.wait_for(
+                        self._reply(writer, 1), timeout=3.0)
         finally:
             if upstream_writer is not None:
                 upstream_writer.close()
@@ -446,6 +535,26 @@ class Socks5AuthRelay:
                 await writer.wait_closed()
             if task is not None:
                 self._connections.discard(task)
+
+    @staticmethod
+    def _format_address(address: bytes) -> str:
+        try:
+            if len(address) < 4:
+                return ""
+            atyp = address[0]
+            port = int.from_bytes(address[-2:], "big")
+            if atyp == 1 and len(address) == 7:
+                host = _socket.inet_ntop(_socket.AF_INET, address[1:5])
+            elif atyp == 3:
+                dlen = address[1]
+                host = address[2:2 + dlen].decode("ascii", "replace")
+            elif atyp == 4 and len(address) == 19:
+                host = f"[{_socket.inet_ntop(_socket.AF_INET6, address[1:17])}]"
+            else:
+                return ""
+            return f"{host}:{port}"
+        except Exception:
+            return ""
 
     @staticmethod
     async def _accept_local_greeting(
@@ -464,10 +573,17 @@ class Socks5AuthRelay:
     async def _authenticate_upstream(
             self, reader: asyncio.StreamReader,
             writer: asyncio.StreamWriter) -> None:
-        writer.write(b"\x05\x01\x02")
+        # Offer both no-auth (0x00) and username/password (0x02) so IP-whitelisted
+        # upstreams that ignore supplied credentials still succeed like httpx/curl.
+        writer.write(b"\x05\x02\x00\x02")
         await writer.drain()
-        if await reader.readexactly(2) != b"\x05\x02":
-            raise ProxyConfigError("SOCKS5 上游不接受账号认证")
+        reply = await reader.readexactly(2)
+        if reply[0] != 5:
+            raise ProxyConfigError("SOCKS5 上游协议版本异常")
+        if reply[1] == 0:
+            return
+        if reply[1] != 2:
+            raise ProxyConfigError(f"SOCKS5 上游不接受账号认证(method=0x{reply[1]:02x})")
         username = self.plan.username.encode("utf-8")
         password = self.plan.password.encode("utf-8")
         writer.write(
@@ -504,6 +620,4 @@ class Socks5AuthRelay:
     async def _pipe(
             reader: asyncio.StreamReader,
             writer: asyncio.StreamWriter) -> None:
-        while data := await reader.read(65536):
-            writer.write(data)
-            await writer.drain()
+        await _pipe_one_way(reader, writer)

@@ -637,14 +637,15 @@ class CommentWatchMixin:
         target_url = tiktok_video_url(aweme_id, author_unique_id)
         if mode in {"auto", "native"}:
             client = TikTokNativeClient(
-                storage_state=state, user_agent=identity.ua, proxy=proxy,
+                storage_state=state, user_agent=self._direct_request_ua(identity), proxy=proxy,
                 locale=identity.locale, timezone=identity.timezone_id,
                 viewport=(identity.viewport_w, identity.viewport_h), region="US",
                 device_seed=identity.fp_seed or str(identity.account_id or "creatorhub"),
                 timeout=max(10, int(self.cfg.engine.request_timeout_seconds)))
-            native = await client.comments(
-                aweme_id, count=300, include_replies=True,
-                author_unique_id=author_unique_id, target_url=target_url)
+            async with client.session_scope():
+                native = await client.comments(
+                    aweme_id, count=300, include_replies=True,
+                    author_unique_id=author_unique_id, target_url=target_url)
             if native.compatible:
                 raw = native.items
                 native_error = native.error or ""
@@ -676,13 +677,14 @@ class CommentWatchMixin:
         use_browser = mode == "browser"
         if mode in {"auto", "native"}:
             client = TikTokNativeClient(
-                storage_state=state, user_agent=identity.ua, proxy=proxy,
+                storage_state=state, user_agent=self._direct_request_ua(identity), proxy=proxy,
                 locale=identity.locale, timezone=identity.timezone_id,
                 viewport=(identity.viewport_w, identity.viewport_h), region="US",
                 device_seed=identity.fp_seed or str(identity.account_id or "creatorhub"),
                 timeout=max(10, int(self.cfg.engine.request_timeout_seconds)))
-            native = await client.profile_works(
-                unique_id, max_results=100, max_pages=4)
+            async with client.session_scope():
+                native = await client.profile_works(
+                    unique_id, max_results=100, max_pages=4)
             if native.items or native.category == "empty_valid":
                 items = native.items
             elif mode == "native" or native.category in {"auth_failure", "verification_required"}:

@@ -489,6 +489,7 @@ class TargetScanMixin:
                 (getattr(identity, "fp_seed", "") if identity is not None else "")
                 or acc.fp_seed or str(acc.id or "creatorhub")
             )
+            tk_region = (getattr(acc, "exit_country", "") or getattr(acc, "fp_country", "") or "US")
             download_ua, download_cookies = _tiktok_download_session(
                 acc, identity, self.cfg.engine.user_agent)
 
@@ -514,17 +515,18 @@ class TargetScanMixin:
                 locale=tk_locale,
                 timezone=tk_tz,
                 viewport=tk_vp,
-                region="US",
+                region=tk_region,
                 device_seed=tk_seed,
                 timeout=max(10, int(self.cfg.engine.request_timeout_seconds)),
             )
-            native = await native_client.profile_works(
-                unique_id,
-                max_results=tk_fetch_limit,
-                max_pages=strategy["max_scrolls"],
-                known_ids=known,
-                stop_before=stop_before,
-            )
+            async with native_client.session_scope():
+                native = await native_client.profile_works(
+                    unique_id,
+                    max_results=tk_fetch_limit,
+                    max_pages=strategy["max_scrolls"],
+                    known_ids=known,
+                    stop_before=stop_before,
+                )
             native_items = list(native.items or [])
             if native.compatible:
                 items = native_items

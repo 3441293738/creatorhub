@@ -117,19 +117,25 @@ class CollectionDiscoverMixin:
                                job: KeywordCollectionJob) -> tuple[list[dict], str]:
         mode = str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native")
         if mode in {"auto", "native"}:
+            direct_ua = (
+                self.browser.direct_request_user_agent(identity)
+                if callable(getattr(self.browser, "direct_request_user_agent", None))
+                else identity.ua
+            )
             client = TikTokNativeClient(
                 storage_state=getattr(account, "storage_state", "") or "",
-                user_agent=identity.ua,
+                user_agent=direct_ua,
                 proxy=identity.proxy,
                 locale=identity.locale,
                 timezone=identity.timezone_id,
                 viewport=(identity.viewport_w, identity.viewport_h),
-                region="US",
+                region=(getattr(account, "exit_country", "") or getattr(account, "fp_country", "") or "US"),
                 device_seed=identity.fp_seed or str(identity.account_id or "creatorhub"),
                 timeout=max(10, int(self.cfg.engine.request_timeout_seconds)),
             )
-            native = await client.search(
-                keyword, count=job.max_contents_per_keyword, offset=0)
+            async with client.session_scope():
+                native = await client.search(
+                    keyword, count=job.max_contents_per_keyword, offset=0)
             if native.items or mode == "native":
                 return native.items, native.error
             if native.category == "empty_valid":

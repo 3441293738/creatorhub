@@ -5,27 +5,37 @@ mapping. Any re-encoding after :func:`offline_sign.sign` invalidates X-Gnarly.
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import hashlib
 import json
+import logging
 import random
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Iterable, Mapping
-from urllib.parse import quote
+from typing import Any, Iterable, Mapping
+from urllib.parse import quote, urlsplit
 
 from curl_cffi.requests import AsyncSession
 
 from ...browser.manager import normalize_proxy
 from ...netfp import curl_proxy_url, impersonate_for_ua
-from .extract import flatten_tiktok_comments
+from .extract import (
+    flatten_tiktok_comments,
+    parse_tiktok_app_context,
+    parse_tiktok_user_detail,
+)
 from .offline_sign import (
     BOGUS_VALUE,
     CALL_SEQUENCE_START,
+    PAGE,
     SCM_VERSION,
     SDK_VERSION,
     pick_ms_token,
     sign,
 )
+
+_log = logging.getLogger("creatorhub.tiktok.api")
 
 BASE = "https://www.tiktok.com"
 SEARCH_ITEM_PATH = "/api/search/item/full/"
@@ -68,6 +78,16 @@ _TZ_TO_GEO: dict[str, tuple[str, str, str]] = {
     "America/Vancouver": ("CA", "en-CA", "en"),
     "America/Sao_Paulo": ("BR", "pt-BR", "pt"),
     "America/Mexico_City": ("MX", "es-MX", "es"),
+    "America/Bogota": ("CO", "es-CO", "es"),
+    "America/Lima": ("PE", "es-PE", "es"),
+    "America/Argentina/Buenos_Aires": ("AR", "es-AR", "es"),
+    "America/Santiago": ("CL", "es-CL", "es"),
+    "Europe/Amsterdam": ("NL", "nl-NL", "nl"),
+    "Europe/Zurich": ("CH", "de-CH", "de"),
+    "Europe/Stockholm": ("SE", "sv-SE", "sv"),
+    "Europe/Warsaw": ("PL", "pl-PL", "pl"),
+    "Asia/Dubai": ("AE", "ar-AE", "ar"),
+    "Pacific/Auckland": ("NZ", "en-NZ", "en"),
 }
 
 _REGION_DEFAULTS: dict[str, tuple[str, str, str]] = {
@@ -145,17 +165,41 @@ def _cookie_map(storage_state: str | Mapping | None) -> dict[str, str]:
             storage_state = {}
     if not isinstance(storage_state, Mapping):
         return {}
-    output: dict[str, str] = {}
-    for cookie in storage_state.get("cookies", []) or []:
+    now = time.time()
+    best: dict[str, tuple[tuple[int, int, float, int], str]] = {}
+    for idx, cookie in enumerate(storage_state.get("cookies", []) or []):
         if not isinstance(cookie, Mapping):
             continue
         domain = str(cookie.get("domain") or "").lstrip(".").lower()
         if domain and not (domain == "tiktok.com" or domain.endswith(".tiktok.com")):
             continue
-        name = str(cookie.get("name") or "")
-        if name and name not in output:
-            output[name] = str(cookie.get("value") or "")
-    return output
+        name = str(cookie.get("name") or "").strip()
+        value = str(cookie.get("value") or "")
+        if not name:
+            continue
+        raw_exp = cookie.get("expires")
+        exp_rank = float("inf")
+        if raw_exp is not None:
+            try:
+                exp = float(raw_exp)
+                if exp > 0:
+                    if exp <= now:
+                        continue
+                    exp_rank = exp
+            except (TypeError, ValueError):
+                pass
+        # Prefer exact host www.tiktok.com over wildcard .tiktok.com, non-empty values,
+        # longer expiry, and later entries in the jar to avoid stale msToken duplicates.
+        priority = (
+            1 if domain == "www.tiktok.com" else 0,
+            1 if value else 0,
+            exp_rank,
+            idx,
+        )
+        prev = best.get(name)
+        if prev is None or priority >= prev[0]:
+            best[name] = (priority, value)
+    return {name: val for name, (_prio, val) in best.items()}
 
 
 def _app_version(user_agent: str) -> str:
@@ -167,9 +211,40 @@ def _app_version(user_agent: str) -> str:
 
 def _os_name(user_agent: str) -> str:
     value = user_agent or ""
-    if "Mac OS" in value or "Macintosh" in value or "mac os" in value.lower() or "macintosh" in value.lower():
+    low = value.lower()
+    if "mac os" in low or "macintosh" in low:
         return "mac"
+    if "linux" in low and "android" not in low:
+        return "linux"
     return "windows"
+
+
+def _browser_platform(os_val: str) -> str:
+    if os_val == "mac":
+        return "MacIntel"
+    if os_val == "linux":
+        return "Linux x86_64"
+    return "Win32"
+
+
+def _sec_ch_platform(os_val: str) -> str:
+    if os_val == "mac":
+        return '"macOS"'
+    if os_val == "linux":
+        return '"Linux"'
+    return '"Windows"'
+
+
+def _page_from_referer(referer: str) -> str:
+    try:
+        parsed = urlsplit(str(referer or "").strip())
+        host = (parsed.hostname or "").strip()
+        if host:
+            path = parsed.path or "/"
+            return f"{host}{path}"
+    except Exception:
+        pass
+    return PAGE
 
 
 def _device_id(seed: str) -> str:
@@ -219,7 +294,7 @@ def search_pairs(
         "browser_language": norm_locale,
         "browser_name": "Mozilla",
         "browser_online": "true",
-        "browser_platform": "MacIntel" if os_val == "mac" else "Win32",
+        "browser_platform": _browser_platform(os_val),
         "browser_version": _app_version(user_agent),
         "channel": "tiktok_web",
         "cookie_enabled": "true",
@@ -337,6 +412,35 @@ _HYDRATION_SCRIPT_RE = re.compile(
 )
 
 
+def _extract_user_detail_profile(html_text: str, unique_id: str = "") -> dict | None:
+    """Extract normalized ``webapp.user-detail`` profile + stats from TikTok profile SSR HTML."""
+    clean_uid = str(unique_id or "").strip().lstrip("@").lower()
+    fallback: dict | None = None
+    for match in _HYDRATION_SCRIPT_RE.finditer(str(html_text or "")):
+        raw_json = (match.group(1) or "").strip()
+        if not raw_json:
+            continue
+        try:
+            payload = json.loads(raw_json)
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        scope = payload.get("__DEFAULT_SCOPE__")
+        if not isinstance(scope, dict):
+            continue
+        detail = scope.get("webapp.user-detail")
+        parsed = parse_tiktok_user_detail(detail or {})
+        if not parsed:
+            continue
+        cand_uid = str(parsed.get("unique_id") or "").strip().lstrip("@").lower()
+        if not clean_uid or not cand_uid or cand_uid == clean_uid:
+            return parsed
+        if fallback is None:
+            fallback = parsed
+    return fallback
+
+
 def _extract_profile_hydration(html_text: str, unique_id: str = "") -> tuple[str, list[dict]]:
     """Extract creator ``secUid`` and any pre-hydrated video items from TikTok profile SSR HTML."""
     clean_uid = str(unique_id or "").strip().lstrip("@").lower()
@@ -437,7 +541,11 @@ class TikTokNativeClient:
         account_seed: str = "",
     ):
         self.cookies = _cookie_map(storage_state)
-        self.user_agent = str(user_agent or "").strip() or DEFAULT_TIKTOK_UA
+        self._initial_cookies = dict(self.cookies)
+        self._captured_set_cookies: list[tuple[str, str]] = []
+        self._session: AsyncSession | None = None
+        clean_ua = str(user_agent or "").replace("HeadlessChrome/", "Chrome/").strip()
+        self.user_agent = clean_ua or DEFAULT_TIKTOK_UA
         self.proxy = curl_proxy_url(proxy) or None
         norm_locale, norm_tz, norm_region, norm_lang = _normalize_tiktok_geo(
             locale, timezone, region
@@ -459,24 +567,104 @@ class TikTokNativeClient:
         self.impersonate = impersonate_for_ua(self.user_agent)
         self._call_sequence: int = CALL_SEQUENCE_START
 
-    def _headers(self, *, referer: str) -> dict[str, str]:
+    @asynccontextmanager
+    async def session_scope(self):
+        """Reuse one curl_cffi AsyncSession (and HTTP/2 / SOCKS5 connection) across calls."""
+        if self._session is not None:
+            yield self
+            return
+        session = AsyncSession(
+            impersonate=self.impersonate,
+            trust_env=False,
+        )
+        self._session = session
+        try:
+            yield self
+        finally:
+            self._session = None
+            try:
+                await session.close()
+            except Exception:
+                pass
+
+    @asynccontextmanager
+    async def _ensure_session(self):
+        if self._session is not None:
+            yield self._session
+            return
+        async with self.session_scope():
+            assert self._session is not None
+            yield self._session
+
+    def _sync_response_cookies(self, url: str, response: Any) -> None:
+        """Capture Set-Cookie and x-ms-token updates so subsequent pages stay session-consistent."""
+        try:
+            from ...services.session_keepalive import extract_set_cookie_lines
+            for line in extract_set_cookie_lines(response):
+                self._captured_set_cookies.append((url, line))
+        except Exception:
+            pass
+        try:
+            resp_cookies = getattr(response, "cookies", None)
+            if resp_cookies is not None:
+                for ck_name, ck_val in resp_cookies.items():
+                    name = str(ck_name or "").strip()
+                    val = str(ck_val or "")
+                    if name and val:
+                        self.cookies[name] = val
+        except Exception:
+            pass
+        try:
+            headers = getattr(response, "headers", None) or {}
+            for key, val in headers.items():
+                if str(key).lower() == "x-ms-token":
+                    tok = str(val or "").strip()
+                    if tok:
+                        self.cookies["msToken"] = tok
+                    break
+        except Exception:
+            pass
+
+    def export_refreshed_state(
+        self,
+        base_state: str | Mapping[str, Any] | None,
+    ) -> tuple[dict | None, bool]:
+        """Merge captured TikTok Set-Cookie / msToken refreshes into storage_state."""
+        from ...services.session_keepalive import merge_set_cookies_into_state
+
+        changed_kv = {
+            k: v for k, v in self.cookies.items()
+            if k and v and self._initial_cookies.get(k) != v
+        }
+        if not self._captured_set_cookies and not changed_kv:
+            return None, False
+        return merge_set_cookies_into_state(
+            base_state,
+            self._captured_set_cookies,
+            platform="tiktok",
+            url=f"{BASE}/",
+            cookie_updates=changed_kv,
+            default_ttl_seconds=180 * 86400,
+            mirror_domains=(".tiktok.com", "www.tiktok.com"),
+        )
+
+    def _headers(self, *, referer: str = "") -> dict[str, str]:
         m = re.search(r"Chrome/(\d+)", self.user_agent)
         major = int(m.group(1)) if m else 131
         if "Edg/" in self.user_agent:
             brands = f'"Chromium";v="{major}", "Microsoft Edge";v="{major}", "Not?A_Brand";v="99"'
         else:
             brands = f'"Chromium";v="{major}", "Google Chrome";v="{major}", "Not?A_Brand";v="99"'
-        platform = '"macOS"' if _os_name(self.user_agent) == "mac" else '"Windows"'
+        platform = _sec_ch_platform(_os_name(self.user_agent))
         base_lang = self.locale.split("-", 1)[0].lower() or "en"
         accept_lang = (
             f"{self.locale},{base_lang};q=0.9,en;q=0.8"
             if base_lang != "en"
             else f"{self.locale},en;q=0.9"
         )
-        return {
+        out = {
             "Accept": "application/json, text/plain, */*",
             "Accept-Language": accept_lang,
-            "Referer": referer,
             "Sec-Fetch-Dest": "empty",
             "Sec-Fetch-Mode": "cors",
             "Sec-Fetch-Site": "same-origin",
@@ -485,6 +673,24 @@ class TikTokNativeClient:
             "sec-ch-ua-mobile": "?0",
             "sec-ch-ua-platform": platform,
         }
+        if referer:
+            out["Referer"] = referer
+        return out
+
+    def _html_headers(self, *, referer: str = "") -> dict[str, str]:
+        base = self._headers(referer=referer)
+        out = {
+            **base,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "same-origin" if referer else "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1",
+        }
+        if not referer:
+            out.pop("Referer", None)
+        return out
 
     async def _get_json(
         self, path: str, pairs: Iterable[tuple[str, str]], *, referer: str,
@@ -497,6 +703,7 @@ class TikTokNativeClient:
             ms_token=pick_ms_token(self.cookies),
             sequence=seq,
             account_seed=self.account_seed,
+            page=_page_from_referer(referer),
         )
         url = f"{BASE}{path}?{query}"
         headers = self._headers(referer=referer)
@@ -504,20 +711,18 @@ class TikTokNativeClient:
             key: len(value) for key, value in added.items()
         }, endpoint=path)
         try:
-            async with AsyncSession(
-                impersonate=self.impersonate,
-                cookies=self.cookies,
-                headers=headers,
-                trust_env=False,
-            ) as session:
+            async with self._ensure_session() as session:
                 response = await session.get(
-                    url, quote=False, proxy=self.proxy, timeout=self.timeout,
+                    url, quote=False, headers=headers, cookies=self.cookies,
+                    proxy=self.proxy, timeout=self.timeout,
                     allow_redirects=False,
                 )
         except Exception as exc:
             result.category = "network_failure"
             result.error = f"TikTok 离线接口网络失败: {exc}"
+            _log.warning("TikTok 离线接口网络异常 path=%s err=%s", path, exc)
             return result, None
+        self._sync_response_cookies(url, response)
         raw = bytes(response.content or b"")
         result.http_status = int(response.status_code or 0)
         result.body_length = len(raw)
@@ -527,18 +732,33 @@ class TikTokNativeClient:
             result.category = "auth_failure"
             result.error = "TikTok 离线接口登录态失效"
             return result, None
-        if result.http_status in {401, 403}:
+        if result.http_status == 401:
             result.category = "auth_failure"
-            result.error = f"TikTok 离线接口鉴权失败: HTTP {result.http_status}"
+            result.error = "TikTok 离线接口鉴权失败: HTTP 401"
+            return result, None
+        if result.http_status == 403:
+            result.category = "waf_blocked"
+            result.error = "TikTok 离线接口被风控拦截: HTTP 403"
+            _log.warning("TikTok 离线接口返回 HTTP 403 path=%s body_len=%d", path, len(raw))
+            return result, None
+        if result.http_status == 429:
+            result.category = "rate_limited"
+            result.error = "TikTok 离线接口触发限流: HTTP 429"
+            _log.warning("TikTok 离线接口返回 HTTP 429 path=%s", path)
             return result, None
         if result.http_status != 200:
             result.category = "http_failure"
             result.error = f"TikTok 离线接口失败: HTTP {result.http_status}"
+            _log.warning("TikTok 离线接口非 200 path=%s status=%d", path, result.http_status)
             return result, None
         if not raw:
             result.category = "signature_rejection" if result.tt_orcas_res else "empty_invalid"
             result.error = ("TikTok 离线签名/环境被拒绝" if result.tt_orcas_res
                             else "TikTok 离线接口返回空响应")
+            _log.warning(
+                "TikTok 离线接口空响应 path=%s tt_orcas_res=%s",
+                path, result.tt_orcas_res or "-",
+            )
             return result, None
         try:
             payload = response.json()
@@ -557,6 +777,137 @@ class TikTokNativeClient:
             result.error = f"TikTok 离线接口业务拒绝: {status_code}"
             return result, payload
         return result, payload
+
+    async def self_profile(self) -> tuple[dict | None, TikTokNativeResult]:
+        """Read authenticated TikTok profile from home SSR ``webapp.app-context``
+        and best-effort enrich follower/video/heart totals from ``/@<unique_id>``."""
+        home_url = f"{BASE}/"
+        html_headers = self._html_headers(referer="")
+        async with self._ensure_session() as session:
+            try:
+                resp = await session.get(
+                    home_url,
+                    headers=html_headers,
+                    cookies=self.cookies,
+                    proxy=self.proxy,
+                    timeout=self.timeout,
+                    allow_redirects=True,
+                )
+            except Exception as exc:
+                _log.warning("TikTok 离线首页请求异常 err=%s", exc)
+                return None, TikTokNativeResult(
+                    category="network_failure",
+                    error=f"TikTok 离线首页请求失败: {exc}",
+                    endpoint="/",
+                )
+            final_url = str(getattr(resp, "url", "") or "")
+            self._sync_response_cookies(final_url or home_url, resp)
+            status = int(getattr(resp, "status_code", 0) or 0)
+            html_text = resp.text or ""
+            low_url = final_url.lower()
+            if "/login" in low_url or "login?" in low_url or status == 401:
+                return None, TikTokNativeResult(
+                    category="auth_failure",
+                    error="TikTok 离线首页登录态失效",
+                    http_status=status,
+                    body_length=len(html_text),
+                    endpoint="/",
+                )
+            if status == 403:
+                _log.warning("TikTok 离线首页返回 HTTP 403 body_len=%d", len(html_text))
+                return None, TikTokNativeResult(
+                    category="waf_blocked",
+                    error="TikTok 离线首页被风控拦截: HTTP 403",
+                    http_status=status,
+                    body_length=len(html_text),
+                    endpoint="/",
+                )
+            if status == 429:
+                _log.warning("TikTok 离线首页返回 HTTP 429")
+                return None, TikTokNativeResult(
+                    category="rate_limited",
+                    error="TikTok 离线首页触发限流: HTTP 429",
+                    http_status=status,
+                    body_length=len(html_text),
+                    endpoint="/",
+                )
+            if status != 200:
+                _log.warning("TikTok 离线首页返回 HTTP %d", status)
+                return None, TikTokNativeResult(
+                    category="http_failure",
+                    error=f"TikTok 离线首页请求失败: HTTP {status}",
+                    http_status=status,
+                    body_length=len(html_text),
+                    endpoint="/",
+                )
+            low_head = html_text[:4000].lower()
+            if any(tok in low_head for tok in ("verify to continue", "security verification", "tt-captcha")):
+                return None, TikTokNativeResult(
+                    category="verification_required",
+                    error="TikTok 离线首页要求安全验证",
+                    http_status=200,
+                    body_length=len(html_text),
+                    endpoint="/",
+                )
+            profile: dict | None = None
+            for match in _HYDRATION_SCRIPT_RE.finditer(html_text):
+                raw_json = (match.group(1) or "").strip()
+                if not raw_json:
+                    continue
+                try:
+                    payload = json.loads(raw_json)
+                except Exception:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                scope = payload.get("__DEFAULT_SCOPE__")
+                app_ctx = scope.get("webapp.app-context") if isinstance(scope, dict) else None
+                parsed = parse_tiktok_app_context(app_ctx or {})
+                if parsed:
+                    profile = parsed
+                    break
+            if not profile:
+                return None, TikTokNativeResult(
+                    category="empty_invalid",
+                    error="TikTok 离线首页未解析到登录账号资料",
+                    http_status=200,
+                    body_length=len(html_text),
+                    endpoint="/",
+                )
+            if not profile.get("has_stats") and profile.get("unique_id"):
+                clean_uid = str(profile["unique_id"]).strip().lstrip("@")
+                detail_url = f"{BASE}/@{quote(clean_uid, safe='._-')}"
+                try:
+                    d_resp = await session.get(
+                        detail_url,
+                        headers=self._html_headers(referer=home_url),
+                        cookies=self.cookies,
+                        proxy=self.proxy,
+                        timeout=self.timeout,
+                        allow_redirects=True,
+                    )
+                    d_final = str(getattr(d_resp, "url", "") or "")
+                    self._sync_response_cookies(d_final or detail_url, d_resp)
+                    if int(getattr(d_resp, "status_code", 0) or 0) == 200:
+                        detail = _extract_user_detail_profile(d_resp.text or "", clean_uid)
+                        if detail:
+                            for field in ("uid", "sec_uid", "unique_id", "nickname", "avatar", "signature"):
+                                if not profile.get(field) and detail.get(field):
+                                    profile[field] = detail[field]
+                            if detail.get("has_stats"):
+                                profile["follower_count"] = int(detail.get("follower_count") or 0)
+                                profile["following_count"] = int(detail.get("following_count") or 0)
+                                profile["video_count"] = int(detail.get("video_count") or 0)
+                                profile["total_favorited"] = int(detail.get("total_favorited") or 0)
+                                profile["has_stats"] = True
+                except Exception as exc:
+                    _log.debug("TikTok 离线个人页粉丝数据补齐失败 uid=%s err=%s", clean_uid, exc)
+            return profile, TikTokNativeResult(
+                category="success",
+                http_status=200,
+                body_length=len(html_text),
+                endpoint="/",
+            )
 
     async def search(self, keyword: str, *, count: int = 20, offset: int = 0) -> TikTokNativeResult:
         pairs = search_pairs(
@@ -581,178 +932,200 @@ class TikTokNativeClient:
         self,
         unique_id: str,
         *,
+        sec_uid: str = "",
         max_results: int = 100,
         max_pages: int = 12,
         known_ids: set[str] | None = None,
         stop_before: int = 0,
         min_pages: int = 2,
     ) -> TikTokNativeResult:
-        """Fetch creator profile works via SSR secUid discovery + signed ``/api/post/item_list/``."""
+        """Fetch creator profile works via optional direct ``sec_uid`` or SSR discovery + signed ``/api/post/item_list/``."""
         clean_uid = str(unique_id or "").strip().lstrip("@")
-        if not clean_uid:
+        known_sec_uid = str(sec_uid or "").strip()
+        if not clean_uid and not known_sec_uid:
             return TikTokNativeResult(
                 category="empty_invalid",
                 error="missing_uid:TikTok 缺少创作者 unique_id",
                 endpoint=USER_POST_LIST_PATH,
             )
         known = set(known_ids or ())
-        referer = f"{BASE}/@{quote(clean_uid, safe='._-')}"
-        base_headers = self._headers(referer=f"{BASE}/")
-        html_headers = {
-            **base_headers,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Upgrade-Insecure-Requests": "1",
-        }
-        try:
-            async with AsyncSession(
-                impersonate=self.impersonate,
-                cookies=self.cookies,
-                headers=html_headers,
-                trust_env=False,
-            ) as session:
-                resp = await session.get(
-                    referer,
-                    proxy=self.proxy,
-                    timeout=self.timeout,
-                    allow_redirects=True,
-                )
-        except Exception as exc:
-            return TikTokNativeResult(
-                category="network_failure",
-                error=f"TikTok 离线主页请求失败: {exc}",
-                endpoint=USER_POST_LIST_PATH,
-            )
-        final_url = str(getattr(resp, "url", "") or "").lower()
-        html_text = resp.text or ""
-        if "/login" in final_url or resp.status_code in {401, 403}:
-            return TikTokNativeResult(
-                category="auth_failure",
-                error="TikTok 离线主页登录态失效",
-                http_status=int(resp.status_code or 0),
-                endpoint=USER_POST_LIST_PATH,
-            )
-        if resp.status_code != 200:
-            return TikTokNativeResult(
-                category="http_failure",
-                error=f"TikTok 离线主页请求失败: HTTP {resp.status_code}",
-                http_status=int(resp.status_code or 0),
-                endpoint=USER_POST_LIST_PATH,
-            )
-        low_head = html_text[:4000].lower()
-        if any(tok in low_head for tok in ("verify to continue", "security verification", "tt-captcha")):
-            return TikTokNativeResult(
-                category="verification_required",
-                error="TikTok 离线主页要求安全验证",
-                http_status=200,
-                body_length=len(html_text),
-                endpoint=USER_POST_LIST_PATH,
-            )
-        sec_uid, hydrated_items = _extract_profile_hydration(html_text, clean_uid)
-        collected: dict[str, dict] = {}
+        referer = f"{BASE}/@{quote(clean_uid, safe='._-')}" if clean_uid else f"{BASE}/"
 
-        def _item_id_and_ts(raw: dict) -> tuple[str, int]:
-            item = raw.get("item") or raw.get("aweme_info") or raw.get("itemStruct") or raw
-            if not isinstance(item, dict):
-                return "", 0
-            iid = str(item.get("id") or item.get("aweme_id") or item.get("itemId") or "")
-            try:
-                ts = int(item.get("createTime") or item.get("create_time") or 0)
-            except (TypeError, ValueError):
-                ts = 0
-            if ts > 10_000_000_000:
-                ts //= 1000
-            return iid, ts
+        async with self._ensure_session() as session:
+            resolved_sec_uid = known_sec_uid
+            hydrated_items: list[dict] = []
+            html_len = 0
+            if not resolved_sec_uid:
+                html_headers = self._html_headers(referer=f"{BASE}/")
+                try:
+                    resp = await session.get(
+                        referer,
+                        headers=html_headers,
+                        cookies=self.cookies,
+                        proxy=self.proxy,
+                        timeout=self.timeout,
+                        allow_redirects=True,
+                    )
+                except Exception as exc:
+                    _log.warning("TikTok 离线主页请求异常 uid=%s err=%s", clean_uid, exc)
+                    return TikTokNativeResult(
+                        category="network_failure",
+                        error=f"TikTok 离线主页请求失败: {exc}",
+                        endpoint=USER_POST_LIST_PATH,
+                    )
+                final_url = str(getattr(resp, "url", "") or "")
+                self._sync_response_cookies(final_url or referer, resp)
+                html_text = resp.text or ""
+                html_len = len(html_text)
+                status = int(getattr(resp, "status_code", 0) or 0)
+                if "/login" in final_url.lower() or status == 401:
+                    return TikTokNativeResult(
+                        category="auth_failure",
+                        error="TikTok 离线主页登录态失效",
+                        http_status=status,
+                        body_length=html_len,
+                        endpoint=USER_POST_LIST_PATH,
+                    )
+                if status == 403:
+                    _log.warning("TikTok 离线主页返回 HTTP 403 uid=%s body_len=%d", clean_uid, html_len)
+                    return TikTokNativeResult(
+                        category="waf_blocked",
+                        error="TikTok 离线主页被风控拦截: HTTP 403",
+                        http_status=status,
+                        body_length=html_len,
+                        endpoint=USER_POST_LIST_PATH,
+                    )
+                if status == 429:
+                    _log.warning("TikTok 离线主页返回 HTTP 429 uid=%s", clean_uid)
+                    return TikTokNativeResult(
+                        category="rate_limited",
+                        error="TikTok 离线主页触发限流: HTTP 429",
+                        http_status=status,
+                        body_length=html_len,
+                        endpoint=USER_POST_LIST_PATH,
+                    )
+                if status != 200:
+                    _log.warning("TikTok 离线主页返回 HTTP %d uid=%s", status, clean_uid)
+                    return TikTokNativeResult(
+                        category="http_failure",
+                        error=f"TikTok 离线主页请求失败: HTTP {status}",
+                        http_status=status,
+                        body_length=html_len,
+                        endpoint=USER_POST_LIST_PATH,
+                    )
+                low_head = html_text[:4000].lower()
+                if any(tok in low_head for tok in ("verify to continue", "security verification", "tt-captcha")):
+                    return TikTokNativeResult(
+                        category="verification_required",
+                        error="TikTok 离线主页要求安全验证",
+                        http_status=200,
+                        body_length=html_len,
+                        endpoint=USER_POST_LIST_PATH,
+                    )
+                resolved_sec_uid, hydrated_items = _extract_profile_hydration(html_text, clean_uid)
 
-        for raw in hydrated_items:
-            iid, _ = _item_id_and_ts(raw)
-            if iid:
-                collected.setdefault(iid, raw)
-        if not sec_uid:
-            if collected:
-                out = list(collected.values())
+            collected: dict[str, dict] = {}
+
+            def _item_id_and_ts(raw: dict) -> tuple[str, int]:
+                item = raw.get("item") or raw.get("aweme_info") or raw.get("itemStruct") or raw
+                if not isinstance(item, dict):
+                    return "", 0
+                iid = str(item.get("id") or item.get("aweme_id") or item.get("itemId") or "")
+                try:
+                    ts = int(item.get("createTime") or item.get("create_time") or 0)
+                except (TypeError, ValueError):
+                    ts = 0
+                if ts > 10_000_000_000:
+                    ts //= 1000
+                return iid, ts
+
+            for raw in hydrated_items:
+                iid, _ = _item_id_and_ts(raw)
+                if iid:
+                    collected.setdefault(iid, raw)
+            if not resolved_sec_uid:
+                if collected:
+                    out = list(collected.values())
+                    return TikTokNativeResult(
+                        items=(out[:max_results] if max_results else out),
+                        category="success",
+                        http_status=200,
+                        body_length=html_len,
+                        endpoint=USER_POST_LIST_PATH,
+                    )
                 return TikTokNativeResult(
-                    items=(out[:max_results] if max_results else out),
-                    category="success",
+                    category="empty_invalid",
+                    error="TikTok 离线主页未解析到创作者 secUid",
                     http_status=200,
-                    body_length=len(html_text),
+                    body_length=html_len,
                     endpoint=USER_POST_LIST_PATH,
                 )
-            return TikTokNativeResult(
-                category="empty_invalid",
-                error="TikTok 离线主页未解析到创作者 secUid",
-                http_status=200,
-                body_length=len(html_text),
-                endpoint=USER_POST_LIST_PATH,
-            )
 
-        from app.pacing import PagePacer
-        pages_limit = max(1, min(100, int(max_pages or 1)))
-        min_rounds = max(1, min(int(min_pages or 1), pages_limit))
-        cursor = "0"
-        total_bytes = 0
-        final = TikTokNativeResult(endpoint=USER_POST_LIST_PATH)
-        pacer = PagePacer(0.65)
+            from app.pacing import PagePacer
+            pages_limit = max(1, min(100, int(max_pages or 1)))
+            min_rounds = max(1, min(int(min_pages or 1), pages_limit))
+            cursor = "0"
+            total_bytes = 0
+            final = TikTokNativeResult(endpoint=USER_POST_LIST_PATH)
+            pacer = PagePacer(0.65)
 
-        for page_idx in range(pages_limit):
-            if max_results and len(collected) >= max_results:
-                break
-            await pacer.step()
-            pairs = profile_works_pairs(
-                sec_uid,
-                cursor=cursor,
-                count=30,
-                user_agent=self.user_agent,
-                locale=self.locale,
-                timezone=self.timezone,
-                viewport=self.viewport,
-                region=self.region,
-                device_seed=self.device_seed,
-            )
-            page, payload = await self._get_json(
-                USER_POST_LIST_PATH, pairs, referer=referer
-            )
-            total_bytes += page.body_length
-            final = page
-            if payload is None or not page.compatible:
-                if collected and page.category not in {"auth_failure", "verification_required"}:
-                    out = list(collected.values())
-                    page.items = out[:max_results] if max_results else out
-                    page.body_length = total_bytes or len(html_text)
+            for page_idx in range(pages_limit):
+                if max_results and len(collected) >= max_results:
+                    break
+                await pacer.step()
+                pairs = profile_works_pairs(
+                    resolved_sec_uid,
+                    cursor=cursor,
+                    count=30,
+                    user_agent=self.user_agent,
+                    locale=self.locale,
+                    timezone=self.timezone,
+                    viewport=self.viewport,
+                    region=self.region,
+                    device_seed=self.device_seed,
+                )
+                page, payload = await self._get_json(
+                    USER_POST_LIST_PATH, pairs, referer=referer
+                )
+                total_bytes += page.body_length
+                final = page
+                if payload is None or not page.compatible:
+                    if collected and page.category not in {"auth_failure", "verification_required"}:
+                        out = list(collected.values())
+                        page.items = out[:max_results] if max_results else out
+                        page.body_length = total_bytes or html_len
+                        return page
                     return page
-                return page
-            rows = _rows(payload)
-            batch_ids: list[str] = []
-            batch_times: list[int] = []
-            for raw in rows:
-                iid, ts = _item_id_and_ts(raw)
-                if iid:
-                    batch_ids.append(iid)
-                    collected.setdefault(iid, raw)
-                if ts:
-                    batch_times.append(ts)
-            if page_idx + 1 >= min_rounds and batch_ids:
-                if known and all(iid in known for iid in batch_ids):
+                rows = _rows(payload)
+                batch_ids: list[str] = []
+                batch_times: list[int] = []
+                for raw in rows:
+                    iid, ts = _item_id_and_ts(raw)
+                    if iid:
+                        batch_ids.append(iid)
+                        collected.setdefault(iid, raw)
+                    if ts:
+                        batch_times.append(ts)
+                if page_idx + 1 >= min_rounds and batch_ids:
+                    if known and all(iid in known for iid in batch_ids):
+                        break
+                    if stop_before and batch_times and all(ts < stop_before for ts in batch_times):
+                        break
+                has_more = bool(payload.get("hasMore")) if isinstance(payload, dict) else False
+                next_cursor = str((payload.get("cursor") if isinstance(payload, dict) else "") or "")
+                if not has_more or not next_cursor or next_cursor == cursor or not rows:
                     break
-                if stop_before and batch_times and all(ts < stop_before for ts in batch_times):
-                    break
-            has_more = bool(payload.get("hasMore")) if isinstance(payload, dict) else False
-            next_cursor = str((payload.get("cursor") if isinstance(payload, dict) else "") or "")
-            if not has_more or not next_cursor or next_cursor == cursor or not rows:
-                break
-            cursor = next_cursor
+                cursor = next_cursor
 
-        out = list(collected.values())
-        final.items = out[:max_results] if max_results else out
-        final.body_length = total_bytes or len(html_text)
-        if final.items:
-            final.category = "success"
-            final.error = ""
-        elif final.compatible:
-            final.category = "empty_valid"
-        return final
+            out = list(collected.values())
+            final.items = out[:max_results] if max_results else out
+            final.body_length = total_bytes or html_len
+            if final.items:
+                final.category = "success"
+                final.error = ""
+            elif final.compatible:
+                final.category = "empty_valid"
+            return final
 
     async def comments(
         self, aweme_id: str, *, count: int = 20,
@@ -768,74 +1141,75 @@ class TikTokNativeClient:
         from app.pacing import PagePacer, jittered_sleep
         final = TikTokNativeResult(endpoint=COMMENT_LIST_PATH)
         pacer = PagePacer(0.65)
-        for _ in range(max(1, min(20, (limit + 19) // 20 + 1))):
-            await pacer.step()
-            pairs = comment_pairs(
-                aweme_id, cursor=cursor, count=min(20, limit),
-                user_agent=self.user_agent, locale=self.locale,
-                timezone=self.timezone, viewport=self.viewport,
-                region=self.region, device_seed=self.device_seed,
-            )
-            page, payload = await self._get_json(
-                COMMENT_LIST_PATH, pairs, referer=referer)
-            total_bytes += page.body_length
-            final = page
-            if payload is None or not page.compatible:
-                break
-            roots = payload.get("comments") if isinstance(payload, dict) else []
-            roots = roots if isinstance(roots, list) else []
-            for raw in flatten_tiktok_comments(
-                    roots, include_replies=include_replies):
-                cid = str(raw.get("cid") or raw.get("id") or raw.get("comment_id") or "")
-                if cid:
-                    collected.setdefault(cid, raw)
-                if len(collected) >= limit:
+        async with self._ensure_session():
+            for _ in range(max(1, min(20, (limit + 19) // 20 + 1))):
+                await pacer.step()
+                pairs = comment_pairs(
+                    aweme_id, cursor=cursor, count=min(20, limit),
+                    user_agent=self.user_agent, locale=self.locale,
+                    timezone=self.timezone, viewport=self.viewport,
+                    region=self.region, device_seed=self.device_seed,
+                )
+                page, payload = await self._get_json(
+                    COMMENT_LIST_PATH, pairs, referer=referer)
+                total_bytes += page.body_length
+                final = page
+                if payload is None or not page.compatible:
                     break
-            if include_replies and len(collected) < limit:
-                for root in roots:
-                    parent_id = str(root.get("cid") or root.get("id") or "")
-                    inline = root.get("reply_comment") or []
-                    reply_total = int(root.get("reply_comment_total") or 0)
-                    if not parent_id or reply_total <= len(inline):
-                        continue
-                    reply_cursor = "0"
-                    for _reply_page in range(max(1, min(20, (reply_total + 19) // 20))):
-                        await jittered_sleep(0.45, ratio=0.4, min_delay=0.15)
-                        reply_pairs = comment_reply_pairs(
-                            aweme_id, parent_id, cursor=reply_cursor,
-                            count=min(20, limit - len(collected)),
-                            user_agent=self.user_agent, locale=self.locale,
-                            timezone=self.timezone, viewport=self.viewport,
-                            region=self.region, device_seed=self.device_seed,
-                        )
-                        reply_result, reply_payload = await self._get_json(
-                            COMMENT_REPLY_PATH, reply_pairs, referer=referer)
-                        total_bytes += reply_result.body_length
-                        if reply_payload is None or not reply_result.compatible:
-                            final = reply_result
-                            break
-                        replies = reply_payload.get("comments") if isinstance(reply_payload, dict) else []
-                        replies = replies if isinstance(replies, list) else []
-                        for raw in replies:
-                            value = dict(raw)
-                            value.setdefault("reply_id", parent_id)
-                            cid = str(value.get("cid") or value.get("id") or "")
-                            if cid:
-                                collected.setdefault(cid, value)
-                            if len(collected) >= limit:
-                                break
-                        if len(collected) >= limit or not reply_payload.get("has_more"):
-                            break
-                        reply_cursor = str(reply_payload.get("cursor") or "")
-                        if not reply_cursor:
-                            break
+                roots = payload.get("comments") if isinstance(payload, dict) else []
+                roots = roots if isinstance(roots, list) else []
+                for raw in flatten_tiktok_comments(
+                        roots, include_replies=include_replies):
+                    cid = str(raw.get("cid") or raw.get("id") or raw.get("comment_id") or "")
+                    if cid:
+                        collected.setdefault(cid, raw)
                     if len(collected) >= limit:
                         break
-            if len(collected) >= limit or not payload.get("has_more"):
-                break
-            cursor = str(payload.get("cursor") or "")
-            if not cursor:
-                break
+                if include_replies and len(collected) < limit:
+                    for root in roots:
+                        parent_id = str(root.get("cid") or root.get("id") or "")
+                        inline = root.get("reply_comment") or []
+                        reply_total = int(root.get("reply_comment_total") or 0)
+                        if not parent_id or reply_total <= len(inline):
+                            continue
+                        reply_cursor = "0"
+                        for _reply_page in range(max(1, min(20, (reply_total + 19) // 20))):
+                            await jittered_sleep(0.45, ratio=0.4, min_delay=0.15)
+                            reply_pairs = comment_reply_pairs(
+                                aweme_id, parent_id, cursor=reply_cursor,
+                                count=min(20, limit - len(collected)),
+                                user_agent=self.user_agent, locale=self.locale,
+                                timezone=self.timezone, viewport=self.viewport,
+                                region=self.region, device_seed=self.device_seed,
+                            )
+                            reply_result, reply_payload = await self._get_json(
+                                COMMENT_REPLY_PATH, reply_pairs, referer=referer)
+                            total_bytes += reply_result.body_length
+                            if reply_payload is None or not reply_result.compatible:
+                                final = reply_result
+                                break
+                            replies = reply_payload.get("comments") if isinstance(reply_payload, dict) else []
+                            replies = replies if isinstance(replies, list) else []
+                            for raw in replies:
+                                value = dict(raw)
+                                value.setdefault("reply_id", parent_id)
+                                cid = str(value.get("cid") or value.get("id") or "")
+                                if cid:
+                                    collected.setdefault(cid, value)
+                                if len(collected) >= limit:
+                                    break
+                            if len(collected) >= limit or not reply_payload.get("has_more"):
+                                break
+                            reply_cursor = str(reply_payload.get("cursor") or "")
+                            if not reply_cursor:
+                                break
+                        if len(collected) >= limit:
+                            break
+                if len(collected) >= limit or not payload.get("has_more"):
+                    break
+                cursor = str(payload.get("cursor") or "")
+                if not cursor:
+                    break
         final.items = list(collected.values())[:limit]
         final.body_length = total_bytes
         if final.items:

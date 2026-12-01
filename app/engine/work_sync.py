@@ -15,7 +15,7 @@ from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_fr
 from app.platforms.instagram import InstagramClient
 from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment
 from app.platforms.rednote import RednoteApiError, flatten_rednote_comments, parse_rednote_comment
-from app.platforms.tiktok import parse_tiktok_comment
+from app.platforms.tiktok import TikTokNativeClient, parse_tiktok_comment
 from app.platforms.xhs import XhsApiError
 from app.risk import OperationKind, RiskCategory, classify_platform_error
 from app.transport_matrix import douyin_client_environment, resolve_transport
@@ -69,6 +69,7 @@ class WorkSyncMixin:
             ua = self._direct_request_ua(acc)
             proxy = acc.proxy or ""
             tiktok_author_unique_id = (acc.douyin_id or "") if platform == "tiktok" else ""
+            tiktok_region = (getattr(acc, "exit_country", "") or getattr(acc, "fp_country", "") or "US") if platform == "tiktok" else "US"
             dy_transport = (resolve_transport(
                 self.cfg, "douyin", "own_work_comments", acc)
                 if platform == "douyin" else None)
@@ -196,15 +197,61 @@ class WorkSyncMixin:
                                          for rc in flatten_channels_comments(raw))
                              if c and c["comment_id"] not in known]
             elif platform == "tiktok":
-                source = configured_mode = "browser"
-                raw, err = await fetch_tiktok_comments(
-                    self.browser, identity, item_id, known,
-                    max_comments=300,
-                    max_scrolls=self.cfg.engine.comment_max_scrolls,
-                    include_replies=True,
-                    block_media=self.cfg.engine.block_media_resources,
-                    author_unique_id=tiktok_author_unique_id)
-                error = err or ""
+                configured_mode = str(
+                    getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native"
+                ).lower()
+                raw: list = []
+                native_err = ""
+                native_category = ""
+                if configured_mode in {"native", "auto"} and state:
+                    tcli = TikTokNativeClient(
+                        storage_state=state,
+                        user_agent=ua,
+                        proxy=proxy,
+                        locale=(identity.locale if identity is not None else "en-US"),
+                        timezone=(identity.timezone_id if identity is not None else "America/New_York"),
+                        viewport=(
+                            (identity.viewport_w, identity.viewport_h)
+                            if identity is not None else (1280, 800)
+                        ),
+                        region=tiktok_region,
+                        device_seed=(
+                            (identity.fp_seed or str(account_id))
+                            if identity is not None else str(account_id)
+                        ),
+                        timeout=max(10, int(self.cfg.engine.request_timeout_seconds)),
+                    )
+                    async with tcli.session_scope():
+                        native = await tcli.comments(
+                            item_id,
+                            count=300,
+                            include_replies=True,
+                            author_unique_id=tiktok_author_unique_id,
+                        )
+                    native_category = native.category
+                    if native.compatible:
+                        raw = native.items
+                        source = "api"
+                        error = native.error or ""
+                    else:
+                        native_err = native.error or native.category
+                if configured_mode == "browser" or (
+                    not raw
+                    and native_category not in {"empty_valid", "auth_failure", "verification_required"}
+                    and (configured_mode == "auto" or native_err or not state)
+                ):
+                    source = "browser_fallback" if (configured_mode != "browser" and state) else "browser"
+                    raw, err = await fetch_tiktok_comments(
+                        self.browser, identity, item_id, known,
+                        max_comments=300,
+                        max_scrolls=self.cfg.engine.comment_max_scrolls,
+                        include_replies=True,
+                        block_media=self.cfg.engine.block_media_resources,
+                        author_unique_id=tiktok_author_unique_id)
+                    error = err or ""
+                elif not raw and native_err:
+                    source = "api"
+                    error = native_err
                 fresh = [c for c in (parse_tiktok_comment(rc) for rc in raw)
                          if c and c["comment_id"] not in known]
             elif platform == "bilibili":

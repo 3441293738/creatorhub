@@ -27,6 +27,7 @@ from app.platforms.rednote import (
     parse_rednote_self_user,
     rednote_creator_check_with_state,
 )
+from app.platforms.tiktok import TikTokNativeClient, extract_tiktok_author_stats
 from app.platforms.twitter import TwitterClient
 from app.platforms.xhs import (
     XhsApiError,
@@ -496,15 +497,78 @@ class HealthProbeMixin:
                     # TikTok must be checked against its own authenticated home
                     # hydration. Falling through to Douyin's /user/self probe
                     # falsely marks a valid TikTok profile as logged out.
-                    u, err = await fetch_tiktok_self_profile(
-                        self.browser, identity, block_media=True)
-                    if u:
-                        if await self._sync_browser_session_state(
-                            aid, "tiktok", identity, state,
-                            expected_creator_state=creator_state,
-                            scope="read",
-                            note="TikTok 浏览器登录态已同步至直连快照",
-                        ):
+                    tk_mode = str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+                    u, err = {}, ""
+                    used_browser = False
+                    native_category = ""
+                    if tk_mode in {"native", "auto"} and state:
+                        tk_region = "US"
+                        with get_session() as _s:
+                            _tk_acc = _s.get(DouyinAccount, aid)
+                            if _tk_acc is not None:
+                                tk_region = getattr(_tk_acc, "exit_country", "") or getattr(_tk_acc, "fp_country", "") or "US"
+                        tcli = TikTokNativeClient(
+                            storage_state=state,
+                            user_agent=self._direct_request_ua(identity),
+                            proxy=proxy,
+                            locale=identity.locale or "en-US",
+                            timezone=identity.timezone_id or "America/New_York",
+                            viewport=(identity.viewport_w or 1280, identity.viewport_h or 800),
+                            region=tk_region,
+                            device_seed=identity.fp_seed or str(aid),
+                            timeout=max(10, int(self.cfg.engine.request_timeout_seconds)),
+                        )
+                        async with tcli.session_scope():
+                            tk_prof, tk_res = await tcli.self_profile()
+                        native_category = tk_res.category
+                        if tk_prof:
+                            u, err = tk_prof, ""
+                            tk_new, tk_changed = tcli.export_refreshed_state(state)
+                            if self._sync_api_session_state(
+                                aid, "tiktok", tk_new, tk_changed,
+                                expected_state=state, scope="read",
+                                note="TikTok 直连 Cookie/msToken 已同步",
+                            ):
+                                cookie_refreshed = True
+                                keepalive_notes.append("TikTok Cookie 已同步")
+                        else:
+                            err = tk_res.error or ""
+                    hard_stop = native_category in {"auth_failure", "verification_required"}
+                    tk_browser_state: dict = {}
+                    if not u and not hard_stop:
+                        u, browser_err = await fetch_tiktok_self_profile(
+                            self.browser,
+                            identity,
+                            block_media=bool(getattr(self.cfg.engine, "block_media_resources", False)),
+                            captured_state=tk_browser_state,
+                        )
+                        if u:
+                            err = ""
+                        elif browser_err:
+                            err = browser_err
+                        used_browser = True
+                    if u and used_browser:
+                        synced_browser = False
+                        if tk_browser_state and getattr(self.cfg.engine, "keepalive_cookie_sync_enabled", True):
+                            merged_tk, changed_tk = merge_browser_state(
+                                state, tk_browser_state, platform="tiktok", scope="read"
+                            )
+                            if merged_tk and changed_tk:
+                                synced_browser = persist_refreshed_session(
+                                    aid, "tiktok", merged_tk,
+                                    expected_state=state,
+                                    expected_creator_state=creator_state,
+                                    scope="read",
+                                    keepalive_note="TikTok 浏览器登录态已同步至直连快照",
+                                )
+                        if not synced_browser:
+                            synced_browser = await self._sync_browser_session_state(
+                                aid, "tiktok", identity, state,
+                                expected_creator_state=creator_state,
+                                scope="read",
+                                note="TikTok 浏览器登录态已同步至直连快照",
+                            )
+                        if synced_browser:
                             cookie_refreshed = True
                             keepalive_notes.append("TikTok Cookie 已同步")
 
@@ -840,6 +904,7 @@ class HealthProbeMixin:
                 if u:
                     self.risk.record_success(aid, OperationKind.READ_LIGHT)
                 elif err:
+                    log.warning("账号 %s(%s) 体检/保活失败: %s", aid, platform, err)
                     self.risk.record_failure(aid, OperationKind.READ_LIGHT, err)
         except _AccountCheckBusy:
             return {"ok": False, "deferred": True, "reason": "account_busy"}
@@ -875,6 +940,8 @@ class HealthProbeMixin:
                         "follower_count": int(u.get("follower_count") or 0),
                         "following_count": int(u.get("following_count") or 0),
                         "aweme_count": int(u.get("video_count") or 0),
+                        "total_favorited": int(u.get("total_favorited") or 0),
+                        "has_stats": bool(u.get("has_stats", False)),
                     }
                 elif platform in {"bilibili", "instagram", "twitter", "facebook", "youtube"}:
                     parsed = dict(u)
@@ -901,12 +968,30 @@ class HealthProbeMixin:
                     account.uid = str(parsed["uid"])
                 account.douyin_id = parsed.get("douyin_id") or account.douyin_id
                 account.avatar = parsed.get("avatar") or account.avatar
-                if platform in {"kuaishou", "tiktok", "bilibili", "instagram", "twitter"}:
+                if platform in {"kuaishou", "bilibili", "instagram", "twitter"}:
                     account.follower_count = int(parsed.get("follower_count") or 0)
                     account.following_count = int(parsed.get("following_count") or 0)
                     account.aweme_count = int(parsed.get("aweme_count") or 0)
                     account.total_favorited = int(parsed.get("total_favorited") or 0)
                     account.gender = str(parsed.get("gender") or "")
+                elif platform == "tiktok":
+                    works_cnt = len(session.exec(
+                        select(AccountWork.id).where(AccountWork.account_id == aid)
+                    ).all())
+                    if parsed.get("has_stats"):
+                        account.follower_count = int(parsed.get("follower_count") or 0)
+                        account.following_count = int(parsed.get("following_count") or 0)
+                        account.aweme_count = max(int(parsed.get("aweme_count") or 0), works_cnt)
+                        account.total_favorited = int(parsed.get("total_favorited") or 0)
+                    else:
+                        account.follower_count = int(parsed.get("follower_count") or 0) or account.follower_count
+                        account.following_count = int(parsed.get("following_count") or 0) or account.following_count
+                        account.aweme_count = max(
+                            int(parsed.get("aweme_count") or 0),
+                            int(account.aweme_count or 0),
+                            works_cnt,
+                        )
+                        account.total_favorited = int(parsed.get("total_favorited") or 0) or account.total_favorited
                 elif platform == "facebook":
                     works_cnt = len(session.exec(
                         select(AccountWork.id).where(AccountWork.account_id == aid)
@@ -1193,7 +1278,9 @@ class HealthProbeMixin:
         )
         with get_session() as s:
             accs = [(a.id, a.platform,
-                     (a.sec_uid or a.uid or a.douyin_id or "") if a.platform in {"instagram", "twitter", "facebook", "youtube"} else (a.sec_uid or ""),
+                     (a.douyin_id or "") if a.platform == "tiktok"
+                     else (a.sec_uid or a.uid or a.douyin_id or "") if a.platform in {"instagram", "twitter", "facebook", "youtube"}
+                     else (a.sec_uid or ""),
                      self.browser.identity_for(a))
                     for a in s.exec(select(DouyinAccount)).all()
                     if a.status != "invalid" and (a.storage_state or a.creator_storage_state)]
@@ -1203,6 +1290,7 @@ class HealthProbeMixin:
             decision = self.risk.preflight(aid, OperationKind.READ_HEAVY)
             if not decision.allowed:
                 continue
+            tk_author_stats: dict = {}
             try:
                 async with self._operation_guard(aid, OperationKind.READ_HEAVY, skip_busy=True):
                     if not self.risk.preflight(
@@ -1222,10 +1310,52 @@ class HealthProbeMixin:
                         if not items and self.cfg.engine.douyin_read_mode == "hybrid":
                             log.debug("抖音作品健康检查 API 空响应(%s)，账号#%s 回退浏览器", err, aid)
                             items, err = await fetch_account_works(
-                                self.browser, identity, platform, uid)
+                                self.browser, identity, platform, uid,
+                                block_media=bool(self.cfg.engine.block_media_resources))
+                    elif platform == "tiktok" and str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower() in {"native", "auto"}:
+                        from app.browser.hub_works import _norm_tiktok_work
+                        with get_session() as s:
+                            acc_row = s.get(DouyinAccount, aid)
+                            state = (acc_row.storage_state or acc_row.creator_storage_state or "") if acc_row else ""
+                            ua = self._direct_request_ua(identity if identity is not None else acc_row)
+                            proxy = (acc_row.proxy or "") if acc_row else ""
+                            tk_sec_uid = (acc_row.sec_uid or "") if acc_row else ""
+                            tk_region = (getattr(acc_row, "exit_country", "") or getattr(acc_row, "fp_country", "") or "US") if acc_row else "US"
+                        items, err = [], ""
+                        tk_category = ""
+                        if state and (uid or tk_sec_uid):
+                            tcli = TikTokNativeClient(
+                                storage_state=state,
+                                user_agent=ua,
+                                proxy=proxy,
+                                locale=identity.locale or "en-US",
+                                timezone=identity.timezone_id or "America/New_York",
+                                viewport=(identity.viewport_w or 1280, identity.viewport_h or 800),
+                                region=tk_region,
+                                device_seed=identity.fp_seed or str(aid),
+                                timeout=max(10, int(self.cfg.engine.request_timeout_seconds)),
+                            )
+                            async with tcli.session_scope():
+                                tk_res = await tcli.profile_works(
+                                    uid, sec_uid=tk_sec_uid, max_results=100, max_pages=10,
+                                )
+                            tk_category = tk_res.category
+                            if tk_res.items:
+                                astats = extract_tiktok_author_stats(tk_res.items)
+                                if astats.get("has_stats"):
+                                    tk_author_stats.update(astats)
+                            items = [w for w in (_norm_tiktok_work(it) for it in (tk_res.items or [])) if w]
+                            err = "" if (items or tk_category == "empty_valid") else (tk_res.error or "")
+                        if not items and tk_category not in {"empty_valid", "auth_failure", "verification_required"}:
+                            items, err = await fetch_account_works(
+                                self.browser, identity, platform, uid,
+                                block_media=bool(self.cfg.engine.block_media_resources),
+                                author_stats_out=tk_author_stats)
                     else:
-                        items, err = await fetch_account_works(self.browser, identity,
-                                                               platform, uid)
+                        items, err = await fetch_account_works(
+                            self.browser, identity, platform, uid,
+                            block_media=bool(self.cfg.engine.block_media_resources),
+                            author_stats_out=tk_author_stats if platform == "tiktok" else None)
                     if err:
                         self.risk.record_failure(aid, OperationKind.READ_HEAVY, err)
                     else:
@@ -1236,6 +1366,22 @@ class HealthProbeMixin:
                 self.risk.record_failure(aid, OperationKind.READ_HEAVY, e)
                 log.warning("作品健康:账号 %s 抓取失败 %s", aid, e)
                 continue
+            if platform == "tiktok" and tk_author_stats.get("has_stats"):
+                try:
+                    with get_session() as s:
+                        acc_row = s.get(DouyinAccount, aid)
+                        if acc_row is not None:
+                            acc_row.follower_count = int(tk_author_stats.get("follower_count") or 0)
+                            acc_row.following_count = int(tk_author_stats.get("following_count") or 0)
+                            acc_row.total_favorited = int(tk_author_stats.get("total_favorited") or 0)
+                            acc_row.aweme_count = max(
+                                int(tk_author_stats.get("video_count") or 0),
+                                len(items),
+                            )
+                            s.add(acc_row)
+                            s.commit()
+                except Exception as e:
+                    log.debug("作品健康:TikTok 账号 %s 作者统计回写失败 %s", aid, e)
             if not items:
                 continue
             self._stamp_active(aid)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 
@@ -14,7 +14,7 @@ from app import runtime as app_runtime
 from app.browser import fetch_bili_self_profile, fetch_channels_self_profile, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
-from app.models import AccountWork, DouyinAccount, FollowEdge
+from app.models import AccountStatSnapshot, AccountWork, DouyinAccount, FollowEdge
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.channels import parse_self_user as parse_channels_self_user
 from app.platforms.douyin import DouyinClient, cookie_from_state as douyin_cookie_from_state, parse_self_user
@@ -23,6 +23,7 @@ from app.platforms.youtube import YouTubeClient
 from app.platforms.instagram import InstagramClient
 from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
 from app.platforms.rednote import RednoteApiClient, parse_rednote_self_user, cookie_str_from_state as rednote_cookie_str_from_state, rednote_creator_profile, has_a1 as rednote_has_a1
+from app.platforms.tiktok import TikTokNativeClient
 from app.platforms.twitter import TwitterClient, build_twitter_storage_state, cookie_str_from_state as twitter_cookie_str_from_state
 from app.platforms.xhs import XhsApiClient, XhsApiError, has_a1, parse_self_user as parse_xhs_self_user, cookie_str_from_state as xhs_cookie_str_from_state
 from app.risk import OperationKind, RiskCategory, classify_platform_error
@@ -198,6 +199,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         platform = a0.platform
         creator_state = a0.creator_storage_state if a0 else ""
         proxy = (a0.proxy or "") if a0 else ""
+        tk_region = (getattr(a0, "exit_country", "") or getattr(a0, "fp_country", "") or "US")
+        tk_locale = (a0.locale or "en-US") if platform == "tiktok" else "en-US"
+        tk_tz = (a0.timezone_id or "America/New_York") if platform == "tiktok" else "America/New_York"
+        tk_vp = (a0.viewport_w or 1280, a0.viewport_h or 800) if platform == "tiktok" else (1280, 800)
+        tk_seed = (a0.fp_seed or str(a0.id or "creatorhub")) if platform == "tiktok" else ""
         dy_transport = (resolve_transport(app_runtime.cfg, "douyin", "account_profile", a0)
                         if platform == "douyin" else None)
         identity = (None if (dy_transport and dy_transport["effective_mode"] == "api")
@@ -210,7 +216,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                           if callable(getattr(app_runtime.browser, "identity_for", None))
                           else None))
 
-    if platform not in {"douyin", "bilibili", "instagram", "twitter", "facebook", "youtube"} and app_runtime.browser is None:
+    if platform not in {"douyin", "bilibili", "instagram", "twitter", "facebook", "youtube", "tiktok"} and app_runtime.browser is None:
         return _done("error", "browser_unavailable")
 
     async def _sync_browser_state(
@@ -398,14 +404,80 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "视频号会话 Cookie 已同步"
         elif platform == "tiktok":
-            u, err = await fetch_tiktok_self_profile(
-                app_runtime.browser, identity, block_media=True)
-            if u and await _sync_browser_state(
-                "tiktok", identity, state, creator_state,
-                scope="read", note="TikTok 浏览器登录态已同步至直连快照"
-            ):
-                cookie_refreshed = True
-                keepalive_note = "TikTok Cookie 已同步"
+            tk_mode = str(getattr(app_runtime.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+            u, err = None, ""
+            used_browser = False
+            native_category = ""
+            if tk_mode in {"native", "auto"} and state:
+                tcli = TikTokNativeClient(
+                    storage_state=state,
+                    user_agent=_direct_request_ua(identity if identity is not None else a0),
+                    proxy=proxy,
+                    locale=tk_locale,
+                    timezone=tk_tz,
+                    viewport=tk_vp,
+                    region=tk_region,
+                    device_seed=tk_seed,
+                    timeout=max(10, int(app_runtime.cfg.engine.request_timeout_seconds)),
+                )
+                async with tcli.session_scope():
+                    u, tk_res = await tcli.self_profile()
+                native_category = tk_res.category
+                err = tk_res.error or ""
+                if u:
+                    tk_new, tk_changed = tcli.export_refreshed_state(state)
+                    if _sync_api_state(
+                        "tiktok", tk_new, tk_changed,
+                        exp_state=state, scope="read",
+                        note="TikTok 直连 Cookie/msToken 已同步",
+                    ):
+                        cookie_refreshed = True
+                        keepalive_note = "TikTok Cookie 已同步"
+            hard_stop = native_category in {"auth_failure", "verification_required"}
+            tk_browser_state: dict = {}
+            if not u and not hard_stop:
+                if app_runtime.browser is None or identity is None:
+                    if tk_mode == "browser" or not err:
+                        return _done("error", err or "browser_unavailable")
+                else:
+                    if tk_mode != "browser" and err:
+                        logging.getLogger("creatorhub.profile").info(
+                            "TikTok 账号 #%s 离线资料未命中(%s)，回退隔离浏览器校验",
+                            account_id, native_category or err,
+                        )
+                    u, browser_err = await fetch_tiktok_self_profile(
+                        app_runtime.browser,
+                        identity,
+                        block_media=bool(getattr(app_runtime.cfg.engine, "block_media_resources", False)),
+                        captured_state=tk_browser_state,
+                    )
+                    if u:
+                        err = ""
+                    elif browser_err:
+                        err = browser_err
+                    used_browser = True
+            if u and used_browser:
+                synced_browser = False
+                if tk_browser_state and getattr(app_runtime.cfg.engine, "keepalive_cookie_sync_enabled", True):
+                    merged_tk, changed_tk = merge_browser_state(
+                        state, tk_browser_state, platform="tiktok", scope="read"
+                    )
+                    if merged_tk and changed_tk:
+                        synced_browser = persist_refreshed_session(
+                            account_id, "tiktok", merged_tk,
+                            expected_state=state,
+                            expected_creator_state=creator_state,
+                            scope="read",
+                            keepalive_note="TikTok 浏览器登录态已同步至直连快照",
+                        )
+                if not synced_browser:
+                    synced_browser = await _sync_browser_state(
+                        "tiktok", identity, state, creator_state,
+                        scope="read", note="TikTok 浏览器登录态已同步至直连快照"
+                    )
+                if synced_browser:
+                    cookie_refreshed = True
+                    keepalive_note = "TikTok Cookie 已同步"
         elif platform == "bilibili":
             bmode = str(getattr(app_runtime.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
             u, err = None, ""
@@ -775,6 +847,8 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     "follower_count": int(u.get("follower_count") or 0),
                     "following_count": int(u.get("following_count") or 0),
                     "aweme_count": int(u.get("video_count") or 0),
+                    "total_favorited": int(u.get("total_favorited") or 0),
+                    "has_stats": bool(u.get("has_stats", False)),
                 }
             elif platform in {"bilibili", "instagram", "twitter", "facebook", "youtube"}:
                 p = dict(u)
@@ -801,7 +875,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 acc.uid = str(p["uid"])
             acc.douyin_id = p.get("douyin_id") or acc.douyin_id
             acc.avatar = p.get("avatar") or acc.avatar
-            if platform in {"kuaishou", "tiktok", "bilibili", "instagram", "twitter"}:
+            if platform in {"kuaishou", "bilibili", "instagram", "twitter"}:
                 # 上述平台资料接口会明确返回 0；不能用 ``or`` 保留旧值，否则
                 # 取消关注、删光作品等场景会让账号卡片一直显示过期数据。
                 acc.follower_count = int(p.get("follower_count") or 0)
@@ -809,6 +883,27 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 acc.aweme_count = int(p.get("aweme_count") or 0)
                 acc.total_favorited = int(p.get("total_favorited") or 0)
                 acc.gender = str(p.get("gender") or "")
+            elif platform == "tiktok":
+                # TikTok 首页 webapp.app-context 不携带粉丝/作品统计，仅当从 /@<uid>
+                # webapp.user-detail 或个人页 DOM 拿到真实统计 (has_stats=True) 时才覆盖，
+                # 否则保留已有非零数据，避免刷新资料把粉丝数清零。
+                works_cnt = len(s.exec(
+                    select(AccountWork.id).where(AccountWork.account_id == account_id)
+                ).all())
+                if p.get("has_stats"):
+                    acc.follower_count = int(p.get("follower_count") or 0)
+                    acc.following_count = int(p.get("following_count") or 0)
+                    acc.aweme_count = max(int(p.get("aweme_count") or 0), works_cnt)
+                    acc.total_favorited = int(p.get("total_favorited") or 0)
+                else:
+                    acc.follower_count = int(p.get("follower_count") or 0) or acc.follower_count
+                    acc.following_count = int(p.get("following_count") or 0) or acc.following_count
+                    acc.aweme_count = max(
+                        int(p.get("aweme_count") or 0),
+                        int(acc.aweme_count or 0),
+                        works_cnt,
+                    )
+                    acc.total_favorited = int(p.get("total_favorited") or 0) or acc.total_favorited
             elif platform == "facebook":
                 # Facebook 个人主页 SSR 不返回总作品数，且常只暴露好友数而非粉丝数；
                 # 严禁以 0 覆盖已同步的作品/粉丝/关注数据。
@@ -875,13 +970,29 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 keepalive_note
                 or ("已同步最新登录态" if cookie_refreshed else "登录态有效")
             )[:200]
-            s.add(acc); s.commit()
+            s.add(acc)
+            if getattr(app_runtime.cfg.engine, "work_health_stat_snapshots", True):
+                day = (now_utc + timedelta(hours=8)).strftime("%Y-%m-%d")
+                snap = s.exec(select(AccountStatSnapshot).where(
+                    AccountStatSnapshot.account_id == account_id,
+                    AccountStatSnapshot.date == day,
+                )).first()
+                if not snap:
+                    snap = AccountStatSnapshot(platform=platform, account_id=account_id, date=day)
+                snap.follower_count = int(acc.follower_count or 0) or snap.follower_count
+                snap.aweme_count = int(acc.aweme_count or 0) or snap.aweme_count
+                s.add(snap)
+            s.commit()
             return _done("ok")
         if classify_platform_error(err)[0] == RiskCategory.AUTH:
             acc.status = "invalid"
             acc.keepalive_note = "登录态已失效，请重新登录"
             s.add(acc); s.commit()
             return _done("invalid", err or "logged_out")
+    if err:
+        logging.getLogger("creatorhub.profile").warning(
+            "账号资料读取失败 account=%s platform=%s err=%s", account_id, platform, err,
+        )
     return _done("error", err or "error")
 
 

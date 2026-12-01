@@ -20,11 +20,13 @@ from app.platforms.douyin import cookie_from_state as douyin_cookie_from_state
 from app.platforms.facebook import FacebookClient
 from app.platforms.instagram import InstagramClient
 from app.platforms.rednote import delete_rednote_work, update_rednote_visibility
+from app.platforms.tiktok import TikTokNativeClient, extract_tiktok_author_stats
 from app.platforms.youtube import YouTubeClient
 from app.risk import OperationKind, RiskCategory, classify_platform_error
 from app.services import account_profiles as account_profiles_service
 from app.services import thumb_cache
 from app.services import watch_records as watch_records_service
+from app.services.session_keepalive import persist_refreshed_session
 from app.transport_matrix import douyin_client_environment, resolve_transport
 
 router = APIRouter()
@@ -80,10 +82,18 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
             if platform in {"douyin", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube"}
             else None
         )
-        effective_mode = transport["effective_mode"] if transport else "browser"
+        effective_mode = (
+            transport["effective_mode"]
+            if transport
+            else (
+                str(getattr(app_runtime.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+                if platform == "tiktok"
+                else "browser"
+            )
+        )
         if app_runtime.browser is None and effective_mode in {"browser"}:
             raise HTTPException(503, "浏览器未就绪")
-        if app_runtime.browser is None and effective_mode == "hybrid" and platform not in {"bilibili", "rednote", "instagram", "facebook", "youtube"}:
+        if app_runtime.browser is None and effective_mode in {"hybrid", "auto"} and platform not in {"bilibili", "rednote", "instagram", "facebook", "youtube", "tiktok"}:
             raise HTTPException(503, "浏览器未就绪")
         identity = (
             None
@@ -98,7 +108,16 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
             identity if identity is not None else acc)
         direct_environment = douyin_client_environment(
             identity if identity is not None else acc)
-        source = "api" if effective_mode == "api" else "browser"
+        source = "api" if effective_mode in {"api", "native"} else "browser"
+        tk_author_stats: dict = {}
+        tk_state = (acc.storage_state or acc.creator_storage_state or "") if platform == "tiktok" else ""
+        tk_proxy = (acc.proxy or "") if platform == "tiktok" else ""
+        tk_sec_uid = (acc.sec_uid or "") if platform == "tiktok" else ""
+        tk_locale = (acc.locale or "en-US") if platform == "tiktok" else "en-US"
+        tk_tz = (acc.timezone_id or "America/New_York") if platform == "tiktok" else "America/New_York"
+        tk_vp = (acc.viewport_w or 1280, acc.viewport_h or 800) if platform == "tiktok" else (1280, 800)
+        tk_region = (getattr(acc, "exit_country", "") or getattr(acc, "fp_country", "") or "US") if platform == "tiktok" else "US"
+        tk_seed = (acc.fp_seed or str(acc.id or "creatorhub")) if platform == "tiktok" else ""
         bili_state = (acc.storage_state or acc.cookie or "") if platform == "bilibili" else ""
         bili_proxy = (acc.proxy or "") if platform == "bilibili" else ""
         ig_state = (acc.storage_state or acc.creator_storage_state or acc.cookie or "") if platform == "instagram" else ""
@@ -234,9 +253,65 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 source = "api"
                 return [], yt_err or "empty"
             source = "browser_fallback"
+        elif platform == "tiktok" and effective_mode in {"native", "auto"} and tk_state and (uid or tk_sec_uid):
+            from app.browser.hub_works import _norm_tiktok_work
+            tcli = TikTokNativeClient(
+                storage_state=tk_state,
+                user_agent=direct_ua,
+                proxy=tk_proxy,
+                locale=tk_locale,
+                timezone=tk_tz,
+                viewport=tk_vp,
+                region=tk_region,
+                device_seed=tk_seed,
+                timeout=max(10, int(app_runtime.cfg.engine.request_timeout_seconds)),
+            )
+            async with tcli.session_scope():
+                tk_res = await tcli.profile_works(
+                    uid,
+                    sec_uid=tk_sec_uid,
+                    max_results=200,
+                    max_pages=14,
+                )
+            tk_works = [w for w in (_norm_tiktok_work(it) for it in (tk_res.items or [])) if w]
+            if tk_res.items:
+                astats = extract_tiktok_author_stats(tk_res.items)
+                if astats.get("has_stats"):
+                    tk_author_stats.clear()
+                    tk_author_stats.update(astats)
+            if tk_works or tk_res.category == "empty_valid":
+                if getattr(app_runtime.cfg.engine, "keepalive_cookie_sync_enabled", True):
+                    tk_new, tk_changed = tcli.export_refreshed_state(tk_state)
+                    if tk_new and tk_changed:
+                        persist_refreshed_session(
+                            account_id, "tiktok", tk_new,
+                            expected_state=tk_state, scope="read",
+                            keepalive_note="TikTok 作品同步已刷新 Cookie/msToken",
+                        )
+                source = "api"
+                return tk_works, ("" if tk_works else "empty_confirmed")
+            if (
+                tk_res.category in {"auth_failure", "verification_required"}
+                or app_runtime.browser is None
+                or identity is None
+            ):
+                source = "api"
+                return [], tk_res.error or "empty"
+            logging.getLogger("creatorhub.works").info(
+                "TikTok 本账号作品直连未命中(%s, HTTP=%s)，账号#%s 回退浏览器获取",
+                tk_res.category, tk_res.http_status, account_id,
+            )
+            source = "browser_fallback"
         else:
             source = "browser"
-        return await fetch_account_works(app_runtime.browser, identity, platform, uid)
+        return await fetch_account_works(
+            app_runtime.browser,
+            identity,
+            platform,
+            uid,
+            block_media=bool(getattr(app_runtime.cfg.engine, "block_media_resources", False)),
+            author_stats_out=tk_author_stats if platform == "tiktok" else None,
+        )
 
     async def _execute_sync() -> dict:
         items, err = await app_runtime.engine.guarded_read_pair(
@@ -246,12 +321,33 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
             return {"ok": True, "fetched": 0, "added": 0, "skipped": True,
                     "reason": err.split(":", 1)[-1], "source": "deferred",
                     "configured_mode": (transport["configured_mode"]
-                                        if transport else "browser")}
+                                        if transport else effective_mode)}
         if not items and err == "empty_confirmed":
+            if platform == "tiktok" and tk_author_stats.get("has_stats"):
+                now = datetime.utcnow()
+                with get_session() as s:
+                    acc_row = s.get(DouyinAccount, account_id)
+                    if acc_row is not None:
+                        acc_row.follower_count = int(tk_author_stats.get("follower_count") or 0)
+                        acc_row.following_count = int(tk_author_stats.get("following_count") or 0)
+                        acc_row.total_favorited = int(tk_author_stats.get("total_favorited") or 0)
+                        acc_row.aweme_count = max(int(tk_author_stats.get("video_count") or 0), int(acc_row.aweme_count or 0))
+                        s.add(acc_row)
+                        day = (now + timedelta(hours=8)).strftime("%Y-%m-%d")
+                        snap = s.exec(select(AccountStatSnapshot).where(
+                            AccountStatSnapshot.account_id == account_id,
+                            AccountStatSnapshot.date == day,
+                        )).first()
+                        if not snap:
+                            snap = AccountStatSnapshot(platform=platform, account_id=account_id, date=day)
+                        snap.follower_count = int(acc_row.follower_count or 0) or snap.follower_count
+                        snap.aweme_count = int(acc_row.aweme_count or 0) or snap.aweme_count
+                        s.add(snap)
+                        s.commit()
             return {"ok": True, "fetched": 0, "added": 0, "empty": True,
                     "source": source,
                     "configured_mode": (transport["configured_mode"]
-                                        if transport else "browser")}
+                                        if transport else effective_mode)}
         if not items:
             if err and err.startswith("missing_uid"):
                 raise HTTPException(400, err.split(":", 1)[-1])
@@ -279,8 +375,20 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                     select(AccountWork).where(AccountWork.account_id == account_id)
                 ).all()
                 total_works = len(all_works)
-                if not acc_row.aweme_count or acc_row.aweme_count < total_works:
+                acc_dirty = False
+                if platform == "tiktok" and tk_author_stats.get("has_stats"):
+                    acc_row.follower_count = int(tk_author_stats.get("follower_count") or 0)
+                    acc_row.following_count = int(tk_author_stats.get("following_count") or 0)
+                    acc_row.total_favorited = int(tk_author_stats.get("total_favorited") or 0)
+                    acc_row.aweme_count = max(
+                        int(tk_author_stats.get("video_count") or 0),
+                        total_works,
+                    )
+                    acc_dirty = True
+                elif not acc_row.aweme_count or acc_row.aweme_count < total_works:
                     acc_row.aweme_count = total_works
+                    acc_dirty = True
+                if acc_dirty:
                     s.add(acc_row)
                 fan_cnt = len(s.exec(
                     select(FollowEdge.id).where(
@@ -310,7 +418,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
         return {"ok": True, "fetched": len(items), "added": added,
                 "source": source,
                 "configured_mode": (transport["configured_mode"]
-                                    if transport else "browser")}
+                                    if transport else effective_mode)}
 
     if not async_mode:
         return await _execute_sync()

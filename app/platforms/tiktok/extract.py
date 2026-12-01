@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import re
 import time
 import unicodedata
 from typing import Optional
 
 from ..douyin.extract import Aweme, MediaItem
 from .urls import video_url
+
+_COUNT_UNIT_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*([kmb]|万|亿)?$", re.I)
+_COUNT_MULT = {
+    "k": 1_000,
+    "m": 1_000_000,
+    "b": 1_000_000_000,
+    "万": 10_000,
+    "亿": 100_000_000,
+}
 
 
 def _first(data: dict, *keys, default=None):
@@ -21,10 +31,36 @@ def _first(data: dict, *keys, default=None):
 
 
 def _int(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value or "").strip().replace(",", "").replace("+", "")
+    if not text:
+        return 0
+    matched = _COUNT_UNIT_RE.match(text)
+    if matched:
+        num = float(matched.group(1))
+        unit = (matched.group(2) or "").lower()
+        return int(round(num * _COUNT_MULT.get(unit, 1)))
     try:
-        return int(float(value or 0))
+        return int(float(text))
     except (TypeError, ValueError):
         return 0
+
+
+def _merged_stats(*containers) -> dict:
+    """Merge stats dicts (e.g. statsV2 + stats + statistics), preferring earlier non-empty keys."""
+    merged: dict = {}
+    for src in containers:
+        if not isinstance(src, dict):
+            continue
+        for key, value in src.items():
+            if value in (None, "", [], {}):
+                continue
+            if key not in merged:
+                merged[key] = value
+    return merged
 
 
 def tiktok_display_text(value) -> str:
@@ -40,6 +76,8 @@ def tiktok_display_text(value) -> str:
 def _url(value) -> str:
     if isinstance(value, str):
         return value if value.startswith("http") else ""
+    if isinstance(value, (list, tuple)):
+        return next((str(item) for item in value if str(item).startswith("http")), "")
     if not isinstance(value, dict):
         return ""
     values = _first(value, "urlList", "url_list", default=[]) or []
@@ -55,6 +93,52 @@ def _item(raw: dict) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def extract_tiktok_work_stats(raw: dict) -> dict:
+    """Extract play/like/comment/collect/share counts from TikTok item stats/statsV2."""
+    item = _item(raw)
+    stats = _merged_stats(
+        item.get("statsV2"),
+        item.get("stats"),
+        item.get("statistics"),
+        raw.get("statsV2") if isinstance(raw, dict) else None,
+        raw.get("stats") if isinstance(raw, dict) else None,
+    )
+    return {
+        "play_count": _int(_first(stats, "playCount", "play_count", "viewCount", "view_count", "views", default=0)),
+        "like_count": _int(_first(stats, "diggCount", "digg_count", "likeCount", "like_count", default=0)),
+        "comment_count": _int(_first(stats, "commentCount", "comment_count", default=0)),
+        "collect_count": _int(_first(stats, "collectCount", "collect_count", "favoriteCount", "favorite_count", default=0)),
+        "share_count": _int(_first(stats, "shareCount", "share_count", default=0)),
+    }
+
+
+def extract_tiktok_author_stats(raw_items) -> dict:
+    """Extract creator follower/following/heart/video totals embedded in TikTok item payloads."""
+    if not isinstance(raw_items, (list, tuple)):
+        return {}
+    stat_keys = ("followerCount", "follower_count", "followingCount", "following_count", "heartCount", "heart", "videoCount")
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        item = _item(raw)
+        stats = _merged_stats(
+            item.get("authorStatsV2"),
+            item.get("authorStats"),
+            raw.get("authorStatsV2"),
+            raw.get("authorStats"),
+        )
+        if not stats or not any(k in stats for k in stat_keys):
+            continue
+        return {
+            "follower_count": _int(_first(stats, "followerCount", "follower_count", default=0)),
+            "following_count": _int(_first(stats, "followingCount", "following_count", default=0)),
+            "video_count": _int(_first(stats, "videoCount", "awemeCount", "video_count", default=0)),
+            "total_favorited": _int(_first(stats, "heartCount", "heart", "diggCount", "totalFavorited", "total_favorited", default=0)),
+            "has_stats": True,
+        }
+    return {}
+
+
 def parse_tiktok_aweme(raw: dict, quality: str = "highest") -> Optional[Aweme]:
     item = _item(raw)
     aweme_id = str(_first(item, "id", "aweme_id", "itemId", default="") or "")
@@ -62,7 +146,7 @@ def parse_tiktok_aweme(raw: dict, quality: str = "highest") -> Optional[Aweme]:
         return None
     author = item.get("author") or {}
     author_unique_id = str(_first(author, "uniqueId", "unique_id", default="") or "")
-    stats = item.get("stats") or item.get("statistics") or {}
+    wstats = extract_tiktok_work_stats(raw)
     video = item.get("video") or {}
     create_time = _int(_first(item, "createTime", "create_time", default=0))
     if create_time > 10_000_000_000:
@@ -88,8 +172,8 @@ def parse_tiktok_aweme(raw: dict, quality: str = "highest") -> Optional[Aweme]:
     aweme.author_unique_id = author_unique_id
     if author_unique_id:
         aweme.source_url = video_url(aweme_id, author_unique_id)
-    aweme.like_count = _int(_first(stats, "diggCount", "digg_count", default=0))
-    aweme.comment_count = _int(_first(stats, "commentCount", "comment_count", default=0))
+    aweme.like_count = wstats["like_count"]
+    aweme.comment_count = wstats["comment_count"]
     duration = _int(_first(video, "duration", default=0))
     aweme.duration = duration // 1000 if duration > 10000 else duration
     aweme.cover = _url(_first(video, "cover", "dynamicCover", "originCover", default={}))
@@ -170,24 +254,49 @@ def parse_tiktok_user(raw: dict) -> Optional[dict]:
     user = user or raw.get("user") or container
     if not isinstance(user, dict):
         return None
-    stats = (container.get("stats") if isinstance(container, dict) else None) \
-        or user.get("stats") or raw.get("stats") or {}
+    stats = _merged_stats(
+        container.get("statsV2") if isinstance(container, dict) else None,
+        container.get("stats") if isinstance(container, dict) else None,
+        user.get("statsV2"),
+        user.get("stats"),
+        raw.get("statsV2"),
+        raw.get("stats"),
+    )
     unique_id = str(_first(user, "uniqueId", "unique_id", "unique_id_str", default="") or "")
     uid = str(_first(user, "id", "uid", "userId", default="") or "")
     sec_uid = str(_first(user, "secUid", "sec_uid", default="") or "")
     if not (unique_id or uid or sec_uid):
         return None
+    has_stats = any(
+        k in stats
+        for k in (
+            "followerCount", "follower_count",
+            "followingCount", "following_count",
+            "videoCount", "awemeCount", "video_count",
+            "heartCount", "heart",
+        )
+    )
     return {
         "uid": uid,
         "sec_uid": sec_uid,
         "unique_id": unique_id,
         "nickname": str(_first(user, "nickname", "nickName", default="") or ""),
-        "avatar": _url(_first(user, "avatarThumb", "avatarLarger", "avatar_thumb", default={})),
+        "avatar": _url(_first(user, "avatarThumb", "avatarLarger", "avatar_thumb", "avatarUri", default={})),
         "signature": str(_first(user, "signature", "bioDescription", default="") or ""),
         "follower_count": _int(_first(stats, "followerCount", "follower_count", default=0)),
         "following_count": _int(_first(stats, "followingCount", "following_count", default=0)),
-        "video_count": _int(_first(stats, "videoCount", "awemeCount", default=0)),
+        "video_count": _int(_first(stats, "videoCount", "awemeCount", "video_count", default=0)),
+        "total_favorited": _int(_first(stats, "heartCount", "heart", "diggCount", "totalFavorited", "total_favorited", default=0)),
+        "has_stats": has_stats,
     }
+
+
+def parse_tiktok_user_detail(detail: dict) -> Optional[dict]:
+    """Normalize ``__DEFAULT_SCOPE__['webapp.user-detail']`` from a TikTok profile page."""
+    if not isinstance(detail, dict):
+        return None
+    info = detail.get("userInfo") or detail.get("user_info") or detail
+    return parse_tiktok_user(info) if isinstance(info, dict) else None
 
 
 def parse_tiktok_app_context(context: dict) -> Optional[dict]:
@@ -195,10 +304,12 @@ def parse_tiktok_app_context(context: dict) -> Optional[dict]:
     if not isinstance(context, dict):
         return None
     user = context.get("user") or context.get("userInfo") or {}
-    stats = (
-        context.get("stats") or context.get("userStats")
-        or context.get("user_stats") or {}
+    stats = _merged_stats(
+        context.get("statsV2"),
+        context.get("stats"),
+        context.get("userStats"),
+        context.get("user_stats"),
+        user.get("statsV2") if isinstance(user, dict) else None,
+        user.get("stats") if isinstance(user, dict) else None,
     )
-    if isinstance(user, dict) and not stats:
-        stats = user.get("stats") or {}
     return parse_tiktok_user({"user": user, "stats": stats})

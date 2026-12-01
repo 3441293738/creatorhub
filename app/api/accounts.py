@@ -6,6 +6,7 @@ from pathlib import Path
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -21,6 +22,7 @@ from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND, finger
 from app.browser.identity import resolve_effective_fingerprint_traits
 from app.browser.ip_fingerprint import derive_ip_fingerprint
 from app.db import get_session
+from app.logging_setup import sanitize_log_text
 from app.models import AccountRiskState, AccountWork, DouyinAccount, FollowEdge, MonitorTarget
 from app.platforms.rednote import has_web_session as rednote_has_web_session
 from app.platforms.xhs import has_creator_cookies
@@ -34,6 +36,7 @@ from app.services.session_keepalive import inspect_session_expiry
 from app.transport_matrix import resolve_transport
 
 router = APIRouter()
+_log = logging.getLogger("creatorhub.accounts")
 
 
 def _parse_account_tags(raw: str | None) -> list[str]:
@@ -669,16 +672,16 @@ async def refresh_account_profile(account_id: int):
     if res == "invalid":
         raise HTTPException(400, "登录态已失效,请点「重新登录」")
     if res != "ok":
-        tag = ("[xhs_self_profile]" if platform == "xhs"
-               else "[rednote_self_profile]" if platform == "rednote"
-               else "[ks_self_profile]" if platform == "kuaishou"
-               else "[ig_self_profile]" if platform == "instagram"
-               else "[tw_self_profile]" if platform == "twitter"
-               else "[fb_self_profile]" if platform == "facebook"
-               else "[yt_self_profile]" if platform == "youtube"
-               else "[self_profile]")
-        raise HTTPException(400, f"未能获取账号资料:请看服务端控制台 {tag} 那行日志"
-                                 "(含它实际看到的请求),把它发我即可定位")
+        raw_detail = sanitize_log_text(str(outcome or "")).strip()
+        _log.warning(
+            "刷新账号资料失败 account=%s platform=%s res=%s err=%s",
+            account_id, platform, res, raw_detail or "unknown",
+        )
+        short_detail = raw_detail[:240] if raw_detail else "未返回有效账号资料"
+        raise HTTPException(
+            400,
+            f"未能获取账号资料：{short_detail}（详细诊断日志见 logs/app.log）",
+        )
     with get_session() as s:
         acc = s.get(DouyinAccount, account_id)
         has_read_login = (

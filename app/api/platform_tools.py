@@ -116,19 +116,26 @@ async def tiktok_protocol_probe(body: TikTokProtocolProbeIn):
             raise HTTPException(400, "请选择有效的 TikTok 登录账号")
         identity = app_runtime.browser.identity_for(account)
         storage_state = account.storage_state
+        tk_region = getattr(account, "exit_country", "") or getattr(account, "fp_country", "") or "US"
+        tk_ua = (
+            app_runtime.browser.direct_request_user_agent(identity)
+            if callable(getattr(app_runtime.browser, "direct_request_user_agent", None))
+            else identity.ua
+        )
     if mode in {"auto", "native"}:
         client = TikTokNativeClient(
             storage_state=storage_state,
-            user_agent=identity.ua,
+            user_agent=tk_ua,
             proxy=identity.proxy,
             locale=identity.locale,
             timezone=identity.timezone_id,
             viewport=(identity.viewport_w, identity.viewport_h),
-            region="US",
+            region=tk_region,
             device_seed=identity.fp_seed or str(identity.account_id),
             timeout=max(3, body.timeout_ms / 1000),
         )
-        native = await client.search(keyword, count=3)
+        async with client.session_scope():
+            native = await client.search(keyword, count=3)
         result = {
             **native_protocol_summary(),
             "ok": bool(native.items) and not native.error,

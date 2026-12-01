@@ -342,6 +342,7 @@ class BrowserManager:
         self._douyin_api_observers: Dict[Any, tuple] = {}
         self._cdp_sessions: Dict[Any, Any] = {}
         self._backend_by_key: Dict[Any, str] = {}
+        self._headless_by_key: Dict[Any, bool] = {}
         self._runtime_by_key: Dict[Any, str] = {}
         self._fallback_reason_by_key: Dict[Any, str] = {}
         self._proxy_signature_by_key: Dict[Any, str] = {}
@@ -1294,6 +1295,10 @@ class BrowserManager:
                 kwargs["geolocation"] = identity.geolocation
                 if str(identity.fp_geolocation_permission or "allow").lower() == "allow":
                     kwargs["permissions"] = ["geolocation"]
+            if headless and ua:
+                # 后台无头实例绝不能把默认的 HeadlessChrome UA 裸发给 TikTok 等站点 WAF，
+                # 统一清洗为正常 Chrome UA（有头窗口仍完全保留原生 UA，不做覆写）。
+                kwargs["user_agent"] = ua
             kwargs["args"] = native_args
         if proxy:
             kwargs["proxy"] = proxy
@@ -1339,13 +1344,14 @@ class BrowserManager:
             # Persist the UA exposed by this exact native context. It is
             # diagnostic state only; native launches still omit any override.
             await self._capture_context_ua(ctx, identity)
-        # Client Hints 与归一后的 UA 保持一致(否则内核按真实版本发 Sec-CH-UA,和 UA 打架)
-        sec = self._sec_ch_ua_headers(ua) if legacy else None
+        # Client Hints 与归一后的 UA 保持一致(否则内核按真实版本发 Sec-CH-UA,或无头下发出 HeadlessChrome)
+        sec = self._sec_ch_ua_headers(ua) if (legacy or (headless and fingerprint_plan is None)) else None
         if sec:
             try:
                 await ctx.set_extra_http_headers(sec)
             except Exception:
                 pass
+        self._headless_by_key[identity.key] = bool(headless)
         if legacy and identity.fp_seed:
             try:
                 await ctx.add_init_script(
@@ -1430,6 +1436,7 @@ class BrowserManager:
         self._task_pages.pop(key, None)
         self._last_used.pop(key, None)
         self._backend_by_key.pop(key, None)
+        self._headless_by_key.pop(key, None)
         self._runtime_by_key.pop(key, None)
         self._fallback_reason_by_key.pop(key, None)
         self._proxy_signature_by_key.pop(key, None)
@@ -1517,6 +1524,7 @@ class BrowserManager:
             self._task_pages.pop(key, None)
             self._last_used.pop(key, None)
             self._backend_by_key.pop(key, None)
+            self._headless_by_key.pop(key, None)
             self._runtime_by_key.pop(key, None)
             self._fallback_reason_by_key.pop(key, None)
             self._proxy_signature_by_key.pop(key, None)
@@ -1554,6 +1562,7 @@ class BrowserManager:
                 self._task_pages,
                 self._last_used,
                 self._backend_by_key,
+                self._headless_by_key,
                 self._runtime_by_key,
                 self._fallback_reason_by_key,
                 self._proxy_signature_by_key,
@@ -1628,6 +1637,7 @@ class BrowserManager:
                             await install_rednote_domain_guard(ctx)
                         self._cdp_sessions[key] = session
                         self._backend_by_key[key] = "cdp"
+                        self._headless_by_key[key] = False
                 else:
                     ctx = await self._launch_persistent(
                         identity, headless=(identity.platform not in {"xhs", "rednote"}))
@@ -1801,6 +1811,19 @@ class BrowserManager:
                 return False
             await self._close_key_unlocked(key)
             return True
+
+    def is_context_headless(self, key: Any) -> bool:
+        """Return True if the active managed context for *key* was launched headless."""
+        return bool(self._headless_by_key.get(key, False))
+
+    async def finish_page(self, identity: Identity, page) -> bool:
+        """Close a task page, and also release its idle context when resident reuse is off."""
+        if not self.resident_sessions:
+            return await self.release_task_page(identity, page)
+        if page is not None:
+            with suppress(Exception):
+                await page.close()
+        return False
 
     async def _visible_task_page(self, identity: Identity):
         """Reuse the account's owned task tab before creating a CDP page.
@@ -2120,7 +2143,9 @@ class BrowserManager:
         """Backward-compatible alias for the former CDP-only collector."""
         return await self.collect_idle_sessions(now=now)
 
-    async def open_headed(self, identity: Identity) -> BrowserContext:
+    async def open_headed(
+            self, identity: Identity, *,
+            foreground: bool = True, minimized: bool = False) -> BrowserContext:
         """Return one account-owned headed context.
 
         Non-XHS accounts used to launch a visible context without registering it
@@ -2131,12 +2156,23 @@ class BrowserManager:
         already-authenticated session instead of failing with a Profile conflict.
         """
         if identity.platform in {"xhs", "rednote"}:
-            snapshot = capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
+            snapshot = (
+                capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
+                if (foreground and not minimized) else None
+            )
             ctx = await self.context_for(identity)
-            await asyncio.to_thread(bring_window_to_front, snapshot,
-                                    CHROMIUM_WINDOW_CLASSES, "", 1.5)
+            if minimized:
+                pages = list(getattr(ctx, "pages", ()) or ())
+                if pages:
+                    await self._set_chromium_window_state(ctx, pages[0], "minimized")
+            elif foreground and snapshot is not None:
+                await asyncio.to_thread(bring_window_to_front, snapshot,
+                                        CHROMIUM_WINDOW_CLASSES, "", 1.5)
             return ctx
-        snapshot = capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
+        snapshot = (
+            capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
+            if (foreground and not minimized) else None
+        )
         await self.close_context(identity.key)
         await self._close_same_profile_aliases(identity)
         ctx = await self._launch_persistent(identity, headless=False)
@@ -2161,20 +2197,28 @@ class BrowserManager:
                 FINGERPRINT_CHROMIUM_BACKEND
                 if effective_backend == FINGERPRINT_CHROMIUM_BACKEND
                 else "patchright")
+            self._headless_by_key[identity.key] = False
             if runtime_id:
                 self._runtime_by_key[identity.key] = runtime_id
             self._proxy_signature_by_key[identity.key] = self._context_signature(
                 identity, effective_backend, runtime_id, proxy_signature)
         with suppress(Exception):
             ctx.on("close", lambda *_: self._forget_closed_context(ctx))
-        await asyncio.to_thread(bring_window_to_front, snapshot,
-                                CHROMIUM_WINDOW_CLASSES, "", 1.5)
+        if minimized:
+            pages = list(getattr(ctx, "pages", ()) or ())
+            if pages:
+                await self._set_chromium_window_state(ctx, pages[0], "minimized")
+        elif foreground and snapshot is not None:
+            await asyncio.to_thread(bring_window_to_front, snapshot,
+                                    CHROMIUM_WINDOW_CLASSES, "", 1.5)
         return ctx
 
     @asynccontextmanager
-    async def temporary_headed_context(self, identity: Identity):
+    async def temporary_headed_context(
+            self, identity: Identity, *, minimized: bool = False):
         """Lease a visible persistent context and always save/close it afterwards."""
-        ctx = await self.open_headed(identity)
+        ctx = await self.open_headed(
+            identity, foreground=not minimized, minimized=minimized)
         try:
             await self._bridge_identity_cookies(
                 ctx, identity, overwrite=True)

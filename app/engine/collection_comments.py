@@ -598,20 +598,26 @@ class CollectionCommentsMixin:
         if mode == "native" and account is None:
             return [], "TikTok 离线评论读取缺少账号会话"
         if mode in {"auto", "native"} and account is not None:
+            direct_ua = (
+                self.browser.direct_request_user_agent(identity)
+                if callable(getattr(self.browser, "direct_request_user_agent", None))
+                else identity.ua
+            )
             client = TikTokNativeClient(
                 storage_state=getattr(account, "storage_state", "") or "",
-                user_agent=identity.ua,
+                user_agent=direct_ua,
                 proxy=identity.proxy,
                 locale=identity.locale,
                 timezone=identity.timezone_id,
                 viewport=(identity.viewport_w, identity.viewport_h),
-                region="US",
+                region=(getattr(account, "exit_country", "") or getattr(account, "fp_country", "") or "US"),
                 device_seed=identity.fp_seed or str(identity.account_id or "creatorhub"),
                 timeout=max(10, int(self.cfg.engine.request_timeout_seconds)),
             )
-            native = await client.comments(
-                aweme_id, count=limit, include_replies=include_replies,
-                author_unique_id=author_unique_id, target_url=target_url)
+            async with client.session_scope():
+                native = await client.comments(
+                    aweme_id, count=limit, include_replies=include_replies,
+                    author_unique_id=author_unique_id, target_url=target_url)
             if native.items or native.compatible or mode == "native":
                 parsed = [
                     item for item in
