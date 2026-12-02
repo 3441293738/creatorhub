@@ -167,9 +167,17 @@ async def dismiss_facebook_overlays(page) -> None:
                 'div[role="dialog"] div[role="button"][aria-label="Close" i]',
                 'div[role="dialog"] div[role="button"][aria-label="关闭"]',
                 'div[role="dialog"] div[role="button"][aria-label="關閉"]',
+                'div[role="dialog"] div[role="button"][aria-label="Fermer" i]',
+                'div[role="dialog"] div[role="button"][aria-label="Fechar" i]',
+                'div[role="dialog"] div[role="button"][aria-label="Schließen" i]',
+                'div[role="dialog"] div[role="button"][aria-label="Cerrar" i]',
                 'div[role="dialog"] div[role="button"]:has-text("Not now")',
                 'div[role="dialog"] div[role="button"]:has-text("暂不")',
                 'div[role="dialog"] div[role="button"]:has-text("稍後")',
+                'div[role="dialog"] div[role="button"]:has-text("Plus tard")',
+                'div[role="dialog"] div[role="button"]:has-text("Agora não")',
+                'div[role="dialog"] div[role="button"]:has-text("Jetzt nicht")',
+                'div[role="dialog"] div[role="button"]:has-text("Ahora no")',
             )
             for sel in close_cands:
                 c = page.locator(sel).first

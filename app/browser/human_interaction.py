@@ -260,8 +260,58 @@ class HumanInteractionEngine:
             and getattr(target_page, "mouse", None) is not None
         ):
             tx, ty = self.sample_box_point(box)
-            await self.click_point(target_page, tx, ty)
-            return
+            in_viewport = True
+            eval_fn = getattr(target_page, "evaluate", None)
+            if callable(eval_fn):
+                try:
+                    vp = await eval_fn(
+                        "() => ({w: window.innerWidth || 0, h: window.innerHeight || 0})"
+                    )
+                    vw = float((vp or {}).get("w") or 0)
+                    vh = float((vp or {}).get("h") or 0)
+                    if vw > 0 and vh > 0 and not (1.0 <= tx <= vw - 1.0 and 1.0 <= ty <= vh - 1.0):
+                        loc_eval = getattr(locator, "evaluate", None)
+                        if callable(loc_eval):
+                            try:
+                                await loc_eval(
+                                    """el => {
+                                        el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+                                        let p = el.parentElement;
+                                        while (p) {
+                                            const st = getComputedStyle(p);
+                                            if (/(auto|scroll)/i.test(st.overflowY) && p.scrollHeight > p.clientHeight + 4) {
+                                                const er = el.getBoundingClientRect();
+                                                const pr = p.getBoundingClientRect();
+                                                if (er.top < pr.top + 8 || er.bottom > pr.bottom - 8) {
+                                                    p.scrollTop += (er.top - pr.top) - Math.max(0, (pr.height - er.height) / 2);
+                                                }
+                                            }
+                                            p = p.parentElement;
+                                        }
+                                        const rect = el.getBoundingClientRect();
+                                        if (rect.top < 8) {
+                                            window.scrollBy(0, rect.top - 64);
+                                        } else if (rect.bottom > (window.innerHeight || 0) - 8) {
+                                            window.scrollBy(0, rect.bottom - (window.innerHeight || 0) + 64);
+                                        }
+                                    }"""
+                                )
+                                await self.pause(0.12, 0.22)
+                                box2 = await bbox_fn(timeout=min(timeout, 2000))
+                                if (
+                                    isinstance(box2, dict)
+                                    and float(box2.get("width") or 0) >= 2.0
+                                    and float(box2.get("height") or 0) >= 2.0
+                                ):
+                                    tx, ty = self.sample_box_point(box2)
+                            except Exception:
+                                pass
+                        in_viewport = 1.0 <= tx <= vw - 1.0 and 1.0 <= ty <= vh - 1.0
+                except Exception:
+                    in_viewport = True
+            if in_viewport:
+                await self.click_point(target_page, tx, ty)
+                return
 
         # Fallback for custom facade locators (e.g. _SubmitLocator / mocked tests)
         hover_fn = getattr(locator, "hover", None)
