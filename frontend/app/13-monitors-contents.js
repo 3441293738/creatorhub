@@ -483,12 +483,14 @@ window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task) return;
   if (task.category === "monitor_scan" && _WATCHED_MONITOR_SCANS.has(task.task_key)) {
-    if (["completed", "failed", "canceled"].includes(task.status)) {
+    if (["completed", "failed", "canceled", "skipped"].includes(task.status)) {
       _WATCHED_MONITOR_SCANS.delete(task.task_key);
       const r = task.extra?.result;
       const tid = Number(task.extra?.target_id || 0);
       if (task.status === "failed") {
         toast("抓取未成功:" + (task.error || task.phase_label || "未知错误"), "err", 10000);
+      } else if (task.status === "skipped") {
+        toast(r?.reason || task.phase_label || "本轮已跳过，请查看监控状态", "info", 6000);
       } else if (r) {
         if (r.skipped) toast(r.reason || "本轮已跳过，请查看监控状态", "info", 6000);
         else if (r.partial) toast(`部分完成：已获取 ${r.captured ?? r.new} 条作品，${r.failed || 0} 条详情失败。${r.error || ""}`, "info", 10000);

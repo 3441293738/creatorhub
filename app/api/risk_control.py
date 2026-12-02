@@ -15,6 +15,7 @@ from app import runtime as app_runtime
 from app.api import accounts as accounts_api
 from app.db import get_session
 from app.models import AccountActionTask, AccountRiskState, CommentTask, DouyinAccount, KeywordCollectionJob, PublishTask, RiskAdminAudit, RiskEvent
+from app.progress_hub import progress_hub
 from app.risk import RiskCategory, RiskController
 from app.risk_admin import RiskSettingsError, apply_risk_settings, export_risk_settings, save_risk_settings
 from app.services import login_sessions as login_sessions_service
@@ -272,6 +273,8 @@ def _wake_policy_deferred_tasks(
         return 0
     woken = 0
     woke_collections = False
+    woken_publish_ids: list[int] = []
+    woken_collection_ids: list[int] = []
     non_policy_signals = {"auth_required", "proxy_unavailable"}
 
     def _should_wake(row) -> bool:
@@ -304,6 +307,8 @@ def _wake_policy_deferred_tasks(
                 row.next_allowed_at = None
                 session.add(row)
                 woken += 1
+                if model is PublishTask and row.id is not None:
+                    woken_publish_ids.append(row.id)
         jobs = session.exec(select(KeywordCollectionJob).where(
             KeywordCollectionJob.status == "pending",
             KeywordCollectionJob.blocked_reason != "",
@@ -322,8 +327,14 @@ def _wake_policy_deferred_tasks(
             session.add(job)
             woken += 1
             woke_collections = True
+            if job.id is not None:
+                woken_collection_ids.append(job.id)
         if woken:
             session.commit()
+    for tid in woken_publish_ids:
+        progress_hub.remove(f"publish:{tid}")
+    for jid in woken_collection_ids:
+        progress_hub.remove(f"collection:{jid}")
     engine = app_runtime.engine
     if woke_collections and engine is not None and getattr(engine, "_running", False) \
             and not getattr(engine, "_collection_tasks", None):

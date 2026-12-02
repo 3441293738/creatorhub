@@ -445,9 +445,16 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
         try:
             res = await _execute_sync()
             if res.get("skipped"):
-                label = f"同步暂缓：{res.get('reason') or '操作间隔尚未结束'}"
+                reason = str(res.get("reason") or "操作间隔尚未结束")
+                label = "风控暂缓"
+                st = "skipped"
+                phase = "deferred"
+                err_msg = reason[:400]
             else:
                 label = f"同步完成 · 抓到 {res.get('fetched', 0)} 条，新增 {res.get('added', 0)} 条"
+                st = "completed"
+                phase = "done"
+                err_msg = ""
             progress_hub.upsert(
                 task_key,
                 immediate=True,
@@ -456,11 +463,12 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 platform=str(platform or ""),
                 account_id=account_id,
                 source_tab="hub",
-                status="completed",
-                phase="done",
+                status=st,
+                phase=phase,
                 phase_label=label,
-                determinate=True,
-                percent=100.0,
+                error=err_msg,
+                determinate=(st == "completed"),
+                percent=100.0 if st == "completed" else None,
                 cancelable=False,
                 extra={"account_id": account_id, "result": res},
             )

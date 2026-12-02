@@ -514,8 +514,9 @@ async def run_now(tid: int, async_mode: bool = False):
                 res = {"ok": True}
             err = str(res.get("error") or "")
             if res.get("skipped"):
-                phase_label = str(res.get("reason") or "本轮已跳过")
-                st = "completed"
+                skip_note = res.get("skipped") if isinstance(res.get("skipped"), str) else ""
+                phase_label = str(res.get("reason") or skip_note or "本轮已跳过")
+                st = "skipped"
             elif res.get("partial"):
                 phase_label = f"部分完成：获取 {res.get('captured', res.get('new', 0))} 条，{res.get('failed', 0)} 条详情失败"
                 st = "completed"

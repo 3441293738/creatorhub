@@ -15,6 +15,7 @@ from app.engine.monitor_helpers import _AccountCheckBusy, _TZ_COUNTRY, _loads, l
 from app.models import AccountActionTask, AccountRiskState, AccountStatSnapshot, AccountWork, CommentTask, DouyinAccount, FollowEdge, KeywordCollectionJob, NotificationChannel, PublishTask
 from app.netfp import probe_ip_region
 from app.notifier import notify_all
+from app.progress_hub import progress_hub
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.channels import parse_self_user as parse_channels_self_user
 from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state, parse_self_user
@@ -126,6 +127,8 @@ class HealthProbeMixin:
     def _wake_deferred_tasks(self, account_id: int) -> int:
         """Wake rows that were explicitly deferred by a now-cleared risk gate."""
         woken = 0
+        woken_publish_ids: list[int] = []
+        woken_collection_ids: list[int] = []
         with get_session() as session:
             for model in (PublishTask, CommentTask, AccountActionTask):
                 rows = session.exec(select(model).where(
@@ -138,6 +141,8 @@ class HealthProbeMixin:
                     self._clear_row_block(row)
                     session.add(row)
                     woken += 1
+                    if model is PublishTask and row.id is not None:
+                        woken_publish_ids.append(row.id)
             jobs = session.exec(select(KeywordCollectionJob).where(
                 KeywordCollectionJob.account_id == account_id,
                 KeywordCollectionJob.status == "pending",
@@ -150,8 +155,14 @@ class HealthProbeMixin:
                 self._clear_row_block(job)
                 session.add(job)
                 woken += 1
+                if job.id is not None:
+                    woken_collection_ids.append(job.id)
             if woken:
                 session.commit()
+        for tid in woken_publish_ids:
+            progress_hub.remove(f"publish:{tid}")
+        for jid in woken_collection_ids:
+            progress_hub.remove(f"collection:{jid}")
         if woken and self._running and not self._collection_tasks:
             try:
                 asyncio.create_task(self._process_collection_jobs())

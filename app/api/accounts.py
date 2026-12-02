@@ -26,6 +26,7 @@ from app.logging_setup import sanitize_log_text
 from app.models import AccountRiskState, AccountWork, DouyinAccount, FollowEdge, MonitorTarget
 from app.platforms.rednote import has_web_session as rednote_has_web_session
 from app.platforms.xhs import has_creator_cookies
+from app.progress_hub import progress_hub
 from app.risk import OperationKind, RiskController
 from app.services import account_profiles as account_profiles_service
 from app.services import browser_runtimes as browser_runtimes_service
@@ -596,6 +597,7 @@ async def del_account(account_id: int):
                 # independent ID reservation prevents reassignment to new users.
                 s.delete(acc)
                 s.commit()
+        progress_hub.remove_by_account(account_id)
         for manager in (getattr(app_runtime.engine, "dm_automation", None), app_runtime.im_receiver):
             stop_account = getattr(manager, "stop_account", None)
             if callable(stop_account):

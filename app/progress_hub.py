@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 log = logging.getLogger("creatorhub.progress")
 
-TERMINAL_STATUSES = frozenset({"completed", "failed", "canceled"})
+TERMINAL_STATUSES = frozenset({"completed", "failed", "canceled", "skipped"})
 ACTIVE_STATUSES = frozenset({"queued", "running", "waiting_user", "blocked"})
 MAX_FINISHED_TASKS = 80
 FINISHED_TTL_SECONDS = 1200.0
@@ -149,17 +149,19 @@ class ProgressHub:
                 removed.append(key)
         return removed
 
-    def upsert(
+    def _upsert_impl(
         self,
         task_key: str,
         *,
+        create: bool,
         immediate: bool = False,
         **fields: Any,
-    ) -> dict[str, Any]:
-        """创建或增量更新一条进度任务；可从任意协程或工作线程安全调用。"""
+    ) -> dict[str, Any] | None:
         key = str(task_key or "").strip()
         if not key:
-            raise ValueError("task_key 不能为空")
+            if create:
+                raise ValueError("task_key 不能为空")
+            return None
         now_mono = time.monotonic()
         now_iso = _utc_iso()
         with self._lock:
@@ -167,6 +169,8 @@ class ProgressHub:
             meta = self._meta.get(key)
             prev_status = existing.get("status") if existing else None
             if existing is None:
+                if not create:
+                    return None
                 existing = {
                     "task_key": key,
                     "category": "task",
@@ -239,6 +243,15 @@ class ProgressHub:
                     existing["eta_seconds"] = None
                 self._cancels.pop(key, None)
             else:
+                if prev_status in TERMINAL_STATUSES:
+                    meta["started_mono"] = now_mono
+                    existing["started_at"] = now_iso
+                    if "error" not in fields:
+                        existing["error"] = ""
+                    if "action_required" not in fields:
+                        existing["action_required"] = None
+                    if "next_allowed_at" not in fields:
+                        existing["next_allowed_at"] = None
                 meta["finished_mono"] = None
                 existing["finished_at"] = None
                 total_val = existing.get("total") or 0
@@ -258,6 +271,28 @@ class ProgressHub:
 
         self._schedule_broadcast(key, snapshot, force_now=force_now)
         return snapshot
+
+    def upsert(
+        self,
+        task_key: str,
+        *,
+        immediate: bool = False,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        """创建或增量更新一条进度任务；可从任意协程或工作线程安全调用。"""
+        result = self._upsert_impl(task_key, create=True, immediate=immediate, **fields)
+        assert result is not None
+        return result
+
+    def update_if_exists(
+        self,
+        task_key: str,
+        *,
+        immediate: bool = True,
+        **fields: Any,
+    ) -> dict[str, Any] | None:
+        """仅当任务已在进度中心存在时更新其状态，避免为未入总线任务凭空创建卡片。"""
+        return self._upsert_impl(task_key, create=False, immediate=immediate, **fields)
 
     def register_cancel(self, task_key: str, callback: Callable[[], Any]) -> None:
         key = str(task_key or "").strip()
@@ -304,6 +339,20 @@ class ProgressHub:
         if existed:
             self._enqueue_event("remove", {"task_key": key})
 
+    def remove_by_account(self, account_id: int) -> int:
+        with self._lock:
+            keys = [
+                key for key, task in self._tasks.items()
+                if task.get("account_id") == account_id
+            ]
+            for key in keys:
+                self._tasks.pop(key, None)
+                self._meta.pop(key, None)
+                self._cancels.pop(key, None)
+        for key in keys:
+            self._enqueue_event("remove", {"task_key": key})
+        return len(keys)
+
     def clear_finished(self) -> int:
         with self._lock:
             keys = [
@@ -339,8 +388,9 @@ class ProgressHub:
             "queued": 2,
             "blocked": 3,
             "failed": 4,
-            "canceled": 5,
-            "completed": 6,
+            "skipped": 5,
+            "canceled": 6,
+            "completed": 7,
         }
         items.sort(key=lambda item: (rank.get(item.get("status", ""), 9), -(item.get("elapsed_seconds") or 0)))
         return items

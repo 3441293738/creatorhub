@@ -484,6 +484,21 @@ async def resolve_task_result(queue_type: str, task_id: int,
                                "outcome": body.outcome, "note": note,
                                "previous_error": previous_error[:1000]}, ensure_ascii=False)))
         session.commit()
+    if queue_type == "publishes":
+        progress_hub.update_if_exists(
+            f"publish:{task_id}",
+            status="completed" if body.outcome == "done" else "canceled",
+            phase="done" if body.outcome == "done" else "canceled",
+            phase_label=(
+                "已人工核对：平台已生效" if body.outcome == "done"
+                else "已人工核对：取消后续处理"
+            ),
+            error="",
+            action_required=None,
+            next_allowed_at=None,
+            cancelable=False,
+            immediate=True,
+        )
     return {"ok": True, "status": body.outcome}
 
 
@@ -556,9 +571,36 @@ async def batch_stop_tasks(body: BatchStopIn):
                             "status": row.status})
         session.commit()
     for item in stopped:
+        qtype = item["queue_type"]
+        tid = item["id"]
+        if qtype == "collections" and item["status"] == "canceled":
+            progress_hub.unregister_cancel(f"collection:{tid}")
+            progress_hub.update_if_exists(
+                f"collection:{tid}",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                error="",
+                action_required=None,
+                next_allowed_at=None,
+                cancelable=False,
+                immediate=True,
+            )
+        elif qtype == "publishes" and item["status"] == "canceled":
+            progress_hub.update_if_exists(
+                f"publish:{tid}",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                error="",
+                action_required=None,
+                next_allowed_at=None,
+                cancelable=False,
+                immediate=True,
+            )
         record_account_operation(
             platform=item["platform"], account_id=item["account_id"],
-            task_type=item["queue_type"], task_id=item["id"],
+            task_type=qtype, task_id=tid,
             action="batch_stop", status=item["status"], channel="api")
     return {"ok": True, "stopped": stopped, "skipped": skipped,
             "stopped_count": len(stopped), "skipped_count": len(skipped)}

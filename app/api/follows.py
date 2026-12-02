@@ -419,9 +419,13 @@ def _follow_sync_job_view(job: dict) -> dict:
     return view
 
 
+def _follow_hub_key(account_id: int | str | None, direction: str | None) -> str:
+    return f"follow:{account_id}:{direction or 'following'}"
+
+
 def _sync_follow_to_hub(job: dict, *, immediate: bool = False) -> None:
     view = _follow_sync_job_view(job)
-    key = f"follow:{job['id']}"
+    key = _follow_hub_key(job.get("account_id"), job.get("direction"))
     direction_label = "粉丝列表" if job.get("direction") == "fan" else "关注列表"
     phase_labels = {
         "queued": "等待同步",
@@ -440,35 +444,39 @@ def _sync_follow_to_hub(job: dict, *, immediate: bool = False) -> None:
         "completed": "completed",
         "failed": "failed",
         "canceled": "canceled",
-        "deferred": "blocked",
+        "deferred": "skipped",
     }
+    raw_status = str(view.get("status") or "running")
+    hub_status = status_map.get(raw_status, "running")
+    is_terminal = hub_status in {"completed", "failed", "canceled", "skipped"}
     fetched = int(view.get("fetched") or 0)
     expected = int(view.get("expected_total") or 0)
     saved = int(view.get("saved") or 0)
     pages = int(view.get("pages") or 0)
-    phase = str(view.get("phase") or view.get("status") or "running")
+    phase = str(view.get("phase") or raw_status)
     if phase == "saving":
         detail = f"已写入 {saved} / {fetched} 条"
     elif expected:
         detail = f"已获取 {fetched} / 约 {expected} 条 · 第 {pages} 页"
     else:
         detail = f"已获取 {fetched} 条 · 第 {pages} 页"
+    has_pct = view.get("percent") is not None and hub_status != "skipped"
     progress_hub.upsert(
         key,
-        immediate=immediate,
+        immediate=immediate or is_terminal,
         category="follow_sync",
         title=f"{direction_label}同步 · {job.get('account_name') or ('账号 #' + str(job.get('account_id')))}",
         platform=str(job.get("platform") or ""),
         account_id=job.get("account_id"),
         account_name=str(job.get("account_name") or ""),
         source_tab="hub",
-        status=status_map.get(str(view.get("status") or "running"), "running"),
+        status=hub_status,
         phase=phase,
         phase_label=phase_labels.get(phase, "同步中"),
         detail=detail,
         error=str(view.get("error") or ""),
-        determinate=view.get("percent") is not None,
-        percent=float(view["percent"]) if view.get("percent") is not None else None,
+        determinate=has_pct,
+        percent=float(view["percent"]) if has_pct else None,
         current=saved if phase == "saving" else fetched,
         total=fetched if phase == "saving" else expected,
         unit="items",
@@ -476,6 +484,7 @@ def _sync_follow_to_hub(job: dict, *, immediate: bool = False) -> None:
         cancelable=bool(view.get("cancelable")),
         extra={
             "job_id": job["id"],
+            "job_status": raw_status,
             "direction": job.get("direction"),
             "capped": bool(view.get("capped")),
             "source": view.get("source") or "",
@@ -540,7 +549,7 @@ async def start_follow_sync_job(account_id: int,
                 and existing.get("status") in {"queued", "running"}):
             return _follow_sync_job_view(existing)
     completed = [key for key, value in app_runtime._follow_sync_jobs.items()
-                 if value.get("status") in {"completed", "failed", "canceled"}]
+                 if value.get("status") in {"completed", "failed", "canceled", "deferred"}]
     for key in completed[:-100]:
         app_runtime._follow_sync_jobs.pop(key, None)
         app_runtime._follow_sync_tasks.pop(key, None)
@@ -557,7 +566,10 @@ async def start_follow_sync_job(account_id: int,
     }
     app_runtime._follow_sync_jobs[job_id] = job
     _sync_follow_to_hub(job, immediate=True)
-    progress_hub.register_cancel(f"follow:{job_id}", lambda jid=job_id: cancel_follow_sync_job(jid))
+    progress_hub.register_cancel(
+        _follow_hub_key(account_id, direction),
+        lambda jid=job_id: cancel_follow_sync_job(jid),
+    )
     task = asyncio.create_task(_run_follow_sync_job(job_id))
     app_runtime._follow_sync_tasks[job_id] = task
     task.add_done_callback(lambda _task, key=job_id:

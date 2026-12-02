@@ -15,6 +15,7 @@ from app import runtime as app_runtime
 from app.db import get_session
 from app.models import DouyinAccount, KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
 from app.operations import record_account_operation
+from app.progress_hub import progress_hub
 from app.services import collections as collections_service
 from app.services import contents as contents_service
 from app.services import metadata as metadata_service
@@ -430,6 +431,19 @@ async def cancel_keyword_collection(job_id: int):
             refreshed = session.get(KeywordCollectionJob, job_id)
             if refreshed is not None:
                 payload = collections_service._collection_job_dict(refreshed)
+    elif payload.get("status") == "canceled":
+        progress_hub.unregister_cancel(f"collection:{job_id}")
+        progress_hub.update_if_exists(
+            f"collection:{job_id}",
+            status="canceled",
+            phase="canceled",
+            phase_label="已取消",
+            error="",
+            action_required=None,
+            next_allowed_at=None,
+            cancelable=False,
+            immediate=True,
+        )
     record_account_operation(
         platform=payload["platform"], account_id=payload["account_id"],
         task_type="collection", task_id=payload["id"], action="cancel_requested",
@@ -461,6 +475,7 @@ async def retry_keyword_collection(job_id: int):
         job.finished_at = None
         session.add(job); session.commit(); session.refresh(job)
         payload = collections_service._collection_job_dict(job)
+    progress_hub.remove(f"collection:{job_id}")
     if app_runtime.engine:
         app_runtime.engine.enqueue_collection_job(job_id)
     record_account_operation(
@@ -477,9 +492,11 @@ class CollectionBatchDeleteIn(BaseModel):
 
 @router.delete("/api/collections/{job_id}")
 async def delete_keyword_collection(job_id: int):
+    removed_content_ids: list[int] = []
     with get_session() as session:
         job = session.get(KeywordCollectionJob, job_id)
         if not job:
+            progress_hub.remove(f"collection:{job_id}")
             return {"ok": True, "deleted": 0}
         if job.status == "running":
             raise HTTPException(409, "请先取消正在执行的任务")
@@ -490,8 +507,13 @@ async def delete_keyword_collection(job_id: int):
         for row in session.exec(
                 select(KeywordCollectionContent)
                 .where(KeywordCollectionContent.job_id == job_id)).all():
+            if row.id is not None:
+                removed_content_ids.append(row.id)
             session.delete(row)
         session.delete(job); session.commit()
+    progress_hub.remove(f"collection:{job_id}")
+    for cid in removed_content_ids:
+        progress_hub.remove(f"download:collection:{cid}")
     return {"ok": True, "deleted": 1}
 
 
@@ -500,6 +522,7 @@ async def batch_delete_keyword_collections(body: CollectionBatchDeleteIn):
     job_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
     deleted = 0
     deleted_ids: list[int] = []
+    deleted_content_ids: list[int] = []
     skipped_running: list[int] = []
     if job_ids:
         with get_session() as session:
@@ -517,11 +540,17 @@ async def batch_delete_keyword_collections(body: CollectionBatchDeleteIn):
                 for row in session.exec(
                         select(KeywordCollectionContent)
                         .where(KeywordCollectionContent.job_id == job_id)).all():
+                    if row.id is not None:
+                        deleted_content_ids.append(row.id)
                     session.delete(row)
                 session.delete(job)
                 deleted += 1
                 deleted_ids.append(job_id)
             session.commit()
+    for job_id in deleted_ids:
+        progress_hub.remove(f"collection:{job_id}")
+    for cid in deleted_content_ids:
+        progress_hub.remove(f"download:collection:{cid}")
     return {
         "ok": True,
         "deleted": deleted,

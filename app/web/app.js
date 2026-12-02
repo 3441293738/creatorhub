@@ -564,7 +564,7 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
 // 01b-progress-center.js — 全局统一 SSE 实时进度总线与顶栏「活动任务中心」浮层。
 (() => {
   const ACTIVE_STATES = new Set(["queued", "running", "waiting_user", "blocked"]);
-  const TERMINAL_STATES = new Set(["completed", "failed", "canceled"]);
+  const TERMINAL_STATES = new Set(["completed", "failed", "canceled", "skipped"]);
   const CATEGORY_META = {
     collection: { label: "关键词采集", tab: "collections" },
     share_download: { label: "链接下载", tab: "share-download" },
@@ -590,6 +590,7 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
     blocked: { label: "风控延后", tone: "warn" },
     completed: { label: "已完成", tone: "ok" },
     failed: { label: "失败", tone: "danger" },
+    skipped: { label: "已暂缓", tone: "warn" },
     canceled: { label: "已取消", tone: "neutral" },
   };
 
@@ -670,7 +671,7 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
   }
 
   function sortedTasks() {
-    const rank = { waiting_user: 0, running: 1, queued: 2, blocked: 3, failed: 4, canceled: 5, completed: 6 };
+    const rank = { waiting_user: 0, running: 1, queued: 2, blocked: 3, failed: 4, skipped: 5, canceled: 6, completed: 7 };
     return [...tasks.values()].sort((a, b) => {
       const ra = rank[a.status] ?? 9;
       const rb = rank[b.status] ?? 9;
@@ -720,12 +721,12 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
     if (typeof renderFollowSyncStatus !== "function") return;
     const dir = task.extra?.direction;
     if (!dir || String(task.account_id || "") !== String(typeof HUB_ACC !== "undefined" ? HUB_ACC : "")) return;
-    const stMap = { queued: "queued", running: "running", blocked: "deferred", completed: "completed", failed: "failed", canceled: "canceled" };
+    const stMap = { queued: "queued", running: "running", blocked: "deferred", skipped: "deferred", completed: "completed", failed: "failed", canceled: "canceled" };
     const view = {
       id: task.extra?.job_id || "",
       account_id: task.account_id,
       direction: dir,
-      status: stMap[task.status] || task.status,
+      status: task.extra?.job_status || stMap[task.status] || task.status,
       phase: task.phase,
       pages: task.metrics?.pages || 0,
       fetched: task.metrics?.fetched || 0,
@@ -739,11 +740,9 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
       cancelable: !!task.cancelable,
     };
     renderFollowSyncStatus(dir, view);
-    if (TERMINAL_STATES.has(task.status) || task.status === "blocked") {
-      if (task.status === "completed" && typeof refreshFollows === "function") {
-        refreshFollows(dir, 1);
-        if (typeof refreshHubSummary === "function") refreshHubSummary();
-      }
+    if (task.status === "completed" && typeof refreshFollows === "function") {
+      refreshFollows(dir, 1);
+      if (typeof refreshHubSummary === "function") refreshHubSummary();
     }
   }
 
@@ -768,7 +767,7 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
         if (typeof refreshMonitors === "function") refreshMonitors();
         if (typeof refreshContents === "function") refreshContents();
       }
-    } else if (task.category === "works_sync") {
+    } else if (task.category === "works_sync" && task.status === "completed") {
       if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub") {
         if (typeof refreshMyWorks === "function") refreshMyWorks();
         if (typeof refreshHubSummary === "function") refreshHubSummary();
@@ -6496,13 +6495,14 @@ window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task || task.category !== "works_sync") return;
   if (!_WATCHED_WORKS_SYNCS.has(task.task_key)) return;
-  if (!["completed", "failed", "canceled"].includes(task.status)) return;
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
   _WATCHED_WORKS_SYNCS.delete(task.task_key);
   const r = task.extra?.result;
   if (task.status === "failed") {
     toast("同步失败:" + (task.error || task.phase_label || "未知错误"), "err", 7000);
-  } else if (r && r.skipped) {
-    toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000);
+  } else if (task.status === "skipped" || (r && r.skipped)) {
+    toast(`同步暂缓:${r?.reason || task.error || "操作间隔尚未结束"}`, "info", 5000);
+    return;
   } else if (r) {
     toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
   }
@@ -12560,12 +12560,14 @@ window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task) return;
   if (task.category === "monitor_scan" && _WATCHED_MONITOR_SCANS.has(task.task_key)) {
-    if (["completed", "failed", "canceled"].includes(task.status)) {
+    if (["completed", "failed", "canceled", "skipped"].includes(task.status)) {
       _WATCHED_MONITOR_SCANS.delete(task.task_key);
       const r = task.extra?.result;
       const tid = Number(task.extra?.target_id || 0);
       if (task.status === "failed") {
         toast("抓取未成功:" + (task.error || task.phase_label || "未知错误"), "err", 10000);
+      } else if (task.status === "skipped") {
+        toast(r?.reason || task.phase_label || "本轮已跳过，请查看监控状态", "info", 6000);
       } else if (r) {
         if (r.skipped) toast(r.reason || "本轮已跳过，请查看监控状态", "info", 6000);
         else if (r.partial) toast(`部分完成：已获取 ${r.captured ?? r.new} 条作品，${r.failed || 0} 条详情失败。${r.error || ""}`, "info", 10000);

@@ -329,13 +329,14 @@ window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task || task.category !== "works_sync") return;
   if (!_WATCHED_WORKS_SYNCS.has(task.task_key)) return;
-  if (!["completed", "failed", "canceled"].includes(task.status)) return;
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
   _WATCHED_WORKS_SYNCS.delete(task.task_key);
   const r = task.extra?.result;
   if (task.status === "failed") {
     toast("同步失败:" + (task.error || task.phase_label || "未知错误"), "err", 7000);
-  } else if (r && r.skipped) {
-    toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000);
+  } else if (task.status === "skipped" || (r && r.skipped)) {
+    toast(`同步暂缓:${r?.reason || task.error || "操作间隔尚未结束"}`, "info", 5000);
+    return;
   } else if (r) {
     toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
   }

@@ -14,6 +14,7 @@ from app import runtime as app_runtime
 from app.browser.storage_state import capture_context_storage_state, merge_state_origins
 from app.db import get_session
 from app.models import AccountActionTask, CommentTask, DouyinAccount, PublishTask
+from app.progress_hub import progress_hub
 from app.windowing import CHROMIUM_WINDOW_CLASSES, bring_window_to_front, capture_window_snapshot
 
 
@@ -386,7 +387,7 @@ def _wake_open_browser_blocked_tasks(account_id: int, *, nudge: bool = True) -> 
     """Clear open_browser deferral markers once the manual window closes and optionally nudge publisher."""
     if not account_id:
         return
-    woken_publish = False
+    woken_publish_ids: list[int] = []
     try:
         with get_session() as session:
             changed = False
@@ -408,13 +409,15 @@ def _wake_open_browser_blocked_tasks(account_id: int, *, nudge: bool = True) -> 
                         row.error = ""
                     session.add(row)
                     changed = True
-                    if model is PublishTask:
-                        woken_publish = True
+                    if model is PublishTask and row.id is not None:
+                        woken_publish_ids.append(row.id)
             if changed:
                 session.commit()
     except Exception:
         pass
-    if nudge and woken_publish and app_runtime.engine is not None:
+    for tid in woken_publish_ids:
+        progress_hub.remove(f"publish:{tid}")
+    if nudge and woken_publish_ids and app_runtime.engine is not None:
         nudge_fn = getattr(app_runtime.engine, "nudge_publish_queue", None)
         if callable(nudge_fn):
             with suppress(Exception):

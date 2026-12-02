@@ -545,7 +545,10 @@ async def update_publish(tid: int, body: PublishUpdate):
             t.status = "pending"
             t.error = ""
         s.add(t); s.commit(); s.refresh(t)
-        return _publish_dict(t)
+        out = _publish_dict(t)
+    if want_draft or out.get("status") == "pending":
+        progress_hub.remove(f"publish:{tid}")
+    return out
 
 
 @router.post("/api/publish/{tid}/enqueue")
@@ -578,6 +581,7 @@ async def enqueue_publish_draft(tid: int):
         t.next_allowed_at = None
         s.add(t); s.commit(); s.refresh(t)
         out = _publish_dict(t)
+    progress_hub.remove(f"publish:{tid}")
     if app_runtime.engine and hasattr(app_runtime.engine, "nudge_publish_queue"):
         app_runtime.engine.nudge_publish_queue()
     return out
@@ -724,6 +728,8 @@ async def del_publish(tid: int):
                 raise HTTPException(409, "任务正在执行或结果待核对，请先确认平台结果")
             outcome = _clean_publish_task_row(s, t)
             s.commit()
+    if outcome in {"archived", "removed", "missing"}:
+        progress_hub.remove(f"publish:{tid}")
     return {"ok": True, "outcome": outcome}
 
 
@@ -734,18 +740,26 @@ async def batch_del_publish(body: PublishBatchDeleteIn):
     if not ids:
         raise HTTPException(422, "请先选择要清理的发布记录")
     archived = removed = 0
+    cleaned_ids: list[int] = []
     skipped_ids: list[int] = []
     with get_session() as s:
         rows = s.exec(select(PublishTask).where(PublishTask.id.in_(ids))).all()
         for t in rows:
+            tid = t.id
             outcome = _clean_publish_task_row(s, t)
             if outcome == "archived":
                 archived += 1
+                if tid is not None:
+                    cleaned_ids.append(tid)
             elif outcome == "removed":
                 removed += 1
-            elif outcome == "skipped" and t.id is not None:
-                skipped_ids.append(t.id)
+                if tid is not None:
+                    cleaned_ids.append(tid)
+            elif outcome == "skipped" and tid is not None:
+                skipped_ids.append(tid)
         s.commit()
+    for tid in cleaned_ids:
+        progress_hub.remove(f"publish:{tid}")
     return {
         "ok": True,
         "deleted": archived + removed,
@@ -768,17 +782,23 @@ async def clear_publish_tasks(body: PublishClearIn):
     if not statuses:
         raise HTTPException(422, "清理范围无效，仅支持 failed_canceled / done / finished / draft / all")
     archived = removed = protected = 0
+    cleaned_ids: list[int] = []
     with get_session() as s:
         base_q = select(PublishTask).where(PublishTask.archived == False)  # noqa: E712
         if platform:
             base_q = base_q.where(PublishTask.platform == platform)
         rows = s.exec(base_q.where(PublishTask.status.in_(statuses))).all()
         for t in rows:
+            tid = t.id
             outcome = _clean_publish_task_row(s, t)
             if outcome == "archived":
                 archived += 1
+                if tid is not None:
+                    cleaned_ids.append(tid)
             elif outcome == "removed":
                 removed += 1
+                if tid is not None:
+                    cleaned_ids.append(tid)
         prot_q = select(func.count(PublishTask.id)).where(
             PublishTask.archived == False,  # noqa: E712
             PublishTask.status.in_(tuple(_PROTECTED_PUBLISH_STATUSES)),
@@ -787,6 +807,8 @@ async def clear_publish_tasks(body: PublishClearIn):
             prot_q = prot_q.where(PublishTask.platform == platform)
         protected = int(s.exec(prot_q).one() or 0)
         s.commit()
+    for tid in cleaned_ids:
+        progress_hub.remove(f"publish:{tid}")
     return {
         "ok": True,
         "platform": platform or "all",
