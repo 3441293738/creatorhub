@@ -3,6 +3,8 @@
 
   let demoDiagLevel = "info";
   const realFetch = window.fetch.bind(window);
+  const now = Math.floor(Date.now() / 1000);
+  const iso = (secondsAgo) => new Date(Date.now() - secondsAgo * 1000).toISOString().replace(/Z$/, "");
   const engineDefaults = {
     worker_pool_size: 2, scan_concurrency: 2, collection_concurrency: 2, active_accounts: 3, max_live_contexts: 6,
     resident_browser_sessions: true, browser_session_idle_seconds: 1800,
@@ -315,8 +317,6 @@
       },
     };
   }
-  const now = Math.floor(Date.now() / 1000);
-  const iso = (secondsAgo) => new Date(Date.now() - secondsAgo * 1000).toISOString().replace(/Z$/, "");
 
   const accounts = [
     { id: 1, platform: "douyin", nickname: "示例账号 A", douyin_id: "creator_demo", sec_uid: "DEMO_DOUYIN_ACCOUNT", aweme_count: 56, follower_count: 1280, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 2, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
@@ -777,29 +777,114 @@
       };
     }
     if (path === "/api/matrix/media-hub") {
-      let items = ["douyin", "xhs", "bilibili"].flatMap(pf => contents(pf).map((c, idx) => ({
-        uid: `monitor:${c.id}-${pf}`, source_kind: "monitor", id: c.id, platform: pf, aweme_id: c.aweme_id,
-        desc: c.desc, author_name: "示例创作者", group_name: "行业精选", source_label: "主页作品监控",
-        media_type: c.media_type, cover_url: c.cover_url || "", duration: 42,
-        like_count: c.like_count, comment_count: 28, play_count: 0, download_status: c.download_status,
-        local_ready: c.download_status === "done", local_path: c.local_path || "", create_time: c.create_time, captured_at: c.captured_at,
-        transcript_id: pf === "douyin" && idx === 0 ? 901 : null,
-        transcript_status: pf === "douyin" && idx === 0 ? "done" : "",
-        transcript_preset: pf === "douyin" && idx === 0 ? "viral_breakdown" : "",
-      })));
-      if (url.searchParams.get("transcript_only") === "true") {
-        items = items.filter(it => it.transcript_status === "done");
+      const pfParam = (url.searchParams.get("platform") || "all").trim().toLowerCase();
+      const validPf = pfParam && pfParam !== "all" && platformName[pfParam] ? pfParam : "";
+      const targetPfs = validPf ? [validPf] : ["douyin", "xhs", "bilibili", "kuaishou"];
+      const allItems = [];
+      targetPfs.forEach((pf, pfIdx) => {
+        contents(pf).forEach((c, idx) => {
+          const itemId = c.id + pfIdx * 10;
+          const hasTr = pf === "douyin" && idx === 0;
+          allItems.push({
+            uid: `monitor:${itemId}`, source_kind: "monitor", id: itemId, platform: pf, aweme_id: c.aweme_id,
+            desc: c.desc, author_name: monitoredName[pf] || "示例创作者", group_name: "行业精选", source_label: "主页作品监控",
+            media_type: c.media_type, cover_url: c.cover_url || "", duration: c.duration || 42,
+            like_count: c.like_count, comment_count: 28 - idx * 6, play_count: 0, download_status: c.download_status,
+            local_ready: c.download_status === "done", local_path: c.local_path || "", create_time: c.create_time, captured_at: c.captured_at,
+            transcript_id: hasTr ? 901 : null,
+            transcript_status: hasTr ? "done" : "",
+            transcript_preset: hasTr ? "viral_breakdown" : "",
+          });
+        });
+      });
+      shareHistory
+        .filter(s => !validPf || s.platform === validPf)
+        .forEach(s => {
+          allItems.push({
+            uid: `share:${s.id}`, source_kind: "share", id: s.id, platform: s.platform, aweme_id: s.item_id,
+            desc: s.title, author_name: s.author || "示例创作者", group_name: "", source_label: "链接下载",
+            media_type: s.media_type || "video", cover_url: "", duration: s.duration || 0,
+            like_count: s.like_count || 0, comment_count: s.comment_count || 0, play_count: 0, download_status: s.status || "done",
+            local_ready: s.status === "done", local_path: s.output_dir || "data/media/demo", create_time: s.create_time || now - 1800, captured_at: s.created_at + "Z",
+            transcript_id: null, transcript_status: "", transcript_preset: "",
+          });
+        });
+      if (!validPf || validPf === demoRemixProject.target_platform) {
+        allItems.push({
+          uid: `remix:${demoRemixProject.id}`, source_kind: "remix", id: demoRemixProject.id, platform: demoRemixProject.target_platform, aweme_id: `remix_${demoRemixProject.id}`,
+          desc: demoRemixProject.title, author_name: "二创工坊", group_name: demoRemixProject.recipe_id, source_label: "二创成品",
+          media_type: "video", cover_url: "", duration: Math.round(demoRemixProject.source_duration_sec || 42),
+          like_count: 0, comment_count: 0, play_count: 0, download_status: "done",
+          local_ready: true, local_path: "media/remix/demo-output.mp4", create_time: now - 300, captured_at: demoRemixProject.updated_at,
+          transcript_id: null, transcript_status: "", transcript_preset: "",
+        });
       }
-      return { items, total: items.length, page: 1, page_size: 24, pages: 1, source_counts: { all: items.length, monitor: items.length, collection: 0, own: 0, share: 0, local: 0 } };
+      const sourceCounts = { monitor: 0, collection: 0, own: 0, share: 0, local: 0, remix: 0 };
+      allItems.forEach(it => {
+        if (Object.prototype.hasOwnProperty.call(sourceCounts, it.source_kind)) sourceCounts[it.source_kind] += 1;
+      });
+      const srcParam = (url.searchParams.get("source_kind") || "all").trim().toLowerCase();
+      const mediaTypeParam = (url.searchParams.get("media_type") || "").trim().toLowerCase();
+      const localOnly = url.searchParams.get("local_only") === "true";
+      const transcriptOnly = url.searchParams.get("transcript_only") === "true";
+      const minLikes = Math.max(0, Number(url.searchParams.get("min_likes") || 0));
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const sort = (url.searchParams.get("sort") || "latest").trim().toLowerCase();
+      let items = allItems.filter(it => {
+        if (srcParam !== "all" && it.source_kind !== srcParam) return false;
+        if ((mediaTypeParam === "video" || mediaTypeParam === "images") && it.media_type !== mediaTypeParam) return false;
+        if (localOnly && !it.local_ready) return false;
+        if (transcriptOnly && it.transcript_status !== "done") return false;
+        if (minLikes > 0 && Number(it.like_count || 0) < minLikes) return false;
+        if (q && !`${it.desc} ${it.author_name} ${it.group_name} ${it.aweme_id}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (sort === "likes_desc") items.sort((a, b) => (b.like_count - a.like_count) || (b.create_time - a.create_time));
+      else if (sort === "comments_desc") items.sort((a, b) => (b.comment_count - a.comment_count) || (b.like_count - a.like_count));
+      else if (sort === "publish_desc") items.sort((a, b) => b.create_time - a.create_time);
+      else items.sort((a, b) => Date.parse(b.captured_at) - Date.parse(a.captured_at));
+      const pageSize = Math.max(1, Math.min(120, Number(url.searchParams.get("page_size") || 24)));
+      const total = items.length;
+      const pages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.max(1, Math.min(pages, Number(url.searchParams.get("page") || 1)));
+      return {
+        items: items.slice((page - 1) * pageSize, page * pageSize),
+        total,
+        page,
+        page_size: pageSize,
+        pages,
+        source_counts: { all: allItems.length, ...sourceCounts },
+      };
     }
     if (path === "/api/matrix/media-hub/detail") {
       const base = contents("douyin")[0] || { id: 1, desc: "示例作品详情文案", cover_url: "", like_count: 520 };
       const reqId = Number(url.searchParams.get("id") || base.id);
       const reqKind = url.searchParams.get("source_kind") || "monitor";
+      if (reqKind === "remix") {
+        return {
+          source_kind: "remix", id: reqId, platform: demoRemixProject.target_platform, aweme_id: `remix_${reqId}`,
+          desc: demoRemixProject.title, cover_url: "", media_type: "video",
+          like_count: 0, comment_count: 0, local_path: "media/remix/demo-output.mp4", local_file_paths: ["media/remix/demo-output.mp4"],
+          local_medias: [], remote_medias: [], source_url: "", can_repost: true,
+          transcript: null,
+          comments: [],
+        };
+      }
+      if (reqKind === "share") {
+        const sh = shareHistory.find(s => Number(s.id) === reqId) || shareHistory[0];
+        return {
+          source_kind: "share", id: reqId, platform: sh.platform, aweme_id: sh.item_id,
+          desc: sh.title, cover_url: "", media_type: sh.media_type || "video",
+          like_count: sh.like_count || 0, comment_count: sh.comment_count || 0, local_path: sh.output_dir || "data/media/demo", local_file_paths: (sh.files || []).map(f => f.path),
+          local_medias: [], remote_medias: [], source_url: sh.source_url || "", can_repost: true,
+          transcript: demoTranscriptRecord({ source_kind: "share", source_id: reqId, platform: sh.platform, title: sh.title }),
+          comments: comments(sh.platform).slice(0, 5),
+        };
+      }
       return {
         source_kind: reqKind, id: reqId, platform: "douyin", aweme_id: "DEMO_WORK_001",
-        desc: base.desc, cover_url: base.cover_url || "", media_type: "images",
-        like_count: base.like_count, comment_count: 12, local_path: "data/media/demo", local_file_paths: ["data/media/demo.jpg"],
+        desc: base.desc, cover_url: base.cover_url || "", media_type: base.media_type || "video",
+        like_count: base.like_count, comment_count: 12, local_path: "data/media/demo", local_file_paths: ["data/media/demo/work-001.mp4"],
         local_medias: [], remote_medias: [], source_url: "", can_repost: true,
         transcript: demoTranscriptRecord({ source_kind: reqKind, source_id: reqId }),
         comments: comments("douyin").slice(0, 5),
