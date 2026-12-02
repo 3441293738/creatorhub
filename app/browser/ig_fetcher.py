@@ -106,11 +106,18 @@ async def fetch_ig_self_profile(
     except Exception as exc:
         return {}, f"browser:{type(exc).__name__}:{exc}"
     finally:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 def _collect_media_items_from_payload(payload: object, out: Dict[str, dict]) -> str:

@@ -60,6 +60,18 @@ async def _minimize_headed_page(mgr: BrowserManager, ctx, page) -> None:
         with suppress(Exception):
             await setter(ctx, page, "minimized")
 
+
+async def _acquire_minimized_headed_page(mgr: BrowserManager, headed_ctx):
+    """复用后台有头窗口已最小化的首个 about:blank 标签页，避免 new_page 在 Windows 上把窗口重新弹回前台。"""
+    for candidate in list(getattr(headed_ctx, "pages", ()) or ()):
+        with suppress(Exception):
+            if not candidate.is_closed() and str(getattr(candidate, "url", "") or "") == "about:blank":
+                await _minimize_headed_page(mgr, headed_ctx, candidate)
+                return candidate, True
+    page = await headed_ctx.new_page()
+    await _minimize_headed_page(mgr, headed_ctx, page)
+    return page, False
+
 from .human_interaction import (
     DEFAULT_HUMAN_ENGINE,
     human_click_first,
@@ -696,13 +708,15 @@ async def fetch_tiktok_profile_works(
                 except TypeError:
                     lease = temp_headed(identity)
                 async with lease as headed_ctx:
-                    headed_page = await headed_ctx.new_page()
-                    await _minimize_headed_page(mgr, headed_ctx, headed_page)
+                    headed_page, reused_startup = await _acquire_minimized_headed_page(
+                        mgr, headed_ctx
+                    )
                     try:
                         items, err, _ = await _run_on_page(headed_page, is_headed=True)
                     finally:
-                        with suppress(Exception):
-                            await headed_page.close()
+                        if not reused_startup:
+                            with suppress(Exception):
+                                await headed_page.close()
             except Exception as exc:
                 _log.warning(
                     "TikTok 主页作品有头回退异常 account=%s uid=%s err=%s",
@@ -862,13 +876,15 @@ async def fetch_tiktok_self_profile(
                 except TypeError:
                     lease = temp_headed(identity)
                 async with lease as headed_ctx:
-                    headed_page = await headed_ctx.new_page()
-                    await _minimize_headed_page(mgr, headed_ctx, headed_page)
+                    headed_page, reused_startup = await _acquire_minimized_headed_page(
+                        mgr, headed_ctx
+                    )
                     try:
                         profile, err, _ = await _run_on_page(headed_page, is_headed=True)
                     finally:
-                        with suppress(Exception):
-                            await headed_page.close()
+                        if not reused_startup:
+                            with suppress(Exception):
+                                await headed_page.close()
             except Exception as exc:
                 _log.warning(
                     "TikTok 本人资料有头回退异常 account=%s err=%s",

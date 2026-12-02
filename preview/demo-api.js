@@ -94,6 +94,61 @@
       llm: { ready: false, enabled: true, source: "channel", label: "示例默认渠道 · 未选模型", provider: "openai_compatible", model: "", channel_id: "default", channel_name: "示例默认渠道", reason: "在线演示不连接模型，请在本地配置共享渠道后启用" },
     },
   };
+  const demoRemixRecipes = [
+    { id: "vertical_title_frame", name: "横转竖爆款标题框", badge: "0配置即用", description: "任意比例自动重构为 9:16 竖屏，高斯模糊沉浸背景 + 超清上下标题卡 + 安全区防遮挡字幕。", requires_ai: false, requires_tts: false, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "original_keep", editing_style: "full_polish", audio_mode: "original_keep", header_enabled: true, header_theme: "gold_dark", footer_enabled: true, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
+    { id: "clean_caption_reframe", name: "原声精剪高光字幕", badge: "免API极速", description: "保留原片人声并标准化响度，居中满屏画幅并烧录醒目动态字幕。", requires_ai: false, requires_tts: false, target_aspect: "9:16", fit_mode: "center_crop", timing_strategy: "original_keep", editing_style: "highlight_cut", audio_mode: "original_keep", header_enabled: false, header_theme: "minimal_glass", footer_enabled: false, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
+    { id: "ai_narration_remix", name: "AI 解说口播重制", badge: "深度二创", description: "重写去重口播稿与黄金钩子，穿插观点卡与双机位切镜，多渠道配音对轨与 BGM 闪避混音。", requires_ai: true, requires_tts: true, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "match_narration", editing_style: "deep_mashup", audio_mode: "tts_replace", header_enabled: true, header_theme: "crimson_pop", footer_enabled: true, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
+    { id: "global_dubbing", name: "11平台出海译制", badge: "TikTok/Shorts", description: "按原镜头时长等长译制外语口播，外语配音对轨原画面并烧录双语电影感字幕。", requires_ai: true, requires_tts: true, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "match_visual", editing_style: "full_polish", audio_mode: "tts_replace", header_enabled: true, header_theme: "cyber_cyan", footer_enabled: false, subtitle_preset: "bilingual_cinema", bilingual_subtitles: true, erase_original_subtitles: "none", target_language: "en", color_preset: "clean_vivid", director_prompt: "", builtin: true },
+  ];
+  const demoBrandKits = [
+    { id: "default", name: "曜金深邃（默认）", description: "深海蓝底 + 暖金重点字，稳重大气。", header_theme: "gold_dark", subtitle_preset: "douyin_bold_yellow", bg_color: "#0F172A", primary_color: "#FFFFFF", highlight_color: "#FACC15", default_footer_text: "收藏慢慢看 · 主页更新更多干货", builtin: true },
+    { id: "crimson_viral", name: "红黑爆款吸睛", description: "高对比红黑视觉冲击力，适合测评与避坑拆解。", header_theme: "crimson_pop", subtitle_preset: "douyin_bold_yellow", bg_color: "#18181B", primary_color: "#FFFFFF", highlight_color: "#FB7185", default_footer_text: "觉得有用点个赞 · 评论区聊聊看法", builtin: true },
+  ];
+  const demoRemixSettings = {
+    tts_enabled: false, tts_provider: "siliconflow", tts_source: "custom", tts_channel_id: "",
+    tts_base_url: "https://api.siliconflow.cn/v1", tts_api_path_mode: "auto",
+    tts_model: "FunAudioLLM/CosyVoice2-0.5B", tts_default_voice: "FunAudioLLM/CosyVoice2-0.5B:alex",
+    tts_speed: 1.0, tts_app_id: "", tts_proxy_mode: "direct", tts_proxy_url: "",
+    director_enabled: true, director_channel_id: "", director_model: "", vlm_channel_id: "", vlm_model: "",
+    output_dir: "media/remix", cache_dir: "media/remix/.cache", hw_accel: "auto", jianying_drafts_dir: "",
+    custom_recipes: [], brand_kits: [], custom_voices: [], bgm_library: [], broll_dirs: [],
+    tts_api_key_set: false, ffmpeg_ready: true, hw_encoders: ["h264_nvenc", "libx264"], selected_encoder: "h264_nvenc",
+    system_proxy_detected: "", jianying_detected_dir: "",
+    fonts: [{ name: "Microsoft YaHei", label: "微软雅黑（推荐）" }],
+    recipes: demoRemixRecipes, all_brand_kits: demoBrandKits,
+    safe_zones: { douyin: { label: "抖音", recommended_aspect: "9:16", top_pct: 0.10, bottom_pct: 0.22, right_pct: 0.15 } },
+    ai_channels: demoAiChannels,
+    transcript_tts_reusable: { available: false },
+    resolved: {
+      tts: { ready: false, credentials_ready: false, enabled: false, source: "custom", provider: "siliconflow", model: "FunAudioLLM/CosyVoice2-0.5B", voice: "FunAudioLLM/CosyVoice2-0.5B:alex", label: "免配音原声重制模式" },
+      director: { ready: false, channel_name: "示例默认渠道", model: "" },
+      encoder: "h264_nvenc",
+    },
+  };
+  const demoRemixProject = {
+    id: 301, title: "把普通的一天剪成电影感 Vlog（示例工程）", source_kind: "monitor", source_id: 101,
+    platform: "douyin", target_platform: "douyin", aspect: "9:16", output_mode: "video",
+    recipe_id: "vertical_title_frame", brand_kit_id: "default", status: "draft",
+    source_duration_sec: 42.0, scenes_count: 3, last_output_path: "", updated_at: iso(300) + "Z", created_at: iso(900) + "Z",
+    spec: {
+      version: 1, project_title: "把普通的一天剪成电影感 Vlog（示例工程）", target_platform: "douyin",
+      output_mode: "video", recipe_id: "vertical_title_frame", brand_kit_id: "default", editing_style: "highlight_cut",
+      canvas: { aspect: "9:16", width: 1080, height: 1920, fps: 30, fit_mode: "blur_bg_card", bg_color: "#0F172A", bg_blur_sigma: 28, safe_zone: "douyin" },
+      header_bar: { enabled: true, title: "手机拍出电影感 Vlog", subtitle: "3 个日常运镜与节奏留白技巧", theme: "gold_dark", font_scale: 1.0, x_pct: 0.5, top_margin_pct: 0.10, width_pct: 0.89 },
+      footer_bar: { enabled: true, text: "收藏慢慢看 · 主页更新更多创作干货", x_pct: 0.5, bottom_margin_pct: 0.14, font_scale: 1.0 },
+      watermark_masks: [], timing_strategy: "original_keep",
+      subtitles: { enabled: true, mode: "burn_ass", bilingual: false, style_preset: "douyin_bold_yellow", font_name: "Microsoft YaHei", font_size: 56, primary_color: "#FFFFFF", highlight_color: "#FACC15", outline_color: "#111827", box_bg_alpha: 0.45, x_pct: 0.5, y_pct: 0.74, max_chars_per_line: 14, highlight_keywords: ["电影感", "前 3 秒", "情绪转场"], erase_original: "none", erase_x_pct: 0.04, erase_y_pct: 0.68, erase_w_pct: 0.92, erase_h_pct: 0.16 },
+      audio_global: { bgm_path: "", bgm_volume: 0.18, bgm_ducking: true, normalize_lufs: true },
+      brand_assets: { logo_path: "", logo_corner: "top_right", logo_opacity: 0.85, intro_path: "", outro_path: "" },
+      cover: { mode: "auto_frame", frame_sec: 1.5, headline: "手机拍出电影感 Vlog", subheadline: "3 个节奏技巧", theme: "gold_dark" },
+      variant_policy: { enabled: false, speed_jitter_range: [1.01, 1.05], color_jitter: true, per_account_headline: false, strip_metadata: true },
+      scenes: [
+        { id: "sc_01", label: "黄金 3 秒反差钩子", enabled: true, visual: { kind: "title_card", source_path: "data/media/demo/work-001.mp4", start_sec: 0, end_sec: 5.5, speed: 1.0, zoom_ratio: 1.0, crop_x_bias: 0, crop_y_bias: -0.12, ken_burns: "zoom_in", color_preset: "clean_vivid", mirror: false, card_title: "质感 ≠ 昂贵器材", card_body: "决定生活 Vlog 电影感的，往往是前 3 秒的环境声与节奏留白。", shot_guide: "窗边自然光咖啡特写" }, audio_mode: "original_keep", original_volume: 1.0, narration: { text: "决定一条生活 Vlog 质感的，从来不是昂贵器材，而是前 3 秒的环境声和留白。", bilingual_text: "", language: "zh", voice: "", speed: 1.0, pause_after_sec: 0.18 }, callout: { enabled: true, text: "核心看点", position: "top_left" }, transition_out: { type: "smoothleft", duration_sec: 0.22 } },
+        { id: "sc_02", label: "三段情绪节奏推进", enabled: true, visual: { kind: "title_card", source_path: "data/media/demo/work-001.mp4", start_sec: 5.5, end_sec: 14.0, speed: 1.0, zoom_ratio: 1.15, crop_x_bias: 0, crop_y_bias: -0.12, ken_burns: "zoom_in", color_preset: "clean_vivid", mirror: false, card_title: "清晨 · 通勤 · 傍晚", card_body: "拆成三个 8 秒以内的情绪转场，保持统一暖色调。", shot_guide: "街景光影三连切" }, audio_mode: "original_keep", original_volume: 1.0, narration: { text: "把普通的一天拆成清晨、通勤与傍晚三个情绪转场，每段控制在 8 秒内。", bilingual_text: "", language: "zh", voice: "", speed: 1.0, pause_after_sec: 0.18 }, callout: { enabled: false, text: "", position: "top_left" }, transition_out: { type: "smoothleft", duration_sec: 0.22 } },
+        { id: "sc_03", label: "克制旁白收尾互动", enabled: true, visual: { kind: "title_card", source_path: "data/media/demo/work-001.mp4", start_sec: 14.0, end_sec: 22.0, speed: 1.0, zoom_ratio: 1.0, crop_x_bias: 0, crop_y_bias: -0.12, ken_burns: "zoom_out", color_preset: "warm_film", mirror: false, card_title: "手机也能拍出电影感", card_body: "用一句克制的旁白定调收尾，留一点余韵给观众。", shot_guide: "日落远景慢镜头" }, audio_mode: "original_keep", original_volume: 1.0, narration: { text: "最后用一句克制的旁白收尾，哪怕只用手机，也能把日常拍出电影感。", bilingual_text: "", language: "zh", voice: "", speed: 1.0, pause_after_sec: 0.18 }, callout: { enabled: false, text: "", position: "top_left" }, transition_out: { type: "none", duration_sec: 0.2 } },
+      ],
+    },
+  };
   function demoTranscriptRecord(overrides = {}) {
     const presetId = overrides.analysis_preset || "viral_breakdown";
     const presetObj = demoTranscriptPresets.find(p => p.id === presetId) || demoTranscriptPresets[0];
@@ -584,6 +639,21 @@
       const bid = Number(path.split("/").pop() || 1);
       return { id: bid, name: "在线演示批量文案提取", platform: "", source_kind: "monitor", items: [], preset_id: "clean_copy", total_count: 1, done_count: 1, failed_count: 0, skipped_count: 0, status: "done", cancel_requested: false, error: "" };
     }
+    if (path === "/api/remix/settings") return demoRemixSettings;
+    if (path === "/api/remix/recipes") return { items: demoRemixRecipes };
+    if (path === "/api/remix/brand-kits") return { items: demoBrandKits };
+    if (path === "/api/remix/projects") return { items: [demoRemixProject], total: 1, page: 1, page_size: 20, pages: 1 };
+    if (/^\/api\/remix\/projects\/\d+$/.test(path)) return demoRemixProject;
+    if (path === "/api/remix/jobs") return { items: [] };
+    if (path === "/api/remix/replicate/candidates") {
+      return {
+        items: contents("douyin").map((c, idx) => ({
+          uid: `monitor:${c.id}`, source_kind: "monitor", source_id: c.id, platform: "douyin",
+          title: c.desc, author_name: "示例创作者", like_count: c.like_count, comment_count: 28,
+          duration_sec: 42, has_transcript: idx === 0, cover_url: c.cover_url || "",
+        })),
+      };
+    }
     if (path === "/api/share-download/history") return shareHistory;
     if (/^\/api\/share-download\/history\/\d+\/preview$/.test(path)) return { media_type: "video", cover_url: "", medias: [] };
     if (path === "/api/notifications") return [{ id: 91, name: "演示通知渠道", type: "bark", enabled: true, config: {} }];
@@ -994,6 +1064,24 @@
         Object.assign(demoTranscriptSettings, body);
       } catch (_) {}
       return new Response(JSON.stringify({ ...demoTranscriptSettings }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "PUT" && url.pathname === "/api/remix/settings") {
+      try {
+        const body = JSON.parse(init && init.body ? init.body : "{}");
+        Object.assign(demoRemixSettings, body);
+      } catch (_) {}
+      return new Response(JSON.stringify({ ...demoRemixSettings }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "PUT" && /^\/api\/remix\/projects\/\d+$/.test(url.pathname)) {
+      try {
+        const body = JSON.parse(init && init.body ? init.body : "{}");
+        if (body.spec) demoRemixProject.spec = body.spec;
+        if (body.title) demoRemixProject.title = body.title;
+      } catch (_) {}
+      return new Response(JSON.stringify({ ...demoRemixProject }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (url.pathname.startsWith("/api/remix/") && method !== "GET") {
+      return new Response(JSON.stringify({ detail: "在线演示模式仅展示画布排版与分镜编辑交互；真实 FFmpeg 渲染、AI 导演与配音合成请在本地运行 CreatorHub 后使用。" }), { status: 400, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "PUT" && /^\/api\/transcripts\/\d+$/.test(url.pathname)) {
       let body = {};

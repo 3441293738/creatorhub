@@ -343,6 +343,8 @@ class BrowserManager:
         self._cdp_sessions: Dict[Any, Any] = {}
         self._backend_by_key: Dict[Any, str] = {}
         self._headless_by_key: Dict[Any, bool] = {}
+        self._background_headed_keys: set[Any] = set()
+        self._recent_storage_states: Dict[Any, tuple[float, dict]] = {}
         self._runtime_by_key: Dict[Any, str] = {}
         self._fallback_reason_by_key: Dict[Any, str] = {}
         self._proxy_signature_by_key: Dict[Any, str] = {}
@@ -721,6 +723,8 @@ class BrowserManager:
         async with self._cv_lock:
             for key in list(self._contexts):
                 await self._close_key_unlocked(key)
+            self._background_headed_keys.clear()
+            self._recent_storage_states.clear()
         if self._pw:
             await self._pw.stop()
         self._pw = None
@@ -1165,8 +1169,10 @@ class BrowserManager:
         return ""
 
     # ── 持久化 context ──
-    async def _launch_persistent(self, identity: Identity, headless: bool = True
+    async def _launch_persistent(self, identity: Identity, headless: bool = True,
+                                 *, start_minimized: bool = False
                                  ) -> BrowserContext:
+        requested_headless = bool(headless)
         effective_backend = self.effective_browser_backend(identity)
         if (effective_backend != FINGERPRINT_CHROMIUM_BACKEND
                 and self._browser_channel is None
@@ -1332,6 +1338,18 @@ class BrowserManager:
                         f"Chrome profile is already in use: {pdir}") from exc
             self._release_profile_lock(identity.key)
             raise
+        self._recent_storage_states.pop(identity.key, None)
+        background_headed = (not headless) and (start_minimized or requested_headless)
+        if background_headed:
+            self._background_headed_keys.add(identity.key)
+            # 后台强制有头（如 Fingerprint Chromium 禁用无头）或显式后台重试窗口，
+            # 在连接建立后第一时间通过 CDP 最小化，避免完成 UA/Cookie 初始化期间一直弹在前台。
+            init_pages = list(getattr(ctx, "pages", ()) or ())
+            if init_pages:
+                with suppress(Exception):
+                    await self._set_chromium_window_state(ctx, init_pages[0], "minimized")
+        else:
+            self._background_headed_keys.discard(identity.key)
         if relay is not None:
             previous = self._proxy_relays.pop(identity.key, None)
             if previous is not None and previous is not relay:
@@ -1437,6 +1455,7 @@ class BrowserManager:
         self._last_used.pop(key, None)
         self._backend_by_key.pop(key, None)
         self._headless_by_key.pop(key, None)
+        self._background_headed_keys.discard(key)
         self._runtime_by_key.pop(key, None)
         self._fallback_reason_by_key.pop(key, None)
         self._proxy_signature_by_key.pop(key, None)
@@ -1525,6 +1544,7 @@ class BrowserManager:
             self._last_used.pop(key, None)
             self._backend_by_key.pop(key, None)
             self._headless_by_key.pop(key, None)
+            self._background_headed_keys.discard(key)
             self._runtime_by_key.pop(key, None)
             self._fallback_reason_by_key.pop(key, None)
             self._proxy_signature_by_key.pop(key, None)
@@ -1576,6 +1596,11 @@ class BrowserManager:
             page_lock = self._xhs_page_locks.pop(old_key, None)
             if page_lock is not None:
                 self._xhs_page_locks[new_key] = page_lock
+            if old_key in self._background_headed_keys:
+                self._background_headed_keys.discard(old_key)
+                self._background_headed_keys.add(new_key)
+            if old_key in self._recent_storage_states:
+                self._recent_storage_states[new_key] = self._recent_storage_states.pop(old_key)
             return True
 
     async def context_for(self, identity: Identity) -> BrowserContext:
@@ -1743,23 +1768,73 @@ class BrowserManager:
             with suppress(Exception):
                 shutil.rmtree(profile)
 
+    async def _claim_startup_blank_page(
+            self, key: Any, ctx: BrowserContext):
+        """Reuse the single untouched startup about:blank tab of a background headed context.
+
+        Opening a second tab on a minimized Windows Chromium window restores
+        the OS window back to normal and leaves a leftover about:blank tab.
+        """
+        async with self._cv_lock:
+            if self._contexts.get(key) is not ctx:
+                return None
+            startup = self._startup_pages.get(key, ())
+            if not startup:
+                return None
+            try:
+                open_pages = [
+                    p for p in (getattr(ctx, "pages", ()) or ())
+                    if not p.is_closed()
+                ]
+            except Exception:
+                return None
+            if len(open_pages) != 1:
+                return None
+            candidate = open_pages[0]
+            if not any(candidate is initial for initial in startup):
+                return None
+            try:
+                if str(getattr(candidate, "url", "") or "") != "about:blank":
+                    return None
+            except Exception:
+                return None
+            self._startup_pages[key] = tuple(
+                initial for initial in startup if initial is not candidate
+            )
+            return candidate
+
     async def new_page(self, identity: Identity, block_media: bool = False):
-        """从账号常驻 context 开一个新 page(可屏蔽图片/视频/字体)。用完请 page.close()。"""
+        """从账号常驻 context 开一个新 page(可屏蔽图片/视频/字体)。用完请 finish_page()/page.close()。"""
         ctx = await self.context_for(identity)
-        try:
-            page = await ctx.new_page()
-        except Exception as exc:
-            # A user can close the headed Chromium window directly. Patchright
-            # then leaves the now-closed BrowserContext object in our cache for
-            # a short time, so the next click would otherwise fail forever with
-            # TargetClosedError. Evict and relaunch the same account profile
-            # once; login cookies are bridged again by context_for().
-            detail = f"{type(exc).__name__}: {exc}".lower()
-            if "targetclosed" not in detail and "has been closed" not in detail:
-                raise
-            await self.close_context(identity.key)
-            ctx = await self.context_for(identity)
-            page = await ctx.new_page()
+        is_bg_headed = identity.key in self._background_headed_keys
+        page = (
+            await self._claim_startup_blank_page(identity.key, ctx)
+            if is_bg_headed else None
+        )
+        if page is None:
+            try:
+                page = await ctx.new_page()
+            except Exception as exc:
+                # A user can close the headed Chromium window directly. Patchright
+                # then leaves the now-closed BrowserContext object in our cache for
+                # a short time, so the next click would otherwise fail forever with
+                # TargetClosedError. Evict and relaunch the same account profile
+                # once; login cookies are bridged again by context_for().
+                detail = f"{type(exc).__name__}: {exc}".lower()
+                if "targetclosed" not in detail and "has been closed" not in detail:
+                    raise
+                await self.close_context(identity.key)
+                ctx = await self.context_for(identity)
+                is_bg_headed = identity.key in self._background_headed_keys
+                page = (
+                    await self._claim_startup_blank_page(identity.key, ctx)
+                    if is_bg_headed else None
+                )
+                if page is None:
+                    page = await ctx.new_page()
+        if is_bg_headed:
+            with suppress(Exception):
+                await self._set_chromium_window_state(ctx, page, "minimized")
         if (
             self.effective_browser_backend(identity) == LOCAL_BACKEND
             and identity.identity_mode == "native"
@@ -1780,6 +1855,48 @@ class BrowserManager:
             with suppress(Exception):
                 await entry[1].drain_pending()
 
+    def _context_only_has_disposable_pages(
+            self, key: Any, context: BrowserContext, *, closing_page=None) -> bool:
+        """Return True iff *context* is still managed and has no non-startup tabs left."""
+        if context is None or self._contexts.get(key) is not context:
+            return False
+        startup = self._startup_pages.get(key, ())
+        try:
+            for remaining in context.pages:
+                if remaining is closing_page or remaining.is_closed():
+                    continue
+                if not any(remaining is initial for initial in startup):
+                    return False
+                if remaining.url != "about:blank":
+                    return False
+        except Exception:
+            # An incomplete inventory is not evidence of an empty window.
+            return False
+        return True
+
+    async def _cache_storage_state_before_close(
+            self, identity: Identity, context: BrowserContext) -> None:
+        """Snapshot live cookies/origins before closing an empty task context.
+
+        Health probes and profile refreshes call ``capture_live_storage_state``
+        immediately after ``fetch_*_self_profile`` returns. Keeping a short-lived
+        snapshot ensures closing a background forced-headed window never drops
+        refreshed session cookies.
+        """
+        if identity.account_id is None:
+            return
+        platform = str(getattr(identity, "platform", "") or "").strip().lower()
+        if not platform:
+            return
+        with suppress(Exception):
+            state = await capture_context_storage_state(
+                context,
+                platform=platform,
+                filter_cookies_by_platform=(platform == "rednote"),
+            )
+            if isinstance(state, dict) and isinstance(state.get("cookies"), list) and state["cookies"]:
+                self._recent_storage_states[identity.key] = (time.monotonic(), state)
+
     async def release_task_page(self, identity: Identity, page) -> bool:
         """Close a one-shot task and its otherwise-empty managed browser.
 
@@ -1789,36 +1906,45 @@ class BrowserManager:
         """
         key = identity.key
         context = getattr(page, "context", None) if page is not None else self._contexts.get(key)
+        should_close_context = False
         if context is not None:
             await self._flush_douyin_api_observer(key, context)
+            async with self._cv_lock:
+                should_close_context = self._context_only_has_disposable_pages(
+                    key, context, closing_page=page
+                )
+            if should_close_context:
+                await self._cache_storage_state_before_close(identity, context)
+        if should_close_context:
+            async with self._cv_lock:
+                if self._context_only_has_disposable_pages(
+                    key, context, closing_page=page
+                ):
+                    await self._close_key_unlocked(key)
+                    return True
         if page is not None:
             with suppress(Exception):
                 await page.close()
         async with self._cv_lock:
-            if context is None or self._contexts.get(key) is not context:
-                return False
-            startup = self._startup_pages.get(key, ())
-            try:
-                for remaining in context.pages:
-                    if remaining is page or remaining.is_closed():
-                        continue
-                    if not any(remaining is initial for initial in startup):
-                        return False
-                    if remaining.url != "about:blank":
-                        return False
-            except Exception:
-                # An incomplete inventory is not evidence of an empty window.
-                return False
-            await self._close_key_unlocked(key)
-            return True
+            if self._context_only_has_disposable_pages(
+                key, context, closing_page=page
+            ):
+                await self._close_key_unlocked(key)
+                return True
+        return False
 
     def is_context_headless(self, key: Any) -> bool:
         """Return True if the active managed context for *key* was launched headless."""
         return bool(self._headless_by_key.get(key, False))
 
+    def is_background_headed_context(self, key: Any) -> bool:
+        """Return True if the active managed context was forced headed for background work."""
+        return key in self._background_headed_keys
+
     async def finish_page(self, identity: Identity, page) -> bool:
-        """Close a task page, and also release its idle context when resident reuse is off."""
-        if not self.resident_sessions:
+        """Close a task page, and release its idle context when resident reuse is off
+        or when it is a background forced-headed window (avoids leftover blank windows)."""
+        if not self.resident_sessions or identity.key in self._background_headed_keys:
             return await self.release_task_page(identity, page)
         if page is not None:
             with suppress(Exception):
@@ -2102,6 +2228,7 @@ class BrowserManager:
 
     async def close_context(self, key):
         async with self._cv_lock:
+            self._recent_storage_states.pop(key, None)
             await self._close_key_unlocked(key)
 
     async def capture_live_storage_state(self, identity: Identity) -> Optional[dict]:
@@ -2109,6 +2236,9 @@ class BrowserManager:
         key = identity.key
         ctx = self._contexts.get(key)
         if ctx is None:
+            cached = self._recent_storage_states.pop(key, None)
+            if cached is not None and (time.monotonic() - cached[0]) <= 30.0:
+                return cached[1]
             return None
         platform = str(getattr(identity, "platform", "") or "").strip().lower()
         try:
@@ -2175,7 +2305,8 @@ class BrowserManager:
         )
         await self.close_context(identity.key)
         await self._close_same_profile_aliases(identity)
-        ctx = await self._launch_persistent(identity, headless=False)
+        ctx = await self._launch_persistent(
+            identity, headless=False, start_minimized=minimized)
         effective_backend = self.effective_browser_backend(identity)
         runtime_id = (
             self.effective_fingerprint_runtime_id(identity)

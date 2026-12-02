@@ -64,8 +64,15 @@ async def open_youtube_page(
     try:
         yield page
     finally:
+        if not headed:
+            finish = getattr(mgr, "finish_page", None)
+            if callable(finish):
+                with suppress(Exception):
+                    await finish(identity, page)
+                return
         with suppress(Exception):
-            await page.close()
+            if not page.is_closed():
+                await page.close()
 
 
 def _is_email_str(val: str) -> bool:

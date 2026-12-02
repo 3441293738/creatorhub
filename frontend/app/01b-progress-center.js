@@ -15,6 +15,8 @@
     comment_rule: { label: "自动评论", tab: "autocomment" },
     transcript: { label: "文案提取", tab: "media-hub" },
     transcript_batch: { label: "批量提文案", tab: "media-hub" },
+    remix: { label: "视频二创", tab: "remix-studio" },
+    remix_variant: { label: "多号变体", tab: "publish" },
     runtime: { label: "系统组件", tab: "accounts" },
     task: { label: "后台任务", tab: "queue" },
   };
@@ -424,8 +426,18 @@
     if (!task) return;
     const cat = CATEGORY_META[task.category] || CATEGORY_META.task;
     const targetTab = task.source_tab || cat.tab || "queue";
-    if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !["share-download", "accounts", "queue", "media-hub"].includes(targetTab)) {
+    if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !["share-download", "accounts", "queue", "media-hub", "remix-studio"].includes(targetTab)) {
       if (typeof switchPlatform === "function") switchPlatform(task.platform);
+    }
+    if (task.category === "remix" && task.extra?.project_id) {
+      const pid = Number(task.extra.project_id);
+      window.__chRemixProjectId = pid;
+      if (typeof switchTab === "function") switchTab("remix-studio", true);
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent("creatorhub:remix:open-project", { detail: { project_id: pid } }));
+      }, 60);
+      toggleDrawer(false);
+      return;
     }
     if (task.category === "transcript" && task.extra?.source_kind && task.extra?.source_id) {
       const preset = {

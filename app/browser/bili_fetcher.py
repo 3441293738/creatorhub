@@ -71,11 +71,18 @@ async def fetch_bili_self_profile(
     except Exception as exc:
         return {}, f"browser:{type(exc).__name__}:{exc}"
     finally:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_bili_videos(

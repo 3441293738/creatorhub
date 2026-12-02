@@ -35,6 +35,7 @@ from . import comment_rules
 from . import community
 from . import notifications
 from . import transcripts
+from . import remix
 from . import pages
 
 
@@ -83,6 +84,7 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(community.router)
     app.include_router(notifications.router)
     app.include_router(transcripts.router)
+    app.include_router(remix.router)
     app.include_router(pages.router)
     app.include_router(
         create_agent_router(

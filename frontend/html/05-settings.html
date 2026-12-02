@@ -351,7 +351,7 @@
               <b>💻 本地离线语音服务</b>
               <span class="tr-scene-badge">免费免 Key</span>
             </div>
-            <p>连接本机自建 <code>faster-whisper-server</code> 或 <code>whisper.cpp</code>，全程免密钥零费用。</p>
+            <p>连接本机自建的 OpenAI 兼容离线语音转写端口，全程免密钥零费用。</p>
           </button>
 
           <button type="button" class="tr-scene-card" data-tr-scene="custom_asr" onclick="selectTrQuickScene('custom_asr')">
@@ -479,7 +479,7 @@
             <select id="tr-llm-model-select" onchange="onTrLlmModelPickerChange()"></select>
           </div>
           <div class="form-field">
-            <label for="tr-proxy-mode">网络访问方式（开启 Clash/v2ray 请选跟随系统代理）</label>
+            <label for="tr-proxy-mode">网络访问方式（开启本地代理软件时请选跟随系统代理）</label>
             <select id="tr-proxy-mode" onchange="onTrProxyModeChange()">
               <option value="direct">直连（本机未开代理软件时选用）</option>
               <option value="system" id="tr-proxy-sys-opt">跟随本机系统代理（开启代理软件时必选）</option>
@@ -521,7 +521,7 @@
               </label>
               <label class="switch-row" style="padding:7px 10px">
                 <input type="checkbox" id="tr-sidecar-md" checked>
-                <span class="switch-copy"><b>自动在原视频旁生成 <code>.transcript.md</code>（供本地 Codex / AI 直接读取）</b></span>
+                <span class="switch-copy"><b>自动在原视频旁生成 <code>.transcript.md</code>（供本地归档或外部 AI 工具直接读取）</b></span>
               </label>
               <label class="switch-row" style="padding:7px 10px">
                 <input type="checkbox" id="tr-sidecar-srt" checked>
@@ -612,6 +612,9 @@
         <button type="button" onclick="saveTranscriptSettings()"><svg><use href="#i-check"/></svg>保存设置</button>
       </div>
     </div>
+  </div>
+  <div class="card" data-section="remix">
+    <div id="wb-remix-settings-root"></div>
   </div>
   <div class="card eng-card" id="engine-settings-card" data-section="engine">
     <div class="card-head">

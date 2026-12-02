@@ -12,7 +12,6 @@ playwright-report/
 # Local verification, rollback, and temporary agent outputs
 .analysis/
 artifacts/
-.codex-*/
 *.tmp
 
 # Virtualenv
@@ -39,8 +38,9 @@ dist/
 GEMINI.md
 AGENTS.md
 
-# Runtime data (login states, downloaded media, sqlite db, uploads)
+# Runtime data (login states, downloaded media, remix outputs/caches, sqlite db, uploads)
 data/
+media/
 logs/
 *.db
 config.yaml

@@ -72,7 +72,7 @@ def is_loopback_target(target_url: str) -> bool:
 
 
 def is_fake_ip_target(target_url: str) -> bool:
-    """检测目标域名是否被 Clash/Mihomo/Sing-box 等解析为 198.18.0.0/15 Fake-IP。"""
+    """检测目标域名是否被本地 TUN 代理模式解析为 198.18.0.0/15 Fake-IP 地址段。"""
     try:
         host = (urlsplit(target_url).hostname or "").strip()
         if not host or host in {"127.0.0.1", "localhost", "::1"}:

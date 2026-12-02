@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import json
 import logging
 import re
@@ -70,6 +71,29 @@ from app.platforms.facebook.urls import (
 )
 
 _log = logging.getLogger("creatorhub.browser.facebook")
+
+
+async def _open_facebook_page(mgr: BrowserManager, identity: Identity):
+    """获取 Facebook 读取页面（优先经由 BrowserManager.new_page 以复用最小化空白页并对齐本地环境）。"""
+    new_page = getattr(mgr, "new_page", None)
+    if callable(new_page):
+        page = await new_page(identity, block_media=False)
+        return page.context, page
+    ctx = await mgr.context_for(identity)
+    page = await ctx.new_page()
+    return ctx, page
+
+
+async def _close_facebook_page(mgr: BrowserManager, identity: Identity, page) -> None:
+    """关闭任务标签，并在后台强制有头或非常驻模式下回收仅剩空白页的浏览器窗口。"""
+    finish = getattr(mgr, "finish_page", None)
+    if callable(finish):
+        with suppress(Exception):
+            await finish(identity, page)
+        return
+    with suppress(Exception):
+        if page is not None and not page.is_closed():
+            await page.close()
 
 
 def _attach_gql_request_observer(page):
@@ -463,9 +487,12 @@ _DOM_EXTRACT_SELF_PROFILE_JS = """() => {
         if (title && !/facebook|log in|登录/i.test(title)) out.nickname = title;
     }
 
-    const svgImg = document.querySelector('div[role="main"] svg image[xlink\\:href], div[role="main"] svg image[href]');
-    if (svgImg) {
-        out.avatar = svgImg.getAttribute('xlink:href') || svgImg.getAttribute('href') || '';
+    for (const svgImg of document.querySelectorAll('div[role="main"] svg image')) {
+        const av = svgImg.getAttribute('xlink:href') || svgImg.getAttribute('href') || '';
+        if (av) {
+            out.avatar = av;
+            break;
+        }
     }
     if (!out.avatar) {
         const img = document.querySelector('div[role="main"] img[src*="scontent"]');
@@ -492,8 +519,7 @@ _DOM_EXTRACT_SELF_PROFILE_JS = """() => {
 
 async def fetch_facebook_self_profile(mgr: BrowserManager, identity: Identity) -> Tuple[Dict[str, Any], str]:
     """在账号隔离浏览器中打开 `/profile.php`，读取本账号资料、统计与公共主页列表。"""
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     try:
         await page.goto(PROFILE_ME_URL, wait_until="domcontentloaded", timeout=40000)
         await human_wait(page, 2200)
@@ -537,17 +563,12 @@ async def fetch_facebook_self_profile(mgr: BrowserManager, identity: Identity) -
     except Exception as exc:
         return {}, f"抓取 Facebook 资料失败: {exc!r}"
     finally:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_pages(mgr: BrowserManager, identity: Identity) -> Tuple[List[Dict[str, Any]], str]:
     """同步当前账号管理的 Facebook 公共主页列表。"""
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     captured: Dict[str, Dict[str, Any]] = {}
 
     async def on_response(resp):
@@ -607,11 +628,7 @@ async def fetch_facebook_pages(mgr: BrowserManager, identity: Identity) -> Tuple
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_groups(
@@ -621,8 +638,7 @@ async def fetch_facebook_groups(
     max_scrolls: int = 8,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """同步当前账号已加入的 Facebook 群组列表。"""
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     captured: Dict[str, Dict[str, Any]] = {}
 
     async def on_response(resp):
@@ -688,11 +704,7 @@ async def fetch_facebook_groups(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_user_posts(
@@ -707,8 +719,7 @@ async def fetch_facebook_user_posts(
     """抓取 Facebook 个人主页 / 公共主页 / 群组时间线帖子（GraphQL 拦截 + DOM 双层提取）。"""
     known = set(known_ids or ())
     target_url = profile_url(user_ref)
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
 
     items_by_id: Dict[str, Dict[str, Any]] = {}
     scores_by_id: Dict[str, int] = {}
@@ -798,11 +809,7 @@ async def fetch_facebook_user_posts(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_search(
@@ -820,8 +827,7 @@ async def fetch_facebook_search(
     if not kw:
         return [], "关键词不能为空"
     search_url = post_search_url(kw, content_type=content_type, recent=recent)
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     items_by_id: Dict[str, Dict[str, Any]] = {}
     scores_by_id: Dict[str, int] = {}
 
@@ -883,11 +889,7 @@ async def fetch_facebook_search(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_entities_search(
@@ -912,8 +914,7 @@ async def fetch_facebook_entities_search(
     else:
         url = group_find_url(kw, public_only=public_only)
 
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     captured: Dict[str, Dict[str, Any]] = {}
 
     async def on_response(resp):
@@ -1015,11 +1016,7 @@ async def fetch_facebook_entities_search(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_post_detail(
@@ -1029,8 +1026,7 @@ async def fetch_facebook_post_detail(
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """在隔离浏览器打开单条 Facebook 帖子 / 视频 / Reels 链接并提取完整结构。"""
     target_url = normalize_facebook_url(post_url_raw)
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     captured_posts: List[Dict[str, Any]] = []
 
     async def on_response(resp):
@@ -1089,11 +1085,7 @@ async def fetch_facebook_post_detail(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_comments(
@@ -1105,8 +1097,7 @@ async def fetch_facebook_comments(
 ) -> Tuple[List[Dict[str, Any]], str]:
     """抓取 Facebook 帖子 / 视频 / Reels 下的评论列表（GraphQL 拦截 + DOM 双层提取）。"""
     target_url = group_post_url_from_photo(post_url_raw) or normalize_facebook_url(post_url_raw)
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     comments_by_id: Dict[str, Dict[str, Any]] = {}
 
     async def on_response(resp):
@@ -1248,11 +1239,7 @@ async def fetch_facebook_comments(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_follows(
@@ -1272,8 +1259,7 @@ async def fetch_facebook_follows(
     else:
         nav_url = following_url(user_ref) if user_ref else FRIENDS_ME_URL
 
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     users: Dict[str, Dict[str, Any]] = {}
 
     try:
@@ -1369,11 +1355,7 @@ async def fetch_facebook_follows(
     except Exception as exc:
         return list(users.values()), f"抓取 Facebook 关系列表失败: {exc!r}"
     finally:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_dm_conversations(
@@ -1383,8 +1365,7 @@ async def fetch_facebook_dm_conversations(
     max_scrolls: int = 6,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """同步 Facebook Messenger 收件箱会话列表（导航 `/messages/t/`）。"""
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     try:
         await page.goto(MESSAGES_URL, wait_until="domcontentloaded", timeout=45000)
         await human_wait(page, 3000)
@@ -1439,11 +1420,7 @@ async def fetch_facebook_dm_conversations(
     except Exception as exc:
         return [], f"同步 Facebook Messenger 会话失败: {exc!r}"
     finally:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)
 
 
 async def fetch_facebook_dm_history(
@@ -1457,8 +1434,7 @@ async def fetch_facebook_dm_history(
     cid = str(conv_id or "").strip()
     if not cid:
         return [], "缺少 Messenger 会话 ID"
-    ctx = await mgr.context_for(identity)
-    page = await ctx.new_page()
+    ctx, page = await _open_facebook_page(mgr, identity)
     try:
         await page.goto(dm_thread_url(cid), wait_until="domcontentloaded", timeout=45000)
         await human_wait(page, 3000)
@@ -1499,8 +1475,4 @@ async def fetch_facebook_dm_history(
     except Exception as exc:
         return [], f"同步 Facebook Messenger 历史消息失败: {exc!r}"
     finally:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        await _close_facebook_page(mgr, identity, page)

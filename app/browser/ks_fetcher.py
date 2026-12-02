@@ -1026,10 +1026,17 @@ async def fetch_ks_self_profile(mgr: BrowserManager, identity: Identity,
     except Exception as e:
         error = f"{e!r}"
     finally:
-        try:
-            await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                await page.close()
+            except Exception:
+                pass
 
     if not result:
         if logged_out and not error:

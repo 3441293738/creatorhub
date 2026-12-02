@@ -29,6 +29,11 @@ export function MatrixBatchPublisher({ ctx }) {
   const [staggerMinutes, setStaggerMinutes] = useState("10");
   const [sourceMeta, setSourceMeta] = useState({ source_platform: "", source_content_id: null });
   const [overrides, setOverrides] = useState({}); // { [platform]: { title, visibility } }
+  const [autoVariants, setAutoVariants] = useState(false);
+  const [varSpeedJitter, setVarSpeedJitter] = useState(true);
+  const [varColorJitter, setVarColorJitter] = useState(true);
+  const [varAutoAspect, setVarAutoAspect] = useState(true);
+  const [variantBusyMsg, setVariantBusyMsg] = useState("");
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -48,6 +53,21 @@ export function MatrixBatchPublisher({ ctx }) {
       if (preset.media_paths?.length) {
         setMediaType(preset.media_type === "images" ? "images" : "video");
         setUploadedFiles(preset.media_paths.map(p => ({ path: p, name: String(p).split(/[\\/]/).pop() || p })));
+      }
+      if (preset.cover_path) {
+        setCoverFile(prev => {
+          if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
+            try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+          }
+          return {
+            path: preset.cover_path,
+            name: String(preset.cover_path).split(/[\\/]/).pop() || "cover.jpg",
+            previewUrl: preset.cover_preview_url || "",
+          };
+        });
+      }
+      if (preset.auto_variants !== undefined) {
+        setAutoVariants(Boolean(preset.auto_variants));
       }
       if (preset.title !== undefined) setTitle(preset.title);
       if (preset.desc !== undefined) setDesc(preset.desc);
@@ -245,6 +265,32 @@ export function MatrixBatchPublisher({ ctx }) {
         if (Number.isNaN(dt.getTime())) throw new Error("预约时间格式无效");
         isoWhen = dt.toISOString();
       }
+      let accountMediaOverrides = {};
+      let accountCoverOverrides = {};
+      if (autoVariants && !saveAsDraft && mediaType === "video" && uploadedFiles.length > 0 && selectedAccounts.length >= 1) {
+        setVariantBusyMsg(`正在为 ${selectedAccounts.length} 个账号派生专属防重变体视频（可在右上角活动中心查看实时进度）…`);
+        const varRes = await matrixApi("/api/remix/variants/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            account_ids: selectedAccounts.map(a => a.id),
+            source_path: uploadedFiles[0].path,
+            headline: title.trim(),
+            variant_policy: {
+              enabled: true,
+              speed_jitter_range: varSpeedJitter ? [1.01, 1.05] : [1.0, 1.0],
+              color_jitter: Boolean(varColorJitter),
+              auto_platform_aspect: Boolean(varAutoAspect),
+              strip_metadata: true,
+            },
+            wait: true,
+          }),
+        });
+        accountMediaOverrides = varRes.account_media_map || {};
+        accountCoverOverrides = varRes.account_cover_map || {};
+        setVariantBusyMsg("");
+      }
+
       const res = await matrixApi("/api/matrix/publish-batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -263,6 +309,8 @@ export function MatrixBatchPublisher({ ctx }) {
           source_platform: sourceMeta.source_platform,
           source_content_id: sourceMeta.source_content_id,
           platform_overrides: overrides,
+          account_media_overrides: accountMediaOverrides,
+          account_cover_overrides: accountCoverOverrides,
         }),
       });
       const kindLabel = saveAsDraft
@@ -284,6 +332,7 @@ export function MatrixBatchPublisher({ ctx }) {
     } catch (err) {
       matrixToast("矩阵群发提交失败：" + err.message, "err");
     } finally {
+      setVariantBusyMsg("");
       setSubmitting(false);
     }
   };
@@ -524,6 +573,46 @@ export function MatrixBatchPublisher({ ctx }) {
             </div>
             <input id="mx-pub-when" type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} />
           </div>
+
+          {mediaType === "video" && (
+            <div className={`rx-variant-card ${autoVariants ? "is-on" : ""}`}>
+              <label className="rx-variant-head">
+                <input
+                  type="checkbox"
+                  checked={autoVariants}
+                  onChange={e => setAutoVariants(e.target.checked)}
+                />
+                <div>
+                  <b>按账号自动派生独立变体（防重 + 跨平台画幅自动适配）</b>
+                  <p className="mut">
+                    开启后，提交前会为每个勾选账号生成不同 MD5、微变速、微裁切且清除元数据的专属 MP4；横屏源视频发往抖音/TikTok/小红书时自动转 9:16 或 3:4 模糊质感卡。
+                  </p>
+                </div>
+              </label>
+              {autoVariants && (
+                <div className="rx-variant-opts">
+                  <label className="mx-inline-check">
+                    <input type="checkbox" checked={varAutoAspect} onChange={e => setVarAutoAspect(e.target.checked)} />
+                    <span>按目标平台自动适配画幅（9:16 / 3:4 / 原画幅）</span>
+                  </label>
+                  <label className="mx-inline-check">
+                    <input type="checkbox" checked={varSpeedJitter} onChange={e => setVarSpeedJitter(e.target.checked)} />
+                    <span>变速微扰（1.01x ~ 1.05x）</span>
+                  </label>
+                  <label className="mx-inline-check">
+                    <input type="checkbox" checked={varColorJitter} onChange={e => setVarColorJitter(e.target.checked)} />
+                    <span>色彩与对比度微扰</span>
+                  </label>
+                </div>
+              )}
+              {variantBusyMsg && (
+                <div className="rx-variant-busy" role="status">
+                  <Icon name="sparkles" />
+                  <span>{variantBusyMsg}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Preview & Per-Platform Title Cap / Override Inspector */}

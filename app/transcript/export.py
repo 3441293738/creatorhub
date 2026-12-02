@@ -78,7 +78,7 @@ def _synthesize_segments_from_text(text: str, total_duration: float = 0.0) -> li
 
 
 def render_transcript_srt(rec: ContentTranscript) -> str:
-    """将记录分段渲染为标准 SubRip (.srt) 字幕文本，可直接导入剪映 / Premiere。"""
+    """将记录分段渲染为标准 SubRip (.srt) 字幕文本，可直接导入主流剪辑软件。"""
     raw_segments: list[dict[str, Any]] = _parse_json_safe(rec.segments_json, [])
     segments = expand_coarse_segments(raw_segments, total_duration=float(rec.duration_seconds or 0.0))
     if not segments:
@@ -99,7 +99,7 @@ def render_transcript_srt(rec: ContentTranscript) -> str:
 
 
 def render_transcript_markdown(rec: ContentTranscript) -> str:
-    """生成结构清晰、对人类阅读与本地 Codex / Claude Code / Obsidian 友好的标准 Markdown。"""
+    """生成结构清晰、便于本地阅读归档与外部工具读取的标准 Markdown。"""
     pf_label = PLATFORM_LABELS.get(rec.platform, rec.platform or "通用")
     preset = find_analysis_preset(rec.analysis_preset)
     structured: dict[str, Any] = _parse_json_safe(rec.structured_json, {})

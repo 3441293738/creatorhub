@@ -263,11 +263,24 @@ def update_health_check() -> int:
                 media_prep as transcript_media_prep,
                 pipeline as transcript_pipeline,
             )
+            from app.remix import (
+                config as remix_config,
+                director as remix_director,
+                overlay as remix_overlay,
+                pipeline as remix_pipeline,
+                probe as remix_probe,
+                replicate as remix_replicate,
+                schema as remix_schema,
+                subtitle as remix_subtitle,
+                toolkit as remix_toolkit,
+                tts as remix_tts,
+            )
             from app.agent import mcp_server as agent_mcp_server, tools as agent_tools
             from app.api import (
                 diagnostics as api_diagnostics,
                 matrix as api_matrix,
                 progress as api_progress,
+                remix as api_remix,
                 transcripts as api_transcripts,
             )
             from desktop.controller import Controller

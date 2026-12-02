@@ -46,6 +46,8 @@ from app.models import (
     MatrixGroup,
     MonitorTarget,
     PublishTask,
+    RemixJob,
+    RemixProject,
     ShareDownloadRecord,
 )
 from app.platforms.rednote import has_web_session as rednote_has_web_session, weighted_truncate
@@ -1542,7 +1544,7 @@ async def list_media_hub(
 ):
     pf_filter = _norm_platform(platform)
     src = str(source_kind or "all").strip().lower()
-    if src not in {"all", "monitor", "collection", "own", "share", "local"}:
+    if src not in {"all", "monitor", "collection", "own", "share", "local", "remix"}:
         src = "all"
     m_type = str(media_type or "").strip().lower()
     query_text = str(q or "").strip().lower()
@@ -1551,7 +1553,7 @@ async def list_media_hub(
     page_size = max(1, min(120, int(page_size or 24)))
 
     unified: list[dict[str, Any]] = []
-    source_counts = {"monitor": 0, "collection": 0, "own": 0, "share": 0, "local": 0}
+    source_counts = {"monitor": 0, "collection": 0, "own": 0, "share": 0, "local": 0, "remix": 0}
 
     with get_session() as session:
         # 一次性加载最新文案状态索引，供卡片徽章和「仅已提文案」快筛使用
@@ -1813,6 +1815,79 @@ async def list_media_hub(
                 "_captured_ts": r.created_at.timestamp() if r.created_at else 0,
             })
 
+        # 6) 视频二创工坊成片 / 图文集记录 (source_kind == 'remix')
+        rx_jobs = session.exec(
+            select(RemixJob).where(
+                RemixJob.status == "completed",
+                RemixJob.job_kind.in_(("render_video", "render_carousel")),
+            )
+        ).all()
+        rx_proj_ids = list({j.project_id for j in rx_jobs if j.project_id})
+        rx_proj_map = {
+            p.id: p
+            for p in (
+                session.exec(select(RemixProject).where(RemixProject.id.in_(rx_proj_ids))).all()
+                if rx_proj_ids
+                else []
+            )
+            if p.id is not None
+        }
+        for r in rx_jobs:
+            proj = rx_proj_map.get(r.project_id)
+            rx_pf = (proj.target_platform if proj else "douyin") or "douyin"
+            if rx_pf not in ALL_PLATFORMS:
+                rx_pf = "douyin"
+            if pf_filter and rx_pf != pf_filter:
+                continue
+            local_files = _resolve_record_local_files("remix", r)
+            if not local_files:
+                continue
+            source_counts["remix"] += 1
+            if src not in {"all", "remix"}:
+                continue
+            norm_mtype = "images" if r.job_kind == "render_carousel" else "video"
+            if m_type in {"video", "images"} and norm_mtype != m_type:
+                continue
+            if min_likes > 0:
+                continue
+            rx_title = (proj.title if proj else "") or f"二创成品 #{r.id}"
+            if query_text and query_text not in f"{rx_title} {rx_pf} {proj.recipe_id if proj else ''}".lower():
+                continue
+            has_rx_cov = bool(r.cover_path and Path(r.cover_path).is_file())
+            rx_cov_url = (
+                f"/api/remix/jobs/{r.id}/cover"
+                if has_rx_cov
+                else (
+                    f"/api/matrix/media-hub/local-file?source_kind=remix&id={r.id}&index=0"
+                    if norm_mtype == "images"
+                    else ""
+                )
+            )
+            ts_dt = r.finished_at or r.created_at
+            unified.append({
+                "uid": f"remix:{r.id}",
+                "source_kind": "remix",
+                "id": r.id,
+                "platform": rx_pf,
+                "aweme_id": f"remix_{r.id}",
+                "desc": rx_title,
+                "author_name": "二创工坊",
+                "group_name": (proj.recipe_id if proj else "") or "",
+                "source_label": "二创成品",
+                "media_type": norm_mtype,
+                "cover_url": rx_cov_url,
+                "duration": int(round(float(r.duration_seconds or 0))),
+                "like_count": 0,
+                "comment_count": 0,
+                "play_count": 0,
+                "download_status": "done",
+                "local_ready": True,
+                "local_path": str(local_files[0]),
+                "create_time": int(ts_dt.timestamp()) if ts_dt else 0,
+                "captured_at": utc_iso(ts_dt),
+                "_captured_ts": ts_dt.timestamp() if ts_dt else 0,
+            })
+
     # 附加文案提取状态标记并支持「仅已提文案」筛选
     filtered_unified: list[dict[str, Any]] = []
     for row in unified:
@@ -1963,6 +2038,33 @@ async def media_hub_detail(source_kind: str, id: int):
             can_repost = bool(local_files and rec.media_type in {"video", "images"})
             like_count = 0
             comment_count = 0
+        elif kind == "remix":
+            rec = session.get(RemixJob, id)
+            if not rec:
+                raise HTTPException(404, "二创成品记录不存在")
+            proj = session.get(RemixProject, rec.project_id) if rec.project_id else None
+            local_files = _resolve_record_local_files("remix", rec)
+            raw_pf = (proj.target_platform if proj else "douyin") or "douyin"
+            platform = raw_pf if raw_pf in ALL_PLATFORMS else "douyin"
+            aweme_id = f"remix_{rec.id}"
+            desc = (proj.title if proj else "") or f"二创成品 #{rec.id}"
+            has_rx_cov = bool(rec.cover_path and Path(rec.cover_path).is_file())
+            cover_url = (
+                f"/api/remix/jobs/{rec.id}/cover"
+                if has_rx_cov
+                else (
+                    f"/api/matrix/media-hub/local-file?source_kind=remix&id={rec.id}&index=0"
+                    if (local_files and rec.job_kind == "render_carousel")
+                    else ""
+                )
+            )
+            remote_medias = []
+            media_type = "images" if rec.job_kind == "render_carousel" else "video"
+            local_path = str(local_files[0]) if local_files else ""
+            source_url = ""
+            can_repost = bool(local_files)
+            like_count = 0
+            comment_count = 0
         else:
             raise HTTPException(400, "未知内容来源类型")
 
@@ -2081,6 +2183,8 @@ async def serve_media_hub_local_file(source_kind: str, id: int, index: int = 0):
             if kind == "share"
             else session.get(ContentTranscript, id)
             if kind == "local"
+            else session.get(RemixJob, id)
+            if kind == "remix"
             else None
         )
         if not rec:
@@ -2116,6 +2220,8 @@ async def reveal_media_hub_file(body: MediaRevealIn, request: Request):
             if kind == "share"
             else session.get(ContentTranscript, body.id)
             if kind == "local"
+            else session.get(RemixJob, body.id)
+            if kind == "remix"
             else None
         )
         if not rec:
@@ -2174,6 +2280,8 @@ class MatrixBatchPublishIn(BaseModel):
     source_platform: str = ""
     source_content_id: int | None = None
     platform_overrides: dict[str, MatrixPublishOverrideIn] = PydanticField(default_factory=dict)
+    account_media_overrides: dict[int, list[str]] = PydanticField(default_factory=dict)
+    account_cover_overrides: dict[int, str] = PydanticField(default_factory=dict)
 
 
 @router.post("/api/matrix/publish-batch")
@@ -2232,10 +2340,16 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
                 eff_vis = "public"
             bili_opts = dict((ov.bili_options if ov else {}) or {})
             yt_opts = dict((ov.yt_options if ov else {}) or {})
-            raw_cover = (ov.cover_path if (ov and ov.cover_path is not None) else body.cover_path) or ""
+            acc_cov_ov = (body.account_cover_overrides.get(aid) or "").strip()
+            raw_cover = (
+                acc_cov_ov
+                or (ov.cover_path if (ov and ov.cover_path is not None) else body.cover_path)
+                or ""
+            )
 
-            # 校验该平台媒体合法性（Twitter 图集若超过 4 张自动截取前 4 张，Facebook 最多 20 张）
-            candidate_paths = list(body.media_paths or [])
+            # 校验该平台媒体合法性（优先使用账号专属派生变体文件覆盖）
+            acc_media_ov = [str(p).strip() for p in (body.account_media_overrides.get(aid) or []) if str(p).strip()]
+            candidate_paths = acc_media_ov if acc_media_ov else list(body.media_paths or [])
             if acc.platform == "twitter" and body.media_type == "images" and len(candidate_paths) > 4:
                 candidate_paths = candidate_paths[:4]
             if acc.platform == "instagram" and len(candidate_paths) > 10:

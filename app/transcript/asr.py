@@ -2,7 +2,7 @@
 
 安全边界：
 - 默认 trust_env=False（按配置支持 direct / system / custom 代理），不跟随重定向；
-- 支持 API Key 留空连接本地 faster-whisper-server / whisper.cpp 等自建服务；
+- 支持 API Key 留空连接本地离线语音转写兼容服务；
 - 自动协商 verbose_json -> json -> text 响应格式，并自动累加分片时间戳偏移；
 - 所有异常信息经过脱敏处理，绝不回显 API Key 或敏感上游报文。
 """

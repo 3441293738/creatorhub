@@ -19,6 +19,7 @@ const SOURCE_TABS = [
   { key: "own", label: "自有已发" },
   { key: "share", label: "链接下载" },
   { key: "local", label: "本地提取" },
+  { key: "remix", label: "二创成品" },
 ];
 
 const FALLBACK_PRESETS = [
@@ -273,14 +274,22 @@ export function MediaHubGallery({ ctx }) {
       }
     };
 
+    const onRemixDone = e => {
+      if (e.detail?.status === "completed" && ctx.tab === "media-hub") {
+        loadList({ silent: true });
+      }
+    };
+
     window.addEventListener("creatorhub:matrix:refresh", onRefresh);
     window.addEventListener("creatorhub:media-select", onSelect);
     window.addEventListener("creatorhub:sse:transcript_updated", onTrEvent);
+    window.addEventListener("creatorhub:sse:remix_updated", onRemixDone);
     window.addEventListener("creatorhub:progress:update", onProg);
     return () => {
       window.removeEventListener("creatorhub:matrix:refresh", onRefresh);
       window.removeEventListener("creatorhub:media-select", onSelect);
       window.removeEventListener("creatorhub:sse:transcript_updated", onTrEvent);
+      window.removeEventListener("creatorhub:sse:remix_updated", onRemixDone);
       window.removeEventListener("creatorhub:progress:update", onProg);
     };
   }, [loadList, ctx.tab, ctx.globalMode, selected?.source_kind, selected?.id, refreshSelectedTranscript]);
@@ -555,6 +564,45 @@ export function MediaHubGallery({ ctx }) {
         : `已将文案与素材带入「${pfName} 同平台多号群发」编辑器`,
       "ok"
     );
+  };
+
+  const sendToRemixStudio = () => {
+    if (!detail?.local_file_paths?.length) {
+      matrixToast("请先将该作品视频或图片下载到本地，再进入视频二创工坊", "info");
+      return;
+    }
+    const rw = transcript?.structured?.rewrite || {};
+    const preset = {
+      source_kind: detail.source_kind,
+      source_id: detail.id,
+      local_paths: detail.local_file_paths || [],
+      transcript_id: transcript?.id || null,
+      platform: detail.platform || (ctx.globalMode ? "douyin" : ctx.platform),
+      title: (rw.title || detail.desc || "").split(/\r?\n/)[0].slice(0, 64),
+    };
+    window.__chRemixPreset = preset;
+    window.dispatchEvent(new CustomEvent("creatorhub:remix:preset", { detail: preset }));
+    closeStudio();
+    bridge?.navigate?.("remix-studio", true);
+    matrixToast("已将素材与文案带入「视频二创工坊」", "ok");
+  };
+
+  const sendToReplicateWizard = () => {
+    if (!detail) return;
+    const refPayload = {
+      source_kind: detail.source_kind,
+      source_id: detail.id,
+      transcript_id: transcript?.id || null,
+      platform: detail.platform || (ctx.globalMode ? "douyin" : ctx.platform),
+      title: (detail.desc || "").split(/\r?\n/)[0].slice(0, 68),
+      desc: detail.desc || "",
+      author_name: detail.author_name || "",
+    };
+    window.__chReplicatePreset = refPayload;
+    window.dispatchEvent(new CustomEvent("creatorhub:remix:replicate", { detail: refPayload }));
+    closeStudio();
+    bridge?.navigate?.("remix-studio", true);
+    matrixToast("已提取对标爆款样本并打开「爆款复刻向导」", "ok");
   };
 
   // Batch check helpers
@@ -1353,11 +1401,6 @@ export function MediaHubGallery({ ctx }) {
                           <Icon name="external" /><span>原网页</span>
                         </a>
                       )}
-                      {detail.can_repost && (
-                        <button type="button" className="ghost sm" onClick={() => sendToMatrixPublish("original")}>
-                          <Icon name="send" /><span>原样群发</span>
-                        </button>
-                      )}
                     </div>
                   </div>
                 </section>
@@ -1386,14 +1429,25 @@ export function MediaHubGallery({ ctx }) {
                         />
                         <button
                           type="button"
-                          className="sm"
-                          disabled={extractBusy || isTrRunning}
-                          onClick={() => (hasTrContent ? triggerReanalyze() : triggerExtract(detail.source_kind, detail.id))}
-                          title={hasTrContent ? "复用已提取文本，按所选预设重新 AI 拆解（0语音成本）" : "开始提取文案并执行 AI 拆解"}
+                          className={`ghost sm ${showPromptBox || extraInstruction.trim() ? "is-active-tool" : ""}`}
+                          onClick={() => setShowPromptBox(v => !v)}
+                          title="添加自定义补充拆解要求"
                         >
-                          <Icon name={hasTrContent ? "sparkles" : "captions"} />
-                          <span>{isTrRunning ? "提取中…" : (hasTrContent ? "换模板解析" : "一键提取")}</span>
+                          <Icon name="edit" />
+                          <span>{showPromptBox ? "收起指令" : "补充指令"}</span>
                         </button>
+                        {(hasTrContent || trTab === "comments") && (
+                          <button
+                            type="button"
+                            className="sm"
+                            disabled={extractBusy || isTrRunning}
+                            onClick={() => (hasTrContent ? triggerReanalyze() : triggerExtract(detail.source_kind, detail.id))}
+                            title={hasTrContent ? "复用已提取文本，按所选预设重新 AI 拆解（0语音成本）" : "开始提取文案并执行 AI 拆解"}
+                          >
+                            <Icon name={hasTrContent ? "sparkles" : "captions"} />
+                            <span>{isTrRunning ? "提取中…" : (hasTrContent ? "换模板解析" : "一键提取")}</span>
+                          </button>
+                        )}
                         {hasTrContent && (
                           <button
                             type="button"
@@ -1417,6 +1471,24 @@ export function MediaHubGallery({ ctx }) {
                         </button>
                       </div>
                     </div>
+
+                    {showPromptBox && (
+                      <div className="mx-tr-extra-prompt">
+                        <input
+                          type="text"
+                          value={extraInstruction}
+                          onChange={e => setExtraInstruction(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === "Enter" && !extractBusy && !isTrRunning) {
+                              e.preventDefault();
+                              if (hasTrContent) triggerReanalyze();
+                              else triggerExtract(detail.source_kind, detail.id);
+                            }
+                          }}
+                          placeholder="输入附加拆解要求（如“输出精炼干货清单，控制在 200 字内”），按回车直接执行…"
+                        />
+                      </div>
+                    )}
 
                     {/* 4-Tab Primary Navigation */}
                     <div className="mx-studio-tabs" role="tablist" aria-label="工作区视图切换">
@@ -1539,7 +1611,7 @@ export function MediaHubGallery({ ctx }) {
                       )
                     ) : !hasTrContent ? (
                       <div className="mx-studio-empty-cta">
-                        <Icon name="captions" />
+                        <span className="mx-empty-ic-badge"><Icon name="captions" /></span>
                         <b>{isTrRunning ? "正在提取文案与 AI 拆解…" : "尚未提取该作品文案"}</b>
                         <p>
                           {isTrRunning
@@ -1550,13 +1622,11 @@ export function MediaHubGallery({ ctx }) {
                           <div className="mx-studio-empty-actions">
                             <button
                               type="button"
+                              className="mx-empty-primary-btn"
                               disabled={extractBusy}
                               onClick={() => triggerExtract(detail.source_kind, detail.id)}
                             >
-                              <Icon name="captions" /><span>一键提取文案</span>
-                            </button>
-                            <button type="button" className="ghost" onClick={openQuickSetupModal}>
-                              <Icon name="settings" /><span>语音与模型配置</span>
+                              <Icon name="captions" /><span>一键提取当前文案</span>
                             </button>
                           </div>
                         )}
@@ -1808,23 +1878,6 @@ export function MediaHubGallery({ ctx }) {
 
                   {/* Pinned Studio Footer Bar */}
                   <div className="mx-studio-footer">
-                    {showPromptBox && (
-                      <div className="mx-tr-extra-prompt">
-                        <input
-                          type="text"
-                          value={extraInstruction}
-                          onChange={e => setExtraInstruction(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === "Enter" && hasTrContent && !extractBusy && !isTrRunning) {
-                              e.preventDefault();
-                              triggerReanalyze();
-                            }
-                          }}
-                          placeholder="输入附加要求（如“改成小红书种草语气，200字内”），按回车或点上方「换模板解析」…"
-                        />
-                      </div>
-                    )}
-
                     <div className="mx-tr-footer-bar">
                       {hasTrContent ? (
                         <div className="mx-tr-export-pills" role="group" aria-label="导出格式">
@@ -1835,24 +1888,37 @@ export function MediaHubGallery({ ctx }) {
                           <button type="button" className="ghost sm" onClick={() => exportSingleFormat("json")}>JSON</button>
                         </div>
                       ) : (
-                        <span className="mut" style={{ fontSize: "12px" }}>提取完成后可导出 TXT / SRT / MD / JSON</span>
+                        <span className="mx-tr-export-hint">
+                          <Icon name="download" />
+                          <span>提取完成后支持导出 TXT / SRT / MD / JSON</span>
+                        </span>
                       )}
 
                       <div className="mx-tr-footer-cta">
                         <button
                           type="button"
-                          className="ghost sm"
-                          onClick={() => setShowPromptBox(v => !v)}
-                          title="添加自定义补充拆解指令"
+                          className="ghost sm rx-topbar-compare-btn"
+                          onClick={sendToReplicateWizard}
+                          title="拆解该作品的钩子与分镜节奏结构，结合新主题与自有素材生成原创作品"
                         >
-                          {showPromptBox ? "收起指令" : "+指令"}
+                          <Icon name="sparkles" /><span>复刻爆款</span>
                         </button>
+                        {detail.local_file_paths?.length > 0 && (
+                          <button
+                            type="button"
+                            className={hasTrContent ? "sm" : "ghost sm mx-act-remix-btn"}
+                            onClick={sendToRemixStudio}
+                            title="进入视频二创工坊：自由画布排版、动态双语字幕、AI 配音或高光切片"
+                          >
+                            <Icon name="film" /><span>去视频二创</span>
+                          </button>
+                        )}
                         {hasTrContent ? (
-                          <button type="button" className="sm" onClick={() => sendToMatrixPublish("transcript")}>
+                          <button type="button" className="ghost sm" onClick={() => sendToMatrixPublish("transcript")}>
                             <Icon name="send" /><span>带入群发</span>
                           </button>
                         ) : detail.can_repost ? (
-                          <button type="button" className="sm" onClick={() => sendToMatrixPublish("original")}>
+                          <button type="button" className="ghost sm" onClick={() => sendToMatrixPublish("original")}>
                             <Icon name="send" /><span>原样群发</span>
                           </button>
                         ) : null}
@@ -1962,7 +2028,7 @@ export function MediaHubGallery({ ctx }) {
                     </button>
                     <button type="button" className={`tr-scene-card ${qsScene === "local" ? "active" : ""}`} onClick={() => setQsScene("local")}>
                       <div className="tr-scene-top"><b>💻 本地离线服务</b><span className="tr-scene-badge">免费免 Key</span></div>
-                      <p>连接本机 faster-whisper / whisper.cpp 本地端口</p>
+                      <p>连接本机 OpenAI 兼容离线语音转写服务端口</p>
                     </button>
                     <button type="button" className={`tr-scene-card ${qsScene === "groq" ? "active" : ""}`} onClick={() => setQsScene("groq")}>
                       <div className="tr-scene-top"><b>🌐 Groq Whisper</b><span className="tr-scene-badge">海外极速</span></div>
@@ -2051,7 +2117,7 @@ export function MediaHubGallery({ ctx }) {
                         value: "system",
                         label: trMeta?.system_proxy_detected
                           ? `跟随本机系统代理（已检测 ${trMeta.system_proxy_detected}，推荐）`
-                          : "跟随本机系统代理（开启 Clash/v2ray 时必选）",
+                          : "跟随本机系统代理（开启本地代理软件时必选）",
                       },
                       { value: "direct", label: "直连（未开代理软件时选用）" },
                     ]}

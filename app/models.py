@@ -1038,5 +1038,51 @@ class TranscriptBatchJob(SQLModel, table=True):
     finished_at: Optional[datetime] = None
 
 
+class RemixProject(SQLModel, table=True):
+    """视频二创蓝图工程表（保存可反复微调的 RemixSpec v1 草稿与最新产物快照）。"""
+    __table_args__ = (
+        Index("ix_remixproject_source_lookup", "source_kind", "source_id", "id"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    title: str = Field(default="", index=True)
+    source_kind: str = Field(default="monitor", index=True)  # monitor | collection | own | share | local | multi
+    source_id: Optional[int] = Field(default=None, index=True)
+    transcript_id: Optional[int] = Field(default=None, index=True)
+    platform: str = Field(default="douyin", index=True)
+    target_platform: str = Field(default="douyin", index=True)
+    recipe_id: str = "vertical_title_frame"
+    brand_kit_id: str = "default"
+    spec_json: str = "{}"
+    spec_hash: str = Field(default="", index=True)
+    cover_preview_path: str = ""
+    last_output_path: str = ""
+    last_output_kind: str = ""                               # video | carousel | jianying_draft
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RemixJob(SQLModel, table=True):
+    """视频二创渲染、剪映导出、矩阵多号变体与 AI 导演异步任务表。"""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(default=0, index=True)
+    job_kind: str = Field(default="render_video", index=True)  # render_video | render_preview | render_carousel | export_jianying | render_variants | ai_direct
+    status: str = Field(default="queued", index=True)          # queued | preparing | synthesizing | rendering | completed | failed | canceled
+    progress_pct: float = 0.0
+    stage_label: str = ""
+    spec_snapshot_json: str = "{}"
+    output_paths_json: str = "[]"
+    cover_path: str = ""
+    duration_seconds: float = 0.0
+    file_size_bytes: int = 0
+    encoder_used: str = ""
+    usage_json: str = "{}"
+    error: str = ""
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 # 语义化多平台账号模型别名（底层物理表名保留 douyinaccount 以兼容存量 SQLite 数据库）
 PlatformAccount = DouyinAccount

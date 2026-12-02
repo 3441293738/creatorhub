@@ -274,11 +274,18 @@ async def fetch_twitter_self_profile(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_user_tweets(
@@ -367,11 +374,18 @@ async def fetch_twitter_user_tweets(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_search(
@@ -473,11 +487,18 @@ async def fetch_twitter_search(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_tweet_detail(
@@ -533,11 +554,18 @@ async def fetch_twitter_tweet_detail(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_comments(
@@ -613,11 +641,18 @@ async def fetch_twitter_comments(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_users(
@@ -671,11 +706,18 @@ async def fetch_twitter_users(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_follows(
@@ -778,11 +820,18 @@ async def fetch_twitter_follows(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_dm_conversations(
@@ -876,11 +925,18 @@ async def fetch_twitter_dm_conversations(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def fetch_twitter_dm_history(
@@ -953,8 +1009,15 @@ async def fetch_twitter_dm_history(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass

@@ -33,6 +33,8 @@ from app.models import (
     KeywordCollectionComment,
     KeywordCollectionContent,
     MonitorTarget,
+    RemixJob,
+    RemixProject,
     ShareDownloadRecord,
 )
 from app.runtime_tools import find_ffmpeg
@@ -180,6 +182,20 @@ def resolve_record_local_files(source_kind: str, rec: Any) -> list[Path]:
             try:
                 p = Path(str(candidate)).expanduser().resolve(strict=True)
                 if p.is_file() and p.stat().st_size > 0:
+                    files.append(p)
+            except (OSError, RuntimeError):
+                continue
+    elif kind == "remix":
+        try:
+            raw_paths = json.loads(getattr(rec, "output_paths_json", "[]") or "[]")
+        except Exception:
+            raw_paths = []
+        for candidate in (raw_paths if isinstance(raw_paths, list) else []):
+            if not candidate:
+                continue
+            try:
+                p = Path(str(candidate)).expanduser().resolve(strict=True)
+                if p.is_file() and p.suffix.lower() in MEDIA_EXTENSIONS and p.stat().st_size > 0:
                     files.append(p)
             except (OSError, RuntimeError):
                 continue
@@ -543,6 +559,27 @@ def resolve_source_context(
                 author_name=rec.author_name or "本地上传",
                 media_type=_infer_media_type(local_files, rec.media_type),
                 duration_seconds=float(rec.duration_seconds or 0.0),
+                local_files=local_files,
+                subtitle_files=subs,
+                comments=[],
+            )
+
+        if kind == "remix":
+            job = session.get(RemixJob, source_id)
+            if not job:
+                raise MediaPrepError(f"视频二创成品记录 #{source_id} 不存在")
+            proj = session.get(RemixProject, job.project_id) if job.project_id else None
+            local_files = resolve_record_local_files("remix", job)
+            subs = _find_matching_subtitle_files(local_files, item_key=f"remix_{job.id}")
+            return SourceMediaContext(
+                source_kind="remix",
+                source_id=source_id,
+                platform=_canon_platform(proj.target_platform if proj else "douyin"),
+                item_key=f"remix_{job.id}",
+                title=(proj.title if proj else f"二创成品 #{job.id}"),
+                author_name="二创工坊",
+                media_type="images" if job.job_kind == "render_carousel" else "video",
+                duration_seconds=float(job.duration_seconds or 0.0),
                 local_files=local_files,
                 subtitle_files=subs,
                 comments=[],

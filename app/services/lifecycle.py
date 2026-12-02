@@ -55,6 +55,14 @@ async def lifespan(app: FastAPI):
             log.warning("文案提取中断任务恢复跳过(不影响启动): %r", e)
 
         try:
+            from app.remix.pipeline import recover_interrupted_remix_jobs
+            recovered_rx = recover_interrupted_remix_jobs()
+            if recovered_rx:
+                startup_notes.append(f"恢复中断视频二创={recovered_rx}")
+        except Exception as e:
+            log.warning("视频二创中断任务恢复跳过(不影响启动): %r", e)
+
+        try:
             with get_session() as session:
                 merged_accounts = reconcile_platform_accounts(session)
             if merged_accounts:
@@ -222,6 +230,7 @@ async def lifespan(app: FastAPI):
                 app_runtime._share_download_tasks.values(),
                 app_runtime._matrix_batch_tasks.values(),
                 app_runtime._transcript_tasks.values(),
+                app_runtime._remix_tasks.values(),
                 list(app_runtime._background_tasks),
             )
             for task in pool

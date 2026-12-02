@@ -1,0 +1,2095 @@
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
+import { Icon, SelectBox } from "../ui/primitives";
+import { PLATFORMS, PF_MAP, matrixApi, matrixToast, safeThumb } from "./constants";
+
+export const TTS_VOICE_PRESETS = {
+  siliconflow: [
+    { value: "FunAudioLLM/CosyVoice2-0.5B:alex", label: "Alex（沉稳磁性男声 · 干货商业）" },
+    { value: "FunAudioLLM/CosyVoice2-0.5B:anna", label: "Anna（自然亲切女声 · 种草口播）" },
+    { value: "FunAudioLLM/CosyVoice2-0.5B:bella", label: "Bella（活力轻快女声 · 短视频）" },
+    { value: "FunAudioLLM/CosyVoice2-0.5B:david", label: "David（专业深沉男声 · 深度解说）" },
+    { value: "FunAudioLLM/CosyVoice2-0.5B:claire", label: "Claire（温柔知性女声 · 故事出海）" },
+  ],
+  openai_compatible: [
+    { value: "nova", label: "Nova（自然清亮女声 · 多语种通用）" },
+    { value: "alloy", label: "Alloy（均衡中性音色）" },
+    { value: "onyx", label: "Onyx（深沉叙事男声）" },
+    { value: "shimmer", label: "Shimmer（柔和种草女声）" },
+    { value: "echo", label: "Echo（温和男声）" },
+  ],
+  minimax: [
+    { value: "male-qn-qingse", label: "青涩青年男声 (male-qn-qingse)" },
+    { value: "presenter_male", label: "专业播音男声 (presenter_male)" },
+    { value: "female-shaonv", label: "清甜活力女声 (female-shaonv)" },
+    { value: "female-yujie", label: "成熟知性女声 (female-yujie)" },
+  ],
+  volcengine: [
+    { value: "BV700_V2_streaming", label: "灿灿 2.0（火山超自然女声）" },
+    { value: "BV001_streaming", label: "通用女声（清晰口播）" },
+    { value: "BV002_streaming", label: "通用男声（新闻解说）" },
+  ],
+  local_sidecar: [
+    { value: "default", label: "默认本地音色 (default)" },
+  ],
+};
+
+function inferRemixScene(settings) {
+  if (!settings || !settings.tts_enabled) return "no_tts";
+  if (settings.tts_source === "transcript") return "reuse_transcript";
+  if (settings.tts_source === "channel") return "shared_channel";
+  if (settings.tts_provider === "siliconflow") return "siliconflow";
+  if (settings.tts_provider === "volcengine" || settings.tts_provider === "minimax") {
+    return settings.tts_provider;
+  }
+  if (settings.tts_provider === "local_sidecar") return "local_sidecar";
+  return "openai_compatible";
+}
+
+export function navigateToRemixSettingsTab() {
+  window.CreatorHubBridge?.navigate?.("settings", true);
+  requestAnimationFrame(() => {
+    window.CreatorHubWorkbench?.showSection?.("settings", "remix");
+  });
+}
+
+export function RemixSettingsForm({
+  mode = "page",
+  active = true,
+  settings,
+  onSaved,
+  onClose = null,
+  promptReason = "",
+  onSwitchOriginalAndRender = null,
+  onOpenBrandKits = null,
+  onOpenRecipes = null,
+  onRefreshSettings = null,
+}) {
+  const isModal = mode === "modal";
+  const dirtyRef = useRef(false);
+  const lastSyncKeyRef = useRef("");
+
+  const [scene, setScene] = useState("no_tts");
+  const [provider, setProvider] = useState("siliconflow");
+  const [ttsChannelId, setTtsChannelId] = useState("");
+  const [baseUrl, setBaseUrl] = useState("https://api.siliconflow.cn/v1");
+  const [apiKey, setApiKey] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [clearSavedKey, setClearSavedKey] = useState(false);
+  const [model, setModel] = useState("FunAudioLLM/CosyVoice2-0.5B");
+  const [voice, setVoice] = useState("FunAudioLLM/CosyVoice2-0.5B:alex");
+  const [speed, setSpeed] = useState("1.0");
+  const [appId, setAppId] = useState("");
+  const [proxyMode, setProxyMode] = useState("direct");
+  const [proxyUrl, setProxyUrl] = useState("");
+  const [directorCh, setDirectorCh] = useState("");
+  const [directorModel, setDirectorModel] = useState("");
+  const [customDirectorModel, setCustomDirectorModel] = useState(false);
+  const [vlmModel, setVlmModel] = useState("");
+  const [hwAccel, setHwAccel] = useState("auto");
+  const [jianyingDir, setJianyingDir] = useState("");
+  const [outputDir, setOutputDir] = useState("media/remix");
+
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [refreshingChannels, setRefreshingChannels] = useState(false);
+  const [testResult, setTestResult] = useState(null);
+  const [saveNote, setSaveNote] = useState("");
+
+  // 人声样本复刻音色状态
+  const [vcName, setVcName] = useState("");
+  const [vcPrompt, setVcPrompt] = useState("");
+  const [vcBusy, setVcBusy] = useState(false);
+  const [vcDeletingId, setVcDeletingId] = useState("");
+  const vcFileRef = useRef(null);
+
+  const syncFromSettings = useCallback((cfg, forceReset = false) => {
+    if (!cfg) return;
+    if (!forceReset && dirtyRef.current) return;
+    const nextScene = inferRemixScene(cfg);
+    setScene(nextScene);
+    const trReuse = cfg.transcript_tts_reusable || {};
+    if (nextScene === "reuse_transcript" && trReuse.available) {
+      setProvider(trReuse.provider || "siliconflow");
+      setBaseUrl(trReuse.base_url || "https://api.siliconflow.cn/v1");
+    } else {
+      setProvider(cfg.tts_provider || "siliconflow");
+      setBaseUrl(cfg.tts_base_url || "https://api.siliconflow.cn/v1");
+    }
+    setTtsChannelId(cfg.tts_channel_id || "");
+    setApiKey("");
+    setShowApiKey(false);
+    setClearSavedKey(false);
+    setModel(cfg.tts_model || "FunAudioLLM/CosyVoice2-0.5B");
+    setVoice(cfg.tts_default_voice || "FunAudioLLM/CosyVoice2-0.5B:alex");
+    setSpeed(String(cfg.tts_speed ?? 1.0));
+    setAppId(cfg.tts_app_id || "");
+    setProxyMode(
+      cfg.tts_proxy_mode === "direct" && cfg.system_proxy_detected
+        ? "system"
+        : (cfg.tts_proxy_mode || "direct")
+    );
+    setProxyUrl(cfg.tts_proxy_url || "");
+    setDirectorCh(cfg.director_channel_id || "");
+    const dModel = cfg.director_model || "";
+    setDirectorModel(dModel);
+    const chListInit = cfg.ai_channels?.channels || [];
+    const activeIdInit = cfg.ai_channels?.active_channel_id || "default";
+    const matchedCh = chListInit.find(c => c.id === (cfg.director_channel_id || activeIdInit)) || chListInit[0];
+    const knownModels = matchedCh?.llm_models || [];
+    setCustomDirectorModel(Boolean(dModel && !knownModels.some(m => m.id === dModel)));
+    setVlmModel(cfg.vlm_model || "");
+    setHwAccel(cfg.hw_accel || "auto");
+    setJianyingDir(cfg.jianying_drafts_dir || cfg.jianying_detected_dir || "");
+    setOutputDir(cfg.output_dir || "media/remix");
+    dirtyRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    if (!active || !settings) return;
+    const sig = JSON.stringify([
+      settings.tts_enabled,
+      settings.tts_source,
+      settings.tts_provider,
+      settings.tts_base_url,
+      settings.tts_model,
+      settings.tts_default_voice,
+      settings.director_channel_id,
+      settings.director_model,
+      settings.hw_accel,
+      settings.jianying_drafts_dir,
+      settings.output_dir,
+    ]);
+    const force = isModal && lastSyncKeyRef.current !== `modal:${sig}`;
+    if (force || !lastSyncKeyRef.current) {
+      syncFromSettings(settings, true);
+      setTestResult(null);
+      setSaveNote("");
+      lastSyncKeyRef.current = isModal ? `modal:${sig}` : sig;
+    } else if (lastSyncKeyRef.current !== sig && !dirtyRef.current) {
+      syncFromSettings(settings, false);
+      lastSyncKeyRef.current = sig;
+    }
+  }, [active, isModal, settings, syncFromSettings]);
+
+  const markDirty = () => {
+    dirtyRef.current = true;
+    setSaveNote("");
+  };
+
+  const trReuse = settings?.transcript_tts_reusable || { available: false };
+
+  const selectScenePreset = next => {
+    markDirty();
+    setScene(next);
+    setTestResult(null);
+    if (next === "reuse_transcript") {
+      const nextProv = trReuse.provider || "siliconflow";
+      setProvider(nextProv);
+      if (trReuse.base_url) setBaseUrl(trReuse.base_url);
+      setModel(trReuse.recommended_model || (nextProv === "siliconflow" ? "FunAudioLLM/CosyVoice2-0.5B" : "tts-1"));
+      setVoice(trReuse.recommended_voice || (nextProv === "siliconflow" ? "FunAudioLLM/CosyVoice2-0.5B:alex" : "nova"));
+      if (trReuse.proxy_mode) setProxyMode(trReuse.proxy_mode);
+    } else if (next === "shared_channel") {
+      setProvider("openai_compatible");
+      setModel("tts-1");
+      setVoice("nova");
+    } else if (next === "siliconflow") {
+      setProvider("siliconflow");
+      setBaseUrl("https://api.siliconflow.cn/v1");
+      setModel("FunAudioLLM/CosyVoice2-0.5B");
+      setVoice("FunAudioLLM/CosyVoice2-0.5B:alex");
+    } else if (next === "openai_compatible") {
+      setProvider("openai_compatible");
+      if (!baseUrl || baseUrl.includes("siliconflow.cn") || baseUrl.includes("127.0.0.1") || baseUrl.includes("bytedance") || baseUrl.includes("minimax")) {
+        setBaseUrl("https://api.openai.com/v1");
+      }
+      setModel("tts-1");
+      setVoice("nova");
+    } else if (next === "minimax") {
+      setProvider("minimax");
+      setBaseUrl("https://api.minimax.chat/v1");
+      setModel("speech-01-turbo");
+      setVoice("male-qn-qingse");
+    } else if (next === "volcengine") {
+      setProvider("volcengine");
+      setBaseUrl("https://openspeech.bytedance.com/api/v1/tts");
+      setModel("volcano_tts");
+      setVoice("BV700_V2_streaming");
+    } else if (next === "local_sidecar") {
+      setProvider("local_sidecar");
+      setBaseUrl("http://127.0.0.1:9880/v1");
+      setModel("local-tts");
+      setVoice("default");
+    }
+  };
+
+  const buildPayload = () => {
+    const base = settings ? { ...settings } : {};
+    [
+      "tts_api_key_set", "ffmpeg_ready", "hw_encoders", "selected_encoder",
+      "system_proxy_detected", "jianying_detected_dir", "fonts", "recipes",
+      "all_brand_kits", "safe_zones", "editing_styles", "ai_channels",
+      "transcript_tts_reusable", "resolved",
+    ].forEach(k => delete base[k]);
+
+    const ttsEnabled = scene !== "no_tts";
+    const isSharedChannel = scene === "shared_channel";
+    const isTranscriptSource = scene === "reuse_transcript";
+    const ttsSource = isTranscriptSource ? "transcript" : (isSharedChannel ? "channel" : "custom");
+
+    const effProvider = ttsEnabled
+      ? (isTranscriptSource
+          ? (trReuse.provider || "siliconflow")
+          : (isSharedChannel ? "openai_compatible" : provider))
+      : (settings?.tts_provider || "siliconflow");
+
+    const effBase = ttsEnabled && ttsSource === "custom"
+      ? baseUrl.trim()
+      : (isTranscriptSource && trReuse.base_url
+          ? trReuse.base_url
+          : (settings?.tts_base_url || "https://api.siliconflow.cn/v1"));
+
+    const oldBase = String(settings?.tts_base_url || "").trim();
+    const oldProv = String(settings?.tts_provider || "").trim();
+    const changedEndpoint = Boolean(
+      ttsEnabled &&
+      ttsSource === "custom" &&
+      settings?.tts_api_key_set &&
+      (oldBase !== effBase || oldProv !== effProvider) &&
+      !apiKey.trim()
+    );
+
+    return {
+      ...base,
+      tts_enabled: ttsEnabled,
+      tts_provider: effProvider,
+      tts_source: ttsSource,
+      tts_channel_id: isSharedChannel ? (ttsChannelId || "") : (settings?.tts_channel_id || ""),
+      tts_base_url: effBase,
+      tts_api_key: clearSavedKey ? "" : apiKey.trim(),
+      clear_tts_api_key: Boolean(clearSavedKey || changedEndpoint),
+      tts_model: model.trim() || "tts-1",
+      tts_default_voice: voice.trim(),
+      tts_speed: Math.max(0.6, Math.min(1.8, Number(speed || 1.0))),
+      tts_app_id: appId.trim(),
+      tts_proxy_mode: proxyMode,
+      tts_proxy_url: proxyMode === "custom" ? proxyUrl.trim() : (settings?.tts_proxy_url || ""),
+      director_enabled: true,
+      director_channel_id: directorCh || "",
+      director_model: directorModel.trim(),
+      vlm_model: vlmModel.trim(),
+      hw_accel: hwAccel,
+      jianying_drafts_dir: jianyingDir.trim(),
+      output_dir: (outputDir || "media/remix").trim() || "media/remix",
+    };
+  };
+
+  const handleAudition = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const payload = buildPayload();
+      if (!payload.tts_enabled) {
+        setTestResult({
+          ok: true,
+          detail: "当前为「免配音原声二创模式」，画幅重排、自由画布拖拽、动态双语字幕与剪映草稿已 100% 就绪，保存即可直接渲染！",
+        });
+        return;
+      }
+      const res = await matrixApi("/api/remix/test-tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          settings: payload,
+          voice: payload.tts_default_voice,
+          speed: payload.tts_speed,
+        }),
+      });
+      setTestResult(res);
+    } catch (e) {
+      setTestResult({ ok: false, error: e.message });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSave = async e => {
+    e?.preventDefault?.();
+    setSaving(true);
+    setSaveNote("");
+    try {
+      const saved = await matrixApi("/api/remix/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildPayload()),
+      });
+      dirtyRef.current = false;
+      setApiKey("");
+      setClearSavedKey(false);
+      window.dispatchEvent(new CustomEvent("creatorhub:remix-settings:updated", { detail: saved }));
+      if (isModal) {
+        onClose?.();
+      } else {
+        setSaveNote("✓ 已保存视频二创设置，二创工坊已实时同步生效");
+        matrixToast("已保存视频二创配置", "ok");
+      }
+      await onSaved?.(saved, { chosenScene: scene });
+    } catch (err) {
+      setSaveNote("");
+      matrixToast("保存失败：" + err.message, "err", 5500);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRefreshChannels = async () => {
+    if (!onRefreshSettings) return;
+    setRefreshingChannels(true);
+    try {
+      await onRefreshSettings();
+      matrixToast("已刷新共享模型渠道与本机环境状态", "ok");
+    } catch (err) {
+      matrixToast("刷新失败：" + err.message, "err");
+    } finally {
+      setRefreshingChannels(false);
+    }
+  };
+
+  const handleClearCacheInline = async () => {
+    setClearingCache(true);
+    try {
+      const res = await matrixApi("/api/remix/cache/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope: "all" }),
+      });
+      const mb = ((res.freed_bytes || 0) / (1024 * 1024)).toFixed(1);
+      matrixToast(`已清理 ${res.removed_files || 0} 个二创切片/配音缓存文件（释放 ${mb} MB）`, "ok");
+    } catch (err) {
+      matrixToast("清理缓存失败：" + err.message, "err");
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
+  const chList = settings?.ai_channels?.channels || [];
+  const activeChId = settings?.ai_channels?.active_channel_id || "default";
+  const curCh = chList.find(c => c.id === (directorCh || activeChId)) || chList[0] || null;
+  const curTtsCh = chList.find(c => c.id === (ttsChannelId || activeChId)) || chList[0] || null;
+  const llmModels = curCh?.llm_models || [];
+  const recModel = curCh?.recommended_llm_model || curCh?.model || "";
+  const hwList = settings?.hw_encoders || ["libx264"];
+  const keyAlreadySaved = Boolean(
+    !clearSavedKey &&
+    settings?.tts_api_key_set &&
+    String(settings?.tts_provider || "") === provider &&
+    String(settings?.tts_base_url || "") === baseUrl.trim()
+  );
+
+  const effectiveVoiceGroup = scene === "shared_channel"
+    ? "openai_compatible"
+    : scene === "reuse_transcript"
+      ? (trReuse.provider || "siliconflow")
+      : provider;
+  const customVoices = settings?.custom_voices || [];
+  const baseVoicePresets = TTS_VOICE_PRESETS[effectiveVoiceGroup] || TTS_VOICE_PRESETS.openai_compatible;
+  const voicePresets = [
+    ...customVoices.map(cv => ({
+      value: cv.voice_uri,
+      label: `★ 专属复刻音色：${cv.name}`,
+    })),
+    ...baseVoicePresets,
+  ];
+  const isRenderPrompt = promptReason === "render_needs_tts";
+
+  const handleEnrollCustomVoice = async file => {
+    if (!file) return;
+    setVcBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("name", vcName.trim() || file.name.replace(/\.[^.]+$/, "").slice(0, 24) || "我的复刻音色");
+      if (vcPrompt.trim()) fd.append("prompt_text", vcPrompt.trim());
+      const res = await matrixApi("/api/remix/voices/enroll", {
+        method: "POST",
+        body: fd,
+      });
+      if (res.voice?.voice_uri) {
+        setVoice(res.voice.voice_uri);
+      }
+      setVcName("");
+      setVcPrompt("");
+      if (res.settings) {
+        window.dispatchEvent(new CustomEvent("creatorhub:remix-settings:updated", { detail: res.settings }));
+        await onSaved?.(res.settings, { chosenScene: scene, keepOpen: true });
+      }
+      matrixToast(`已成功注册复刻音色「${res.voice?.name || ""}」并设为默认音色！`, "ok", 4000);
+    } catch (err) {
+      matrixToast("音色样本注册失败：" + err.message, "err", 5500);
+    } finally {
+      setVcBusy(false);
+    }
+  };
+
+  const handleDeleteCustomVoice = async id => {
+    setVcDeletingId(id);
+    try {
+      const res = await matrixApi(`/api/remix/voices/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (res.settings) {
+        window.dispatchEvent(new CustomEvent("creatorhub:remix-settings:updated", { detail: res.settings }));
+      }
+      matrixToast("已移除该自定义复刻音色", "ok");
+    } catch (err) {
+      matrixToast("删除音色失败：" + err.message, "err");
+    } finally {
+      setVcDeletingId("");
+    }
+  };
+
+  const ttsStatusReady = scene === "no_tts"
+    || (scene === "reuse_transcript" && trReuse.available)
+    || (scene === "shared_channel" && Boolean(curTtsCh))
+    || scene === "local_sidecar"
+    || Boolean(apiKey.trim() || keyAlreadySaved);
+  const statusBannerState = settings?.ffmpeg_ready === false ? "warn" : (ttsStatusReady ? "ready" : "warn");
+
+  const statusHeadline = (() => {
+    if (settings?.ffmpeg_ready === false) {
+      return "未检测到本机 FFmpeg，视频渲染暂不可用（请检查运行环境）";
+    }
+    if (scene === "no_tts") {
+      return `已就绪 · 免配音原声重制模式（编码器：${settings?.selected_encoder || "libx264"}）`;
+    }
+    if (scene === "reuse_transcript") {
+      return trReuse.available
+        ? `已就绪 · 同源复用${trReuse.label || "【文案提取】语音密钥"} · ${model || "CosyVoice2"}`
+        : "待完善 · 【文案提取】尚未保存可复用的硅基流动 / OpenAI 语音密钥";
+    }
+    if (scene === "shared_channel") {
+      return `已就绪 · 复用共享渠道「${curTtsCh?.display_name || "默认渠道"}」合成语音`;
+    }
+    if (ttsStatusReady) {
+      return `已就绪 · AI 配音（${provider} · ${model}）+ 导演渠道「${curCh?.display_name || "默认"}」`;
+    }
+    return "待填写 TTS API Key · 也可直接点选「免配音原声重制」或「复用文案提取密钥」";
+  })();
+
+  const customRecipesCount = (settings?.recipes || []).filter(r => !r.builtin).length;
+  const customKitsCount = (settings?.all_brand_kits || []).filter(k => !k.builtin).length;
+
+  const formBody = (
+    <div className="stack" style={isModal ? { gap: "12px", maxHeight: "74vh", overflowY: "auto", paddingRight: "4px" } : { gap: "14px" }}>
+      {!isModal && (
+        <div className="ai-status-strip" data-state={statusBannerState}>
+          <div className="ai-status-copy">
+            <b>{statusHeadline}</b>
+            <p>
+              AI 导演：{curCh ? `${curCh.display_name}（${directorModel || recModel || "自动推荐模型"}）` : "跟随全局激活渠道"}
+              {" · "}硬件加速：{hwList.join(" / ")}（当前命中 {settings?.selected_encoder || "libx264"}）
+              {customRecipesCount > 0 || customKitsCount > 0 ? ` · 自定义配方 ${customRecipesCount} 套 / 品牌套件 ${customKitsCount} 套` : ""}
+            </p>
+          </div>
+          <div className="ai-status-actions">
+            {trReuse.available && scene !== "reuse_transcript" && (
+              <button
+                type="button"
+                className="ghost sm"
+                onClick={() => selectScenePreset("reuse_transcript")}
+                title={`检测到【文案提取】已配置 ${trReuse.label}，点击一键同源复用，免重复粘贴密钥`}
+              >
+                <Icon name="sparkles" />
+                <span>一键复用「文案提取」密钥</span>
+              </button>
+            )}
+            <button type="button" className="ghost sm" disabled={testing || saving} onClick={handleAudition}>
+              <Icon name="play" />
+              <span>{testing ? "正在试听…" : (scene === "no_tts" ? "检测渲染环境" : "试听当前音色")}</span>
+            </button>
+            <button
+              type="button"
+              className="ghost sm"
+              onClick={() => window.CreatorHubBridge?.navigate?.("remix-studio", true)}
+            >
+              <Icon name="film" />
+              <span>打开视频二创工坊</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isModal && isRenderPrompt && (
+        <div className="rx-tts-prompt-alert" role="alert">
+          <div className="rx-tts-prompt-copy">
+            <b>当前分镜启用了「AI 配音」，请选择成片声音处理方式：</b>
+            <p>
+              • 若无需重新配音（保留原片人声 + 烧录双语/二创字幕与标题框），点击右侧按钮即可 0 配置直接出片；<br />
+              • 若已在【文案提取】配置过硅基流动/OpenAI 密钥，点选下方「复用文案提取密钥」即可免填 Key 直接合成！
+            </p>
+          </div>
+          {onSwitchOriginalAndRender && (
+            <button
+              type="button"
+              className="sm"
+              onClick={() => {
+                onClose?.();
+                onSwitchOriginalAndRender();
+              }}
+            >
+              <Icon name="bolt" />
+              <span>保留原声并立即渲染</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 第一步：配音合成方案 */}
+      <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "10px" } : undefined}>
+        <div className="ac-section-title">
+          <span>第一步：选择配音合成方案（点选卡片自动填好最佳参数，原声重制免填 Key）</span>
+          {isModal && trReuse.available && scene !== "reuse_transcript" && (
+            <button type="button" className="ghost sm" onClick={() => selectScenePreset("reuse_transcript")}>
+              <Icon name="sparkles" />
+              <span>复用文案提取密钥</span>
+            </button>
+          )}
+        </div>
+
+        <div className={`tr-scene-grid ${isModal ? "is-compact" : ""}`}>
+          <button type="button" className={`tr-scene-card ${scene === "no_tts" ? "active" : ""}`} onClick={() => selectScenePreset("no_tts")}>
+            <div className="tr-scene-top"><b>✨ 免配音原声重制</b><span className="tr-scene-badge ok">0 配置即用</span></div>
+            <p>保留原片人声 + 自由拖拽画布排版 + 动态/双语字幕烧录，无需任何语音 API Key</p>
+          </button>
+
+          <button type="button" className={`tr-scene-card ${scene === "reuse_transcript" ? "active" : ""}`} onClick={() => selectScenePreset("reuse_transcript")}>
+            <div className="tr-scene-top">
+              <b>🔄 复用「文案提取」密钥</b>
+              <span className={`tr-scene-badge ${trReuse.available ? "accent" : ""}`}>
+                {trReuse.available ? "同源免填 Key" : "与提取同源"}
+              </span>
+            </div>
+            <p>
+              {trReuse.available
+                ? `直接复用已配置的${trReuse.label}，零重复粘贴直连 CosyVoice2 / TTS`
+                : "与【设置 → 文案提取】共用同一份硅基流动或 OpenAI 语音密钥，改一处两处同步生效"}
+            </p>
+          </button>
+
+          <button type="button" className={`tr-scene-card ${scene === "shared_channel" ? "active" : ""}`} onClick={() => selectScenePreset("shared_channel")}>
+            <div className="tr-scene-top"><b>🔗 复用共享 AI 渠道配音</b><span className="tr-scene-badge accent">免填 Key</span></div>
+            <p>直接复用【AI 文案】共享渠道{curTtsCh ? `（${curTtsCh.display_name}）` : ""}调用 /v1/audio/speech</p>
+          </button>
+
+          <button type="button" className={`tr-scene-card ${scene === "siliconflow" ? "active" : ""}`} onClick={() => selectScenePreset("siliconflow")}>
+            <div className="tr-scene-top"><b>🎙️ 硅基流动 CosyVoice2</b><span className="tr-scene-badge accent">推荐口播</span></div>
+            <p>独立填写硅基流动密钥，高拟真中英双语超自然音色，支持单句 SHA-256 零成本缓存</p>
+          </button>
+
+          <button
+            type="button"
+            className={`tr-scene-card ${scene === "volcengine" || scene === "minimax" ? "active" : ""}`}
+            onClick={() => selectScenePreset(provider === "minimax" ? "minimax" : "volcengine")}
+          >
+            <div className="tr-scene-top"><b>🔥 火山豆包 / MiniMax</b><span className="tr-scene-badge">爆款解说</span></div>
+            <p>原生适配字节火山豆包超自然语音与海螺 MiniMax 情感解说音色</p>
+          </button>
+
+          <button
+            type="button"
+            className={`tr-scene-card ${scene === "openai_compatible" || scene === "local_sidecar" ? "active" : ""}`}
+            onClick={() => selectScenePreset(provider === "local_sidecar" ? "local_sidecar" : "openai_compatible")}
+          >
+            <div className="tr-scene-top"><b>🌐 独立兼容接口 / 本地离线</b><span className="tr-scene-badge">出海 / 免 Key</span></div>
+            <p>支持任意 OpenAI 兼容 /v1/audio/speech 接口，或本机 127.0.0.1 离线语音合成端口</p>
+          </button>
+        </div>
+
+        {scene !== "no_tts" && (
+          <div className="rx-setup-tts-box">
+            {scene === "reuse_transcript" ? (
+              <div className="rx-reuse-tr-banner" data-ready={trReuse.available ? "true" : "false"}>
+                <div className="rx-reuse-tr-copy">
+                  <b>
+                    {trReuse.available
+                      ? `✓ 已绑定同源凭证：${trReuse.label}`
+                      : "尚未检测到【文案提取】中的可复用语音密钥"}
+                  </b>
+                  <span>
+                    {trReuse.available
+                      ? `接口地址：${trReuse.base_url}（当您在「文案提取」更新密钥时，视频二创将自动同步使用新密钥）`
+                      : "请先前往【设置 → 文案提取】配置硅基流动或 OpenAI 兼容语音密钥（注：Groq 仅支持语音转写，不支持 TTS 合成），或切换为上方独立填写方案。"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  onClick={() => {
+                    if (isModal) onClose?.();
+                    window.CreatorHubBridge?.navigate?.("settings", true);
+                    requestAnimationFrame(() => {
+                      window.CreatorHubWorkbench?.showSection?.("settings", "transcript");
+                    });
+                  }}
+                >
+                  <Icon name="external" />
+                  <span>查看「文案提取」配置</span>
+                </button>
+              </div>
+            ) : scene === "shared_channel" ? (
+              <div className="form-grid" style={{ marginBottom: "8px" }}>
+                <div className="form-field" style={{ margin: 0 }}>
+                  <label>选择提供 /v1/audio/speech 的共享渠道</label>
+                  <SelectBox
+                    full
+                    value={ttsChannelId}
+                    onChange={val => { markDirty(); setTtsChannelId(val); }}
+                    options={[
+                      { value: "", label: `跟随当前激活渠道${curTtsCh ? `（${curTtsCh.display_name}）` : ""}` },
+                      ...chList.map(c => ({ value: c.id, label: `${c.display_name}` })),
+                    ]}
+                  />
+                </div>
+                <div className="form-field" style={{ margin: 0 }}>
+                  <label>网络访问方式</label>
+                  <SelectBox
+                    full
+                    value={proxyMode}
+                    onChange={val => { markDirty(); setProxyMode(val); }}
+                    options={[
+                      { value: "direct", label: "本机直连" },
+                      { value: "system", label: `跟随系统代理${settings?.system_proxy_detected ? ` (${settings.system_proxy_detected})` : ""}` },
+                      { value: "custom", label: "自定义代理地址" },
+                    ]}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                {(scene === "volcengine" || scene === "minimax") && (
+                  <div className="form-grid" style={{ marginBottom: "8px" }}>
+                    <div className="form-field" style={{ margin: 0 }}>
+                      <label>服务商切换</label>
+                      <SelectBox
+                        full
+                        value={provider}
+                        onChange={val => selectScenePreset(val)}
+                        options={[
+                          { value: "volcengine", label: "火山引擎豆包语音 (openspeech)" },
+                          { value: "minimax", label: "MiniMax 海螺语音 (speech-01)" },
+                        ]}
+                      />
+                    </div>
+                    <div className="form-field" style={{ margin: 0 }}>
+                      <label>{provider === "volcengine" ? "火山 AppID" : "MiniMax GroupID"}</label>
+                      <input
+                        value={appId}
+                        onChange={e => { markDirty(); setAppId(e.target.value); }}
+                        placeholder={provider === "volcengine" ? "填入豆包语音 AppID" : "填入 GroupID（可选）"}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {(scene === "openai_compatible" || scene === "local_sidecar") && (
+                  <div className="form-grid" style={{ marginBottom: "8px" }}>
+                    <div className="form-field" style={{ margin: 0 }}>
+                      <label>接口运行方式</label>
+                      <SelectBox
+                        full
+                        value={scene}
+                        onChange={val => selectScenePreset(val)}
+                        options={[
+                          { value: "openai_compatible", label: "云端 OpenAI 兼容语音接口 (/v1/audio/speech)" },
+                          { value: "local_sidecar", label: "本机离线语音端口 (127.0.0.1 免密钥直连)" },
+                        ]}
+                      />
+                    </div>
+                    <div className="form-field" style={{ margin: 0 }}>
+                      <label>快速填入常用地址</label>
+                      <SelectBox
+                        full
+                        value=""
+                        placeholder="点选填充常用语音服务地址…"
+                        onChange={val => {
+                          if (!val) return;
+                          markDirty();
+                          if (val === "local") selectScenePreset("local_sidecar");
+                          else setBaseUrl(val);
+                        }}
+                        options={[
+                          { value: "https://api.openai.com/v1", label: "OpenAI 官方 (https://api.openai.com/v1)" },
+                          { value: "http://127.0.0.1:9880/v1", label: "本地离线语音服务端口 (127.0.0.1:9880)" },
+                          { value: "http://127.0.0.1:8880/v1", label: "本地兼容语音服务端口 (127.0.0.1:8880)" },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="form-grid">
+                  <div className="form-field" style={{ margin: 0 }}>
+                    <label>TTS 接口地址</label>
+                    <input
+                      type="url"
+                      value={baseUrl}
+                      onChange={e => { markDirty(); setBaseUrl(e.target.value); }}
+                      placeholder="https://api.siliconflow.cn/v1"
+                    />
+                  </div>
+                  {scene !== "local_sidecar" && (
+                    <div className="form-field" style={{ margin: 0 }}>
+                      <label>API Key / Access Token（只写不回显）</label>
+                      <div className="input-affix">
+                        <input
+                          type={showApiKey ? "text" : "password"}
+                          autoComplete="new-password"
+                          value={apiKey}
+                          disabled={clearSavedKey}
+                          onChange={e => { markDirty(); setApiKey(e.target.value); }}
+                          placeholder={
+                            clearSavedKey
+                              ? "保存后将清除已存密钥"
+                              : (keyAlreadySaved ? "✓ 已保存密钥（留空保持不变）" : "粘贴密钥 sk-...")
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="input-action"
+                          onClick={() => setShowApiKey(v => !v)}
+                          aria-label={showApiKey ? "隐藏密钥" : "显示密钥"}
+                          title={showApiKey ? "隐藏密钥" : "显示密钥"}
+                        >
+                          <Icon name={showApiKey ? "eye-off" : "eye"} />
+                        </button>
+                      </div>
+                      {Boolean(settings?.tts_api_key_set) && !isModal && (
+                        <label className="mut" style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "12px", cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={clearSavedKey}
+                            style={{ width: "auto", minHeight: 0 }}
+                            onChange={e => {
+                              markDirty();
+                              setClearSavedKey(e.target.checked);
+                              if (e.target.checked) setApiKey("");
+                            }}
+                          />
+                          <span>清除已保存的独立 TTS 密钥</span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            <div className="form-grid" style={{ marginTop: "8px" }}>
+              <div className="form-field" style={{ margin: 0 }}>
+                <label>语音模型 ID</label>
+                <input
+                  value={model}
+                  onChange={e => { markDirty(); setModel(e.target.value); }}
+                  placeholder="FunAudioLLM/CosyVoice2-0.5B 或 tts-1"
+                />
+              </div>
+              <div className="form-field" style={{ margin: 0 }}>
+                <label>预设音色快选（也可在下方自由输入）</label>
+                <SelectBox
+                  full
+                  value={voicePresets.some(v => v.value === voice) ? voice : "__custom__"}
+                  onChange={val => {
+                    if (val !== "__custom__") {
+                      markDirty();
+                      setVoice(val);
+                    }
+                  }}
+                  options={[
+                    ...voicePresets,
+                    { value: "__custom__", label: "自定义音色 ID…" },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="form-grid" style={{ marginTop: "8px" }}>
+              <div className="form-field" style={{ margin: 0 }}>
+                <label>当前默认音色 ID</label>
+                <input
+                  value={voice}
+                  onChange={e => { markDirty(); setVoice(e.target.value); }}
+                  placeholder="输入具体音色标识或专属声纹 URI"
+                />
+              </div>
+              <div className="form-field" style={{ margin: 0 }}>
+                <label>默认语速与网络访问</label>
+                <div style={{ display: "grid", gridTemplateColumns: scene === "shared_channel" ? "1fr" : "116px minmax(0, 1fr)", gap: "8px" }}>
+                  <SelectBox
+                    full
+                    value={String(Number(speed || 1).toFixed(2).replace(/\.?0+$/, "") === "1" ? "1.0" : speed)}
+                    onChange={val => { markDirty(); setSpeed(val); }}
+                    options={[
+                      { value: "0.85", label: "0.85x 舒缓" },
+                      { value: "1.0", label: "1.0x 标准" },
+                      { value: "1.1", label: "1.1x 紧凑" },
+                      { value: "1.2", label: "1.2x 快节奏" },
+                      { value: "1.3", label: "1.3x 高密度" },
+                    ]}
+                  />
+                  {scene !== "shared_channel" && (
+                    <SelectBox
+                      full
+                      value={proxyMode}
+                      onChange={val => { markDirty(); setProxyMode(val); }}
+                      options={[
+                        { value: "direct", label: "本机直连（国内硅基/火山/本地推荐）" },
+                        { value: "system", label: `跟随系统代理${settings?.system_proxy_detected ? ` (${settings.system_proxy_detected})` : ""}` },
+                        { value: "custom", label: "自定义代理地址" },
+                      ]}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {proxyMode === "custom" && (
+              <div className="form-field" style={{ marginTop: "8px", marginBottom: 0 }}>
+                <label>TTS 自定义代理地址</label>
+                <input
+                  value={proxyUrl}
+                  onChange={e => { markDirty(); setProxyUrl(e.target.value); }}
+                  placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+                />
+              </div>
+            )}
+
+            {scene !== "shared_channel" && (
+              <details className="rx-voice-clone-details" style={{ marginTop: "10px" }}>
+                <summary>
+                  🎙️ 人声样本零样本音色复刻（上传 3~15 秒清晰人声干声，生成专属主播音色）
+                  {customVoices.length > 0 ? ` · 已存 ${customVoices.length} 个` : ""}
+                </summary>
+                <div className="rx-voice-clone-body stack" style={{ gap: "8px", marginTop: "8px" }}>
+                  <div className="form-grid">
+                    <div className="form-field" style={{ margin: 0 }}>
+                      <label>专属音色名称</label>
+                      <input
+                        value={vcName}
+                        onChange={e => setVcName(e.target.value)}
+                        placeholder="例如：主理人沉稳口播本音"
+                      />
+                    </div>
+                    <div className="form-field" style={{ margin: 0 }}>
+                      <label>该段样本对应的朗读文字（填写更准，可选）</label>
+                      <input
+                        value={vcPrompt}
+                        onChange={e => setVcPrompt(e.target.value)}
+                        placeholder="输入这段 3~15 秒录音里实际说的话…"
+                      />
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                    <span className="mut" style={{ fontSize: "11.5px" }}>
+                      支持硅基流动 CosyVoice2 云端音色库自动注册，以及本机离线语音服务声纹样本直传（MP3 / WAV / M4A）。
+                    </span>
+                    <div>
+                      <input
+                        ref={vcFileRef}
+                        type="file"
+                        accept="audio/*,.wav,.mp3,.m4a"
+                        style={{ display: "none" }}
+                        onChange={e => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          if (f) handleEnrollCustomVoice(f);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="ghost sm"
+                        disabled={vcBusy}
+                        onClick={() => vcFileRef.current?.click()}
+                      >
+                        <Icon name="plus" />
+                        <span>{vcBusy ? "正在提取声纹注册…" : "选择人声小样并复刻"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {customVoices.length > 0 && (
+                    <div className="rx-kit-list">
+                      {customVoices.map(cv => (
+                        <div key={cv.id} className="rx-kit-item">
+                          <div style={{ minWidth: 0 }}>
+                            <b>{cv.name}</b>
+                            <span className="mut"> · {cv.provider === "local_sidecar" ? "本地声纹样本" : "云端复刻声纹"}</span>
+                          </div>
+                          <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="ghost sm rx-compact-btn"
+                              onClick={() => {
+                                markDirty();
+                                setVoice(cv.voice_uri);
+                                matrixToast(`已选用复刻音色「${cv.name}」`, "ok", 2000);
+                              }}
+                            >
+                              <span>{voice === cv.voice_uri ? "✓ 当前使用" : "选用"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost sm danger rx-compact-btn"
+                              disabled={vcDeletingId === cv.id}
+                              onClick={() => handleDeleteCustomVoice(cv.id)}
+                            >
+                              <Icon name="trash" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 第二步：AI 导演与复刻拆解模型 */}
+      <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "8px" } : undefined}>
+        <div className="ac-section-title">
+          <span>第二步：选择 AI 导演改写、爆款复刻与翻译模型（复用全局共享模型渠道）</span>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {onRefreshSettings && (
+              <button type="button" className="ghost sm" disabled={refreshingChannels} onClick={handleRefreshChannels}>
+                <Icon name="refresh" />
+                <span>{refreshingChannels ? "刷新中…" : "刷新渠道模型"}</span>
+              </button>
+            )}
+            {!isModal && (
+              <button
+                type="button"
+                className="ghost sm"
+                onClick={() => window.CreatorHubWorkbench?.showSection?.("settings", "ai")}
+              >
+                <span>管理共享渠道</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="form-grid" style={{ margin: 0 }}>
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>使用共享模型渠道</label>
+            <SelectBox
+              full
+              value={directorCh}
+              onChange={val => {
+                markDirty();
+                setDirectorCh(val);
+                setDirectorModel("");
+                setCustomDirectorModel(false);
+              }}
+              options={[
+                { value: "", label: `跟随当前激活渠道${curCh ? `（${curCh.display_name}）` : ""}` },
+                ...chList.map(c => ({ value: c.id, label: `${c.display_name} · ${c.recommended_llm_model || c.model || "默认模型"}` })),
+              ]}
+            />
+          </div>
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>AI 导演与多语种翻译模型</label>
+            <SelectBox
+              full
+              value={customDirectorModel ? "__custom__" : directorModel}
+              onChange={val => {
+                markDirty();
+                if (val === "__custom__") {
+                  setCustomDirectorModel(true);
+                } else {
+                  setCustomDirectorModel(false);
+                  setDirectorModel(val);
+                }
+              }}
+              options={[
+                { value: "", label: `自动推荐（${recModel || "渠道默认模型"}）` },
+                ...llmModels.map(m => ({ value: m.id, label: m.name || m.id })),
+                { value: "__custom__", label: "手动输入指定模型 ID…" },
+              ]}
+            />
+          </div>
+        </div>
+
+        {customDirectorModel && (
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>手动输入 AI 导演模型 ID</label>
+            <input
+              value={directorModel}
+              onChange={e => { markDirty(); setDirectorModel(e.target.value); }}
+              placeholder="输入该渠道支持的对话模型 ID（如 deepseek-chat / gpt-4o / claude-sonnet-4-5）"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* 第三步：本地 GPU 硬件编码、剪映联动与资产维护 */}
+      <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "8px" } : undefined}>
+        <div className="ac-section-title">
+          <span>第三步：本地 GPU 硬件加速、剪映草稿联动与资产维护（已探测：{hwList.join(" / ")}）</span>
+          {!isModal && (
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+              {onOpenBrandKits && (
+                <button type="button" className="ghost sm" onClick={onOpenBrandKits}>
+                  <Icon name="palette" />
+                  <span>品牌视觉套件{customKitsCount > 0 ? ` (${customKitsCount})` : ""}</span>
+                </button>
+              )}
+              {onOpenRecipes && (
+                <button type="button" className="ghost sm" onClick={onOpenRecipes}>
+                  <Icon name="layers" />
+                  <span>管理自定义配方{customRecipesCount > 0 ? ` (${customRecipesCount})` : ""}</span>
+                </button>
+              )}
+              <button type="button" className="ghost sm" disabled={clearingCache} onClick={handleClearCacheInline}>
+                <Icon name="trash" />
+                <span>{clearingCache ? "正在清理…" : "清理二创缓存"}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="form-grid" style={{ margin: 0 }}>
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>视频编码硬件加速策略</label>
+            <SelectBox
+              full
+              value={hwAccel}
+              onChange={val => { markDirty(); setHwAccel(val); }}
+              options={[
+                { value: "auto", label: `智能优先硬件加速（当前命中 ${settings?.selected_encoder || "libx264"}，失败自动回退 CPU）` },
+                { value: "nvenc", label: "NVIDIA NVENC (h264_nvenc)" },
+                { value: "qsv", label: "Intel QuickSync (h264_qsv)" },
+                { value: "amf", label: "AMD AMF (h264_amf)" },
+                { value: "cpu", label: "纯 CPU 兼容模式 (libx264)" },
+              ]}
+            />
+          </div>
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>剪映专业版 / CapCut 草稿自动同步目录（可选）</label>
+            <div className={settings?.jianying_detected_dir && jianyingDir !== settings.jianying_detected_dir ? "smart-target-input" : undefined}>
+              <input
+                value={jianyingDir}
+                onChange={e => { markDirty(); setJianyingDir(e.target.value); }}
+                placeholder={settings?.jianying_detected_dir || "留空仅导出到工程目录，或填入 com.lveditor.draft 路径"}
+              />
+              {settings?.jianying_detected_dir && jianyingDir !== settings.jianying_detected_dir && (
+                <button
+                  type="button"
+                  className="smart-target-action"
+                  onClick={() => { markDirty(); setJianyingDir(settings.jianying_detected_dir); }}
+                >
+                  填入探测目录
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {!isModal && (
+        <details className="collection-advanced">
+          <summary>高级选项（成片归档目录 / 智能选封与去水印视觉模型覆盖，一般无需修改）</summary>
+          <div className="collection-advanced-body stack">
+            <div className="form-grid">
+              <div className="form-field" style={{ margin: 0 }}>
+                <label>二创成片默认输出目录</label>
+                <input
+                  value={outputDir}
+                  onChange={e => { markDirty(); setOutputDir(e.target.value); }}
+                  placeholder="media/remix"
+                />
+                <div className="field-help">所有成片、5 秒预演样片与剪映工程包归档位置（相对项目根目录或绝对路径）。</div>
+              </div>
+              <div className="form-field" style={{ margin: 0 }}>
+                <label>AI 选封面帧 / 主体居中 / 水印识别 视觉模型覆盖（可选）</label>
+                <input
+                  value={vlmModel}
+                  onChange={e => { markDirty(); setVlmModel(e.target.value); }}
+                  placeholder="留空默认复用第二步 AI 导演所选多模态模型"
+                />
+                <div className="field-help">仅在第二步使用纯文本模型（如 deepseek-chat）但仍需画面视觉分析时单独指定（如 gpt-4o-mini）。</div>
+              </div>
+            </div>
+          </div>
+        </details>
+      )}
+
+      {testResult && (
+        <div className={`rx-test-banner ${testResult.ok ? "ok" : "err"}`} role="status">
+          <div>
+            <b>{testResult.ok ? "✓ 连通正常" : "✗ 检测未通过"}</b>
+            <span>{testResult.detail || testResult.error}</span>
+          </div>
+          {testResult.audio_data_uri && (
+            <audio controls autoPlay src={testResult.audio_data_uri} style={{ height: "32px", maxWidth: "260px" }} />
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  if (!isModal) {
+    return (
+      <form className="stack rx-settings-page-form" onSubmit={handleSave}>
+        {formBody}
+        <div className="form-actions">
+          <span className="status-text" role="status" aria-live="polite">{saveNote}</span>
+          <button type="button" className="ghost" disabled={testing || saving} onClick={handleAudition}>
+            <Icon name="bolt" />
+            <span>{testing ? "正在合成试听…" : (scene === "no_tts" ? "一键检测当前配置" : "合成一句并当场试听")}</span>
+          </button>
+          <button type="submit" disabled={saving}>
+            <Icon name="check" />
+            <span>{saving ? "保存中…" : "保存设置"}</span>
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <form className="mx-modal-card rx-setup-modal" onSubmit={handleSave}>
+      <div className="mx-modal-head">
+        <h3><Icon name="film" /> 视频二创配音与引擎极速配置</h3>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <button
+            type="button"
+            className="ghost sm"
+            disabled={saving}
+            onClick={() => {
+              onClose?.();
+              navigateToRemixSettingsTab();
+            }}
+            title="前往【设置 → 视频二创】查看完整配置页、输出目录与预设管理"
+          >
+            <Icon name="settings" />
+            <span>完整设置页</span>
+          </button>
+          <button type="button" className="ghost sm" disabled={saving} onClick={onClose} aria-label="关闭"><Icon name="x" /></button>
+        </div>
+      </div>
+
+      {formBody}
+
+      <div className="mx-modal-foot">
+        <button type="button" className="ghost" disabled={testing || saving} onClick={handleAudition}>
+          <Icon name="play" />
+          <span>{testing ? "正在合成试听…" : (scene === "no_tts" ? "检查环境状态" : "合成一句并当场试听")}</span>
+        </button>
+        <div style={{ display: "flex", gap: "8px", marginLeft: "auto" }}>
+          <button type="button" className="ghost" disabled={saving} onClick={onClose}>取消</button>
+          <button type="submit" disabled={saving}>
+            <Icon name="check" />
+            <span>
+              {saving
+                ? "保存中…"
+                : isRenderPrompt
+                  ? (scene === "no_tts" ? "保存为原声并立即渲染" : "保存配音并立即渲染")
+                  : "保存配置"}
+            </span>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+export function RemixQuickSetupModal({
+  open,
+  onClose,
+  settings,
+  onSaved,
+  promptReason = "",
+  onSwitchOriginalAndRender = null,
+}) {
+  if (!open) return null;
+  return createPortal(
+    <div
+      className="mx-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="视频二创极速配置"
+      onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}
+    >
+      <RemixSettingsForm
+        mode="modal"
+        active={open}
+        settings={settings}
+        onSaved={onSaved}
+        onClose={onClose}
+        promptReason={promptReason}
+        onSwitchOriginalAndRender={onSwitchOriginalAndRender}
+      />
+    </div>,
+    document.body
+  );
+}
+
+export function RemixSettingsPage({ ctx }) {
+  const rootRef = useRef(null);
+  const [settings, setSettings] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [brandKitOpen, setBrandKitOpen] = useState(false);
+  const [recipeOpen, setRecipeOpen] = useState(false);
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await matrixApi("/api/remix/settings");
+      setSettings(data);
+      return data;
+    } catch {
+      // workbench connection banner handles read errors
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  useEffect(() => {
+    if (ctx?.tab === "settings") {
+      loadSettings();
+    }
+  }, [ctx?.tab, loadSettings]);
+
+  // 当用户在「设置」内部从「AI 文案 / 文案提取」切到「视频二创」子页签时，自动拉取最新同源凭证与渠道状态
+  useEffect(() => {
+    const tabPanel = rootRef.current?.closest(".wb-tabpanel");
+    if (!tabPanel) return undefined;
+    const obs = new MutationObserver(() => {
+      if (!tabPanel.hidden) {
+        loadSettings();
+      }
+    });
+    obs.observe(tabPanel, { attributes: true, attributeFilter: ["hidden"] });
+    return () => obs.disconnect();
+  }, [loadSettings]);
+
+  useEffect(() => {
+    const onUpdated = e => {
+      if (e.detail?.resolved) {
+        setSettings(e.detail);
+      } else {
+        loadSettings();
+      }
+    };
+    window.addEventListener("creatorhub:remix-settings:updated", onUpdated);
+    return () => window.removeEventListener("creatorhub:remix-settings:updated", onUpdated);
+  }, [loadSettings]);
+
+  return (
+    <div ref={rootRef} className="rx-settings-page-wrap">
+      <div className="card-head">
+        <span className="card-ic"><Icon name="film" /></span>
+        <h2>
+          视频二创{" "}
+          <span className="sub">配音合成 · 同源复用「文案提取」密钥 · AI 导演渠道与本地 GPU 渲染引擎</span>
+        </h2>
+      </div>
+
+      {!settings && loading ? (
+        <div className="mut" style={{ padding: "18px 4px", fontSize: "13px" }}>正在读取视频二创引擎与共享渠道配置…</div>
+      ) : (
+        <RemixSettingsForm
+          mode="page"
+          active
+          settings={settings}
+          onSaved={saved => setSettings(saved)}
+          onRefreshSettings={loadSettings}
+          onOpenBrandKits={() => setBrandKitOpen(true)}
+          onOpenRecipes={() => setRecipeOpen(true)}
+        />
+      )}
+
+      <RemixBrandKitModal
+        open={brandKitOpen}
+        onClose={() => setBrandKitOpen(false)}
+        brandKits={settings?.all_brand_kits || []}
+        onSavedBrandKits={() => loadSettings()}
+        onCacheCleared={() => loadSettings()}
+      />
+
+      <RemixRecipeModal
+        open={recipeOpen}
+        onClose={() => setRecipeOpen(false)}
+        recipes={settings?.recipes || []}
+        onSavedRecipes={() => loadSettings()}
+      />
+    </div>
+  );
+}
+
+export function RemixMediaPickerModal({
+  open,
+  onClose,
+  onPickItem,
+  onUploadFiles,
+  busy,
+  titleOverride = "",
+  uploadLabel = "",
+}) {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [q, setQ] = useState("");
+  const [pf, setPf] = useState("all");
+
+  const loadCandidates = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        platform: pf,
+        local_only: "true",
+        page: "1",
+        page_size: "24",
+      });
+      if (q.trim()) params.set("q", q.trim());
+      const res = await matrixApi(`/api/matrix/media-hub?${params.toString()}`);
+      setItems(Array.isArray(res.items) ? res.items : []);
+    } catch (_) {
+      setItems([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [pf, q]);
+
+  useEffect(() => {
+    if (open) loadCandidates();
+  }, [open, loadCandidates]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div className="mx-modal-backdrop" role="dialog" aria-modal="true" aria-label={titleOverride || "从汇总库选择二创素材"} onClick={e => { if (e.target === e.currentTarget && !busy) onClose?.(); }}>
+      <div className="mx-modal-card rx-picker-modal">
+        <div className="mx-modal-head">
+          <h3><Icon name="image" /> {titleOverride || "选择本地素材创建视频二创工程"}</h3>
+          <button type="button" className="ghost sm" disabled={busy} onClick={onClose}><Icon name="x" /></button>
+        </div>
+
+        <div className="rx-picker-toolbar">
+          <label className="mx-search-box" style={{ flex: 1 }}>
+            <Icon name="search" />
+            <input
+              type="search"
+              value={q}
+              onChange={e => setQ(e.target.value)}
+              placeholder="搜索已下载到本地的作品标题、作者或关键词…"
+            />
+          </label>
+          <SelectBox
+            value={pf}
+            onChange={setPf}
+            options={[
+              { value: "all", label: "全部平台", icon: "globe" },
+              ...PLATFORMS.map(p => ({ value: p.id, label: p.name, dot: p.color })),
+            ]}
+          />
+          <label className="rx-upload-inline-btn">
+            <input
+              type="file"
+              multiple
+              accept="video/*,image/*"
+              disabled={busy}
+              onChange={e => {
+                const files = Array.from(e.target.files || []);
+                e.target.value = "";
+                if (files.length) onUploadFiles?.(files);
+              }}
+            />
+            <Icon name="plus" />
+            <span>{uploadLabel || "直接上传本地视频/图集"}</span>
+          </label>
+        </div>
+
+        <div className="rx-picker-grid">
+          {loading ? (
+            <div className="mx-empty-compact">正在加载本地已就绪素材…</div>
+          ) : items.length === 0 ? (
+            <div className="mx-empty-compact">
+              暂无匹配的已下载本地素材；请点击右上角「直接上传本地视频/图集」，或先在监控/采集/链接下载中保存视频。
+            </div>
+          ) : (
+            items.map(it => {
+              const pMeta = PF_MAP[it.platform] || { short: it.platform, color: "#64748b" };
+              return (
+                <button
+                  key={it.uid}
+                  type="button"
+                  disabled={busy}
+                  className="rx-picker-card"
+                  onClick={() => onPickItem?.(it)}
+                >
+                  <div className="rx-picker-thumb">
+                    {it.cover_url ? (
+                      <img src={safeThumb(it.cover_url)} alt="" loading="lazy" />
+                    ) : (
+                      <Icon name={it.media_type === "images" ? "image" : "film"} />
+                    )}
+                    <span className="mx-mini-pf" style={{ "--pf-c": pMeta.color }}>{pMeta.short}</span>
+                    {it.transcript_status === "done" && <em className="rx-picker-tr">含逐字稿</em>}
+                  </div>
+                  <div className="rx-picker-meta">
+                    <b>{it.desc}</b>
+                    <small className="mut">{it.author_name} · {it.source_label}</small>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export function RemixBrandKitModal({ open, onClose, brandKits, onSavedBrandKits, onCacheCleared }) {
+  const [customKits, setCustomKits] = useState([]);
+  const [name, setName] = useState("");
+  const [groupName, setGroupName] = useState("");
+  const [theme, setTheme] = useState("gold_dark");
+  const [footerTxt, setFooterTxt] = useState("");
+  const [logoPath, setLogoPath] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  useEffect(() => {
+    if (open && Array.isArray(brandKits)) {
+      setCustomKits(brandKits.filter(k => !k.builtin));
+    }
+  }, [open, brandKits]);
+
+  if (!open) return null;
+
+  const addKit = async e => {
+    e?.preventDefault?.();
+    if (!name.trim()) {
+      matrixToast("请填写品牌套件名称", "info");
+      return;
+    }
+    const newKit = {
+      id: `kit_${Date.now().toString(36)}`,
+      name: name.trim(),
+      description: groupName.trim() ? `绑定分组：${groupName.trim()}` : "自定义品牌视觉套件",
+      matrix_group_name: groupName.trim(),
+      header_theme: theme,
+      subtitle_preset: theme === "xhs_cream" ? "xhs_soft_box" : (theme === "cyber_cyan" ? "bilingual_cinema" : "douyin_bold_yellow"),
+      bg_color: theme === "xhs_cream" ? "#292524" : "#0F172A",
+      primary_color: "#FFFFFF",
+      highlight_color: theme === "crimson_pop" ? "#FB7185" : (theme === "cyber_cyan" ? "#38BDF8" : "#FACC15"),
+      default_footer_text: footerTxt.trim(),
+      logo_path: logoPath.trim(),
+      logo_corner: "top_right",
+      intro_path: "",
+      outro_path: "",
+      default_voice: "",
+      builtin: false,
+    };
+    setSaving(true);
+    try {
+      const next = [...customKits, newKit];
+      const res = await matrixApi("/api/remix/brand-kits", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: next }),
+      });
+      setCustomKits((res.items || []).filter(k => !k.builtin));
+      onSavedBrandKits?.(res.items || []);
+      setName("");
+      setGroupName("");
+      setFooterTxt("");
+      setLogoPath("");
+      matrixToast("已新增自定义品牌套件", "ok");
+    } catch (err) {
+      matrixToast("保存品牌套件失败：" + err.message, "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeKit = async id => {
+    const next = customKits.filter(k => k.id !== id);
+    setSaving(true);
+    try {
+      const res = await matrixApi("/api/remix/brand-kits", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: next }),
+      });
+      setCustomKits((res.items || []).filter(k => !k.builtin));
+      onSavedBrandKits?.(res.items || []);
+      matrixToast("品牌套件已删除", "ok");
+    } catch (err) {
+      matrixToast("删除失败：" + err.message, "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clearCache = async () => {
+    setClearing(true);
+    try {
+      const res = await matrixApi("/api/remix/cache/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope: "all" }),
+      });
+      const mb = ((res.freed_bytes || 0) / (1024 * 1024)).toFixed(1);
+      matrixToast(`已清理 ${res.removed_files || 0} 个缓存与预演临时文件（释放 ${mb} MB）`, "ok");
+      onCacheCleared?.();
+    } catch (err) {
+      matrixToast("清理缓存失败：" + err.message, "err");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  return createPortal(
+    <div className="mx-modal-backdrop" role="dialog" aria-modal="true" aria-label="品牌套件与缓存管理" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
+      <div className="mx-modal-card rx-setup-modal">
+        <div className="mx-modal-head">
+          <h3><Icon name="palette" /> 品牌视觉套件（Brand Kit）与缓存维护</h3>
+          <button type="button" className="ghost sm" onClick={onClose}><Icon name="x" /></button>
+        </div>
+
+        <form className="stack" style={{ gap: "10px" }} onSubmit={addKit}>
+          <div className="form-grid">
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>新建套件名称</label>
+              <input value={name} onChange={e => setName(e.target.value)} placeholder="如：职场效率主号套件" />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>绑定矩阵分组名（群发变体自动套用）</label>
+              <input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="可选：填入账号矩阵组名称" />
+            </div>
+          </div>
+          <div className="form-grid">
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>主题色板</label>
+              <SelectBox
+                full
+                value={theme}
+                onChange={setTheme}
+                options={[
+                  { value: "gold_dark", label: "曜金深邃 (gold_dark)" },
+                  { value: "crimson_pop", label: "红黑爆款 (crimson_pop)" },
+                  { value: "xhs_cream", label: "小红书奶油 (xhs_cream)" },
+                  { value: "cyber_cyan", label: "极客青蓝 (cyber_cyan)" },
+                ]}
+              />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>默认底部关注引导词</label>
+              <input value={footerTxt} onChange={e => setFooterTxt(e.target.value)} placeholder="如：关注我，每天拆解一个底层思维" />
+            </div>
+          </div>
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>品牌角标 PNG 路径（可选，位于 data/ 或 media/ 目录下）</label>
+            <input value={logoPath} onChange={e => setLogoPath(e.target.value)} placeholder="留空不叠加 Logo" />
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button type="submit" className="sm" disabled={saving}><Icon name="plus" />添加品牌套件</button>
+          </div>
+        </form>
+
+        {customKits.length > 0 && (
+          <div className="rx-kit-list">
+            {customKits.map(k => (
+              <div key={k.id} className="rx-kit-item">
+                <div>
+                  <b>{k.name}</b>
+                  <span className="mut"> · {k.header_theme}{k.matrix_group_name ? ` · 绑定分组「${k.matrix_group_name}」` : ""}</span>
+                </div>
+                <button type="button" className="ghost sm danger" onClick={() => removeKit(k.id)}><Icon name="trash" /></button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mx-modal-foot" style={{ justifyContent: "space-between", marginTop: "12px" }}>
+          <button type="button" className="ghost sm" disabled={clearing} onClick={clearCache}>
+            <Icon name="trash" /><span>{clearing ? "正在清理…" : "一键清理切片/配音/叠层缓存"}</span>
+          </button>
+          <button type="button" onClick={onClose}>完成</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+
+export function RemixRecipeModal({
+  open,
+  onClose,
+  recipes,
+  seedSpec = null,
+  initialEditRecipe = null,
+  onSavedRecipes,
+  onSelectRecipe,
+}) {
+  const allList = Array.isArray(recipes) ? recipes : [];
+  const customList = allList.filter(r => !r.builtin);
+
+  const [editId, setEditId] = useState("");
+  const [name, setName] = useState("");
+  const [badge, setBadge] = useState("自定义");
+  const [description, setDescription] = useState("");
+  const [targetAspect, setTargetAspect] = useState("9:16");
+  const [fitMode, setFitMode] = useState("blur_bg_card");
+  const [headerEnabled, setHeaderEnabled] = useState(true);
+  const [headerTheme, setHeaderTheme] = useState("gold_dark");
+  const [footerEnabled, setFooterEnabled] = useState(true);
+  const [subtitlePreset, setSubtitlePreset] = useState("douyin_bold_yellow");
+  const [bilingualSubtitles, setBilingualSubtitles] = useState(false);
+  const [eraseOriginalSubtitles, setEraseOriginalSubtitles] = useState("none");
+  const [audioMode, setAudioMode] = useState("original_keep");
+  const [editingStyle, setEditingStyle] = useState("full_polish");
+  const [timingStrategy, setTimingStrategy] = useState("original_keep");
+  const [targetLanguage, setTargetLanguage] = useState("zh");
+  const [colorPreset, setColorPreset] = useState("none");
+  const [directorPrompt, setDirectorPrompt] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const loadFromRecipeObj = rc => {
+    if (!rc) return;
+    setEditId(rc.builtin ? "" : (rc.id || ""));
+    setName(rc.builtin ? `${rc.name}（自用版）` : (rc.name || ""));
+    setBadge(rc.builtin ? "自定义" : (rc.badge || "自定义"));
+    setDescription(rc.description || "");
+    setTargetAspect(rc.target_aspect || "9:16");
+    setFitMode(rc.fit_mode || "blur_bg_card");
+    setHeaderEnabled(rc.header_enabled !== false);
+    setHeaderTheme(rc.header_theme || "gold_dark");
+    setFooterEnabled(Boolean(rc.footer_enabled));
+    setSubtitlePreset(rc.subtitle_preset || "douyin_bold_yellow");
+    setBilingualSubtitles(Boolean(rc.bilingual_subtitles));
+    setEraseOriginalSubtitles(rc.erase_original_subtitles || "none");
+    setAudioMode(rc.audio_mode || "original_keep");
+    setEditingStyle(rc.editing_style || "full_polish");
+    setTimingStrategy(rc.timing_strategy || "original_keep");
+    setTargetLanguage(rc.target_language || "zh");
+    setColorPreset(rc.color_preset || "none");
+    setDirectorPrompt(rc.director_prompt || "");
+  };
+
+  const resetBlankOrSeed = sp => {
+    setEditId("");
+    if (sp) {
+      const firstSc = sp.scenes?.[0] || {};
+      setName("");
+      setBadge("自用配方");
+      setDescription(`基于「${(sp.project_title || "当前工程").slice(0, 18)}」保存的专属版式与导演配方`);
+      setTargetAspect(sp.canvas?.aspect || "9:16");
+      setFitMode(sp.canvas?.fit_mode || "blur_bg_card");
+      setHeaderEnabled(Boolean(sp.header_bar?.enabled));
+      setHeaderTheme(sp.header_bar?.theme || "gold_dark");
+      setFooterEnabled(Boolean(sp.footer_bar?.enabled));
+      setSubtitlePreset(sp.subtitles?.style_preset || "douyin_bold_yellow");
+      setBilingualSubtitles(Boolean(sp.subtitles?.bilingual));
+      setEraseOriginalSubtitles(sp.subtitles?.erase_original || "none");
+      setAudioMode(firstSc.audio_mode || "original_keep");
+      setEditingStyle(sp.editing_style || "highlight_cut");
+      setTimingStrategy(sp.timing_strategy || "original_keep");
+      setTargetLanguage(firstSc.narration?.language || "zh");
+      setColorPreset(firstSc.visual?.color_preset || "none");
+      setDirectorPrompt("");
+    } else {
+      setName("");
+      setBadge("自定义");
+      setDescription("");
+      setTargetAspect("9:16");
+      setFitMode("blur_bg_card");
+      setHeaderEnabled(true);
+      setHeaderTheme("gold_dark");
+      setFooterEnabled(false);
+      setSubtitlePreset("douyin_bold_yellow");
+      setBilingualSubtitles(false);
+      setEraseOriginalSubtitles("none");
+      setAudioMode("original_keep");
+      setEditingStyle("highlight_cut");
+      setTimingStrategy("original_keep");
+      setTargetLanguage("zh");
+      setColorPreset("none");
+      setDirectorPrompt("");
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialEditRecipe) {
+      loadFromRecipeObj(initialEditRecipe);
+    } else {
+      resetBlankOrSeed(seedSpec);
+    }
+  }, [open, initialEditRecipe, seedSpec]);
+
+  if (!open) return null;
+
+  const handleSaveRecipe = async e => {
+    e?.preventDefault?.();
+    if (!name.trim()) {
+      matrixToast("请填写场景配方名称（如：科技双语核验风 / 种草口播模板）", "info");
+      return;
+    }
+    const recipeObj = {
+      id: editId || `rc_${Date.now().toString(36)}`,
+      name: name.trim().slice(0, 60),
+      badge: (badge || "自定义").trim().slice(0, 24),
+      description: (description.trim() || `${targetAspect} 画幅 · ${bilingualSubtitles ? "双语字幕" : "动态字幕"}自定义场景配方`).slice(0, 240),
+      requires_ai: Boolean(directorPrompt.trim()),
+      requires_tts: audioMode === "tts_replace",
+      target_aspect: targetAspect,
+      fit_mode: fitMode,
+      timing_strategy: timingStrategy,
+      editing_style: editingStyle,
+      audio_mode: audioMode,
+      header_enabled: headerEnabled,
+      header_theme: headerTheme,
+      footer_enabled: footerEnabled,
+      subtitle_preset: subtitlePreset,
+      bilingual_subtitles: bilingualSubtitles,
+      erase_original_subtitles: eraseOriginalSubtitles,
+      target_language: (targetLanguage || "zh").trim().slice(0, 24),
+      color_preset: colorPreset,
+      director_prompt: directorPrompt.trim().slice(0, 2000),
+      builtin: false,
+    };
+
+    const nextCustoms = editId
+      ? customList.map(x => (x.id === editId ? recipeObj : x))
+      : [...customList, recipeObj];
+
+    setSaving(true);
+    try {
+      const res = await matrixApi("/api/remix/recipes", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: nextCustoms }),
+      });
+      await onSavedRecipes?.(res.items || []);
+      onSelectRecipe?.(recipeObj);
+      matrixToast(editId ? `已更新自定义配方「${recipeObj.name}」并同步套用` : `已新建自定义配方「${recipeObj.name}」并立即套用`, "ok");
+      onClose?.();
+    } catch (err) {
+      matrixToast("保存自定义配方失败：" + err.message, "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteRecipe = async id => {
+    setSaving(true);
+    try {
+      const res = await matrixApi(`/api/remix/recipes/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await onSavedRecipes?.(res.items || []);
+      if (editId === id) resetBlankOrSeed(null);
+      matrixToast("已删除该自定义配方", "ok");
+    } catch (err) {
+      matrixToast("删除失败：" + err.message, "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleImportJson = async file => {
+    if (!file) return;
+    setSaving(true);
+    try {
+      const txt = await file.text();
+      const obj = JSON.parse(txt);
+      const res = await matrixApi("/api/remix/recipes/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(obj),
+      });
+      await onSavedRecipes?.(res.items || []);
+      if (res.recipe) loadFromRecipeObj(res.recipe);
+      matrixToast(`已成功导入配方「${res.recipe?.name || ""}」`, "ok");
+    } catch (err) {
+      matrixToast("导入配方 JSON 失败：" + err.message, "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
+    <div className="mx-modal-backdrop" role="dialog" aria-modal="true" aria-label="自定义场景配方编辑器" onClick={e => { if (e.target === e.currentTarget && !saving) onClose?.(); }}>
+      <form className="mx-modal-card rx-recipe-modal" onSubmit={handleSaveRecipe}>
+        <div className="mx-modal-head">
+          <h3><Icon name="sparkles" /> {editId ? "编辑自定义场景配方" : "新建 / 管理自定义场景配方"}</h3>
+          <button type="button" className="ghost sm" disabled={saving} onClick={onClose}><Icon name="x" /></button>
+        </div>
+
+        <div className="rx-recipe-modal-bar">
+          <div style={{ flex: 1, minWidth: "200px" }}>
+            <SelectBox
+              full
+              value=""
+              placeholder="从现有内置/自定义配方一键克隆参数…"
+              onChange={val => {
+                const found = allList.find(r => r.id === val);
+                if (found) {
+                  loadFromRecipeObj(found);
+                  matrixToast(`已载入「${found.name}」参数模板，修改后保存即可生成您的专属配方`, "info", 2400);
+                }
+              }}
+              options={allList.map(r => ({
+                value: r.id,
+                label: `${r.builtin ? "[内置] " : "[自定义] "}${r.name}`,
+              }))}
+            />
+          </div>
+          {seedSpec && (
+            <button type="button" className="ghost sm" onClick={() => resetBlankOrSeed(seedSpec)}>
+              提取当前画布排版
+            </button>
+          )}
+          <label className="rx-upload-inline-btn" style={{ padding: "6px 11px", fontSize: "12px" }}>
+            <input
+              type="file"
+              accept=".json,application/json"
+              disabled={saving}
+              onChange={e => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) handleImportJson(f);
+              }}
+            />
+            <Icon name="download" />
+            <span>导入 JSON</span>
+          </label>
+        </div>
+
+        <div className="stack" style={{ gap: "10px", maxHeight: "66vh", overflowY: "auto", paddingRight: "4px" }}>
+          <div className="form-grid">
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>配方名称 *</label>
+              <input
+                value={name}
+                onChange={e => setName(e.target.value)}
+                placeholder="例如：硬核科技双语辟谣 / 美区 TikTok 种草"
+                maxLength={60}
+              />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>卡片角标徽章（显示在右上角）</label>
+              <input
+                value={badge}
+                onChange={e => setBadge(e.target.value)}
+                placeholder="如：自用爆款 / TikTok专属"
+                maxLength={20}
+              />
+            </div>
+          </div>
+
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>配方用途简介</label>
+            <input
+              value={description}
+              onChange={e => setDescription(e.target.value)}
+              placeholder="简短描述此配方的画幅、字幕与口播风格特点…"
+              maxLength={200}
+            />
+          </div>
+
+          <div className="form-grid">
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>默认画幅比例</label>
+              <SelectBox
+                full
+                value={targetAspect}
+                onChange={setTargetAspect}
+                options={[
+                  { value: "9:16", label: "9:16 竖屏（抖音 / 视频号 / TikTok）" },
+                  { value: "3:4", label: "3:4 竖版卡片（小红书 / Rednote）" },
+                  { value: "4:5", label: "4:5 竖版（Instagram）" },
+                  { value: "1:1", label: "1:1 方屏" },
+                  { value: "16:9", label: "16:9 横屏（B站 / YouTube / X）" },
+                ]}
+              />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>画面填充模式</label>
+              <SelectBox
+                full
+                value={fitMode}
+                onChange={setFitMode}
+                options={[
+                  { value: "blur_bg_card", label: "高斯模糊沉浸底 + 居中主画幅" },
+                  { value: "center_crop", label: "智能居中裁切铺满全屏" },
+                  { value: "contain_pad", label: "纯色背景完整留边" },
+                ]}
+              />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>标题框主题皮肤</label>
+              <SelectBox
+                full
+                value={headerTheme}
+                onChange={setHeaderTheme}
+                options={[
+                  { value: "gold_dark", label: "曜金深邃" },
+                  { value: "crimson_pop", label: "红黑高能爆款" },
+                  { value: "xhs_cream", label: "小红书奶油杂志" },
+                  { value: "cyber_cyan", label: "极客科技青蓝" },
+                  { value: "minimal_glass", label: "毛玻璃通透白字" },
+                ]}
+              />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>字幕视觉皮肤</label>
+              <SelectBox
+                full
+                value={subtitlePreset}
+                onChange={val => {
+                  setSubtitlePreset(val);
+                  if (val === "bilingual_cinema") setBilingualSubtitles(true);
+                }}
+                options={[
+                  { value: "douyin_bold_yellow", label: "抖音白底黄字重点高亮" },
+                  { value: "clean_white_outline", label: "极简纯白高对比描边" },
+                  { value: "xhs_soft_box", label: "小红书柔和半透明底框" },
+                  { value: "bilingual_cinema", label: "出海双语电影感双行字幕" },
+                  { value: "neon_cyan", label: "科技青蓝发光字幕" },
+                ]}
+              />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>默认声音模式</label>
+              <SelectBox
+                full
+                value={audioMode}
+                onChange={val => {
+                  setAudioMode(val);
+                  if (val === "original_keep") setTimingStrategy("original_keep");
+                }}
+                options={[
+                  { value: "original_keep", label: "保留原片人声（免 TTS 配置）" },
+                  { value: "tts_replace", label: "AI 配音替换原声" },
+                  { value: "mute", label: "静音画面（纯配乐图文）" },
+                ]}
+              />
+            </div>
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>AI 导演默认语种 & 调色滤镜</label>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
+                <SelectBox
+                  full
+                  value={targetLanguage}
+                  onChange={setTargetLanguage}
+                  options={[
+                    { value: "zh", label: "中文改写" },
+                    { value: "en", label: "English" },
+                    { value: "ja", label: "日本語" },
+                    { value: "es", label: "Español" },
+                    { value: "ko", label: "한국어" },
+                  ]}
+                />
+                <SelectBox
+                  full
+                  value={colorPreset}
+                  onChange={setColorPreset}
+                  options={[
+                    { value: "none", label: "原片色彩" },
+                    { value: "clean_vivid", label: "通透鲜亮" },
+                    { value: "warm_film", label: "暖调胶片" },
+                    { value: "cool_tech", label: "冷峻科技" },
+                    { value: "high_contrast", label: "高反差锐利" },
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: "18px", flexWrap: "wrap", padding: "2px 0" }}>
+            <label className="rx-inline-switch">
+              <input type="checkbox" checked={headerEnabled} onChange={e => setHeaderEnabled(e.target.checked)} />
+              <span>默认开启顶部标题框</span>
+            </label>
+            <label className="rx-inline-switch">
+              <input type="checkbox" checked={footerEnabled} onChange={e => setFooterEnabled(e.target.checked)} />
+              <span>默认开启底部互动引导</span>
+            </label>
+            <label className="rx-inline-switch">
+              <input type="checkbox" checked={bilingualSubtitles} onChange={e => setBilingualSubtitles(e.target.checked)} />
+              <span>默认开启双语对照副字幕</span>
+            </label>
+          </div>
+
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>专属 AI 导演编排提示词（选填：点击「AI 导演一键编排」时自动注入您定制的口吻与剧本结构规则）</label>
+            <textarea
+              rows={3}
+              value={directorPrompt}
+              onChange={e => setDirectorPrompt(e.target.value)}
+              placeholder="例如：开篇第 1 镜用犀利反问抛出真伪悬念，中间按『核查出处 → 比对时间线 → 拆解数据逻辑』三段推进，语气冷静克制、杜绝浮夸营销词…"
+            />
+          </div>
+
+          {customList.length > 0 && (
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>已创建的自定义配方（{customList.length} / 30）</label>
+              <div className="rx-kit-list">
+                {customList.map(rc => (
+                  <div key={rc.id} className={`rx-kit-item ${editId === rc.id ? "is-editing" : ""}`}>
+                    <div style={{ minWidth: 0 }}>
+                      <b>{rc.name}</b>
+                      <span className="mut"> · {rc.target_aspect} · {rc.bilingual_subtitles ? "双语" : "单语"}</span>
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                      <button type="button" className="ghost sm rx-compact-btn" onClick={() => loadFromRecipeObj(rc)}>
+                        <Icon name="edit" /><span>编辑</span>
+                      </button>
+                      <a
+                        className="ghost sm rx-compact-btn rx-link-btn"
+                        href={`/api/remix/recipes/${encodeURIComponent(rc.id)}/export`}
+                        download
+                        title="导出为 JSON 文件分享或备份"
+                      >
+                        <Icon name="download" /><span>导出</span>
+                      </a>
+                      <button type="button" className="ghost sm danger rx-compact-btn" onClick={() => handleDeleteRecipe(rc.id)}>
+                        <Icon name="trash" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="mx-modal-foot">
+          {editId && (
+            <button type="button" className="ghost sm" onClick={() => resetBlankOrSeed(seedSpec)}>
+              切换为新建配方
+            </button>
+          )}
+          <div style={{ display: "flex", gap: "8px", marginLeft: "auto" }}>
+            <button type="button" className="ghost" disabled={saving} onClick={onClose}>取消</button>
+            <button type="submit" disabled={saving}>
+              <Icon name="check" />
+              <span>{saving ? "保存中…" : (editId ? "保存修改并套用" : "创建配方并套用")}</span>
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>,
+    document.body
+  );
+}

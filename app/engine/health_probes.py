@@ -906,6 +906,13 @@ class HealthProbeMixin:
                 elif err:
                     log.warning("账号 %s(%s) 体检/保活失败: %s", aid, platform, err)
                     self.risk.record_failure(aid, OperationKind.READ_LIGHT, err)
+                is_bg_headed = getattr(self.browser, "is_background_headed_context", None)
+                release_task = getattr(self.browser, "release_task_page", None)
+                if callable(is_bg_headed) and callable(release_task) and is_bg_headed(identity.key):
+                    try:
+                        await release_task(identity, None)
+                    except Exception:
+                        pass
         except _AccountCheckBusy:
             return {"ok": False, "deferred": True, "reason": "account_busy"}
         except Exception as exc:
