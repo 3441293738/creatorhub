@@ -347,6 +347,111 @@ export function RemixStage({
     };
   }, [canInteractiveEdit, editingLayer]);
 
+  // 选中画布图层后支持键盘方向键精细微调位置（Shift 精调 0.3%）、Esc 取消选中、Del 快速隐藏/删除
+  useEffect(() => {
+    if (!canInteractiveEdit || !selectedLayer || editingLayer) return undefined;
+    const onKey = e => {
+      if (document.querySelector(".mx-modal-backdrop")) return;
+      const tag = (e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || tag === "video" || tag === "audio" || e.target?.isContentEditable) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSelectedLayer("");
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        if (selectedLayer.startsWith("mask:")) {
+          const mIdx = Number(selectedLayer.split(":")[1]);
+          onUpdateSpec(d => {
+            d.watermark_masks = (d.watermark_masks || []).filter((_, i) => i !== mIdx);
+            return d;
+          });
+        } else if (selectedLayer === "erase") {
+          onUpdateSpec(d => { d.subtitles.erase_original = "none"; return d; });
+        } else if (selectedLayer === "header") {
+          onUpdateSpec(d => { d.header_bar.enabled = false; return d; });
+        } else if (selectedLayer === "footer") {
+          onUpdateSpec(d => { d.footer_bar.enabled = false; return d; });
+        } else if (selectedLayer === "callout" && activeScene?.id) {
+          onUpdateSpec(d => {
+            const sc = (d.scenes || []).find(s => s.id === activeScene.id);
+            if (sc?.callout) sc.callout.enabled = false;
+            return d;
+          });
+        } else if (selectedLayer === "subtitle") {
+          onUpdateSpec(d => { d.subtitles.enabled = false; d.subtitles.mode = "none"; return d; });
+        }
+        setSelectedLayer("");
+        return;
+      }
+
+      const step = e.shiftKey ? 0.003 : 0.01;
+      let dx = 0;
+      let dy = 0;
+      if (e.key === "ArrowLeft") dx = -step;
+      else if (e.key === "ArrowRight") dx = step;
+      else if (e.key === "ArrowUp") dy = -step;
+      else if (e.key === "ArrowDown") dy = step;
+      else return;
+
+      e.preventDefault();
+      if (selectedLayer === "header") {
+        onUpdateSpec(d => {
+          d.header_bar.x_pct = Number(clamp(Number(d.header_bar.x_pct ?? 0.5) + dx, 0.08, 0.92).toFixed(3));
+          d.header_bar.top_margin_pct = Number(clamp(Number(d.header_bar.top_margin_pct ?? 0.09) + dy, 0.015, 0.86).toFixed(3));
+          return d;
+        });
+      } else if (selectedLayer === "subtitle") {
+        onUpdateSpec(d => {
+          d.subtitles.x_pct = Number(clamp(Number(d.subtitles.x_pct ?? 0.5) + dx, 0.08, 0.92).toFixed(3));
+          d.subtitles.y_pct = Number(clamp(Number(d.subtitles.y_pct ?? 0.74) + dy, 0.06, 0.94).toFixed(3));
+          return d;
+        });
+      } else if (selectedLayer === "footer") {
+        onUpdateSpec(d => {
+          d.footer_bar.x_pct = Number(clamp(Number(d.footer_bar.x_pct ?? 0.5) + dx, 0.08, 0.92).toFixed(3));
+          d.footer_bar.bottom_margin_pct = Number(clamp(Number(d.footer_bar.bottom_margin_pct ?? 0.14) - dy, 0.015, 0.88).toFixed(3));
+          return d;
+        });
+      } else if (selectedLayer === "callout" && activeScene?.id) {
+        onUpdateSpec(d => {
+          const sc = (d.scenes || []).find(s => s.id === activeScene.id);
+          if (sc) {
+            sc.callout = sc.callout || { enabled: true, text: "重点", position: "top_left" };
+            const bx = sc.callout.x_pct != null ? Number(sc.callout.x_pct) : calloutCoords.x;
+            const by = sc.callout.y_pct != null ? Number(sc.callout.y_pct) : calloutCoords.y;
+            sc.callout.x_pct = Number(clamp(bx + dx, 0.06, 0.94).toFixed(3));
+            sc.callout.y_pct = Number(clamp(by + dy, 0.04, 0.94).toFixed(3));
+          }
+          return d;
+        });
+      } else if (selectedLayer === "erase") {
+        onUpdateSpec(d => {
+          const w = Number(d.subtitles.erase_w_pct ?? 0.88);
+          const h = Number(d.subtitles.erase_h_pct ?? 0.11);
+          d.subtitles.erase_x_pct = Number(clamp(Number(d.subtitles.erase_x_pct ?? 0.06) + dx, 0, 1 - w).toFixed(3));
+          d.subtitles.erase_y_pct = Number(clamp(Number(d.subtitles.erase_y_pct ?? 0.71) + dy, 0.02, 1 - h).toFixed(3));
+          return d;
+        });
+      } else if (selectedLayer.startsWith("mask:")) {
+        const mIdx = Number(selectedLayer.split(":")[1]);
+        onUpdateSpec(d => {
+          const m = d.watermark_masks?.[mIdx];
+          if (m) {
+            const w = Number(m.w_pct || 0.2);
+            const h = Number(m.h_pct || 0.08);
+            m.x_pct = Number(clamp(Number(m.x_pct || 0) + dx, 0, 0.98 - w).toFixed(3));
+            m.y_pct = Number(clamp(Number(m.y_pct || 0) + dy, 0, 0.98 - h).toFixed(3));
+          }
+          return d;
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canInteractiveEdit, selectedLayer, editingLayer, onUpdateSpec, activeScene?.id, calloutCoords.x, calloutCoords.y]);
+
   const resetCanvasLayout = () => {
     if (!onUpdateSpec) return;
     const defSubY = Number(clamp(1 - Number(szInfo.bottom_pct || 0.22) - 0.04, 0.58, 0.82).toFixed(2));

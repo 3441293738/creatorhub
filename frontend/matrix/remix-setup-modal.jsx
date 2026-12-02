@@ -1212,6 +1212,18 @@ export function RemixQuickSetupModal({
   promptReason = "",
   onSwitchOriginalAndRender = null,
 }) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = e => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
   return createPortal(
     <div
@@ -1367,8 +1379,24 @@ export function RemixMediaPickerModal({
   }, [pf, q]);
 
   useEffect(() => {
-    if (open) loadCandidates();
-  }, [open, loadCandidates]);
+    if (!open) return undefined;
+    const timer = setTimeout(() => {
+      loadCandidates();
+    }, q.trim() ? 220 : 0);
+    return () => clearTimeout(timer);
+  }, [open, loadCandidates, q]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = e => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 
@@ -1410,7 +1438,7 @@ export function RemixMediaPickerModal({
                 if (files.length) onUploadFiles?.(files);
               }}
             />
-            <Icon name="plus" />
+            <Icon name="upload" />
             <span>{uploadLabel || "直接上传本地视频/图集"}</span>
           </label>
         </div>
@@ -1472,6 +1500,18 @@ export function RemixBrandKitModal({ open, onClose, brandKits, onSavedBrandKits,
       setCustomKits(brandKits.filter(k => !k.builtin));
     }
   }, [open, brandKits]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = e => {
+      if (e.key === "Escape" && !saving && !clearing) {
+        e.preventDefault();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, saving, clearing, onClose]);
 
   if (!open) return null;
 
@@ -1738,6 +1778,18 @@ export function RemixRecipeModal({
     }
   }, [open, initialEditRecipe, seedSpec]);
 
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = e => {
+      if (e.key === "Escape" && !saving) {
+        e.preventDefault();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, saving, onClose]);
+
   if (!open) return null;
 
   const handleSaveRecipe = async e => {
@@ -1870,7 +1922,7 @@ export function RemixRecipeModal({
                 if (f) handleImportJson(f);
               }}
             />
-            <Icon name="download" />
+            <Icon name="upload" />
             <span>导入 JSON</span>
           </label>
         </div>

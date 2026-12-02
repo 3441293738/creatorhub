@@ -636,8 +636,8 @@ export function RemixCompareModal({
                   <div className="rx-compare-pane-title">
                     <span className="rx-pane-dot is-orig" />
                     <b>原始素材 (Original)</b>
-                    {project.duration_sec > 0 && (
-                      <small className="mut">原长 {formatMediaClock(project.duration_sec)}</small>
+                    {(project.source_duration_sec || ctrl.origDuration) > 0 && (
+                      <small className="mut">原长 {formatMediaClock(project.source_duration_sec || ctrl.origDuration)}</small>
                     )}
                   </div>
                   <div className="rx-compare-pane-meta">

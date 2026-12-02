@@ -5109,6 +5109,11 @@
   color: #f8fafc;
   font-size: 10.5px;
   font-weight: 600;
+  overflow: visible;
+}
+.rx-ov-footer > span {
+  display: block;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -8119,6 +8124,7 @@
 
 /* Proportional Radix SelectBox heights matched to each toolbar / inspector context */
 .rx-topbar-left button.mx-select-trg,
+.rx-topbar-utils button.mx-select-trg,
 .rx-ai-direct-bar button.mx-select-trg,
 .rx-rep-mini-selects button.mx-select-trg {
   min-height: 32px !important;
@@ -8747,6 +8753,337 @@
   border-radius: 9px !important;
   font-size: 12.5px !important;
 }
+
+/* Video Remix Studio Home Lobby, Project Management & Replicate Polish */
+.rx-home-back-btn {
+  padding: 6px 10px !important;
+  color: var(--fg-strong) !important;
+}
+.rx-icon-danger-btn {
+  width: 32px !important;
+  min-width: 32px !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 !important;
+  border-radius: 8px !important;
+  display: inline-grid !important;
+  place-items: center;
+  color: var(--mut) !important;
+}
+.rx-icon-danger-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.rx-icon-danger-btn:hover:not(:disabled) {
+  color: #e11d48 !important;
+  border-color: color-mix(in srgb, #e11d48 45%, var(--line)) !important;
+  background: color-mix(in srgb, #e11d48 10%, var(--surface)) !important;
+}
+.rx-dirty-save-btn {
+  min-height: 0 !important;
+  cursor: pointer;
+}
+.rx-dirty-save-btn:hover {
+  background: color-mix(in srgb, var(--acc-soft) 85%, var(--surface));
+  filter: none;
+}
+
+.rx-home-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.rx-empty-hero {
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.rx-empty-hero.is-compact {
+  padding: 26px 20px;
+}
+.rx-empty-hero.is-compact .rx-empty-ic {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+}
+.rx-empty-hero.is-drag-over {
+  border-color: var(--acc);
+  border-style: solid;
+  background: color-mix(in srgb, var(--acc-soft) 45%, var(--surface));
+  box-shadow: 0 0 0 3px var(--acc-soft);
+}
+
+.rx-home-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh-sm);
+}
+.rx-home-proj-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.rx-home-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  height: 32px;
+  width: min(240px, 100%);
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--mut);
+}
+.rx-home-search svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.rx-home-search input {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  height: 30px !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  font-size: 12.2px !important;
+}
+.rx-home-proj-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+.rx-home-proj-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+.rx-home-proj-card:hover,
+.rx-home-proj-card:focus-visible {
+  border-color: var(--acc-ring);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 22px -12px rgba(15, 23, 42, 0.25);
+  outline: none;
+}
+.rx-home-proj-thumb {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: #0f172a;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.rx-home-proj-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.rx-proj-thumb-ph {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+  color: rgba(255, 255, 255, 0.42);
+}
+.rx-proj-thumb-ph svg {
+  width: 28px;
+  height: 28px;
+}
+.rx-proj-aspect-tag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font: 600 10.5px/1.3 var(--mono);
+  backdrop-filter: blur(4px);
+}
+.rx-proj-status-tag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.74);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 600;
+  backdrop-filter: blur(4px);
+}
+.rx-proj-status-tag.is-ready {
+  background: rgba(16, 185, 129, 0.9);
+  color: #ffffff;
+}
+.rx-proj-del-btn {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 26px !important;
+  height: 26px !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border-radius: 7px !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  background: rgba(15, 23, 42, 0.72) !important;
+  color: #e2e8f0 !important;
+  box-shadow: none !important;
+  display: grid;
+  place-items: center;
+  opacity: 0.78;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.rx-proj-del-btn svg {
+  width: 13px;
+  height: 13px;
+}
+.rx-home-proj-card:hover .rx-proj-del-btn,
+.rx-home-proj-card:focus-within .rx-proj-del-btn,
+.rx-proj-del-btn:focus-visible {
+  opacity: 1;
+}
+.rx-proj-del-btn:hover {
+  background: #e11d48 !important;
+  border-color: #e11d48 !important;
+  color: #ffffff !important;
+  filter: none !important;
+  transform: none !important;
+}
+.rx-home-proj-meta {
+  padding: 10px 12px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.rx-home-proj-meta b {
+  font-size: 12.8px;
+  line-height: 1.38;
+  color: var(--fg-strong);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.7em;
+}
+.rx-home-proj-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--mut);
+  margin-top: auto;
+}
+.rx-home-proj-pf {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.rx-home-proj-pf i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.rx-home-proj-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.rx-delete-confirm-modal {
+  max-width: 440px !important;
+  width: min(92vw, 440px) !important;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.rx-del-copy {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg);
+}
+.rx-del-copy b {
+  color: var(--fg-strong);
+}
+
+.rx-rep-ref-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rx-rep-bilingual-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rx-rep-bilingual-row input {
+  flex: 1;
+  height: 28px !important;
+  min-height: 0 !important;
+  padding: 2px 8px !important;
+  font-size: 12px !important;
+  background: var(--surface) !important;
+}
+.rx-rep-dropzone.is-drag-over {
+  border-color: var(--acc);
+  border-style: solid;
+  background: color-mix(in srgb, var(--acc-soft) 55%, var(--surface-2));
+  box-shadow: 0 0 0 3px var(--acc-soft);
+}
+.rx-asset-idx {
+  font: 700 10.5px/1 var(--mono);
+  color: var(--acc);
+  background: var(--acc-soft);
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.rx-asset-order-grp {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.rx-asset-order-btn {
+  width: 20px !important;
+  height: 20px !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border-radius: 5px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--surface) !important;
+  color: var(--fg) !important;
+  font-size: 11px !important;
+  line-height: 1 !important;
+  box-shadow: none !important;
+  display: inline-grid;
+  place-items: center;
+}
+.rx-asset-order-btn:hover:not(:disabled) {
+  border-color: var(--acc-ring) !important;
+  color: var(--acc) !important;
+  filter: none !important;
+}
+.rx-asset-order-btn:disabled {
+  opacity: 0.35;
+}
 </style>
 <link rel="stylesheet" href="/static/appearance.css">
 <link rel="stylesheet" href="/static/workbench.css">
@@ -8824,6 +9161,9 @@
   <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1" /> <rect width="7" height="7" x="14" y="3" rx="1" /> <rect width="7" height="7" x="14" y="14" rx="1" /> <rect width="7" height="7" x="3" y="14" rx="1" /></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" /> <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" /> <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" /></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" /> <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12" /> <path d="m17 8-5-5-5 5" /> <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7" /> <path d="M19 12H5" /></symbol>
 </svg>
 
 <header>

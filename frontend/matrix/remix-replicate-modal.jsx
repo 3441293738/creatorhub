@@ -409,9 +409,11 @@ export function RemixReplicateModal({
   const [planBusy, setPlanBusy] = useState(false);
   const [planElapsed, setPlanElapsed] = useState(0);
   const [plan, setPlan] = useState(null);
+  const planAbortRef = useRef(null);
 
   const [ownAssets, setOwnAssets] = useState([]); // [{ source_path, filename, visual_kind, duration_sec }]
   const [uploadingAssets, setUploadingAssets] = useState(false);
+  const [assetDragOver, setAssetDragOver] = useState(false);
   const [audioPref, setAudioPref] = useState("auto");
   const [insertCards, setInsertCards] = useState(false);
   const [cleanCanvas, setCleanCanvas] = useState(false);
@@ -419,10 +421,18 @@ export function RemixReplicateModal({
   const [tpOpen, setTpOpen] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (planAbortRef.current) {
+        planAbortRef.current.abort();
+        planAbortRef.current = null;
+      }
+      setAssetDragOver(false);
+      return;
+    }
     setStep(1);
     setPlan(null);
     setOwnAssets([]);
+    setAssetDragOver(false);
     setTargetPf(initialRef?.platform || defaultPlatform || "douyin");
     if (initialRef && (initialRef.source_id || initialRef.desc || initialRef.title)) {
       setSelectedRef(initialRef);
@@ -434,10 +444,23 @@ export function RemixReplicateModal({
     }
   }, [open, initialRef, defaultPlatform]);
 
+  // 支持按 Escape 快捷关闭复刻向导（提词器打开或请求进行中除外）
   useEffect(() => {
-    if (!open || refMode !== "hub" || (!showHubPicker && selectedRef)) return;
+    if (!open) return undefined;
+    const onKey = e => {
+      if (e.key === "Escape" && !planBusy && !creatingProj && !tpOpen) {
+        e.preventDefault();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, planBusy, creatingProj, tpOpen, onClose]);
+
+  useEffect(() => {
+    if (!open || refMode !== "hub" || (!showHubPicker && selectedRef)) return undefined;
     let cancelled = false;
-    (async () => {
+    const timer = setTimeout(async () => {
       setHubLoading(true);
       try {
         const qs = new URLSearchParams({
@@ -452,8 +475,11 @@ export function RemixReplicateModal({
       } finally {
         if (!cancelled) setHubLoading(false);
       }
-    })();
-    return () => { cancelled = true; };
+    }, hubQuery.trim() ? 240 : 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [open, refMode, showHubPicker, hubQuery, Boolean(selectedRef)]);
 
   useEffect(() => {
@@ -507,6 +533,11 @@ export function RemixReplicateModal({
       matrixToast("请先输入你要创作的「主题 / 产品 / 关键词」（或点左下角空白自建分镜）", "info");
       return;
     }
+    if (planAbortRef.current) {
+      planAbortRef.current.abort();
+    }
+    const ctrl = new AbortController();
+    planAbortRef.current = ctrl;
     setPlanBusy(true);
     try {
       const payload = {
@@ -527,6 +558,7 @@ export function RemixReplicateModal({
       const res = await matrixApi("/api/remix/replicate/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
         body: JSON.stringify(payload),
       });
       if (res.plan) {
@@ -539,10 +571,34 @@ export function RemixReplicateModal({
         }
       }
     } catch (e) {
-      matrixToast("生成复刻脚本失败：" + e.message, "err", 5000);
+      if (e?.name !== "AbortError") {
+        matrixToast("生成复刻脚本失败：" + e.message, "err", 5000);
+      }
     } finally {
+      if (planAbortRef.current === ctrl) {
+        planAbortRef.current = null;
+      }
       setPlanBusy(false);
     }
+  };
+
+  const cancelPlanGeneration = () => {
+    if (planAbortRef.current) {
+      planAbortRef.current.abort();
+      planAbortRef.current = null;
+    }
+    setPlanBusy(false);
+    matrixToast("已取消复刻脚本生成", "info");
+  };
+
+  const moveOwnAsset = (fromIdx, toIdx) => {
+    setOwnAssets(prev => {
+      if (toIdx < 0 || toIdx >= prev.length || fromIdx === toIdx) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
   };
 
   const recalcPlanTotal = draft => {
@@ -726,9 +782,22 @@ export function RemixReplicateModal({
                       <b>{(selectedRef.title || selectedRef.desc || `作品 #${selectedRef.source_id}`).slice(0, 68)}</b>
                       {selectedRef.author_name && <small className="mut">@{selectedRef.author_name}</small>}
                     </div>
-                    <button type="button" className="ghost sm rx-compact-btn" onClick={() => setShowHubPicker(true)}>
-                      <span>更换对标样本</span>
-                    </button>
+                    <div className="rx-rep-ref-acts">
+                      <button type="button" className="ghost sm rx-compact-btn" onClick={() => setShowHubPicker(true)}>
+                        <span>更换样本</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost sm rx-compact-btn"
+                        onClick={() => {
+                          setSelectedRef(null);
+                          setShowHubPicker(true);
+                        }}
+                        title="清除对标样本，直接按平台爆款公式创作"
+                      >
+                        <span>清除</span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="rx-rep-hub-box">
@@ -739,6 +808,15 @@ export function RemixReplicateModal({
                         onChange={e => setHubQuery(e.target.value)}
                         placeholder="按关键词搜索汇总预览库中的高赞对标作品（按点赞排序）…"
                       />
+                      {selectedRef && (
+                        <button
+                          type="button"
+                          className="ghost sm rx-compact-btn"
+                          onClick={() => setShowHubPicker(false)}
+                        >
+                          保持已选
+                        </button>
+                      )}
                     </div>
                     <div className="rx-rep-hub-grid">
                       {hubLoading ? (
@@ -904,6 +982,9 @@ export function RemixReplicateModal({
                     <span className="dot live" />
                     <b>正在按你的设定拆解结构并生成可自由编辑的分镜脚本…</b>
                     <span className="mut" style={{ marginLeft: "auto", fontFamily: "var(--mono)" }}>{planElapsed}s</span>
+                    <button type="button" className="ghost sm danger rx-compact-btn" onClick={cancelPlanGeneration}>
+                      取消生成
+                    </button>
                   </div>
                   <div className="progress-track is-compact">
                     <div className="progress-fill" style={{ width: `${Math.min(92, 14 + planElapsed * 4)}%` }} />
@@ -1038,6 +1119,16 @@ export function RemixReplicateModal({
                       onChange={e => patchBeat(idx, d => ({ ...d, narration_text: e.target.value }))}
                       placeholder="输入该镜头的口播台词或屏幕字幕（留空则仅展示画面）…"
                     />
+                    {(plan.target_language && plan.target_language !== "zh" || b.bilingual_text) && (
+                      <div className="rx-rep-bilingual-row">
+                        <span className="rx-sb-bi-badge">译</span>
+                        <input
+                          value={b.bilingual_text || ""}
+                          onChange={e => patchBeat(idx, d => ({ ...d, bilingual_text: e.target.value }))}
+                          placeholder="输入中文双语对照副字幕（选填）…"
+                        />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1077,7 +1168,35 @@ export function RemixReplicateModal({
           {/* 放入自有素材池并创建原创工程 */}
           {step === 3 && plan && (
             <div className="rx-rep-body">
-              <label className="rx-rep-dropzone">
+              <label
+                className={`rx-rep-dropzone ${assetDragOver ? "is-drag-over" : ""}`}
+                onDragOver={e => {
+                  if (uploadingAssets || creatingProj) return;
+                  if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                    if (!assetDragOver) setAssetDragOver(true);
+                  }
+                }}
+                onDragLeave={e => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) {
+                    setAssetDragOver(false);
+                  }
+                }}
+                onDrop={e => {
+                  e.preventDefault();
+                  setAssetDragOver(false);
+                  if (uploadingAssets || creatingProj) return;
+                  const fs = Array.from(e.dataTransfer?.files || []).filter(
+                    f => f.type.startsWith("video/") || f.type.startsWith("image/") || /\.(mp4|mov|mkv|webm|avi|m4v|jpg|jpeg|png|webp)$/i.test(f.name)
+                  );
+                  if (fs.length) {
+                    handleUploadOwnFiles(fs);
+                  } else {
+                    matrixToast("请拖入视频或图片格式文件", "info");
+                  }
+                }}
+              >
                 <input
                   type="file"
                   multiple
@@ -1089,8 +1208,14 @@ export function RemixReplicateModal({
                     if (fs?.length) handleUploadOwnFiles(fs);
                   }}
                 />
-                <Icon name="download" />
-                <b>{uploadingAssets ? "正在读取并校验你的自有素材…" : "点击或拖入你的自有实拍视频片段 / 产品配图（支持多选混排）"}</b>
+                <Icon name="upload" />
+                <b>
+                  {uploadingAssets
+                    ? "正在读取并校验你的自有素材…"
+                    : assetDragOver
+                      ? "松开鼠标，立即添加到复刻素材池"
+                      : "点击或拖入你的自有实拍视频片段 / 产品配图（支持多选混排）"}
+                </b>
                 <small className="mut">
                   系统将按刚才的 {plan.beats?.length || 0} 段爆款节拍自动切分铺轨、注入双机位远近景切镜与丝滑转场，100% 不含对标原片任何画面！
                 </small>
@@ -1099,12 +1224,37 @@ export function RemixReplicateModal({
               {ownAssets.length > 0 ? (
                 <div className="rx-rep-asset-list">
                   {ownAssets.map((a, idx) => (
-                    <div key={idx} className="rx-rep-asset-chip">
+                    <div key={`${a.source_path}-${idx}`} className="rx-rep-asset-chip">
+                      <span className="rx-asset-idx">#{idx + 1}</span>
                       <Icon name={a.visual_kind === "image_slide" ? "image" : "film"} />
-                      <span className="rx-rep-asset-name">{a.filename}</span>
+                      <span className="rx-rep-asset-name" title={a.filename}>{a.filename}</span>
                       <small className="mut">
                         {a.visual_kind === "image_slide" ? "配图·动态运镜" : `${a.duration_sec || "?"}s 视频`}
                       </small>
+                      {ownAssets.length > 1 && (
+                        <div className="rx-asset-order-grp">
+                          <button
+                            type="button"
+                            className="rx-asset-order-btn"
+                            disabled={idx === 0}
+                            onClick={() => moveOwnAsset(idx, idx - 1)}
+                            title="前移一位"
+                            aria-label="前移"
+                          >
+                            ←
+                          </button>
+                          <button
+                            type="button"
+                            className="rx-asset-order-btn"
+                            disabled={idx === ownAssets.length - 1}
+                            onClick={() => moveOwnAsset(idx, idx + 1)}
+                            title="后移一位"
+                            aria-label="后移"
+                          >
+                            →
+                          </button>
+                        </div>
+                      )}
                       <button
                         type="button"
                         className="rx-asset-del"
@@ -1120,7 +1270,7 @@ export function RemixReplicateModal({
                 <div className="rx-rep-zero-hint">
                   <b>💡 手头暂时还没拍好视频素材？也可以直接点下方生成！</b>
                   <p>
-                    不传素材时，系统会自动把 {plan.beats?.length || 0} 段复刻脚本生成为一套 **「2x 超清动态观点字卡视频工程」**：
+                    不传素材时，系统会自动把 {plan.beats?.length || 0} 段复刻脚本生成为一套 <strong>「2x 超清动态观点字卡视频工程」</strong>：
                     既可直接搭配 AI 配音渲染出纯字卡高能短视频，也可拍完实拍镜头后在「分镜台本」里逐段拖入替换。
                   </p>
                 </div>

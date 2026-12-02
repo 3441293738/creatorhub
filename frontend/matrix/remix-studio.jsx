@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { Icon, SelectBox } from "../ui/primitives";
-import { PLATFORMS, PF_MAP, matrixApi, matrixToast } from "./constants";
+import { PLATFORMS, PF_MAP, matrixApi, matrixToast, fmtShortTime } from "./constants";
 import { RemixStage } from "./remix-stage";
 import { RemixStoryboard } from "./remix-storyboard";
 import { RemixCompareModal } from "./remix-compare-modal";
@@ -30,6 +31,35 @@ const QUICK_PATCH_CHIPS = [
 ];
 
 const ACTIVE_JOB_STATES = new Set(["queued", "preparing", "synthesizing", "rendering"]);
+
+function RemixProjectThumb({ proj }) {
+  const candidates = useMemo(
+    () => [proj?.cover_preview_url, proj?.source_frame_url].filter(Boolean),
+    [proj?.cover_preview_url, proj?.source_frame_url]
+  );
+  const [srcIdx, setSrcIdx] = useState(0);
+
+  useEffect(() => {
+    setSrcIdx(0);
+  }, [proj?.id, proj?.cover_preview_url, proj?.source_frame_url]);
+
+  const activeUrl = candidates[srcIdx] || "";
+  if (!activeUrl) {
+    return (
+      <div className="rx-proj-thumb-ph" aria-hidden="true">
+        <Icon name={proj?.output_mode === "carousel" ? "image" : "film"} />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={activeUrl}
+      alt=""
+      loading="lazy"
+      onError={() => setSrcIdx(i => i + 1)}
+    />
+  );
+}
 
 export function VideoRemixStudio({ ctx }) {
   const bridge = window.CreatorHubBridge;
@@ -79,12 +109,17 @@ export function VideoRemixStudio({ ctx }) {
   const [toolkitOpen, setToolkitOpen] = useState(false);
   const [toolkitTab, setToolkitTab] = useState("highlights");
   const [bgmUploading, setBgmUploading] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null); // { id, title }
+  const [deleteCleanFiles, setDeleteCleanFiles] = useState(false);
+  const [deletingProj, setDeletingProj] = useState(false);
+  const [homeQuery, setHomeQuery] = useState("");
+  const [homeDragOver, setHomeDragOver] = useState(false);
 
   const loadSettingsAndList = useCallback(async () => {
     try {
       const [sRes, pRes] = await Promise.all([
         matrixApi("/api/remix/settings"),
-        matrixApi("/api/remix/projects?page_size=30"),
+        matrixApi("/api/remix/projects?page_size=50"),
       ]);
       setSettings(sRes);
       const list = Array.isArray(pRes.items) ? pRes.items : [];
@@ -404,6 +439,111 @@ export function VideoRemixStudio({ ctx }) {
     }, 1500);
     return () => clearTimeout(timer);
   }, [dirty, project?.id, spec]);
+
+  // 删除工程确认弹窗支持按 Escape 关闭
+  useEffect(() => {
+    if (!deleteTarget) return undefined;
+    const onKey = e => {
+      if (e.key === "Escape" && !deletingProj) {
+        e.preventDefault();
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleteTarget, deletingProj]);
+
+  const closeProjectToHome = async () => {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+      setAiLiveStatus(null);
+      setDirectBusy(false);
+      setPatchBusy(false);
+    }
+    if (dirty && project?.id && spec && !saving) {
+      await saveProjectSpec(spec, { quiet: true });
+    }
+    try { videoRef.current?.pause?.(); } catch (_) {}
+    setProject(null);
+    setSpec(null);
+    setDirty(false);
+    setPendingPatch(null);
+    setJobs([]);
+    setLiveJob(null);
+    setActiveSceneId("");
+    setStageMode("source");
+    setViewLevel("l1");
+    loadSettingsAndList();
+  };
+
+  const switchProject = async nextId => {
+    const pid = Number(nextId);
+    if (!pid || pid === Number(project?.id)) return;
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+      setAiLiveStatus(null);
+      setDirectBusy(false);
+      setPatchBusy(false);
+    }
+    if (dirty && project?.id && spec && !saving) {
+      await saveProjectSpec(spec, { quiet: true });
+    }
+    await loadProjectDetail(pid);
+  };
+
+  const openDeleteConfirm = projObj => {
+    if (!projObj?.id) return;
+    setDeleteTarget({ id: projObj.id, title: projObj.title || `工程 #${projObj.id}` });
+    setDeleteCleanFiles(false);
+  };
+
+  const confirmDeleteProject = async () => {
+    if (!deleteTarget?.id || deletingProj) return;
+    const targetId = Number(deleteTarget.id);
+    const targetTitle = deleteTarget.title;
+    setDeletingProj(true);
+    try {
+      await matrixApi(
+        `/api/remix/projects/${targetId}?clean_files=${deleteCleanFiles ? "true" : "false"}`,
+        { method: "DELETE" }
+      );
+      setDeleteTarget(null);
+      const isCurrent = Number(project?.id) === targetId;
+      if (isCurrent) {
+        if (aiAbortRef.current) {
+          aiAbortRef.current.abort();
+          aiAbortRef.current = null;
+          setAiLiveStatus(null);
+          setDirectBusy(false);
+          setPatchBusy(false);
+        }
+        try { videoRef.current?.pause?.(); } catch (_) {}
+        setProject(null);
+        setSpec(null);
+        setDirty(false);
+        setPendingPatch(null);
+        setJobs([]);
+        setLiveJob(null);
+        setActiveSceneId("");
+        setStageMode("source");
+        setViewLevel("l1");
+      }
+      await loadSettingsAndList();
+      matrixToast(
+        deleteCleanFiles
+          ? `已删除工程「${targetTitle}」并清理本地成片与缓存`
+          : `已删除工程「${targetTitle}」`,
+        "ok",
+        3000
+      );
+    } catch (e) {
+      matrixToast("删除工程失败：" + e.message, "err", 4800);
+    } finally {
+      setDeletingProj(false);
+    }
+  };
 
   const handleUploadBgmFile = async file => {
     if (!file) return;
@@ -1109,18 +1249,41 @@ export function VideoRemixStudio({ ctx }) {
     setRecipeModalOpen(true);
   };
 
+  const filteredHomeProjects = useMemo(() => {
+    const q = homeQuery.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter(p => {
+      const pfName = PF_MAP[p.target_platform]?.name || PF_MAP[p.platform]?.name || "";
+      return `${p.title || ""} ${p.aspect || ""} ${pfName}`.toLowerCase().includes(q);
+    });
+  }, [projects, homeQuery]);
+
+  const isEditing = Boolean(project && spec);
+
   return (
     <div className="rx-studio-shell">
-      {/* Clean Single-Row Studio Command Bar */}
+      {/* Structured Studio Command Bar */}
       <div className="rx-topbar" role="region" aria-label="视频二创主控栏">
         <div className="rx-topbar-row1">
           <div className="rx-topbar-left">
+            {isEditing && (
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn rx-home-back-btn"
+                onClick={closeProjectToHome}
+                title="退出当前工程并返回二创工坊首页（改动会自动保存，不会删除工程）"
+              >
+                <Icon name="back" />
+                <span>首页</span>
+              </button>
+            )}
+
             <div className="rx-proj-select-wrap">
               <SelectBox
                 full
                 value={project?.id ? String(project.id) : ""}
-                onChange={val => val && loadProjectDetail(Number(val))}
-                placeholder={projects.length ? "切换二创工程…" : "暂无工程"}
+                onChange={val => val && switchProject(Number(val))}
+                placeholder={projects.length ? (isEditing ? "切换二创工程…" : "快速打开历史工程…") : "暂无工程"}
                 ariaLabel="切换二创工程"
                 prefixIcon="film"
                 options={projects.map(p => ({
@@ -1129,6 +1292,19 @@ export function VideoRemixStudio({ ctx }) {
                 }))}
               />
             </div>
+
+            {isEditing && (
+              <button
+                type="button"
+                className="ghost sm rx-icon-danger-btn"
+                disabled={isJobRunning || deletingProj}
+                onClick={() => openDeleteConfirm(project)}
+                title="删除当前二创工程"
+                aria-label="删除当前二创工程"
+              >
+                <Icon name="trash" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1153,32 +1329,9 @@ export function VideoRemixStudio({ ctx }) {
             >
               <Icon name="sparkles" /><span>复刻爆款</span>
             </button>
-
-            {spec && (
-              <button
-                type="button"
-                className="ghost sm rx-compact-btn"
-                onClick={() => {
-                  setToolkitTab("highlights");
-                  setToolkitOpen(true);
-                }}
-                title="打开通用创作工具箱：长视频拆高光切片、纯画面抽帧写解说、本地素材库智能配画、黄金前3秒多钩子裂变"
-              >
-                <Icon name="grid" /><span>工具箱</span>
-              </button>
-            )}
-
-            {spec && (
-              <SelectBox
-                value={spec.target_platform || "douyin"}
-                onChange={changeTargetPlatform}
-                ariaLabel="目标发布平台与安全区"
-                options={PLATFORMS.map(p => ({ value: p.id, label: `适配 ${p.name}`, dot: p.color }))}
-              />
-            )}
           </div>
 
-          {spec && (
+          {isEditing ? (
             <div className="rx-level-seg" role="tablist" aria-label="编辑视图切换">
               <button
                 type="button"
@@ -1199,89 +1352,147 @@ export function VideoRemixStudio({ ctx }) {
                 <span>分镜台本 ({spec.scenes?.length || 0})</span>
               </button>
             </div>
+          ) : (
+            <div className="rx-topbar-right">
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                onClick={() => setBrandKitOpen(true)}
+                title="管理品牌视觉套件与清理本地缓存"
+              >
+                <Icon name="palette" /><span>品牌</span>
+              </button>
+
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                onClick={() => {
+                  setSetupReason("");
+                  setPendingRenderKind("");
+                  setSetupOpen(true);
+                }}
+                title="配置多渠道 TTS 配音、AI 导演模型与 GPU 硬件加速"
+              >
+                <span className={`rx-mini-dot ${settings?.resolved?.tts?.ready ? "is-ok" : ""}`} />
+                <Icon name="settings" />
+                <span>{settings?.resolved?.tts?.ready ? "配音就绪" : "引擎设置"}</span>
+              </button>
+            </div>
           )}
-
-          <div className="rx-topbar-right">
-            <button
-              type="button"
-              className="ghost sm rx-compact-btn"
-              onClick={() => setBrandKitOpen(true)}
-              title="管理品牌视觉套件与清理本地缓存"
-            >
-              <Icon name="palette" /><span>品牌</span>
-            </button>
-
-            <button
-              type="button"
-              className="ghost sm rx-compact-btn"
-              onClick={() => {
-                setSetupReason("");
-                setPendingRenderKind("");
-                setSetupOpen(true);
-              }}
-              title="配置多渠道 TTS 配音、AI 导演模型与 GPU 硬件加速"
-            >
-              <span className={`rx-mini-dot ${settings?.resolved?.tts?.ready ? "is-ok" : ""}`} />
-              <Icon name="settings" />
-              <span>{settings?.resolved?.tts?.ready ? "配音就绪" : "引擎设置"}</span>
-            </button>
-
-            {spec && (
-              <>
-                <span className="rx-v-sep" aria-hidden="true" />
-                <span className="rx-autosave-hint" title="所有改动均会自动保存">
-                  {saving ? "保存中…" : (dirty ? "待自动保存" : "✓ 已保存")}
-                </span>
-                <button
-                  type="button"
-                  className="ghost sm rx-compact-btn"
-                  disabled={isJobRunning}
-                  onClick={() => triggerRender("render_preview")}
-                  title="花几秒钟试看前 5 秒真实合成效果，满意再出完整成片"
-                >
-                  <Icon name="play" /><span>试看 5 秒</span>
-                </button>
-                {hasComparableMedia && (
-                  <button
-                    type="button"
-                    className="ghost sm rx-compact-btn rx-topbar-compare-btn"
-                    onClick={openCompareModal}
-                    title="打开双屏同播或卷帘滑块，直观对比原片与二创成片效果"
-                  >
-                    <Icon name="eye" /><span>原片对比</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ghost sm rx-compact-btn"
-                  disabled={isJobRunning}
-                  onClick={() => triggerRender("export_jianying")}
-                  title="导出剪映专业版多轨本地工程"
-                >
-                  <Icon name="layers" /><span>剪映草稿</span>
-                </button>
-                <button
-                  type="button"
-                  className="sm rx-btn-render"
-                  disabled={isJobRunning}
-                  onClick={() => triggerRender(spec.output_mode === "carousel" ? "render_carousel" : "render_video")}
-                >
-                  <Icon name="bolt" />
-                  <span>{spec.output_mode === "carousel" ? "生成图文" : "渲染成片"}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`sm rx-btn-publish ${hasFinishedMedia ? "is-ready" : ""}`}
-                  onClick={sendFinishedToMatrixPublish}
-                  title="将渲染完成的二创成片、封面图与文案送入矩阵群发"
-                >
-                  <Icon name="send" />
-                  <span>去群发</span>
-                </button>
-              </>
-            )}
-          </div>
         </div>
+
+        {isEditing && (
+          <div className="rx-topbar-row2">
+            <div className="rx-topbar-utils">
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                onClick={() => {
+                  setToolkitTab("highlights");
+                  setToolkitOpen(true);
+                }}
+                title="打开通用创作工具箱：长视频拆高光切片、纯画面抽帧写解说、本地素材库智能配画、黄金前3秒多钩子裂变"
+              >
+                <Icon name="grid" /><span>工具箱</span>
+              </button>
+
+              <SelectBox
+                value={spec.target_platform || "douyin"}
+                onChange={changeTargetPlatform}
+                ariaLabel="目标发布平台与安全区"
+                options={PLATFORMS.map(p => ({ value: p.id, label: `适配 ${p.name}`, dot: p.color }))}
+              />
+
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                onClick={() => setBrandKitOpen(true)}
+                title="管理品牌视觉套件与清理本地缓存"
+              >
+                <Icon name="palette" /><span>品牌</span>
+              </button>
+
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                onClick={() => {
+                  setSetupReason("");
+                  setPendingRenderKind("");
+                  setSetupOpen(true);
+                }}
+                title="配置多渠道 TTS 配音、AI 导演模型与 GPU 硬件加速"
+              >
+                <span className={`rx-mini-dot ${settings?.resolved?.tts?.ready ? "is-ok" : ""}`} />
+                <Icon name="settings" />
+                <span>{settings?.resolved?.tts?.ready ? "配音就绪" : "引擎设置"}</span>
+              </button>
+            </div>
+
+            <div className="rx-topbar-pipeline">
+              {dirty && !saving ? (
+                <button
+                  type="button"
+                  className="rx-dirty-save-btn"
+                  onClick={() => saveProjectSpec(spec)}
+                  title="点击立即保存当前工程修改（默认 1.5 秒自动保存）"
+                >
+                  <Icon name="save" />
+                  <span>立即保存</span>
+                </button>
+              ) : (
+                <span className="rx-autosave-hint" title="所有改动均会自动保存">
+                  {saving ? "保存中…" : "✓ 已保存"}
+                </span>
+              )}
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                disabled={isJobRunning}
+                onClick={() => triggerRender("render_preview")}
+                title="花几秒钟试看前 5 秒真实合成效果，满意再出完整成片"
+              >
+                <Icon name="play" /><span>试看 5 秒</span>
+              </button>
+              {hasComparableMedia && (
+                <button
+                  type="button"
+                  className="ghost sm rx-compact-btn rx-topbar-compare-btn"
+                  onClick={openCompareModal}
+                  title="打开双屏同播或卷帘滑块，直观对比原片与二创成片效果"
+                >
+                  <Icon name="eye" /><span>原片对比</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                disabled={isJobRunning}
+                onClick={() => triggerRender("export_jianying")}
+                title="导出剪映专业版多轨本地工程"
+              >
+                <Icon name="layers" /><span>剪映草稿</span>
+              </button>
+              <button
+                type="button"
+                className="sm rx-btn-render"
+                disabled={isJobRunning}
+                onClick={() => triggerRender(spec.output_mode === "carousel" ? "render_carousel" : "render_video")}
+              >
+                <Icon name="bolt" />
+                <span>{spec.output_mode === "carousel" ? "生成图文" : "渲染成片"}</span>
+              </button>
+              <button
+                type="button"
+                className={`sm rx-btn-publish ${hasFinishedMedia ? "is-ready" : ""}`}
+                onClick={sendFinishedToMatrixPublish}
+                title="将渲染完成的二创成片、封面图与文案送入矩阵群发"
+              >
+                <Icon name="send" />
+                <span>去群发</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Unified Live Render & AI Director Progress Strip */}
@@ -1318,54 +1529,166 @@ export function VideoRemixStudio({ ctx }) {
         );
       })()}
 
-      {/* Empty Onboarding State when no project exists yet */}
-      {!project || !spec ? (
-        <div className="rx-empty-hero">
-          <div className="rx-empty-card">
-            <span className="rx-empty-ic"><Icon name="film" /></span>
-            <h3>开启全平台视频二创与出海译制闭环</h3>
-            <p>
-              无需安装复杂剪辑软件，0 配置即可完成横转竖高斯模糊标题框、平台安全区防遮挡字幕、BGM 自动侧链闪避混音与剪映草稿导出；
-              接入多渠道 TTS 与 AI 导演后更可一键口播改写重制或译制为 TikTok / Shorts 多语种视频。
-            </p>
-            <div className="rx-empty-actions">
-              <button
-                type="button"
-                onClick={() => {
-                  setPickerTargetScene("");
-                  setPickerOpen(true);
-                }}
-              >
-                <Icon name="image" /><span>从汇总预览库选素材二创</span>
-              </button>
-              <button
-                type="button"
-                className="ghost rx-topbar-compare-btn"
-                onClick={() => {
-                  setReplicateRef(null);
-                  setReplicateOpen(true);
-                }}
-              >
-                <Icon name="sparkles" /><span>一键复刻爆款（100% 原创）</span>
-              </button>
-              <label className="rx-upload-hero-btn">
-                <input
-                  type="file"
-                  multiple
-                  accept="video/*,image/*"
-                  onChange={e => {
-                    const fs = Array.from(e.target.files || []);
-                    e.target.value = "";
-                    if (fs.length) handleUploadLocalFiles(fs);
+      {/* Studio Home Lobby (Empty Onboarding + Recent Projects Grid) */}
+      {!isEditing ? (
+        <div className="rx-home-shell">
+          <div
+            className={`rx-empty-hero ${projects.length > 0 ? "is-compact" : ""} ${homeDragOver ? "is-drag-over" : ""}`}
+            onDragOver={e => {
+              if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "copy";
+                if (!homeDragOver) setHomeDragOver(true);
+              }
+            }}
+            onDragLeave={e => {
+              if (!e.currentTarget.contains(e.relatedTarget)) {
+                setHomeDragOver(false);
+              }
+            }}
+            onDrop={e => {
+              const fs = Array.from(e.dataTransfer?.files || []).filter(
+                f => f.type.startsWith("video/") || f.type.startsWith("image/") || /\.(mp4|mov|mkv|webm|avi|m4v|jpg|jpeg|png|webp)$/i.test(f.name)
+              );
+              setHomeDragOver(false);
+              if (fs.length) {
+                e.preventDefault();
+                handleUploadLocalFiles(fs);
+              }
+            }}
+          >
+            <div className="rx-empty-card">
+              <span className="rx-empty-ic"><Icon name="film" /></span>
+              <h3>{homeDragOver ? "松开鼠标，立即导入本地素材创建二创工程" : "开启全平台视频二创与出海译制闭环"}</h3>
+              <p>
+                无需安装复杂剪辑软件，0 配置即可完成横转竖高斯模糊标题框、平台安全区防遮挡字幕、BGM 自动侧链闪避混音与剪映草稿导出；
+                支持直接将本地视频或图片拖放到此处开剪。
+              </p>
+              <div className="rx-empty-actions">
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => {
+                    setPickerTargetScene("");
+                    setPickerOpen(true);
                   }}
-                />
-                <Icon name="download" /><span>直接上传本地视频 / 图集</span>
-              </label>
-              <button type="button" className="ghost" onClick={() => setSetupOpen(true)}>
-                <Icon name="settings" /><span>配置配音与硬件加速</span>
-              </button>
+                >
+                  <Icon name="image" /><span>从汇总预览库选素材二创</span>
+                </button>
+                <button
+                  type="button"
+                  className="ghost rx-topbar-compare-btn"
+                  disabled={creating}
+                  onClick={() => {
+                    setReplicateRef(null);
+                    setReplicateOpen(true);
+                  }}
+                >
+                  <Icon name="sparkles" /><span>一键复刻爆款（100% 原创）</span>
+                </button>
+                <label className="rx-upload-hero-btn">
+                  <input
+                    type="file"
+                    multiple
+                    accept="video/*,image/*"
+                    disabled={creating}
+                    onChange={e => {
+                      const fs = Array.from(e.target.files || []);
+                      e.target.value = "";
+                      if (fs.length) handleUploadLocalFiles(fs);
+                    }}
+                  />
+                  <Icon name="upload" /><span>{creating ? "正在导入素材…" : "直接上传本地视频 / 图集"}</span>
+                </label>
+                <button type="button" className="ghost" onClick={() => setSetupOpen(true)}>
+                  <Icon name="settings" /><span>配置配音与硬件加速</span>
+                </button>
+              </div>
             </div>
           </div>
+
+          {projects.length > 0 && (
+            <section className="rx-home-projects" aria-label="最近二创工程列表">
+              <div className="rx-home-proj-head">
+                <div className="rx-panel-title-wrap">
+                  <b>最近二创工程</b>
+                  <span className="rx-sub-count">共 {projects.length} 个工程 · 点击卡片继续编辑</span>
+                </div>
+                {projects.length >= 5 && (
+                  <label className="rx-home-search">
+                    <Icon name="search" />
+                    <input
+                      type="search"
+                      value={homeQuery}
+                      onChange={e => setHomeQuery(e.target.value)}
+                      placeholder="搜索工程标题或平台…"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {filteredHomeProjects.length === 0 ? (
+                <div className="mx-empty-compact">未找到匹配「{homeQuery}」的二创工程</div>
+              ) : (
+                <div className="rx-home-proj-grid">
+                  {filteredHomeProjects.map(p => {
+                    const pfKey = p.target_platform || p.platform || "douyin";
+                    const pfMeta = PF_MAP[pfKey] || { short: pfKey, color: "#64748b" };
+                    const hasOut = Boolean(p.last_output_path);
+                    const statusLabel = hasOut
+                      ? (p.output_mode === "carousel" ? "已出图文" : "已出片")
+                      : "草稿";
+                    return (
+                      <div
+                        key={p.id}
+                        role="button"
+                        tabIndex={0}
+                        className="rx-home-proj-card"
+                        onClick={() => loadProjectDetail(p.id)}
+                        onKeyDown={e => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            loadProjectDetail(p.id);
+                          }
+                        }}
+                      >
+                        <div className="rx-home-proj-thumb">
+                          <RemixProjectThumb proj={p} />
+                          <span className="rx-proj-aspect-tag">{p.aspect || "9:16"}</span>
+                          <span className={`rx-proj-status-tag ${hasOut ? "is-ready" : ""}`}>
+                            {statusLabel}
+                          </span>
+                          <button
+                            type="button"
+                            className="rx-proj-del-btn"
+                            title="删除该工程"
+                            aria-label={`删除工程 ${p.title}`}
+                            onClick={e => {
+                              e.stopPropagation();
+                              openDeleteConfirm(p);
+                            }}
+                          >
+                            <Icon name="trash" />
+                          </button>
+                        </div>
+                        <div className="rx-home-proj-meta">
+                          <b title={p.title}>{p.title || `工程 #${p.id}`}</b>
+                          <div className="rx-home-proj-sub">
+                            <span className="rx-home-proj-pf">
+                              <i style={{ background: pfMeta.color }} aria-hidden="true" />
+                              {pfMeta.short}
+                            </span>
+                            <span>{p.scenes_count || 0} 镜</span>
+                            <span className="rx-home-proj-time">{fmtShortTime(p.updated_at || p.created_at)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       ) : (
         /* Main Two/Three-Column Studio Body */
@@ -2028,7 +2351,7 @@ export function VideoRemixStudio({ ctx }) {
                                     if (f) handleUploadBgmFile(f);
                                   }}
                                 />
-                                <Icon name="download" />
+                                <Icon name="upload" />
                                 <span>{bgmUploading ? "上传中…" : "选择本地音乐"}</span>
                               </label>
                             </div>
@@ -2316,7 +2639,73 @@ export function VideoRemixStudio({ ctx }) {
             setViewLevel("l2");
           }
         }}
+        onOpenProject={async pid => {
+          if (!pid) return;
+          setToolkitOpen(false);
+          await switchProject(pid);
+        }}
       />
+
+      {deleteTarget && createPortal(
+        <div
+          className="mx-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除二创工程"
+          onClick={e => {
+            if (e.target === e.currentTarget && !deletingProj) setDeleteTarget(null);
+          }}
+        >
+          <div className="mx-modal-card rx-delete-confirm-modal">
+            <div className="mx-modal-head">
+              <h3><Icon name="trash" /> 删除二创工程</h3>
+              <button
+                type="button"
+                className="ghost sm"
+                disabled={deletingProj}
+                onClick={() => setDeleteTarget(null)}
+                aria-label="关闭"
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+            <div className="stack" style={{ gap: "10px" }}>
+              <p className="rx-del-copy">
+                确定要删除工程 <b>「{deleteTarget.title}」</b> 及其任务记录吗？删除后无法恢复（原始监控/下载素材库文件不受影响）。
+              </p>
+              <label className="rx-inline-switch">
+                <input
+                  type="checkbox"
+                  checked={deleteCleanFiles}
+                  disabled={deletingProj}
+                  onChange={e => setDeleteCleanFiles(e.target.checked)}
+                />
+                <span>同时清理该工程已渲染的成片与临时缓存文件</span>
+              </label>
+            </div>
+            <div className="mx-modal-foot">
+              <button
+                type="button"
+                className="ghost"
+                disabled={deletingProj}
+                onClick={() => setDeleteTarget(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={deletingProj}
+                onClick={confirmDeleteProject}
+              >
+                <Icon name="trash" />
+                <span>{deletingProj ? "正在删除…" : "确认删除"}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

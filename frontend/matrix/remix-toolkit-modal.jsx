@@ -16,6 +16,7 @@ export function RemixToolkitModal({
   initialTab = "highlights",
   onProjectUpdated,
   onProjectsCreated,
+  onOpenProject,
   onSeekVideo,
 }) {
   const [tab, setTab] = useState(initialTab || "highlights");
@@ -48,17 +49,39 @@ export function RemixToolkitModal({
   const [fhHint, setFhHint] = useState("");
   const [fhBusy, setFhBusy] = useState(false);
   const [fhResults, setFhResults] = useState([]);
+  const [fhCreatedProjects, setFhCreatedProjects] = useState([]);
 
   useEffect(() => {
     if (!open) return;
     if (initialTab) setTab(initialTab);
+  }, [open, initialTab]);
+
+  // 切换工程时清理上个工程残留的高光切片与钩子裂变结果
+  useEffect(() => {
+    setHlClips([]);
+    setHlSelectedIds([]);
+    setHlSourceDur(0);
     setFhResults([]);
-  }, [open, initialTab, project?.id]);
+    setFhCreatedProjects([]);
+  }, [project?.id]);
+
+  const anyBusy = hlLoading || hlCreating || vnBusy || bmBusy || fhBusy;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = e => {
+      if (e.key === "Escape" && !anyBusy) {
+        e.preventDefault();
+        onClose?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, anyBusy, onClose]);
 
   if (!open) return null;
 
   const projectId = project?.id;
-  const anyBusy = hlLoading || hlCreating || vnBusy || bmBusy || fhBusy;
 
   const handleAnalyzeHighlights = async () => {
     if (!projectId) {
@@ -214,7 +237,8 @@ export function RemixToolkitModal({
       });
       const created = Array.isArray(res.created_projects) ? res.created_projects : [];
       setFhResults(res.variants || []);
-      matrixToast(`已裂变创建 ${created.length} 个不同黄金钩子工程，可在左上角工程下拉框随时切换！`, "ok", 4500);
+      setFhCreatedProjects(created);
+      matrixToast(`已裂变创建 ${created.length} 个不同黄金钩子工程，可直接点击下方卡片打开！`, "ok", 4500);
       await onProjectsCreated?.(created, { stayOnCurrent: true });
     } catch (err) {
       matrixToast("多钩子裂变失败：" + err.message, "err", 5000);
@@ -370,7 +394,10 @@ export function RemixToolkitModal({
                               <button
                                 type="button"
                                 className="ghost sm rx-compact-btn"
-                                onClick={() => onSeekVideo(clip.start_sec)}
+                                onClick={() => {
+                                  onSeekVideo(clip.start_sec);
+                                  matrixToast(`已将预览舞台定位至 ${fmtSecClock(clip.start_sec)} 试看播放`, "info", 2200);
+                                }}
                                 title="在左侧预览窗定位到此时间点"
                               >
                                 <Icon name="play" />
@@ -504,19 +531,33 @@ export function RemixToolkitModal({
               {fhResults.length > 0 && (
                 <div className="rx-tk-clip-list">
                   <div className="rx-tk-list-head">
-                    <span>✓ 已成功创建以下 {fhResults.length} 个独立钩子工程（可在左上角切换渲染）</span>
+                    <span>✓ 已成功创建以下 {fhResults.length} 个独立钩子工程（点右侧直接切过去编辑或渲染）</span>
                   </div>
-                  {fhResults.map(v => (
-                    <div key={v.index} className="rx-tk-clip-card is-selected">
-                      <div className="rx-tk-clip-main">
-                        <div className="rx-tk-clip-top">
-                          <span className="rx-tk-score">{v.style_tag}</span>
-                          <b>{v.header_title}</b>
+                  {fhResults.map((v, idx) => {
+                    const matchedProj = fhCreatedProjects[idx];
+                    return (
+                      <div key={v.index ?? idx} className="rx-tk-clip-card is-selected">
+                        <div className="rx-tk-clip-main">
+                          <div className="rx-tk-clip-top">
+                            <span className="rx-tk-score">{v.style_tag}</span>
+                            <b>{v.header_title}</b>
+                            {matchedProj?.id && onOpenProject && (
+                              <button
+                                type="button"
+                                className="ghost sm rx-compact-btn"
+                                style={{ marginLeft: "auto" }}
+                                onClick={() => onOpenProject(matchedProj.id)}
+                              >
+                                <Icon name="external" />
+                                <span>打开工程</span>
+                              </button>
+                            )}
+                          </div>
+                          <p className="rx-tk-hook">前 3 秒钩子：「{v.opening_narration}」</p>
                         </div>
-                        <p className="rx-tk-hook">前 3 秒钩子：「{v.opening_narration}」</p>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>
