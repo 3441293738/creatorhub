@@ -246,7 +246,13 @@ def update_health_check() -> int:
             from app.platforms.twitter import TwitterClient, publish_twitter
             from app.platforms.facebook import FacebookClient, publish_facebook
             from app.platforms.youtube import YouTubeClient, publish_youtube
-            from app.browser import storage_state as browser_storage_state, youtube_actions, youtube_fetcher
+            from app.browser import (
+                channels_fetcher,
+                storage_state as browser_storage_state,
+                tiktok_fetcher,
+                youtube_actions,
+                youtube_fetcher,
+            )
             from app.platforms.channels import open_or_focus_wechat
             from app.platforms.channels.local_ca import LocalCaManager
             from app.browser.human_interaction import HumanInteractionEngine
@@ -264,6 +270,7 @@ def update_health_check() -> int:
                 pipeline as transcript_pipeline,
             )
             from app.remix import (
+                compilers as remix_compilers,
                 config as remix_config,
                 director as remix_director,
                 overlay as remix_overlay,
@@ -302,10 +309,13 @@ def update_health_check() -> int:
             assert TwitterClient and publish_twitter
             assert FacebookClient and publish_facebook
             assert YouTubeClient and publish_youtube and youtube_fetcher and youtube_actions
-            assert HumanInteractionEngine and browser_storage_state.capture_context_storage_state and thumb_cache and session_keepalive and ai_copywriting and pacing.PagePacer and reporting._clean_xml_text and risk_admin and progress_hub
+            assert channels_fetcher.fetch_channels_works and channels_fetcher.fetch_channels_self_profile and tiktok_fetcher.fetch_tiktok_profile_works
+            assert HumanInteractionEngine and browser_storage_state.capture_context_storage_state and thumb_cache and session_keepalive and ai_copywriting and pacing.PagePacer and reporting._clean_xml_text and risk_admin and progress_hub and progress_hub.update_if_exists and progress_hub.remove_by_account
             assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account
-            assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_matrix and api_progress and api_transcripts
+            assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_matrix and api_progress and api_transcripts and api_remix.router
             assert transcript_config.public_transcript_settings and transcript_media_prep.probe_media_streams and transcript_asr.test_asr_connection and transcript_analyzer.analyze_transcript and transcript_export.build_transcripts_workbook and transcript_pipeline.recover_interrupted_transcripts
+            assert remix_config.all_recipes and remix_schema.RemixPatch and remix_probe.select_video_encoder and remix_overlay.render_frame_chrome_png and remix_subtitle.export_spec_to_srt and remix_tts.enroll_custom_voice_sample and remix_director.generate_spec_with_director and remix_replicate.generate_replication_plan and remix_toolkit.analyze_highlight_chapters and remix_pipeline.enqueue_render_job
+            assert remix_compilers.FFmpegVideoCompiler and remix_compilers.JianyingDraftCompiler and remix_compilers.CarouselCompiler and remix_compilers.MatrixVariantCompiler
             assert agent_tools.list_media_transcripts and agent_tools.get_media_transcript and "list_media_transcripts" in agent_mcp_server.ALLOWED_TOOLS
             assert websockets.asyncio.client and Controller and ShellServer and SHELL_ASSET_TYPES.get("app.css") and webview
             assert httpx and socksio and Path(certifi.where()).is_file() and build_ssl_context().cert_store_stats().get("x509_ca", 0) > 0

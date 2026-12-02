@@ -116,7 +116,20 @@
     system_proxy_detected: "", jianying_detected_dir: "",
     fonts: [{ name: "Microsoft YaHei", label: "微软雅黑（推荐）" }],
     recipes: demoRemixRecipes, all_brand_kits: demoBrandKits,
-    safe_zones: { douyin: { label: "抖音", recommended_aspect: "9:16", top_pct: 0.10, bottom_pct: 0.22, right_pct: 0.15 } },
+    safe_zones: {
+      douyin: { label: "抖音", recommended_aspect: "9:16", top_pct: 0.1, bottom_pct: 0.22, right_pct: 0.15, max_duration_hint: "建议 15~90s（无硬限制）" },
+      xhs: { label: "小红书", recommended_aspect: "3:4", top_pct: 0.09, bottom_pct: 0.18, right_pct: 0.12, max_duration_hint: "视频建议 ≤120s；图文 ≤9 张" },
+      rednote: { label: "海外小红书 (Rednote)", recommended_aspect: "3:4", top_pct: 0.09, bottom_pct: 0.18, right_pct: 0.12, max_duration_hint: "视频建议 ≤120s；图文 ≤9 张" },
+      shipinhao: { label: "视频号", recommended_aspect: "9:16", top_pct: 0.1, bottom_pct: 0.2, right_pct: 0.14, max_duration_hint: "建议 ≤120s" },
+      kuaishou: { label: "快手", recommended_aspect: "9:16", top_pct: 0.1, bottom_pct: 0.22, right_pct: 0.15, max_duration_hint: "建议 ≤90s" },
+      tiktok: { label: "TikTok", recommended_aspect: "9:16", top_pct: 0.11, bottom_pct: 0.24, right_pct: 0.16, max_duration_hint: "建议 15~60s" },
+      youtube: { label: "YouTube Shorts / 视频", recommended_aspect: "9:16", top_pct: 0.1, bottom_pct: 0.22, right_pct: 0.15, max_duration_hint: "Shorts ≤60s（或 ≤180s）" },
+      instagram: { label: "Instagram Reels", recommended_aspect: "9:16", top_pct: 0.12, bottom_pct: 0.24, right_pct: 0.15, max_duration_hint: "Reels ≤90s" },
+      bilibili: { label: "哔哩哔哩", recommended_aspect: "16:9", top_pct: 0.06, bottom_pct: 0.1, right_pct: 0.06, max_duration_hint: "无硬限制" },
+      twitter: { label: "X (Twitter)", recommended_aspect: "16:9", top_pct: 0.08, bottom_pct: 0.14, right_pct: 0.08, max_duration_hint: "常规 ≤140s" },
+      facebook: { label: "Facebook", recommended_aspect: "9:16", top_pct: 0.08, bottom_pct: 0.14, right_pct: 0.08, max_duration_hint: "Reels ≤90s" },
+      generic: { label: "通用画幅", recommended_aspect: "9:16", top_pct: 0.09, bottom_pct: 0.2, right_pct: 0.12, max_duration_hint: "建议 15~120s" },
+    },
     ai_channels: demoAiChannels,
     transcript_tts_reusable: { available: false },
     resolved: {
@@ -645,6 +658,7 @@
     if (path === "/api/remix/projects") return { items: [demoRemixProject], total: 1, page: 1, page_size: 20, pages: 1 };
     if (/^\/api\/remix\/projects\/\d+$/.test(path)) return demoRemixProject;
     if (path === "/api/remix/jobs") return { items: [] };
+    if (/^\/api\/remix\/jobs\/\d+$/.test(path)) return { id: Number(path.split("/").pop() || 1), project_id: demoRemixProject.id, status: "done", progress: 100, phase_label: "在线演示占位任务", output_path: "" };
     if (path === "/api/remix/replicate/candidates") {
       return {
         items: contents("douyin").map((c, idx) => ({
@@ -1064,6 +1078,28 @@
         Object.assign(demoTranscriptSettings, body);
       } catch (_) {}
       return new Response(JSON.stringify({ ...demoTranscriptSettings }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "GET" && /^\/api\/remix\/projects\/\d+\/subtitles\.srt$/.test(url.pathname)) {
+      const srt = (demoRemixProject.spec.scenes || []).map((sc, idx) => {
+        const s = Number(sc.visual && sc.visual.start_sec || idx * 6);
+        const e = Number(sc.visual && sc.visual.end_sec || (idx + 1) * 6);
+        const fmt = sec => {
+          const ms = Math.round((sec % 1) * 1000);
+          const total = Math.floor(sec);
+          const hh = String(Math.floor(total / 3600)).padStart(2, "0");
+          const mm = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+          const ss = String(total % 60).padStart(2, "0");
+          return `${hh}:${mm}:${ss},${String(ms).padStart(3, "0")}`;
+        };
+        return `${idx + 1}\n${fmt(s)} --> ${fmt(e)}\n${(sc.narration && sc.narration.text) || sc.label || ""}`;
+      }).join("\n\n") + "\n";
+      return new Response(srt, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-subrip; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="creatorhub_remix_demo.srt"',
+        },
+      });
     }
     if (method === "PUT" && url.pathname === "/api/remix/settings") {
       try {
