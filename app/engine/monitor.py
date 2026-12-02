@@ -109,6 +109,28 @@ class MonitorEngine(
             and callable(getattr(self.browser, "visible_page", None))
         )
 
+    def _twitter_effective_read_mode(self, identity_or_account=None) -> str:
+        """解析 X (Twitter) 实际读取模式；发布主号与比特浏览器账号默认走隔离浏览器，避免与裸 HTTP 混跑。"""
+        configured = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").strip().lower()
+        if configured not in {"hybrid", "api", "browser"}:
+            configured = "hybrid"
+        if identity_or_account is not None and self.browser is not None:
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    if resolver(identity_or_account) == "bitbrowser":
+                        return "browser"
+                except Exception:
+                    pass
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+                return "browser"
+            if (
+                bool(getattr(self.cfg.engine, "twitter_publish_role_force_browser", True))
+                and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+            ):
+                return "browser"
+        return configured
+
     def _direct_request_ua(self, identity_or_account) -> str:
         if identity_or_account is None:
             return self.cfg.engine.user_agent

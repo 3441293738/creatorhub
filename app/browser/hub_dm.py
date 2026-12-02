@@ -303,13 +303,18 @@ async def fetch_dm_conversations(mgr: BrowserManager, identity, platform: str,
     if platform == "twitter":
         from app.platforms.twitter import TwitterClient
         from app.browser.twitter_fetcher import fetch_twitter_dm_conversations
-        cookie_s = await _twitter_cookie_str(mgr, identity)
+        force_browser = (
+            str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+            or str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+        )
+        cookie_s = "" if force_browser else await _twitter_cookie_str(mgr, identity)
         self_uid = ""
         if cookie_s:
             client = TwitterClient(
                 cookie_s,
                 getattr(identity, "ua", "") or getattr(identity, "user_agent", ""),
                 proxy=getattr(identity, "proxy", ""),
+                locale=getattr(identity, "locale", "") or "en-US",
             )
             self_uid = client.self_uid
             async with client.session_scope():
@@ -815,13 +820,18 @@ async def fetch_dm_history(mgr: BrowserManager, identity, platform: str,
     if platform == "twitter":
         from app.platforms.twitter import TwitterClient
         from app.browser.twitter_fetcher import fetch_twitter_dm_history
-        cookie_s = await _twitter_cookie_str(mgr, identity)
+        force_browser = (
+            str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+            or str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+        )
+        cookie_s = "" if force_browser else await _twitter_cookie_str(mgr, identity)
         eff_self = self_uid or ""
         if cookie_s:
             client = TwitterClient(
                 cookie_s,
                 getattr(identity, "ua", "") or getattr(identity, "user_agent", ""),
                 proxy=getattr(identity, "proxy", ""),
+                locale=getattr(identity, "locale", "") or "en-US",
             )
             eff_self = eff_self or client.self_uid
             async with client.session_scope():

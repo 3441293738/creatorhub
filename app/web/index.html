@@ -11614,10 +11614,19 @@
                     <label for="engine-twitter_read_mode">推文、时间线与私信读取</label>
                     <select id="engine-twitter_read_mode" name="twitter_read_mode" disabled title="公开单帖与本账号资料/私信优先走 Syndication/REST，时间线与搜索在隔离浏览器拦截 GraphQL">
                       <option value="hybrid">轻量协议优先，时间线走隔离浏览器（推荐）</option>
-                      <option value="browser">全程隔离浏览器</option>
+                      <option value="browser">全程隔离浏览器（发推主号最稳妥）</option>
                       <option value="api">仅轻量协议（单帖 / 资料 / 私信）</option>
                     </select>
-                    <p class="field-help">发推、点赞、转推与私信发送固定走隔离浏览器（原生签名）。</p>
+                    <p class="field-help">发推、点赞、转推与私信发送固定走有头隔离浏览器（常驻会话复用，不拦截媒体/字体）。</p>
+                  </div>
+                  <label class="switch-row" for="engine-twitter_publish_role_force_browser">
+                    <input id="engine-twitter_publish_role_force_browser" name="twitter_publish_role_force_browser" type="checkbox" disabled>
+                    <span class="switch-copy"><b>发布主号强制走浏览器读取与体检</b><span>推荐开启。标记为「发布主号」的 X 账号不混用裸 HTTP 直连，避免客户端指纹割裂触发不真实行为风控。</span></span>
+                  </label>
+                  <div class="form-field">
+                    <label for="engine-twitter_keepalive_interval_seconds">X (Twitter) 保活体检间隔（分钟）</label>
+                    <input id="engine-twitter_keepalive_interval_seconds" name="twitter_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="10" required disabled>
+                    <p class="field-help">推荐 240 分钟（4 小时）以上并跳过近期已活跃账号，避免每 30 分钟机械心跳；填 0 表示跟随全局间隔。</p>
                   </div>
                 </div>
               </div>
@@ -12196,8 +12205,11 @@
           </div>
           <div class="publish-permission">
             <label class="field" for="pub-tw-first-comment">发布后首评串推（可选）</label>
-            <input id="pub-tw-first-comment" maxlength="280" placeholder="发布成功后自动在主推文下追加一条自回复（如外链或补充说明）">
+            <input id="pub-tw-first-comment" maxlength="280" placeholder="发布成功后间隔约 10 秒追加一条自回复；新号/刚导入号建议留空降风控">
           </div>
+          <p class="mut" style="grid-column:1 / -1;margin:2px 0 0;font-size:12px">
+            风控建议：请尽量使用独享住宅代理、将主号设为「发布主号」、避免多号发完全相同的文案或高频连发；新号/高敏账号可优先选「暂存到平台草稿箱」再手动确认发布。
+          </p>
         </fieldset>
         <fieldset class="publish-permissions fb-only" id="pub-fb-opts">
           <legend>Facebook 发布位置与互动设置</legend>

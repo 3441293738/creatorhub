@@ -228,6 +228,8 @@ class Identity:
     platform: str = ""
     # fingerprint_chromium 下选择的具体本地内核；空表示跟随默认内核。
     browser_runtime_id: str = ""
+    # 账号职能角色（publish | crawler | hybrid），用于发布主号隔离策略。
+    account_role: str = "hybrid"
     # 扫码页已经观察到的当前用户资料，仅在本次登录内存中传递；不参与指纹签名。
     observed_login_profile: dict = field(default_factory=dict, repr=False)
 
@@ -288,6 +290,8 @@ class Identity:
                 getattr(acc, "browser_backend", "default") or "default"),
             browser_runtime_id=(
                 getattr(acc, "browser_runtime_id", "") or ""),
+            account_role=(
+                getattr(acc, "account_role", "hybrid") or "hybrid"),
             proxy=acc.proxy or "",
             ua=acc.ua or default_ua,
             viewport_w=acc.viewport_w or 1280, viewport_h=acc.viewport_h or 800,

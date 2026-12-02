@@ -43,6 +43,7 @@ class EngineSettingsPatch(BaseModel):
     instagram_read_mode: Literal["hybrid", "api", "browser"] | None = None
     instagram_write_mode: Literal["hybrid", "api", "browser"] | None = None
     twitter_read_mode: Literal["hybrid", "api", "browser"] | None = None
+    twitter_publish_role_force_browser: bool | None = None
     twitter_write_mode: Literal["browser"] | None = None
     facebook_read_mode: Literal["hybrid", "api", "browser"] | None = None
     facebook_write_mode: Literal["browser"] | None = None
@@ -88,6 +89,7 @@ class EngineSettingsPatch(BaseModel):
     keepalive_cookie_sync_enabled: bool | None = None
     bilibili_auto_cookie_refresh: bool | None = None
     shipinhao_keepalive_interval_seconds: int | None = Field(None, ge=0, le=86400)
+    twitter_keepalive_interval_seconds: int | None = Field(None, ge=0, le=86400)
     keepalive_notify_on_invalid: bool | None = None
     danmaku_probe_step_seconds: float | None = Field(None, ge=0.1, le=60)
     danmaku_max_probe_points: int | None = Field(None, ge=1, le=1000)

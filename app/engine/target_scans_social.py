@@ -518,27 +518,34 @@ class SocialTargetScanMixin:
                 raw_state = b_states[0]
         eff_ua = ua or self._direct_request_ua(identity)
         eff_proxy = proxy or (getattr(identity, "proxy", "") if identity is not None else "") or ""
+        eff_locale = (getattr(identity, "locale", "") if identity is not None else "") or "en-US"
         return TwitterClient(
             raw_state,
             eff_ua,
             proxy=eff_proxy,
+            locale=eff_locale,
             timeout=self.cfg.engine.request_timeout_seconds,
         )
 
     async def _tw_read_search(
         self, identity, keyword: str, *, latest: bool = True, content_type: str = "all", max_pages: int = 3, state: str = "", ua: str = "", proxy: str = ""
     ) -> tuple[list[dict], str]:
-        mode = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
-        tcli = self._make_twitter_client(identity, state=state, ua=ua, proxy=proxy)
+        mode = (
+            self._twitter_effective_read_mode(identity)
+            if callable(getattr(self, "_twitter_effective_read_mode", None))
+            else str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+        )
         items: list[dict] = []
         err = ""
-        if mode in {"api", "hybrid"} and tcli.has_auth:
-            async with tcli.session_scope():
-                items, err = await tcli.search_posts(
-                    keyword, max_pages=max_pages, latest=latest, content_type=content_type
-                )
-            if items or err.startswith(("logged_out:", "verification_required:", "rate_limit:")):
-                return items, ("" if items else err)
+        if mode in {"api", "hybrid"}:
+            tcli = self._make_twitter_client(identity, state=state, ua=ua, proxy=proxy)
+            if tcli.has_auth:
+                async with tcli.session_scope():
+                    items, err = await tcli.search_posts(
+                        keyword, max_pages=max_pages, latest=latest, content_type=content_type
+                    )
+                if items or err.startswith(("logged_out:", "verification_required:", "rate_limit:")):
+                    return items, ("" if items else err)
         if (mode == "browser" or (mode == "hybrid" and not items)) and identity is not None:
             b_items, b_err = await fetch_twitter_search(
                 self.browser,
@@ -547,7 +554,7 @@ class SocialTargetScanMixin:
                 latest=latest,
                 content_type=content_type,
                 max_scrolls=max_pages,
-                block_media=self.cfg.engine.block_media_resources,
+                block_media=False,
             )
             if b_items:
                 return b_items, ""
@@ -567,21 +574,26 @@ class SocialTargetScanMixin:
         ua: str = "",
         proxy: str = "",
     ) -> tuple[list[dict], dict, str]:
-        mode = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
-        tcli = self._make_twitter_client(identity, state=state, ua=ua, proxy=proxy)
+        mode = (
+            self._twitter_effective_read_mode(identity)
+            if callable(getattr(self, "_twitter_effective_read_mode", None))
+            else str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+        )
         items: list[dict] = []
         uinfo: dict = {}
         err = ""
-        if mode in {"api", "hybrid"} and tcli.has_auth:
-            async with tcli.session_scope():
-                items, uinfo, err = await tcli.fetch_user_tweets(
-                    user_ref,
-                    max_pages=max_pages,
-                    known_ids=known,
-                    stop_before=stop_before,
-                )
-            if items or err.startswith(("logged_out:", "verification_required:", "rate_limit:")):
-                return items, uinfo, ("" if items else err)
+        if mode in {"api", "hybrid"}:
+            tcli = self._make_twitter_client(identity, state=state, ua=ua, proxy=proxy)
+            if tcli.has_auth:
+                async with tcli.session_scope():
+                    items, uinfo, err = await tcli.fetch_user_tweets(
+                        user_ref,
+                        max_pages=max_pages,
+                        known_ids=known,
+                        stop_before=stop_before,
+                    )
+                if items or err.startswith(("logged_out:", "verification_required:", "rate_limit:")):
+                    return items, uinfo, ("" if items else err)
         if (mode == "browser" or (mode == "hybrid" and not items)) and identity is not None:
             b_items, b_author, b_err = await fetch_twitter_user_tweets(
                 self.browser,
@@ -589,7 +601,7 @@ class SocialTargetScanMixin:
                 user_ref,
                 known or set(),
                 max_scrolls=max_pages,
-                block_media=self.cfg.engine.block_media_resources,
+                block_media=False,
             )
             if b_items:
                 return b_items, (b_author or uinfo), ""
@@ -600,18 +612,23 @@ class SocialTargetScanMixin:
     async def _tw_read_comments(
         self, identity, work_id: str, *, max_count: int = 60, include_replies: bool = True, state: str = "", ua: str = "", proxy: str = ""
     ) -> tuple[list[dict], str, str]:
-        mode = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
-        tcli = self._make_twitter_client(identity, state=state, ua=ua, proxy=proxy)
+        mode = (
+            self._twitter_effective_read_mode(identity)
+            if callable(getattr(self, "_twitter_effective_read_mode", None))
+            else str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+        )
         rows: list[dict] = []
         err = ""
         source = "api"
-        if mode in {"api", "hybrid"} and tcli.has_auth:
-            async with tcli.session_scope():
-                rows, err = await tcli.fetch_comments(
-                    work_id, max_count=max_count, include_replies=include_replies
-                )
-            if rows or err.startswith(("logged_out:", "verification_required:", "rate_limit:")):
-                return rows, ("" if rows else err), "api"
+        if mode in {"api", "hybrid"}:
+            tcli = self._make_twitter_client(identity, state=state, ua=ua, proxy=proxy)
+            if tcli.has_auth:
+                async with tcli.session_scope():
+                    rows, err = await tcli.fetch_comments(
+                        work_id, max_count=max_count, include_replies=include_replies
+                    )
+                if rows or err.startswith(("logged_out:", "verification_required:", "rate_limit:")):
+                    return rows, ("" if rows else err), "api"
         if (mode == "browser" or (mode == "hybrid" and not rows and err)) and identity is not None:
             b_rows, b_err = await fetch_twitter_comments(
                 self.browser,
@@ -619,7 +636,7 @@ class SocialTargetScanMixin:
                 work_id,
                 max_count=max_count,
                 include_replies=include_replies,
-                block_media=self.cfg.engine.block_media_resources,
+                block_media=False,
             )
             source = "browser_fallback" if mode == "hybrid" else "browser"
             if b_rows:
@@ -722,6 +739,7 @@ class SocialTargetScanMixin:
             state,
             ua,
             proxy=proxy,
+            locale=getattr(identity, "locale", "") or "en-US",
             timeout=self.cfg.engine.request_timeout_seconds,
         )
         new_records = []

@@ -321,6 +321,9 @@ export function MatrixBatchPublisher({ ctx }) {
         "ok",
         6000
       );
+      if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+        matrixToast(`风控提示：${res.warnings.join("；")}`, "err", 9000);
+      }
       setTitle("");
       setDesc("");
       setTopics("");
@@ -563,6 +566,12 @@ export function MatrixBatchPublisher({ ctx }) {
               />
             </div>
           </div>
+
+          {selectedAccounts.filter(a => a.platform === "twitter").length >= 2 && (
+            <p className="mut" style={{ margin: "4px 0 10px", fontSize: "12.5px", color: "var(--warn, #d97706)" }}>
+              X (Twitter) 多号风控提示：已勾选多个 X 账号，X 对多号同文案/短时间协同发帖较敏感，建议错峰间隔选 20–30 分钟、确保一号一独享代理，并尽量避免多号发完全相同的文案。
+            </p>
+          )}
 
           <div className="form-field">
             <div className="mx-label-row">

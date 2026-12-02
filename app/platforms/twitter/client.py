@@ -17,7 +17,6 @@ from contextlib import asynccontextmanager
 import hashlib
 import json
 import re
-import secrets
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlencode
@@ -48,6 +47,7 @@ from .protocol import (
     cookie_map_from_state,
     extract_twid_uid,
     syndication_token,
+    twitter_language_headers,
 )
 from .resolve import (
     resolve_twitter_short_url,
@@ -85,15 +85,24 @@ def classify_twitter_payload_error(status_code: int, payload: Any, fallback_text
     msg = "; ".join(m for m in messages if m) or fallback_text[:180].strip()
     low = msg.lower()
 
-    # Twitter 经典错误码：32/89/99/215 登录失效；64 封禁；326 锁定需验证；88/429 频控
+    # Twitter 经典错误码：32/89/99/215 登录失效；64 封禁；226 疑似自动化拦截；326 锁定需验证；88/344/429 频控；187 重复推文
     if status_code == 401 or any(c in {32, 89, 99, 215} for c in codes) or "could not authenticate" in low:
         return f"logged_out:X (Twitter) 登录态已失效({msg or status_code})"
+    if (
+        226 in codes
+        or "looks like it might be automated" in low
+        or "inauthentic" in low
+        or "automated" in low and "spam" in low
+    ):
+        return f"verification_required:X 触发疑似自动化/不真实行为拦截，已暂停后续自动操作({msg or 'code_226'})"
     if 326 in codes or "locked" in low or "account_access" in low or "arkose" in low or "bounce" in low:
         return f"verification_required:X 账号触发安全锁定或挑战验证({msg or 'code_326'})"
-    if 64 in codes or "suspended" in low:
-        return f"verification_required:X 账号已被冻结/封禁({msg or 'code_64'})"
-    if status_code == 429 or 88 in codes or "rate limit" in low or "too many requests" in low:
-        return f"rate_limit:X 接口触发频率限制({msg or status_code})"
+    if 64 in codes or "suspended" in low or "read-only" in low:
+        return f"verification_required:X 账号已被冻结/封禁或限制只读({msg or 'code_64'})"
+    if status_code == 429 or any(c in {88, 344} for c in codes) or "rate limit" in low or "too many requests" in low or "daily limit" in low:
+        return f"rate_limit:X 接口触发频率/日发上限({msg or status_code})"
+    if 187 in codes or "status is a duplicate" in low:
+        return f"X 拒绝重复推文内容({msg or 'code_187'})"
     if status_code == 404 or any(c in {34, 50, 63, 144} for c in codes) or "not found" in low:
         return f"not_found:{msg or '目标推文或用户不存在'}"
     if status_code == 403:
@@ -191,11 +200,13 @@ class TwitterClient:
         user_agent: str = "",
         *,
         proxy: str = "",
+        locale: str = "",
         timeout: float = 25.0,
     ):
         self.cookies = cookie_map_from_state(storage_state)
         self.user_agent = (user_agent or DEFAULT_TWITTER_UA).strip()
         self.proxy = normalize_proxy(proxy) or ""
+        self.locale = str(locale or "").strip()
         self.timeout = max(5.0, float(timeout or 25.0))
         self.self_uid = extract_twid_uid(self.cookies)
         self._session: Optional[AsyncSession] = None
@@ -232,7 +243,12 @@ class TwitterClient:
                 pass
 
     async def _raw_get_text(self, url: str, *, with_cookies: bool = False) -> Tuple[int, str]:
-        headers = {"User-Agent": self.user_agent, "Accept": "text/html,application/javascript,*/*"}
+        accept_lang, _ = twitter_language_headers(self.locale)
+        headers = {
+            "User-Agent": self.user_agent,
+            "Accept": "text/html,application/javascript,*/*",
+            "Accept-Language": accept_lang,
+        }
         own_session = self._session is None
         sess = self._session
         if own_session:
@@ -318,7 +334,10 @@ class TwitterClient:
         return fallback_copy
 
     async def ensure_session_cookies(self) -> Dict[str, str]:
-        """当仅提供 `auth_token` 而缺少 `ct0` / `twid` 时，自动向 `x.com/home` 换取完整会话 Cookie。"""
+        """当仅提供 `auth_token` 而缺少 `ct0` / `twid` 时，自动向 `x.com/home` 换取服务端签发的完整会话 Cookie。
+
+        绝不伪造随机 `ct0`（发送客户端自造 CSRF 令牌易触发 X 异常会话标记）；若未换回 `ct0`，交由调用方回退隔离浏览器。
+        """
         if not self.has_auth:
             return self.cookies
         if (not self.cookies.get("ct0") or not self.self_uid) and not self._session_bootstrapped:
@@ -327,8 +346,6 @@ class TwitterClient:
                 await self._ensure_graphql_specs(force_refresh=True)
             else:
                 await self._raw_get_text("https://x.com/home", with_cookies=True)
-        if not self.cookies.get("ct0"):
-            self.cookies["ct0"] = secrets.token_hex(16)
         if not self.self_uid:
             self.self_uid = extract_twid_uid(self.cookies)
         return self.cookies
@@ -369,7 +386,10 @@ class TwitterClient:
             if self.has_auth and not self.cookies.get("ct0"):
                 await self.ensure_session_cookies()
             headers = build_twitter_web_headers(
-                self.cookies, user_agent=self.user_agent, referer=referer
+                self.cookies,
+                user_agent=self.user_agent,
+                referer=referer,
+                locale=self.locale,
             )
         else:
             headers = {

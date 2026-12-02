@@ -875,6 +875,40 @@ class PublishJobMixin:
                 s.add(t); s.commit()
         if ok and account_id:
             self.risk.record_success(account_id, OperationKind.PUBLISH)
+            if (
+                platform == "twitter"
+                and getattr(self, "browser", None) is not None
+                and callable(getattr(self, "_sync_browser_session_state", None))
+            ):
+                try:
+                    with get_session() as s:
+                        acc_sync = s.get(DouyinAccount, account_id)
+                        if acc_sync is not None:
+                            sync_ident = self.browser.identity_for(acc_sync)
+                            sync_state = acc_sync.storage_state or ""
+                            sync_creator_state = acc_sync.creator_storage_state or ""
+                        else:
+                            sync_ident = None
+                            sync_state = ""
+                            sync_creator_state = ""
+                    if sync_ident is not None:
+                        await self._sync_browser_session_state(
+                            account_id,
+                            "twitter",
+                            sync_ident,
+                            sync_state,
+                            expected_creator_state=sync_creator_state,
+                            scope="read",
+                            sync_cookie_str=True,
+                            note="X 发布后已同步浏览器最新登录态",
+                        )
+                except Exception:
+                    pass
+            if callable(getattr(self, "_stamp_active", None)):
+                try:
+                    self._stamp_active(account_id)
+                except Exception:
+                    pass
         final_hub_status = (
             "completed" if ok
             else "waiting_user" if uncertain

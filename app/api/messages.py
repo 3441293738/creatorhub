@@ -156,13 +156,26 @@ async def sync_dm(account_id: int):
                 source = "api"
                 return [], api_error or "empty_response"
         elif platform == "twitter" and effective_mode in {"api", "hybrid"}:
-            if not state:
+            tw_force_browser = (
+                identity is not None
+                and (
+                    str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                    or (
+                        bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
+                        and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+                    )
+                )
+            )
+            if tw_force_browser:
+                effective_mode = "browser"
+            elif not state:
                 api_error = "logged_out:缺少 Twitter 登录态"
             else:
                 tcli = TwitterClient(
                     state,
                     ua,
                     proxy=proxy,
+                    locale=(getattr(identity, "locale", "") if identity is not None else "") or "en-US",
                     timeout=app_runtime.cfg.engine.request_timeout_seconds,
                 )
                 async with tcli.session_scope():
@@ -336,11 +349,23 @@ async def fetch_dm_conversation_history(account_id: int, conv_id: str,
                 msgs_ig, err_ig = await icli.fetch_dm_history(conv_id)
             if msgs_ig or not err_ig or ig_mode == "api" or app_runtime.browser is None:
                 return {"messages": msgs_ig, "next_cursor": "", "has_more": False}, err_ig
-        if platform == "twitter" and tw_mode in {"api", "hybrid"} and acc_state:
+        tw_force_browser = (
+            platform == "twitter"
+            and identity is not None
+            and (
+                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                or (
+                    bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
+                    and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+                )
+            )
+        )
+        if platform == "twitter" and not tw_force_browser and tw_mode in {"api", "hybrid"} and acc_state:
             tcli = TwitterClient(
                 acc_state,
                 acc_ua,
                 proxy=acc_proxy,
+                locale=(getattr(identity, "locale", "") if identity is not None else "") or "en-US",
                 timeout=app_runtime.cfg.engine.request_timeout_seconds,
             )
             async with tcli.session_scope():

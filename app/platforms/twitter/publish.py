@@ -38,6 +38,7 @@ from .selectors import (
     COMPOSE_SUBMIT_BUTTON_SELECTORS,
     COMPOSE_TEXTBOX_SELECTORS,
     REPLY_AUDIENCE_TRIGGER_SELECTORS,
+    detect_twitter_page_risk,
 )
 from .urls import COMPOSE_URL, GQL_CREATE_TWEET_HINTS, HOME_URL, tweet_url
 
@@ -256,21 +257,25 @@ async def _post_first_comment_reply(
     if _TRAILING_ENTITY_RE.search(txt) and twitter_weighted_length(txt) + 1 <= cap_limit:
         txt = txt + " "
     try:
+        # 避免主帖刚发完 1~2 秒立刻触发第二条 CreateTweet 命中连发/自动化规则
+        await human_wait(page, 9500, jitter=0.35)
         await page.goto(tweet_link, wait_until="domcontentloaded", timeout=30000)
-        await human_wait(page, 1800)
+        await human_wait(page, 2200, jitter=0.3)
+        if await detect_twitter_page_risk(page):
+            return
         reply_box = await _find_first_visible(page, COMPOSE_TEXTBOX_SELECTORS, timeout_ms=8000)
         if reply_box is None:
             reply_btn = page.locator('button[data-testid="reply"]').first
             if await reply_btn.count():
                 await DEFAULT_HUMAN_ENGINE.click_locator(reply_btn, page=page, timeout=3000)
-                await human_wait(page, 800)
+                await human_wait(page, 900)
                 reply_box = await _find_first_visible(page, COMPOSE_TEXTBOX_SELECTORS, timeout_ms=6000)
         if reply_box is None:
             return
         await DEFAULT_HUMAN_ENGINE.type_text(
             reply_box, txt, page=page, clear=False, timeout=4000
         )
-        await human_wait(page, 500)
+        await human_wait(page, 1100, jitter=0.35)
         await _dismiss_compose_overlays(page)
         send_btn = await _find_first_visible(page, COMPOSE_SUBMIT_BUTTON_SELECTORS, timeout_ms=6000)
         if send_btn is not None:
@@ -280,7 +285,7 @@ async def _post_first_comment_reply(
                 mark_submitted=lambda: None,
                 was_request_sent=lambda: False,
             )
-            await human_wait(page, 2000)
+            await human_wait(page, 2800, jitter=0.3)
     except Exception:
         pass
 
@@ -430,34 +435,56 @@ async def publish_twitter(
         page.on("request", _on_request)
         page.on("response", _on_response)
         try:
-            await _notify_stage(on_stage, "正在打开 X 发推编辑器…")
-            await page.goto(COMPOSE_URL, wait_until="domcontentloaded", timeout=45000)
-            await human_wait(page, 1500)
+            await _notify_stage(on_stage, "正在进入 X 主页并打开发推编辑器…")
+            cur_initial = str(page.url or "").lower()
+            already_on_home = (
+                ("x.com/home" in cur_initial or "twitter.com/home" in cur_initial)
+                and "/compose" not in cur_initial
+            )
+            if not already_on_home:
+                await page.goto(HOME_URL, wait_until="domcontentloaded", timeout=45000)
+                await human_wait(page, 2400, jitter=0.35)
+            else:
+                await human_wait(page, 900, jitter=0.3)
 
-            cur_url = str(page.url or "").lower()
-            if "/login" in cur_url or "/i/flow/login" in cur_url:
-                return False, "", "logged_out:X 浏览器会话未登录，请重新登录"
-            if any(p in cur_url for p in ACCOUNT_LOCKED_URL_PARTS):
-                return False, "", "verification_required:X 账号需要完成安全验证(/account/access)"
-            if any(p in cur_url for p in ACCOUNT_SUSPENDED_URL_PARTS):
-                return False, "", "verification_required:X 账号已被冻结或停用"
+            risk_err = await detect_twitter_page_risk(page)
+            if risk_err:
+                return False, "", risk_err
 
             await _dismiss_compose_overlays(page)
-            textbox = await _find_first_visible(page, COMPOSE_TEXTBOX_SELECTORS, timeout_ms=20000)
-            if textbox is None:
-                await page.goto(HOME_URL, wait_until="domcontentloaded", timeout=35000)
-                await human_wait(page, 1500)
-                cur_url = str(page.url or "").lower()
-                if "/login" in cur_url or "/i/flow/login" in cur_url:
-                    return False, "", "logged_out:X 浏览器会话未登录，请重新登录"
-                if any(p in cur_url for p in ACCOUNT_LOCKED_URL_PARTS):
-                    return False, "", "verification_required:X 账号需要完成安全验证(/account/access)"
-                await _dismiss_compose_overlays(page)
-                new_btn = page.locator('[data-testid="SideNav_NewTweet_Button"]').first
+
+            # 优先从主页侧栏点击 Post 按钮以真实站内路由打开发推弹窗（兼容存草稿与发推），避免冷启直跳 /compose/post
+            textbox = None
+            new_btn = page.locator('[data-testid="SideNav_NewTweet_Button"]').first
+            try:
                 if await new_btn.count() and await new_btn.is_visible():
-                    await DEFAULT_HUMAN_ENGINE.click_locator(new_btn, page=page, timeout=3000)
-                    await human_wait(page, 1000)
-                textbox = await _find_first_visible(page, COMPOSE_TEXTBOX_SELECTORS, timeout_ms=12000)
+                    await DEFAULT_HUMAN_ENGINE.click_locator(new_btn, page=page, timeout=4000)
+                    await human_wait(page, 1200, jitter=0.3)
+                    await _dismiss_compose_overlays(page)
+                    textbox = await _find_first_visible(
+                        page,
+                        (
+                            'div[role="dialog"] [data-testid="tweetTextarea_0"]',
+                            'div[role="dialog"] [contenteditable="true"][role="textbox"]',
+                            *COMPOSE_TEXTBOX_SELECTORS,
+                        ),
+                        timeout_ms=12000,
+                    )
+            except Exception:
+                textbox = None
+
+            if textbox is None and not save_as_draft:
+                # 兜底使用主页顶部内联发推框
+                textbox = await _find_first_visible(page, COMPOSE_TEXTBOX_SELECTORS, timeout_ms=6000)
+
+            if textbox is None:
+                await page.goto(COMPOSE_URL, wait_until="domcontentloaded", timeout=45000)
+                await human_wait(page, 1800, jitter=0.3)
+                risk_err = await detect_twitter_page_risk(page)
+                if risk_err:
+                    return False, "", risk_err
+                await _dismiss_compose_overlays(page)
+                textbox = await _find_first_visible(page, COMPOSE_TEXTBOX_SELECTORS, timeout_ms=15000)
 
             if textbox is None:
                 return False, "", "未找到 X 网页端发推输入框，可能页面结构变更或受限"
@@ -569,6 +596,8 @@ async def publish_twitter(
             if submit_btn is None:
                 return False, "", "X 发送按钮一直处于禁用状态（可能字数超限或视频转码超时）"
 
+            # 发布前保留自然审阅停顿，避免媒体刚处理完毫秒级秒点 Post
+            await human_wait(page, 1600, jitter=0.35)
             await _notify_stage(on_stage, "正在点击 Post 提交推文…")
             await _click_tweet_submit_once(
                 page,
@@ -580,8 +609,10 @@ async def publish_twitter(
             deadline = asyncio.get_running_loop().time() + max(25, int(timeout_seconds))
             while asyncio.get_running_loop().time() < deadline:
                 if captured_url:
+                    # 发帖确认后短暂停留，确保 X 完成状态同步与 Cookie 落盘，不 0ms 强杀进程
+                    await human_wait(page, 3200, jitter=0.35)
                     if first_comment:
-                        await _notify_stage(on_stage, "正在追加首条自评线程…")
+                        await _notify_stage(on_stage, "正在等待安全间隔后追加首条自评线程…")
                         await _post_first_comment_reply(
                             page, captured_url, first_comment, long_text=long_text
                         )
@@ -605,7 +636,9 @@ async def publish_twitter(
                             else f"https://x.com{toast_href}"
                         )
                         captured_url = full
+                        await human_wait(page, 3200, jitter=0.35)
                         if first_comment:
+                            await _notify_stage(on_stage, "正在等待安全间隔后追加首条自评线程…")
                             await _post_first_comment_reply(
                                 page, captured_url, first_comment, long_text=long_text
                             )
@@ -616,6 +649,11 @@ async def publish_twitter(
                 cur_after = str(page.url or "").lower()
                 if any(p in cur_after for p in ACCOUNT_LOCKED_URL_PARTS):
                     return False, "", "verification_required:X 提交后触发安全挑战(/account/access)"
+                if any(p in cur_after for p in ACCOUNT_SUSPENDED_URL_PARTS):
+                    return False, "", "verification_required:X 账号已被冻结或停用"
+                page_risk = await detect_twitter_page_risk(page)
+                if page_risk:
+                    return False, "", page_risk
 
                 await human_wait(page, 1000)
 
@@ -634,18 +672,42 @@ async def publish_twitter(
             except Exception:
                 pass
 
-    ctx_mgr = mgr.temporary_headed_context(identity) if headed else None
+    retain = bool(headed and getattr(mgr, "resident_sessions", False))
+    ctx_mgr = None
+    if headed:
+        try:
+            ctx_mgr = mgr.temporary_headed_context(identity, keep_context=retain)
+        except TypeError:
+            ctx_mgr = mgr.temporary_headed_context(identity)
+            retain = False
     page = None
     try:
         if ctx_mgr is not None:
             async with ctx_mgr as ctx:
-                page = await ctx.new_page()
-                return await _drive(page)
+                acquire = getattr(mgr, "acquire_headed_page", None)
+                if callable(acquire):
+                    page = await acquire(ctx, identity, reuse_task_page=retain)
+                else:
+                    page = await ctx.new_page()
+                try:
+                    return await _drive(page)
+                finally:
+                    if not retain and page is not None and not page.is_closed():
+                        try:
+                            await page.close()
+                        except Exception:
+                            pass
         page = await mgr.new_page(identity, block_media=False)
         try:
             return await _drive(page)
         finally:
-            if page is not None and not page.is_closed():
+            finish = getattr(mgr, "finish_page", None)
+            if callable(finish):
+                try:
+                    await finish(identity, page)
+                except Exception:
+                    pass
+            elif page is not None and not page.is_closed():
                 await page.close()
     except Exception as exc:
         if submitted or create_req_sent:

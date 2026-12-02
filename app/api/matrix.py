@@ -2433,10 +2433,27 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
         first_reason = skipped[0].get("reason") or "所选账号不满足该媒体类型的发布要求"
         raise HTTPException(422, f"未能创建发布任务：{first_reason}")
 
+    warnings: list[str] = []
+    tw_tasks = [t for t in created_tasks if t.get("platform") == "twitter"]
+    if len(tw_tasks) >= 2 and publish_action != "draft" and not save_as_draft:
+        if stagger < 10:
+            warnings.append(
+                f"X (Twitter) 批量群发包含 {len(tw_tasks)} 个账号且错峰间隔仅 {stagger} 分钟，建议设为 15–30 分钟以上以降低协同行为风控"
+            )
+        tw_captions = {
+            (str(t.get("title") or "").strip(), str(t.get("desc") or "").strip(), str(t.get("topics") or "").strip())
+            for t in tw_tasks
+        }
+        if len(tw_captions) < len(tw_tasks):
+            warnings.append(
+                "多个 X (Twitter) 账号使用了完全相同的推文文案，X 反不真实行为规则对多号重复内容较敏感，建议为各账号微调文案或先暂存草稿"
+            )
+
     return {
         "ok": True,
         "created_count": len(created_tasks),
         "skipped_count": len(skipped),
         "tasks": created_tasks,
         "skipped": skipped,
+        "warnings": warnings,
     }

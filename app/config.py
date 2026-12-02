@@ -33,6 +33,7 @@ class EngineConfig:
     keepalive_cookie_sync_enabled: bool = True       # 体检/保活成功后自动将最新响应/浏览器 Cookie 同步落库
     bilibili_auto_cookie_refresh: bool = True        # B站检测到需续期时自动执行官方 RSA-OAEP Cookie 续期
     shipinhao_keepalive_interval_seconds: int = 900  # 视频号独立保活间隔(秒,0=跟随 account_check_interval_seconds)
+    twitter_keepalive_interval_seconds: int = 14400  # X (Twitter) 独立保活间隔(秒,默认4小时降频防机械心跳;0=跟随全局)
     keepalive_notify_on_invalid: bool = True         # 账号登录态由有效转为失效时通过通知渠道告警
     # 自有账号评论模式:创作中心评论管理页(实验性,抖音改版时改这里)
     creator_comment_url: str = "https://creator.douyin.com/creator-micro/interaction/comment-management"
@@ -78,6 +79,7 @@ class EngineConfig:
     instagram_write_mode: str = "hybrid"      # hybrid | api | browser
     # X (Twitter) 读取与写入通道: hybrid=Syndication/REST直连优先、GraphQL时间线回退隔离浏览器; browser=全程隔离浏览器
     twitter_read_mode: str = "hybrid"         # hybrid | api | browser
+    twitter_publish_role_force_browser: bool = True  # X 发布主号(account_role=publish)强制走浏览器读取/体检，不混用裸 HTTP 直连
     twitter_write_mode: str = "browser"       # browser
     # Facebook 读取与写入通道: hybrid=Cookie SSR轻读优先、动态时间线/搜索/评论走隔离浏览器; browser=全程隔离浏览器
     facebook_read_mode: str = "hybrid"        # hybrid | api | browser
@@ -326,6 +328,10 @@ def load_config(path: str | None = None) -> Config:
             0, min(120, int(cfg.engine.quiet_hours_wake_jitter_minutes)))
         cfg.engine.shipinhao_keepalive_interval_seconds = max(
             0, min(86400, int(cfg.engine.shipinhao_keepalive_interval_seconds or 0)))
+        cfg.engine.twitter_keepalive_interval_seconds = max(
+            0, min(86400, int(cfg.engine.twitter_keepalive_interval_seconds or 0)))
+        cfg.engine.twitter_publish_role_force_browser = bool(
+            cfg.engine.twitter_publish_role_force_browser)
         cfg.engine.browser_session_idle_seconds = max(
             0, int(cfg.engine.browser_session_idle_seconds))
         if cfg.engine.xhs_cdp_idle_seconds is not None:

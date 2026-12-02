@@ -206,10 +206,20 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         tk_seed = (a0.fp_seed or str(a0.id or "creatorhub")) if platform == "tiktok" else ""
         dy_transport = (resolve_transport(app_runtime.cfg, "douyin", "account_profile", a0)
                         if platform == "douyin" else None)
+        tw_force_browser = (
+            platform == "twitter"
+            and (
+                str(getattr(a0, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                or (
+                    bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
+                    and str(getattr(a0, "account_role", "") or "").strip().lower() == "publish"
+                )
+            )
+        )
         identity = (None if (dy_transport and dy_transport["effective_mode"] == "api")
                     or (platform == "bilibili" and str(getattr(app_runtime.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "instagram" and str(getattr(app_runtime.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower() == "api")
-                    or (platform == "twitter" and str(getattr(app_runtime.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower() == "api")
+                    or (platform == "twitter" and not tw_force_browser and str(getattr(app_runtime.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "facebook" and str(getattr(app_runtime.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "youtube" and str(getattr(app_runtime.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower() == "api")
                     else (app_runtime.browser.identity_for(a0)
@@ -662,7 +672,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "Instagram 浏览器登录态已同步"
         elif platform == "twitter":
-            tmode = str(getattr(app_runtime.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+            tmode = (
+                "browser"
+                if tw_force_browser
+                else str(getattr(app_runtime.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+            )
             u, err = None, ""
             used_browser = False
             tw_enriched_state = ""
@@ -671,6 +685,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     state,
                     _direct_request_ua(identity if identity is not None else a0),
                     proxy=proxy,
+                    locale=(getattr(identity, "locale", "") if identity is not None else "") or a0.locale or "en-US",
                     timeout=app_runtime.cfg.engine.request_timeout_seconds,
                 )
                 async with tcli.session_scope():
@@ -688,8 +703,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                         keepalive_note = "X Cookie/ct0 已同步"
                     elif tcli.cookies.get("auth_token") and tcli.cookies.get("ct0"):
                         tw_enriched_state = build_twitter_storage_state(tcli.cookies)
-            auth_failed = classify_platform_error(err)[0] == RiskCategory.AUTH
-            if not u and tmode == "hybrid" and not auth_failed and app_runtime.browser is not None:
+            err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+            hard_block = err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+            if not u and tmode == "hybrid" and not hard_block and app_runtime.browser is not None:
                 u, err = await fetch_twitter_self_profile(app_runtime.browser, identity)
                 used_browser = True
             elif not u and tmode == "browser":

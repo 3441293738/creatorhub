@@ -163,7 +163,11 @@ class CollectionSocialMixin:
         tw_client: TwitterClient | None = None,
         identity=None,
     ) -> tuple[list[dict], str]:
-        mode = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+        mode = (
+            self._twitter_effective_read_mode(identity)
+            if callable(getattr(self, "_twitter_effective_read_mode", None))
+            else str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+        )
         max_pages = max(1, min(10, int(job.max_pages_per_keyword or 3)))
         items: list[dict] = []
         err = ""
@@ -186,7 +190,7 @@ class CollectionSocialMixin:
                 latest=(job.search_sort == "latest"),
                 content_type=job.content_type or "all",
                 max_scrolls=max_pages,
-                block_media=self.cfg.engine.block_media_resources,
+                block_media=False,
             )
             if b_items:
                 return b_items, ""
@@ -208,7 +212,11 @@ class CollectionSocialMixin:
     ) -> tuple[list[dict], str]:
         if limit <= 0:
             return [], ""
-        mode = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+        mode = (
+            self._twitter_effective_read_mode(identity)
+            if callable(getattr(self, "_twitter_effective_read_mode", None))
+            else str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+        )
         comments: list[dict] = []
         err = ""
         if mode in {"api", "hybrid"} and tw_client is not None:
@@ -227,7 +235,7 @@ class CollectionSocialMixin:
                 target_url or work_id,
                 max_count=limit,
                 include_replies=include_replies,
-                block_media=self.cfg.engine.block_media_resources,
+                block_media=False,
             )
             if b_comments:
                 comments, err = b_comments, ""

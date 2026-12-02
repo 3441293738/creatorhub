@@ -36,6 +36,72 @@ SUSPENDED_BANNER_SELECTORS = (
     '[data-testid="empty_state_header_text"]',
 )
 
+_SUSPENDED_OR_RESTRICTED_TEXT_HINTS = (
+    "your account is suspended",
+    "account is suspended",
+    "account has been suspended",
+    "violating our rules against inauthentic",
+    "inauthentic behaviors",
+    "looks like it might be automated",
+    "not allowed to perform this action",
+    "read-only mode",
+    "账号已被冻结",
+    "账号已被停用",
+    "账户已被冻结",
+    "帳戶已遭停權",
+    "此账号已被冻结",
+    "处于只读模式",
+)
+
+
+def check_twitter_url_risk(url: str) -> str:
+    """检查当前页面 URL 是否落入未登录、安全挑战或封禁状态。"""
+    low = str(url or "").lower()
+    if "/i/flow/login" in low or low.rstrip("/").endswith("/login") or "/login?" in low:
+        return "logged_out:X (Twitter) 会话未登录或已过期，请重新登录"
+    if any(p in low for p in ACCOUNT_LOCKED_URL_PARTS):
+        return "verification_required:X 账号触发安全锁定或挑战验证(/account/access)"
+    if any(p in low for p in ACCOUNT_SUSPENDED_URL_PARTS):
+        return "verification_required:X 账号已被冻结或停用"
+    return ""
+
+
+async def detect_twitter_page_risk(page) -> str:
+    """结合 URL 与页面横幅/提示文案检测未登录、安全挑战、只读受限或封禁态。"""
+    url_err = check_twitter_url_risk(getattr(page, "url", "") or "")
+    if url_err:
+        return url_err
+    for sel in SUSPENDED_BANNER_SELECTORS:
+        try:
+            loc = page.locator(sel).first
+            if await loc.count() and await loc.is_visible():
+                raw_txt = str(await loc.inner_text() or "").strip()
+                low = raw_txt.lower()
+                if any(h in low for h in _SUSPENDED_OR_RESTRICTED_TEXT_HINTS) or "twitter-rules" in sel:
+                    return f"verification_required:X 账号页面提示受限或已被冻结({raw_txt[:100] or 'suspended_banner'})"
+        except Exception:
+            continue
+    try:
+        banner_txt = await page.evaluate(
+            """() => {
+                const nodes = document.querySelectorAll(
+                    '[data-testid="inlinePrompt"], [data-testid="toast"], [role="alert"], [data-testid="empty_state_header_text"]'
+                );
+                const chunks = [];
+                for (const el of nodes) {
+                    const t = (el.innerText || '').trim();
+                    if (t) chunks.push(t.slice(0, 240));
+                }
+                return chunks.join(' | ');
+            }"""
+        )
+        low_b = str(banner_txt or "").lower()
+        if low_b and any(h in low_b for h in _SUSPENDED_OR_RESTRICTED_TEXT_HINTS):
+            return f"verification_required:X 账号触发风控受限或冻结提示({str(banner_txt)[:120]})"
+    except Exception:
+        pass
+    return ""
+
 # ── 发推 / 引用 / 回复编辑器 ──
 COMPOSE_TEXTBOX_SELECTORS = (
     '[data-testid="tweetTextarea_0"]',

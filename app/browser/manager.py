@@ -1713,8 +1713,12 @@ class BrowserManager:
                         self._backend_by_key[key] = "cdp"
                         self._headless_by_key[key] = False
                 else:
+                    is_headed_only = identity.platform in {"xhs", "rednote", "twitter"}
                     ctx = await self._launch_persistent(
-                        identity, headless=(identity.platform not in {"xhs", "rednote"}))
+                        identity,
+                        headless=not is_headed_only,
+                        start_minimized=(identity.platform == "twitter"),
+                    )
                     self._backend_by_key[key] = (
                         FINGERPRINT_CHROMIUM_BACKEND
                         if effective_backend == FINGERPRINT_CHROMIUM_BACKEND
@@ -1889,7 +1893,7 @@ class BrowserManager:
             and identity.identity_mode == "native"
         ):
             await self._apply_cdp_locality_alignment(page, identity)
-        if block_media and identity.platform not in {"xhs", "rednote"}:
+        if block_media and identity.platform not in {"xhs", "rednote", "twitter"}:
             async def _route(route):
                 if route.request.resource_type in ("image", "media", "font"):
                     await route.abort()
@@ -2334,19 +2338,30 @@ class BrowserManager:
         context makes reads, account management and manual windows share the
         already-authenticated session instead of failing with a Profile conflict.
         """
-        if identity.platform in {"xhs", "rednote"}:
+        reuse_resident = (
+            identity.platform in {"xhs", "rednote"}
+            or (
+                identity.platform == "twitter"
+                and self.resident_sessions
+                and identity.key in self._contexts
+            )
+        )
+        if reuse_resident:
             snapshot = (
                 capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
                 if (foreground and not minimized) else None
             )
             ctx = await self.context_for(identity)
+            pages = list(getattr(ctx, "pages", ()) or ())
             if minimized:
-                pages = list(getattr(ctx, "pages", ()) or ())
                 if pages:
                     await self._set_chromium_window_state(ctx, pages[0], "minimized")
-            elif foreground and snapshot is not None:
-                await asyncio.to_thread(bring_window_to_front, snapshot,
-                                        CHROMIUM_WINDOW_CLASSES, "", 1.5)
+            elif foreground:
+                if pages:
+                    await self._set_chromium_window_state(ctx, pages[0], "normal")
+                if snapshot is not None:
+                    await asyncio.to_thread(bring_window_to_front, snapshot,
+                                            CHROMIUM_WINDOW_CLASSES, "", 1.5)
             return ctx
         snapshot = (
             capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
@@ -2393,20 +2408,136 @@ class BrowserManager:
                                     CHROMIUM_WINDOW_CLASSES, "", 1.5)
         return ctx
 
+    async def _should_overwrite_bridge_cookies(
+            self, ctx: BrowserContext, identity: Identity) -> bool:
+        """Determine whether DB storage_state should overwrite live Profile cookies.
+
+        For X (Twitter), overwriting a healthy persistent Profile rolls back
+        server-rotated ``ct0`` / ``kdt`` / ``guest_id`` / ``__cf_bm`` cookies.
+        Only overwrite when the live Profile has no valid ``auth_token`` or
+        holds a different ``auth_token`` than the DB snapshot.
+        """
+        if identity.platform != "twitter":
+            return True
+        now = time.time()
+        try:
+            live_cookies = await ctx.cookies(["https://x.com", "https://twitter.com"])
+        except Exception:
+            return False
+        live_auth = ""
+        for ck in live_cookies or ():
+            if not isinstance(ck, dict) or ck.get("name") != "auth_token":
+                continue
+            val = str(ck.get("value") or "").strip()
+            if val and not _cookie_expired(ck, now):
+                if "x.com" in str(ck.get("domain") or "").lower() or not live_auth:
+                    live_auth = val
+        if not live_auth:
+            return True
+        db_auth = ""
+        for raw_state in identity.bridge_states or ():
+            try:
+                cookies = json.loads(raw_state or "{}").get("cookies") or ()
+            except Exception:
+                continue
+            for ck in cookies:
+                if not isinstance(ck, dict) or ck.get("name") != "auth_token":
+                    continue
+                val = str(ck.get("value") or "").strip()
+                if val and not _cookie_expired(ck, now):
+                    if "x.com" in str(ck.get("domain") or "").lower() or not db_auth:
+                        db_auth = val
+            if db_auth:
+                break
+        if db_auth and db_auth != live_auth:
+            return True
+        return False
+
+    async def acquire_headed_page(
+            self,
+            ctx: BrowserContext,
+            identity: Identity,
+            *,
+            reuse_task_page: bool = False):
+        """Acquire or reuse a headed task page with locality alignment applied."""
+        page = None
+        if reuse_task_page:
+            owned = self._task_pages.get(identity.key)
+            if owned is not None:
+                try:
+                    if not owned.is_closed() and getattr(owned, "context", None) is ctx:
+                        page = owned
+                except Exception:
+                    page = None
+                if page is None:
+                    self._task_pages.pop(identity.key, None)
+        if page is None:
+            pages = list(getattr(ctx, "pages", ()) or ())
+            for candidate in pages:
+                try:
+                    if candidate.is_closed():
+                        continue
+                    cur_url = str(getattr(candidate, "url", "") or "")
+                    if cur_url == "about:blank" or (
+                        reuse_task_page
+                        and identity.platform == "twitter"
+                        and ("x.com" in cur_url.lower() or "twitter.com" in cur_url.lower())
+                    ):
+                        page = candidate
+                        break
+                except Exception:
+                    continue
+        if page is None:
+            page = await ctx.new_page()
+        if reuse_task_page:
+            self._task_pages[identity.key] = page
+        if (
+            self.effective_browser_backend(identity) == LOCAL_BACKEND
+            and identity.identity_mode == "native"
+        ):
+            await self._apply_cdp_locality_alignment(page, identity)
+        return page
+
     @asynccontextmanager
     async def temporary_headed_context(
-            self, identity: Identity, *, minimized: bool = False):
-        """Lease a visible persistent context and always save/close it afterwards."""
+            self,
+            identity: Identity,
+            *,
+            minimized: bool = False,
+            keep_context: bool | None = None,
+            overwrite_cookies: bool | None = None):
+        """Lease a visible persistent context, snapshot state afterwards, and close or park it."""
         ctx = await self.open_headed(
             identity, foreground=not minimized, minimized=minimized)
+        retain = bool(keep_context) and bool(self.resident_sessions)
         try:
+            should_overwrite = (
+                bool(overwrite_cookies)
+                if overwrite_cookies is not None
+                else await self._should_overwrite_bridge_cookies(ctx, identity)
+            )
             await self._bridge_identity_cookies(
-                ctx, identity, overwrite=True)
+                ctx, identity, overwrite=should_overwrite)
             yield ctx
         finally:
             await self._cache_storage_state_before_close(identity, ctx)
-            async with self._cv_lock:
-                await self._close_key_unlocked(identity.key)
+            kept = False
+            if retain:
+                try:
+                    live_pages = [
+                        p for p in (getattr(ctx, "pages", ()) or ())
+                        if not p.is_closed()
+                    ]
+                except Exception:
+                    live_pages = []
+                if live_pages and self._contexts.get(identity.key) is ctx:
+                    self._last_used[identity.key] = time.time()
+                    with suppress(Exception):
+                        await self._set_chromium_window_state(ctx, live_pages[0], "minimized")
+                    kept = True
+            if not kept:
+                async with self._cv_lock:
+                    await self._close_key_unlocked(identity.key)
 
     @asynccontextmanager
     async def temporary_fresh_headed_context(self, identity: Identity):

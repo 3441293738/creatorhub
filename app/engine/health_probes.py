@@ -787,8 +787,11 @@ class HealthProbeMixin:
                             keepalive_notes.append("Instagram 浏览器登录态已同步")
 
                 elif platform == "twitter":
-                    tmode = str(getattr(
-                        self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+                    tmode = (
+                        self._twitter_effective_read_mode(identity)
+                        if callable(getattr(self, "_twitter_effective_read_mode", None))
+                        else str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
+                    )
                     u, err = {}, ""
                     used_browser = False
                     if tmode in {"api", "hybrid"} and state:
@@ -796,6 +799,7 @@ class HealthProbeMixin:
                             state,
                             self._direct_request_ua(identity),
                             proxy=proxy,
+                            locale=getattr(identity, "locale", "") or "en-US",
                             timeout=self.cfg.engine.request_timeout_seconds,
                         )
                         async with tcli.session_scope():
@@ -813,8 +817,9 @@ class HealthProbeMixin:
                                 keepalive_notes.append("X Cookie/ct0 已同步")
                     elif tmode == "api" and not state:
                         u, err = {}, "logged_out:缺少 X (Twitter) 登录态"
-                    auth_failed = classify_platform_error(err)[0] == RiskCategory.AUTH
-                    if tmode == "browser" or (not u and tmode == "hybrid" and not auth_failed):
+                    err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+                    hard_block = err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+                    if tmode == "browser" or (not u and tmode == "hybrid" and not hard_block):
                         u, err = await fetch_twitter_self_profile(self.browser, identity)
                         used_browser = True
                     if u and used_browser:
@@ -1245,13 +1250,35 @@ class HealthProbeMixin:
                 )
             }
             shipinhao_ids = {account.id for account in rows if account.id and account.platform == "shipinhao"}
+            # X (Twitter) 支持独立降频保活间隔（默认 4 小时），避免每 30 分钟机械心跳触发风控；
+            # 开启夜间静默时跳过自动后台探活，同时跳过近期刚发帖/活跃过的账号。
+            now_utc = datetime.utcnow()
+            tw_interval = int(getattr(self.cfg.engine, "twitter_keepalive_interval_seconds", 14400) or 0)
+            quiet_on = bool(getattr(self.cfg.engine, "quiet_hours_enabled", False))
+            throttled_deferred_ids: set[int] = set()
+            for account in rows:
+                if not account.id or account.platform != "twitter":
+                    continue
+                if quiet_on and not self.risk._in_active_window(account, now_utc):
+                    throttled_deferred_ids.add(account.id)
+                    continue
+                if account.id in priority_ids or tw_interval <= 0:
+                    continue
+                last_ka = getattr(account, "last_keepalive_at", None)
+                last_act = getattr(account, "last_active_at", None)
+                if last_act is not None and (last_ka is None or last_act > last_ka):
+                    last_ka = last_act
+                if last_ka is not None:
+                    elapsed_ka = (now_utc - last_ka).total_seconds()
+                    if elapsed_ka < float(tw_interval) * random.uniform(0.85, 1.25):
+                        throttled_deferred_ids.add(account.id)
 
         eligible = {probe[0] for probe in probes}
         self._pending_account_checks.intersection_update(eligible)
         if sweep_due:
             self._last_acct_check = now
             self._next_acct_check_interval = float(interval) * random.uniform(0.84, 1.32)
-            self._pending_account_checks.update(eligible)
+            self._pending_account_checks.update(eligible - throttled_deferred_ids)
         if sph_due:
             self._last_shipinhao_check = now
             self._next_shipinhao_check_interval = float(sph_interval) * random.uniform(0.85, 1.25)

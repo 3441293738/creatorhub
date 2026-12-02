@@ -708,6 +708,9 @@ async def login_cookie(body: CookieIn):
                 "未识别到有效的 Twitter Token (auth_token)，可直接粘贴 40 位 Token、账号----密码----Token 文本或完整 Cookie",
             )
         initial_state = build_twitter_storage_state(tw_cookies)
+        bare_token_import = not bool(tw_cookies.get("ct0") and (tw_cookies.get("kdt") or tw_cookies.get("guest_id")))
+        pre_fields: dict[str, Any] = {}
+        pre_runtime_id = ""
         with get_session() as s:
             existing_acc = None
             if hint_user:
@@ -722,15 +725,41 @@ async def login_cookie(body: CookieIn):
                 if existing_acc and existing_acc.proxy
                 else assign_proxy_from_pool(s, app_runtime.cfg, platform="twitter")
             )
-            probe_ua = (
-                account_profiles_service._direct_request_ua(existing_acc)
-                if existing_acc is not None
-                else app_runtime.cfg.engine.user_agent
-            )
+            if existing_acc is not None:
+                probe_ua = account_profiles_service._direct_request_ua(existing_acc)
+                probe_locale = existing_acc.locale or "en-US"
+            else:
+                from app.browser.identity import Identity, generate_identity_fields
+                pre_fields = generate_identity_fields(platform="twitter")
+                probe_locale = pre_fields["locale"]
+                browser = app_runtime.browser
+                if browser is not None:
+                    tmp_ident = Identity(
+                        account_id=None,
+                        profile_dir="",
+                        identity_mode="native",
+                        platform="twitter",
+                        proxy=probe_proxy,
+                        ua="",
+                        viewport_w=pre_fields["viewport_w"],
+                        viewport_h=pre_fields["viewport_h"],
+                        timezone_id=pre_fields["timezone_id"],
+                        locale=probe_locale,
+                        fp_seed=pre_fields["fp_seed"],
+                    )
+                    if browser.effective_browser_backend(tmp_ident) == "fingerprint_chromium":
+                        picker = getattr(browser, "pick_runtime_for_seed", None)
+                        if callable(picker):
+                            pre_runtime_id = str(picker(pre_fields["fp_seed"]) or "")
+                            tmp_ident.browser_runtime_id = pre_runtime_id
+                    probe_ua = browser.direct_request_user_agent(tmp_ident)
+                else:
+                    probe_ua = app_runtime.cfg.engine.user_agent
         tcli = TwitterClient(
             initial_state,
             probe_ua,
             proxy=probe_proxy,
+            locale=probe_locale,
             timeout=15.0,
         )
         try:
@@ -774,6 +803,13 @@ async def login_cookie(body: CookieIn):
                     nickname=resolved_nick,
                     platform="twitter",
                     identity_mode="native",
+                    ua=probe_ua,
+                    viewport_w=pre_fields.get("viewport_w", 1280),
+                    viewport_h=pre_fields.get("viewport_h", 800),
+                    timezone_id=pre_fields.get("timezone_id", "America/New_York"),
+                    locale=pre_fields.get("locale", "en-US"),
+                    fp_seed=pre_fields.get("fp_seed", ""),
+                    browser_runtime_id=pre_runtime_id,
                 )
             elif body.nickname.strip():
                 acc.nickname = body.nickname.strip()
@@ -811,10 +847,17 @@ async def login_cookie(body: CookieIn):
                 exclude_account_id=acc.id,
                 candidate_exit_ip=acc.exit_ip or "",
             )
+            import_warns: list[str] = []
+            if err.startswith("verification_required:"):
+                import_warns.append(err)
+            if bare_token_import:
+                import_warns.append(
+                    "裸 Token 导入缺少完整浏览器会话 Cookie，建议先点击「打开浏览器」正常浏览数分钟补全会话，再低频发推或先推至 X 草稿箱"
+                )
             return {
                 "account_id": acc.id,
                 "nickname": acc.nickname,
-                "warning": err if err.startswith("verification_required:") else "",
+                "warning": "；".join(import_warns),
                 "proxy_warning": "；".join(proxy_warns),
             }
 

@@ -65,6 +65,27 @@ class KeywordCollector(
         mode = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").lower()
         return mode if mode in {"browser", "hybrid", "api"} else "hybrid"
 
+    def _twitter_effective_read_mode(self, identity_or_account=None) -> str:
+        configured = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").strip().lower()
+        if configured not in {"hybrid", "api", "browser"}:
+            configured = "hybrid"
+        if identity_or_account is not None and self.browser is not None:
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    if resolver(identity_or_account) == "bitbrowser":
+                        return "browser"
+                except Exception:
+                    pass
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+                return "browser"
+            if (
+                bool(getattr(self.cfg.engine, "twitter_publish_role_force_browser", True))
+                and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+            ):
+                return "browser"
+        return configured
+
     def _channels_read_mode(self) -> str:
         mode = str(getattr(self.cfg.engine, "channels_read_mode", "auto") or "auto").lower()
         return mode if mode in {"auto", "protocol", "browser"} else "auto"
@@ -425,14 +446,25 @@ class KeywordCollector(
                     job_id, job, account, keywords, proxy,
                     identity=identity, ig_client=ig_client)
         if job.platform == "twitter":
+            tw_mode = self._twitter_effective_read_mode(identity if identity is not None else account)
+            self._progress(job_id, step="启动 X (Twitter) 采集任务")
+            if tw_mode == "browser":
+                return await self._run_keywords(
+                    job_id, job, account, keywords, proxy,
+                    identity=identity, tw_client=None)
             tw_state = (account.storage_state or account.cookie) if account is not None else ""
+            tw_locale = (
+                getattr(identity, "locale", "")
+                or (getattr(account, "locale", "") if account is not None else "")
+                or "en-US"
+            )
             tw_client = TwitterClient(
                 tw_state,
                 self._direct_request_ua(identity if identity is not None else account),
                 proxy=proxy,
+                locale=tw_locale,
                 timeout=self.cfg.engine.request_timeout_seconds,
             )
-            self._progress(job_id, step="启动 X (Twitter) 采集任务")
             async with tw_client.session_scope():
                 return await self._run_keywords(
                     job_id, job, account, keywords, proxy,

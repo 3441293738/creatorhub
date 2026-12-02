@@ -380,13 +380,18 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
         elif platform == "twitter":
             from app.platforms.twitter import TwitterClient, parse_twitter_creator_work
             from app.browser.twitter_fetcher import fetch_twitter_self_profile, fetch_twitter_user_tweets
-            cookie_s = await _twitter_cookie_str(mgr, identity)
+            force_browser = (
+                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                or str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+            )
+            cookie_s = "" if force_browser else await _twitter_cookie_str(mgr, identity)
             target_ref = uid
             if cookie_s:
                 client = TwitterClient(
                     cookie_s,
                     getattr(identity, "ua", "") or getattr(identity, "user_agent", ""),
                     proxy=getattr(identity, "proxy", ""),
+                    locale=getattr(identity, "locale", "") or "en-US",
                 )
                 async with client.session_scope():
                     if not target_ref:

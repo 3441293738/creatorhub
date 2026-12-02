@@ -64,7 +64,7 @@ from .human_interaction import (
 )
 from .identity import Identity
 from .manager import BrowserManager
-from .twitter_fetcher import check_twitter_url_risk
+from .twitter_fetcher import check_twitter_url_risk, detect_twitter_page_risk
 
 
 async def _wait_visible(page, selectors: Sequence[str], timeout_ms: int = 8000):
@@ -89,25 +89,43 @@ async def _run_in_account_page(
     fn,
 ):
     if headed:
-        async with mgr.temporary_headed_context(identity) as ctx:
-            page = await ctx.new_page()
+        retain = bool(getattr(mgr, "resident_sessions", False))
+        try:
+            ctx_mgr = mgr.temporary_headed_context(identity, keep_context=retain)
+        except TypeError:
+            ctx_mgr = mgr.temporary_headed_context(identity)
+            retain = False
+        async with ctx_mgr as ctx:
+            acquire = getattr(mgr, "acquire_headed_page", None)
+            if callable(acquire):
+                page = await acquire(ctx, identity, reuse_task_page=retain)
+            else:
+                page = await ctx.new_page()
             try:
                 return await fn(page)
             finally:
-                try:
-                    if not page.is_closed():
-                        await page.close()
-                except Exception:
-                    pass
+                if not retain:
+                    try:
+                        if not page.is_closed():
+                            await page.close()
+                    except Exception:
+                        pass
     page = await mgr.new_page(identity, block_media=False)
     try:
         return await fn(page)
     finally:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except Exception:
-            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass
 
 
 async def post_twitter_comment(
@@ -168,7 +186,7 @@ async def post_twitter_comment(
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=40000)
             await human_wait(page, 2000)
-            risk_err = check_twitter_url_risk(page.url)
+            risk_err = await detect_twitter_page_risk(page)
             if risk_err:
                 return False, "", risk_err
 
@@ -302,7 +320,7 @@ async def do_twitter_like(
         try:
             await page.goto(ref.url, wait_until="domcontentloaded", timeout=35000)
             await human_wait(page, 2000)
-            risk_err = check_twitter_url_risk(page.url)
+            risk_err = await detect_twitter_page_risk(page)
             if risk_err:
                 return False, risk_err
 
@@ -399,7 +417,7 @@ async def do_twitter_retweet(
         try:
             await page.goto(ref.url, wait_until="domcontentloaded", timeout=35000)
             await human_wait(page, 2000)
-            risk_err = check_twitter_url_risk(page.url)
+            risk_err = await detect_twitter_page_risk(page)
             if risk_err:
                 return False, "", risk_err
 
@@ -580,7 +598,7 @@ async def do_twitter_follow(
         try:
             await page.goto(profile_url(target), wait_until="domcontentloaded", timeout=35000)
             await human_wait(page, 2200)
-            risk_err = check_twitter_url_risk(page.url)
+            risk_err = await detect_twitter_page_risk(page)
             if risk_err:
                 return False, risk_err
 
@@ -709,7 +727,7 @@ async def send_twitter_dm(
                 await DEFAULT_HUMAN_ENGINE.click_locator(dm_btn, page=page, timeout=3500)
                 await human_wait(page, 2000)
 
-            risk_err = check_twitter_url_risk(page.url)
+            risk_err = await detect_twitter_page_risk(page)
             if risk_err:
                 return False, risk_err
 

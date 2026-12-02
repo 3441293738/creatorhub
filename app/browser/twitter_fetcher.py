@@ -24,6 +24,9 @@ from ..platforms.twitter.selectors import (
     ACCOUNT_SUSPENDED_URL_PARTS,
     AUTH_READY_SELECTORS,
     DM_PIN_PROMPT_SELECTORS,
+    SUSPENDED_BANNER_SELECTORS,
+    check_twitter_url_risk,
+    detect_twitter_page_risk,
 )
 from ..platforms.twitter.urls import (
     GQL_FOLLOW_LIST_HINTS,
@@ -52,18 +55,6 @@ from .human_interaction import (
 )
 from .identity import Identity
 from .manager import BrowserManager
-
-
-def check_twitter_url_risk(url: str) -> str:
-    """检查当前页面 URL 是否落入未登录、安全挑战或封禁状态。"""
-    low = str(url or "").lower()
-    if "/i/flow/login" in low or low.rstrip("/").endswith("/login") or "/login?" in low:
-        return "logged_out:X (Twitter) 会话未登录或已过期，请重新登录"
-    if any(p in low for p in ACCOUNT_LOCKED_URL_PARTS):
-        return "verification_required:X 账号触发安全锁定或挑战验证(/account/access)"
-    if any(p in low for p in ACCOUNT_SUSPENDED_URL_PARTS):
-        return "verification_required:X 账号已被冻结或停用"
-    return ""
 
 
 async def _extract_dom_tweets(page, fallback_screen_name: str = "") -> List[dict]:
@@ -192,7 +183,7 @@ async def fetch_twitter_self_profile(
 ) -> Tuple[dict, str]:
     """在账号隔离浏览器上下文内校验登录态并采集当前 X 账号资料与粉丝/作品计数。"""
     captured_users: List[dict] = []
-    page = await mgr.new_page(identity, block_media=True)
+    page = await mgr.new_page(identity, block_media=False)
 
     async def on_response(resp):
         u = str(resp.url or "")
@@ -219,7 +210,7 @@ async def fetch_twitter_self_profile(
     try:
         await page.goto(HOME_URL, wait_until="domcontentloaded", timeout=40000)
         await human_wait(page, 2200)
-        risk_err = check_twitter_url_risk(page.url)
+        risk_err = await detect_twitter_page_risk(page)
         if risk_err:
             return {}, risk_err
 
@@ -295,7 +286,7 @@ async def fetch_twitter_user_tweets(
     known_ids: Optional[Set[str]] = None,
     *,
     max_scrolls: int = 6,
-    block_media: bool = True,
+    block_media: bool = False,
 ) -> Tuple[List[dict], dict, str]:
     """打开创作者主页 `https://x.com/{screen_name}` 拦截 `UserTweets` 与作者资料。"""
     target = resolve_twitter_user_target(user_ref) or str(user_ref or "").strip().lstrip("@")
@@ -396,7 +387,7 @@ async def fetch_twitter_search(
     latest: bool = False,
     content_type: str = "all",
     max_scrolls: int = 5,
-    block_media: bool = True,
+    block_media: bool = False,
 ) -> Tuple[List[dict], str]:
     """打开 `https://x.com/search?q=...` 拦截 `SearchTimeline` 推文结果。"""
     kw = str(keyword or "").strip()
@@ -464,6 +455,7 @@ async def fetch_twitter_search(
                         ck_str,
                         getattr(identity, "ua", "") or getattr(identity, "user_agent", ""),
                         proxy=getattr(identity, "proxy", "") or "",
+                        locale=getattr(identity, "locale", "") or "",
                     )
                     async with fb_cli.session_scope():
                         fb_rows, fb_err = await fb_cli.search_posts(
@@ -506,7 +498,7 @@ async def fetch_twitter_tweet_detail(
     identity: Identity,
     tweet_or_url: str,
     *,
-    block_media: bool = True,
+    block_media: bool = False,
 ) -> Tuple[Optional[dict], str]:
     """打开单条推文详情页拦截 `TweetDetail` 节点（含完整视频 MP4 变体与高清图直链）。"""
     ref = resolve_twitter_tweet_ref(tweet_or_url)
@@ -575,7 +567,7 @@ async def fetch_twitter_comments(
     max_count: int = 60,
     *,
     include_replies: bool = True,
-    block_media: bool = True,
+    block_media: bool = False,
 ) -> Tuple[List[dict], str]:
     """打开推文详情页拦截 `TweetDetail` 评论与回复流。"""
     ref = resolve_twitter_tweet_ref(tweet_or_url)
@@ -661,7 +653,7 @@ async def fetch_twitter_users(
     keyword: str,
     *,
     max_results: int = 50,
-    block_media: bool = True,
+    block_media: bool = False,
 ) -> Tuple[List[dict], str]:
     """打开用户搜索页 `&f=user` 拦截匹配的用户列表。"""
     kw = str(keyword or "").strip()
@@ -731,7 +723,7 @@ async def fetch_twitter_follows(
     """抓取当前账号或指定用户的关注列表 (`following`) / 粉丝列表 (`followers` / `fan`)。"""
     is_following_dir = str(direction or "").lower() == "following"
     collected: Dict[str, dict] = {}
-    page = await mgr.new_page(identity, block_media=True)
+    page = await mgr.new_page(identity, block_media=False)
 
     async def on_response(resp):
         u = str(resp.url or "")
@@ -842,7 +834,7 @@ async def fetch_twitter_dm_conversations(
 ) -> Tuple[List[dict], str]:
     """打开 `https://x.com/messages` 拦截私信会话列表（自动识别端到端加密 PIN 提示不卡死）。"""
     convs: Dict[str, dict] = {}
-    page = await mgr.new_page(identity, block_media=True)
+    page = await mgr.new_page(identity, block_media=False)
 
     async def on_response(resp):
         u = str(resp.url or "")
@@ -952,7 +944,7 @@ async def fetch_twitter_dm_history(
     if not cid:
         return [], "missing_conv_id"
     msgs: Dict[str, dict] = {}
-    page = await mgr.new_page(identity, block_media=True)
+    page = await mgr.new_page(identity, block_media=False)
 
     async def on_response(resp):
         u = str(resp.url or "")

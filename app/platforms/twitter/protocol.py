@@ -32,8 +32,31 @@ REST_DM_CONVERSATION_TMPL = "https://x.com/i/api/1.1/dm/conversation/{conv_id}.j
 
 DEFAULT_TWITTER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 )
+
+
+def twitter_language_headers(locale: str = "") -> Tuple[str, str]:
+    """根据账号 locale 生成一致的 `(Accept-Language, x-twitter-client-language)`。"""
+    raw = str(locale or "").strip().replace("_", "-")
+    if not raw:
+        return "en-US,en;q=0.9", "en"
+    parts = [p for p in raw.split("-") if p]
+    primary = parts[0].lower() if parts else "en"
+    if len(parts) >= 2:
+        tag = f"{primary}-{parts[1].upper()}"
+    else:
+        tag = primary
+    if primary == "zh":
+        client_lang = "zh-tw" if tag in {"zh-TW", "zh-HK", "zh-MO"} else "zh-cn"
+        accept_lang = f"{tag},{primary};q=0.9,en-US;q=0.8,en;q=0.7"
+    elif primary == "en":
+        client_lang = "en"
+        accept_lang = f"{tag},en;q=0.9" if tag != "en" else "en-US,en;q=0.9"
+    else:
+        client_lang = primary
+        accept_lang = f"{tag},{primary};q=0.9,en-US;q=0.8,en;q=0.7" if tag != primary else f"{primary},en;q=0.8"
+    return accept_lang, client_lang
 
 
 def _is_twitter_cookie_domain(domain: str) -> bool:
@@ -235,11 +258,12 @@ def build_twitter_web_headers(
     *,
     user_agent: str = "",
     referer: str = "https://x.com/",
+    locale: str = "",
 ) -> Dict[str, str]:
     """构造 X Web Session API 请求头（自动注入 `Bearer`、`x-csrf-token` 与一致的 Client Hints）。"""
     ua = (user_agent or DEFAULT_TWITTER_UA).strip()
     m = re.search(r"Chrome/(\d+)", ua)
-    major = int(m.group(1)) if m else 131
+    major = int(m.group(1)) if m else 146
     brands = (
         f'"Chromium";v="{major}", "Microsoft Edge";v="{major}", "Not?A_Brand";v="99"'
         if "Edg/" in ua
@@ -252,10 +276,11 @@ def build_twitter_web_headers(
         if ("Linux" in ua and "Android" not in ua)
         else '"Windows"'
     )
+    accept_lang, client_lang = twitter_language_headers(locale)
     headers: Dict[str, str] = {
         "User-Agent": ua,
         "Accept": "*/*",
-        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Language": accept_lang,
         "Authorization": f"Bearer {TWITTER_WEB_BEARER_DECODED}",
         "Origin": "https://x.com",
         "Referer": referer or "https://x.com/",
@@ -266,7 +291,7 @@ def build_twitter_web_headers(
         "sec-ch-ua-mobile": "?0",
         "sec-ch-ua-platform": platform,
         "x-twitter-active-user": "yes",
-        "x-twitter-client-language": "en",
+        "x-twitter-client-language": client_lang,
     }
     ct0 = str(cookies.get("ct0") or "").strip()
     if ct0:
