@@ -269,6 +269,7 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
                 identity,
                 known,
                 max_scrolls=max_scrolls,
+                block_media=block_media,
                 max_pages=max(120, max_scrolls * 8),
             )
             norm = _norm_channels_work

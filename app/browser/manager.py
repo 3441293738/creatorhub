@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from patchright.async_api import BrowserContext, async_playwright
+
+_log = logging.getLogger("creatorhub.browser.manager")
 
 from ..windowing import (CHROMIUM_WINDOW_CLASSES, bring_window_to_front,
                          capture_window_snapshot)
@@ -214,6 +217,17 @@ def _cookie_key(cookie: dict) -> tuple[str, str, str]:
     )
 
 
+def _cookie_expired(cookie: dict, now: float) -> bool:
+    expires = cookie.get("expires")
+    if expires is None or isinstance(expires, bool):
+        return False
+    try:
+        val = float(expires)
+    except (TypeError, ValueError):
+        return False
+    return val > 0 and val <= now
+
+
 def _bridge_cookies(states: tuple, existing: List[dict] | None = None) -> List[dict]:
     """Return usable storage_state cookies missing from the live profile.
 
@@ -223,12 +237,20 @@ def _bridge_cookies(states: tuple, existing: List[dict] | None = None) -> List[d
     ``_finder_auth``/``sessionid`` hand-off from the headed login context to
     the background context.
 
-    Existing profile cookies win so an older DB snapshot never overwrites a
-    cookie Chromium has refreshed since the last snapshot.
+    Existing non-empty, unexpired profile cookies win so an older DB snapshot
+    never overwrites a cookie Chromium has refreshed since the last snapshot,
+    while empty or expired leftovers on disk cannot block restoring a valid
+    session cookie.
     """
-    existing_keys = {_cookie_key(c) for c in (existing or [])}
-    candidates: Dict[tuple[str, str, str], dict] = {}
     now = time.time()
+    existing_keys = {
+        _cookie_key(c)
+        for c in (existing or [])
+        if isinstance(c, dict)
+        and str(c.get("value") or "").strip()
+        and not _cookie_expired(c, now)
+    }
+    candidates: Dict[tuple[str, str, str], dict] = {}
     for raw_state in states or ():
         try:
             cookies = json.loads(raw_state or "{}").get("cookies") or []
@@ -238,12 +260,10 @@ def _bridge_cookies(states: tuple, existing: List[dict] | None = None) -> List[d
             key = _cookie_key(cookie)
             if not key[0] or key in existing_keys:
                 continue
-            expires = cookie.get("expires")
-            try:
-                if expires is not None and float(expires) > 0 and float(expires) <= now:
-                    continue
-            except (TypeError, ValueError):
-                pass
+            if not str(cookie.get("value") or "").strip():
+                continue
+            if _cookie_expired(cookie, now):
+                continue
             candidates[key] = cookie
     return list(candidates.values())
 
@@ -1411,10 +1431,39 @@ class BrowserManager:
             # 访客/登出 Cookie，行为与“账号 → 打开浏览器”保持一致。
             existing = [] if (assume_empty or overwrite) else await ctx.cookies()
             cookies = _bridge_cookies(identity.bridge_states, existing)
-            if cookies:
+            if not cookies:
+                return
+            try:
                 await ctx.add_cookies(cookies)
-        except Exception:
-            pass
+            except Exception as bulk_exc:
+                _log.warning(
+                    "批量桥接 Cookie 失败，改用逐条注入 account=%s platform=%s count=%d err=%s",
+                    identity.account_id,
+                    identity.platform,
+                    len(cookies),
+                    type(bulk_exc).__name__,
+                )
+                failed = 0
+                for cookie in cookies:
+                    try:
+                        await ctx.add_cookies([cookie])
+                    except Exception:
+                        failed += 1
+                if failed:
+                    _log.warning(
+                        "逐条桥接 Cookie 仍有失败 account=%s platform=%s failed=%d/%d",
+                        identity.account_id,
+                        identity.platform,
+                        failed,
+                        len(cookies),
+                    )
+        except Exception as exc:
+            _log.warning(
+                "桥接账号登录态 Cookie 异常 account=%s platform=%s err=%s",
+                identity.account_id,
+                identity.platform,
+                type(exc).__name__,
+            )
 
     async def _evict_if_needed(self):
         """常驻 context 超过上限时,关掉最久未用且当前未被锁占用的那个。"""
@@ -2355,7 +2404,9 @@ class BrowserManager:
                 ctx, identity, overwrite=True)
             yield ctx
         finally:
-            await self.close_context(identity.key)
+            await self._cache_storage_state_before_close(identity, ctx)
+            async with self._cv_lock:
+                await self._close_key_unlocked(identity.key)
 
     @asynccontextmanager
     async def temporary_fresh_headed_context(self, identity: Identity):
