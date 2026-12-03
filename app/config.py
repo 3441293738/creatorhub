@@ -31,6 +31,9 @@ class EngineConfig:
     idle_keepalive_hours: float = 6.0  # 兼容历史闲置保活配置；不再用于延迟登录态体检
     # 自有账号评论模式:创作中心评论管理页(实验性,抖音改版时改这里)
     creator_comment_url: str = "https://creator.douyin.com/creator-micro/interaction/comment-management"
+    creator_work_analytics_url: str = "https://creator.douyin.com/creator-micro/data/works"
+    creator_work_analytics_detail_url: str = (
+        "https://creator.douyin.com/creator-micro/data/works/detail?aweme_id={item_id}")
     # 自有账号弹幕模式:创作中心弹幕管理页(实验性,抖音改版时改这里)
     creator_danmaku_url: str = "https://creator.douyin.com/creator-micro/interaction/danmaku-management"
     request_timeout_seconds: int = 20

@@ -70,6 +70,8 @@ from .platforms.douyin import (
 )
 from .config import load_config
 from .db import get_session, init_db
+from .douyin_work_analytics import WorkAnalyticsSyncRequest, sync_work_analytics
+from .work_analytics_store import get_work_analytics, list_work_analytics
 from .account_merge import (
     cleanup_merged_profiles,
     duplicate_xhs_account_ids,
@@ -3554,6 +3556,23 @@ async def sync_account_works(account_id: int):
             "source": source,
             "configured_mode": (transport["configured_mode"]
                                 if transport else "browser")}
+
+
+# ─────────── 本账号管理:抖音作品分析 ───────────
+@app.post("/api/accounts/{account_id}/works/analytics/sync")
+async def sync_account_work_analytics(account_id: int, body: WorkAnalyticsSyncRequest | None = None):
+    return await sync_work_analytics(
+        account_id, body or WorkAnalyticsSyncRequest(), engine, browser, cfg.engine)
+
+
+@app.get("/api/account-works/{work_id}/analytics")
+async def get_account_work_analytics(work_id: int):
+    return get_work_analytics(work_id)
+
+
+@app.get("/api/account-works/analytics")
+async def list_account_work_analytics(account_id: int):
+    return list_work_analytics(account_id)
 
 
 # ─────────── 本账号数据分析(B4:粉丝/作品/互动趋势 + 单篇作品表)───────────

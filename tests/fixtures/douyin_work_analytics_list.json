@@ -1,0 +1,15 @@
+{
+  "status_code": 0,
+  "data": {
+    "itemList": [
+      {
+        "awemeId": "1001",
+        "statistics": {"playCount": 1400, "diggCount": 32, "commentCount": 7},
+        "listOnlyField": "已保存"
+      },
+      {"awemeId": "1002", "statistics": {"playCount": 9, "shareCount": 5}}
+    ],
+    "fansPortrait": {"age": [{"label": "25-34", "ratio": 0.42}]},
+    "unknownGroup": {"version": 3}
+  }
+}

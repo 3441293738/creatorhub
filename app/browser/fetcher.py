@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from .identity import Identity
 from .manager import BrowserManager
-from .douyin_auth import douyin_login_prompt_visible
+from .douyin_auth import CREATOR_LOGIN_ERROR, douyin_login_prompt_visible
 from ..platforms.douyin.auth import parse_self_profile_response
 from ..platforms.douyin.extract import danmaku_key
 
@@ -860,7 +860,7 @@ async def fetch_creator_danmaku(mgr: BrowserManager, identity: Identity,
         await page.goto(page_url, wait_until="domcontentloaded", timeout=30000)
         await page.wait_for_timeout(settle_ms)
         if "/login" in page.url or "passport" in page.url:
-            error = "创作者登录态已失效,请重新创作者登录"
+            error = CREATOR_LOGIN_ERROR
         else:
             stagnant = 0
             for _ in range(max(1, min(max_scrolls, 20))):

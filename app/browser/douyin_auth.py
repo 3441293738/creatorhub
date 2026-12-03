@@ -5,6 +5,9 @@ import re
 from urllib.parse import urlsplit
 
 
+CREATOR_LOGIN_ERROR = "创作者登录态已失效,请重新创作者登录"
+
+
 _LOGIN_PROMPT = re.compile(
     r"^\s*(?:登\s*录|扫码登录|验证码登录|密码登录|登录后免费畅享高清视频)\s*$")
 

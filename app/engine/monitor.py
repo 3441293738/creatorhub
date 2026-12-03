@@ -11,6 +11,7 @@ import random
 import time
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
@@ -574,36 +575,46 @@ class MonitorEngine:
     async def guarded_read_pair(self, account_id, kind: OperationKind,
                                 fallback_key: str, operation, *, empty_result,
                                 allow_invalid_probe: bool = False,
-                                interactive_read: bool = False):
+                                interactive_read: bool = False,
+                                wait_for_pacing: bool = False):
         """Budget a direct read returning ``(payload, error)``."""
-        decision = self.risk.preflight(
+        preflight = partial(
+            self.risk.preflight,
             account_id, kind,
             allow_invalid_probe=allow_invalid_probe,
             interactive_read=interactive_read)
-        if not decision.allowed:
-            return empty_result, f"risk_deferred:{decision.reason}"
         try:
-            async with self._operation_guard(
-                    account_id, kind, fallback_key=fallback_key):
-                decision = self.risk.preflight(
-                    account_id, kind,
-                    allow_invalid_probe=allow_invalid_probe,
-                    interactive_read=interactive_read)
-                if not decision.allowed:
+            while True:
+                decision, result = await self._guarded_read_attempt(
+                    account_id, kind, fallback_key, operation, preflight)
+                if decision.allowed:
+                    return result
+                if not wait_for_pacing or decision.signal not in {
+                        "kind_gap", "operation_pacing", "session_rest"}:
                     return empty_result, f"risk_deferred:{decision.reason}"
-                payload, error = await operation()
-                if account_id:
-                    if not error or error == "empty":
-                        self.risk.record_success(account_id, kind)
-                    else:
-                        self.risk.record_failure(account_id, kind, error)
-                if isinstance(error, BaseException):
-                    error = str(error)
+                await asyncio.sleep(max(
+                    0, (decision.next_allowed_at - datetime.utcnow()).total_seconds()))
         except Exception as exc:
             if account_id:
                 self.risk.record_failure(account_id, kind, exc)
             return empty_result, repr(exc)
-        return payload, error
+
+    async def _guarded_read_attempt(self, account_id, kind, fallback_key,
+                                    operation, preflight):
+        decision = preflight()
+        if not decision.allowed:
+            return decision, None
+        async with self._operation_guard(account_id, kind, fallback_key=fallback_key):
+            decision = preflight()
+            if not decision.allowed:
+                return decision, None
+            payload, error = await operation()
+            if account_id:
+                if not error or error == "empty":
+                    self.risk.record_success(account_id, kind)
+                else:
+                    self.risk.record_failure(account_id, kind, error)
+        return decision, (payload, str(error) if isinstance(error, BaseException) else error)
 
     async def guarded_interactive_read_pair(
             self, account_id, kind: OperationKind, fallback_key: str,

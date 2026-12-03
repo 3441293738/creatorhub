@@ -1,0 +1,9 @@
+{
+  "data": {
+    "audienceDevice": {"iOS": 0.3, "Android": 0.7},
+    "viewerInterest": ["生活", "摄影"],
+    "searchKeywords": [{"word": "通勤", "ratio": 0.24}],
+    "dailyMetrics": [{"date": "2026-11-29", "play_count": 325}],
+    "unknown_panels": ["互动比较"]
+  }
+}

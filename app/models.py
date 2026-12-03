@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Index
+from sqlalchemy import Index, Text, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -753,6 +753,42 @@ class AccountWork(SQLModel, table=True):
     zero_play_alerted: bool = False    # 已就「发布满 N 小时仍 0 播」推过预警
     status_alerted: str = ""           # 已就此状态(如「违规/已删除」)推过预警(存已告警的状态文案)
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AccountWorkAnalytics(SQLModel, table=True):
+    """抖音创作者中心单条作品的最近一次分析快照。"""
+
+    __table_args__ = (UniqueConstraint("account_id", "item_id"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: int
+    item_id: str
+    fetched_at: datetime
+    play_count: Optional[int] = None
+    completion_rate: Optional[float] = None
+    five_second_completion_rate: Optional[float] = None
+    two_second_bounce_rate: Optional[float] = None
+    average_play_duration: Optional[float] = None
+    like_count: Optional[int] = None
+    comment_count: Optional[int] = None
+    share_count: Optional[int] = None
+    collect_count: Optional[int] = None
+    follower_gain: Optional[int] = None
+    profile_visit_count: Optional[int] = None
+    retention_json: Optional[str] = Field(default=None, sa_type=Text)
+    traffic_sources_json: Optional[str] = Field(default=None, sa_type=Text)
+    audience_json: Optional[str] = Field(default=None, sa_type=Text)
+    search_terms_json: Optional[str] = Field(default=None, sa_type=Text)
+    daily_trend_json: Optional[str] = Field(default=None, sa_type=Text)
+    raw_json: str = Field(sa_type=Text)
+
+
+class AccountCreatorAnalytics(SQLModel, table=True):
+    """未归属单条作品的创作者中心响应和可识别的账号粉丝画像。"""
+
+    account_id: int = Field(primary_key=True)
+    fetched_at: datetime
+    fans_portrait_json: Optional[str] = Field(default=None, sa_type=Text)
+    raw_json: str = Field(sa_type=Text)
 
 
 class AccountStatSnapshot(SQLModel, table=True):

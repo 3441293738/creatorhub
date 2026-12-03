@@ -4,6 +4,11 @@
 
 ## [未发布]
 
+### 抖音作品分析
+
+- 新增 `POST /api/accounts/{account_id}/works/analytics/sync`，使用本账号的创作者中心登录态，逐页读取已同步到本地的抖音作品。可传 `item_ids` 指定作品，或传 `recent` 读取最近 N 条。
+- 新增 `GET /api/account-works/{work_id}/analytics` 和 `GET /api/account-works/analytics?account_id=...`，读取指标、图表、原始 JSON 及页面响应中可识别的账号粉丝画像。列表及详情入口可在 `engine.creator_work_analytics_url` 和 `engine.creator_work_analytics_detail_url` 配置。
+
 ### 小红书点点 AI 问答
 
 - 新增 `POST /api/xhs/dots/ask`：用指定小红书账号的浏览器向「点点」提问，返回回答正文、引用来源（标题、作者、笔记链接）、参考篇数、追问建议和会话 id；默认先点「新对话」（`new_session`），避免主会话历史影响回答；只读取页面自己发出的 reply/detail 接口响应并按 msg_id 精确取回答，不做签名或加密逆向，接口读不到时才退回读取页面上渲染好的回答。
