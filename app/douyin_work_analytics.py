@@ -12,7 +12,7 @@ from .browser.douyin_auth import CREATOR_LOGIN_ERROR
 from .browser.douyin_work_analytics import capture_work_analytics_page
 from .db import get_session
 from .models import AccountWork, DouyinAccount
-from .platforms.douyin.work_analytics import AnalyticsResponse, parse_fans_portrait, responses_for_work
+from .platforms.douyin.work_analytics import parse_work_analytics, recent_item_ids, responses_for_work, successful
 from .risk import OperationKind
 from .work_analytics_store import save_creator_analytics, save_work_analytics
 
@@ -39,24 +39,27 @@ def _sync_target(account_id: int, selection: WorkAnalyticsSyncRequest, engine, b
             raise HTTPException(400, CREATOR_LOGIN_ERROR)
         if engine._proxy_bad(account):
             raise HTTPException(400, "账号代理不可用")
+        identity = browser.identity_for(account)
+        if selection.recent is not None:
+            return identity, []
         query = (select(AccountWork.item_id).distinct()
                  .where(AccountWork.account_id == account_id, AccountWork.platform == "douyin")
                  .order_by(AccountWork.create_time.desc(), AccountWork.id.desc()))
         if selection.item_ids is not None:
             query = query.where(AccountWork.item_id.in_(selection.item_ids))
-        ids = session.exec(query.limit(selection.recent)).all()
+        ids = session.exec(query).all()
         if selection.item_ids is not None and (unknown := set(selection.item_ids) - set(ids)):
             raise HTTPException(400, f"作品不在本账号的作品列表中: {', '.join(sorted(unknown))}")
         if not ids:
             raise HTTPException(400, "请先同步本账号作品")
-        return browser.identity_for(account), ids
+        return identity, ids
 
 
 def _deferred_result(result: dict, error: str) -> dict:
     return {**result, "skipped": True, "reason": error.split(":", 1)[1]}
 
 
-async def _sync_details(page, read, account_id, item_ids, detail_url, initial, account_responses):
+async def _sync_details(page, read, account_id, item_ids, detail_url, initial):
     result = _sync_counts()
     for item_id in item_ids:
         url = detail_url.replace("{item_id}", quote(item_id, safe=""))
@@ -66,15 +69,14 @@ async def _sync_details(page, read, account_id, item_ids, detail_url, initial, a
             return _deferred_result(result, error)
         if error:
             raise HTTPException(400, error)
-        account_responses.extend(response for response in responses
-                                 if response["page"] == "list" or parse_fans_portrait(response) is not None)
         work_responses = responses_for_work(responses + initial, item_id)
-        if not work_responses:
+        metrics = parse_work_analytics(work_responses, item_id)
+        if not metrics:
             result["missing_item_ids"].append(item_id)
             continue
-        if all(response["page"] == "list" for response in work_responses):
+        if not any(response["page"] == "detail" and successful(response) for response in work_responses):
             result["list_only_item_ids"].append(item_id)
-        result["added"] += save_work_analytics(account_id, item_id, work_responses)
+        result["added"] += save_work_analytics(account_id, item_id, metrics, work_responses)
         result["fetched"] += 1
     if not result["fetched"]:
         raise HTTPException(400, "未拦截到作品分析数据，请检查创作者中心作品分析页 URL")
@@ -97,7 +99,6 @@ async def sync_work_analytics(account_id: int, selection: WorkAnalyticsSyncReque
     read = partial(engine.guarded_read_pair, account_id, OperationKind.READ_HEAVY,
                    f"account-work-analytics:{account_id}", empty_result=[])
     page = None
-    account_responses: list[AnalyticsResponse] = []
 
     async def fetch_list():
         nonlocal page
@@ -110,11 +111,11 @@ async def sync_work_analytics(account_id: int, selection: WorkAnalyticsSyncReque
             return _deferred_result(_sync_counts(), error)
         if error:
             raise HTTPException(400, error)
-        account_responses.extend(initial)
-        return await _sync_details(page, read, account_id, item_ids,
-                                   detail_url, initial, account_responses)
+        if initial:
+            save_creator_analytics(account_id, initial)
+        if selection.recent is not None:
+            item_ids = recent_item_ids(initial, selection.recent)
+        return await _sync_details(page, read, account_id, item_ids, detail_url, initial)
     finally:
         if page is not None:
             await page.close()
-        if account_responses:
-            save_creator_analytics(account_id, account_responses)

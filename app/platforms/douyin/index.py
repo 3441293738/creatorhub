@@ -6,9 +6,6 @@ from datetime import date, timedelta
 from math import isfinite
 from statistics import mean
 
-from .work_analytics import analytics_key
-
-
 _INDEX_KEYS = {
     "search_index": ("searchindex", "searchindextrend", "searchtrend"),
     "composite_index": ("compositeindex", "compositeindextrend", "overallindex", "compositetrend"),
@@ -19,6 +16,10 @@ _RELATED = {
     "related_search_terms": ("relatedsearchterms", "relatedsearchwords", "relatedsearchkeywords", "searchterms"),
 }
 _RELATION_KEYS = {key: group for group, keys in _RELATED.items() for key in keys}
+
+
+def _index_key(key: str) -> str:
+    return key.lower().replace("_", "").replace("-", "")
 
 
 def _first(fields, *keys):
@@ -73,12 +74,12 @@ def _relation_value(value):
 
 def _related_entries(value):
     if isinstance(value, dict):
-        wrapper = {analytics_key(key): item for key, item in value.items()}
+        wrapper = {_index_key(key): item for key, item in value.items()}
         value = _first(wrapper, "list", "items", "words", "keywords")
     if not isinstance(value, list):
         return
     for entry in value:
-        fields = ({analytics_key(key): item for key, item in entry.items()}
+        fields = ({_index_key(key): item for key, item in entry.items()}
                   if isinstance(entry, dict) else {})
         word = (_first(fields, "keyword", "word", "searchterm", "searchword", "query", "name")
                 if fields else entry)
@@ -98,7 +99,7 @@ def _read_fields(payload, keyword):
         if isinstance(node, list):
             pending.extend((item, metric) for item in node)
         if isinstance(node, dict):
-            fields = {analytics_key(key): value for key, value in node.items()}
+            fields = {_index_key(key): value for key, value in node.items()}
             owner = _first(fields, "keyword", "word")
             if isinstance(owner, str) and owner.strip() and owner.strip() != keyword:
                 continue

@@ -11,8 +11,8 @@
 
 ### 抖音作品分析
 
-- 新增 `POST /api/accounts/{account_id}/works/analytics/sync`，使用本账号的创作者中心登录态，逐页读取已同步到本地的抖音作品。可传 `item_ids` 指定作品，或传 `recent` 读取最近 N 条。
-- 新增 `GET /api/account-works/{work_id}/analytics` 和 `GET /api/account-works/analytics?account_id=...`，读取指标、图表、原始 JSON 及页面响应中可识别的账号粉丝画像。列表及详情入口可在 `engine.creator_work_analytics_url` 和 `engine.creator_work_analytics_detail_url` 配置。
+- `POST /api/accounts/{account_id}/works/analytics/sync` 使用本账号的创作者中心登录态拉取作品分析。传 `recent` 按投稿发布时间选取最新 N 条，传 `item_ids` 指定本地作品，省略参数则同步全部本地作品。详情页依次打开流量、跳出、观众和评论热词标签采集响应。
+- `GET /api/account-works/{work_id}/analytics` 和 `GET /api/account-works/analytics?account_id=...` 读取作品指标、趋势、流量来源、留存与跳出曲线、观众分析及原始 JSON。账号列表还提供投稿概览，未同步到本地作品库的分析记录通过 `item_id` 标识。列表及详情入口可在 `engine.creator_work_analytics_url` 和 `engine.creator_work_analytics_detail_url` 配置。
 
 ### 小红书点点 AI 问答
 

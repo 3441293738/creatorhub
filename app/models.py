@@ -768,6 +768,7 @@ class AccountWorkAnalytics(SQLModel, table=True):
     five_second_completion_rate: Optional[float] = None
     two_second_bounce_rate: Optional[float] = None
     average_play_duration: Optional[float] = None
+    average_play_ratio: Optional[float] = None
     like_count: Optional[int] = None
     comment_count: Optional[int] = None
     share_count: Optional[int] = None
@@ -779,15 +780,22 @@ class AccountWorkAnalytics(SQLModel, table=True):
     audience_json: Optional[str] = Field(default=None, sa_type=Text)
     search_terms_json: Optional[str] = Field(default=None, sa_type=Text)
     daily_trend_json: Optional[str] = Field(default=None, sa_type=Text)
+    bounce_json: Optional[str] = Field(default=None, sa_type=Text)
+    item_performance_json: Optional[str] = Field(default=None, sa_type=Text)
+    comparison_json: Optional[str] = Field(default=None, sa_type=Text)
+    bullet_analysis_json: Optional[str] = Field(default=None, sa_type=Text)
+    chapters_json: Optional[str] = Field(default=None, sa_type=Text)
+    comment_word_cloud_json: Optional[str] = Field(default=None, sa_type=Text)
     raw_json: str = Field(sa_type=Text)
 
 
 class AccountCreatorAnalytics(SQLModel, table=True):
-    """未归属单条作品的创作者中心响应和可识别的账号粉丝画像。"""
+    """创作者中心账号投稿概览及列表页响应。"""
 
     account_id: int = Field(primary_key=True)
     fetched_at: datetime
     fans_portrait_json: Optional[str] = Field(default=None, sa_type=Text)
+    overview_json: Optional[str] = Field(default=None, sa_type=Text)
     raw_json: str = Field(sa_type=Text)
 
 
