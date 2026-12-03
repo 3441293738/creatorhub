@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Index, Text, UniqueConstraint
+from sqlalchemy import JSON, Index, Text, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -789,6 +789,21 @@ class AccountCreatorAnalytics(SQLModel, table=True):
     fetched_at: datetime
     fans_portrait_json: Optional[str] = Field(default=None, sa_type=Text)
     raw_json: str = Field(sa_type=Text)
+
+
+class DouyinIndexSnapshot(SQLModel, table=True):
+    """一个关键词一次查询的指数快照。"""
+
+    __table_args__ = (Index("ix_douyinindexsnapshot_latest", "keyword", "queried_at", "id"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    keyword: str
+    account_id: int
+    queried_at: datetime
+    search_index_avg: Optional[float] = None
+    composite_index_avg: Optional[float] = None
+    trend: list[dict] = Field(sa_type=JSON)
+    related: dict = Field(sa_type=JSON)
+    raw_json: list[dict] = Field(sa_type=JSON)
 
 
 class AccountStatSnapshot(SQLModel, table=True):

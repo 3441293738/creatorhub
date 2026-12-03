@@ -4,6 +4,11 @@
 
 ## [未发布]
 
+### 抖音指数
+
+- 新增 `POST /api/douyin/index/query`，使用指定抖音账号的浏览器依次查询最多 10 个关键词，保存可识别的近 30 天搜索指数、综合指数、关联词、相关搜索词和原始 JSON。指数页入口可在 `engine.douyin_index_url` 配置。
+- 新增 `GET /api/douyin/index?keyword=...`，读取该词最近一次查询快照。指数站要求单独登录时，接口会提示在账号浏览器中登录。
+
 ### 抖音作品分析
 
 - 新增 `POST /api/accounts/{account_id}/works/analytics/sync`，使用本账号的创作者中心登录态，逐页读取已同步到本地的抖音作品。可传 `item_ids` 指定作品，或传 `recent` 读取最近 N 条。

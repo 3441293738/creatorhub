@@ -34,6 +34,8 @@ class EngineConfig:
     creator_work_analytics_url: str = "https://creator.douyin.com/creator-micro/data/works"
     creator_work_analytics_detail_url: str = (
         "https://creator.douyin.com/creator-micro/data/works/detail?aweme_id={item_id}")
+    douyin_index_url: str = (
+        "https://trendinsight.oceanengine.com/arithmetic-index/analysis?keyword={keyword}")
     # 自有账号弹幕模式:创作中心弹幕管理页(实验性,抖音改版时改这里)
     creator_danmaku_url: str = "https://creator.douyin.com/creator-micro/interaction/danmaku-management"
     request_timeout_seconds: int = 20

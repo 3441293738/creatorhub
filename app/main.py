@@ -70,6 +70,7 @@ from .platforms.douyin import (
 )
 from .config import load_config
 from .db import get_session, init_db
+from .douyin_index import DouyinIndexQuery, IndexKeyword, latest_douyin_index, query_douyin_index
 from .douyin_work_analytics import WorkAnalyticsSyncRequest, sync_work_analytics
 from .work_analytics_store import get_work_analytics, list_work_analytics
 from .account_merge import (
@@ -3556,6 +3557,16 @@ async def sync_account_works(account_id: int):
             "source": source,
             "configured_mode": (transport["configured_mode"]
                                 if transport else "browser")}
+
+
+@app.post("/api/douyin/index/query")
+async def post_douyin_index(body: DouyinIndexQuery):
+    return await query_douyin_index(body, engine, browser, cfg.engine)
+
+
+@app.get("/api/douyin/index")
+async def get_douyin_index(keyword: IndexKeyword):
+    return latest_douyin_index(keyword)
 
 
 # ─────────── 本账号管理:抖音作品分析 ───────────
