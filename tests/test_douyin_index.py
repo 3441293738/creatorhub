@@ -30,6 +30,10 @@ class _Page:
     def __init__(self, owner):
         self.owner = owner
         self.closed = False
+        self.viewport = None
+
+    async def set_viewport_size(self, size):
+        self.viewport = size
 
     async def goto(self, url, **kwargs):
         self.owner.visits.append(url)

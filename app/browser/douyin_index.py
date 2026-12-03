@@ -100,6 +100,8 @@ async def _read_correlations(page, keyword: str, sections: list[dict]):
 
 async def capture_douyin_index(browser, identity, keyword: str, block_media: bool):
     page = await browser.new_page(identity, block_media)
+    # 账号窗口常被缩小，窄屏时指数页换成另一套布局（没有周期、均值要点开才显示），固定桌面尺寸
+    await page.set_viewport_size({"width": 1440, "height": 900})
     sections = []
     try:
         if error := await _read_overview(page, keyword, sections):
