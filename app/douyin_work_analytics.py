@@ -106,7 +106,8 @@ async def sync_work_analytics(account_id: int, selection: WorkAnalyticsSyncReque
         return await capture_work_analytics_page(page, config.creator_work_analytics_url)
 
     try:
-        initial, error = await read(fetch_list)
+        # 同步是用户主动发起的，遇到操作节奏就等到可用，而不是整次跳过
+        initial, error = await read(fetch_list, wait_for_pacing=True)
         if error.startswith("risk_deferred:"):
             return _deferred_result(_sync_counts(), error)
         if error:
