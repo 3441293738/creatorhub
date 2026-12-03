@@ -64,7 +64,7 @@ class _Page:
         else:
             self.growth = label == "按涨幅"
 
-    async def wait_for_function(self, _expression, *, arg, timeout):
+    async def wait_for_function(self, _expression, *, arg, timeout, polling="raf"):
         pattern = re.compile(arg["pattern"], re.M)
         previous = pattern.search(arg["previous"])
         ready = pattern.search(self.text)

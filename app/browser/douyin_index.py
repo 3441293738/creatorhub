@@ -56,8 +56,10 @@ async def _navigate(page, keyword: str, tab: str = ""):
 
 async def _wait_text(page, pattern: str, previous: str = ""):
     # 图谱和榜单异步刷新。切换排序时等榜单文字变化，避免读到上一榜。
+    # 按时间轮询：账号窗口在后台时 requestAnimationFrame 会暂停，默认的 raf 轮询永远等不到。
     await page.wait_for_function(_TEXT_READY, arg={"pattern": pattern, "previous": previous,
-                                                 "host": _HOST, "path": _PATH}, timeout=15000)
+                                                 "host": _HOST, "path": _PATH},
+                                 polling=500, timeout=15000)
     return _page_error(page)
 
 
