@@ -6,8 +6,8 @@
 
 ### 抖音指数
 
-- 新增 `POST /api/douyin/index/query`，使用指定抖音账号的浏览器依次查询最多 10 个关键词，保存可识别的近 30 天搜索指数、综合指数、关联词、相关搜索词和原始 JSON。指数页入口可在 `engine.douyin_index_url` 配置。
-- 新增 `GET /api/douyin/index?keyword=...`，读取该词最近一次查询快照。指数站要求单独登录时，接口会提示在账号浏览器中登录。
+- `POST /api/douyin/index/query` 使用指定账号的抖音创作者中心登录态，按账号节奏依次查询最多 10 个关键词。快照保存页面展示的搜索与综合指数均值、同比、环比和周期，以及搜索与内容关联词榜单、人群分析和页面原文。
+- 未收录的词会保存为 `indexed=false`。`GET /api/douyin/index?keyword=...` 可读取该词最近一次查询快照。
 
 ### 抖音作品分析
 

@@ -809,6 +809,13 @@ class DouyinIndexSnapshot(SQLModel, table=True):
     queried_at: datetime
     search_index_avg: Optional[float] = None
     composite_index_avg: Optional[float] = None
+    indexed: Optional[bool] = None
+    period: Optional[dict] = Field(default=None, sa_type=JSON)
+    search_index_yoy: Optional[str] = None
+    search_index_mom: Optional[str] = None
+    composite_index_yoy: Optional[str] = None
+    composite_index_mom: Optional[str] = None
+    crowd: Optional[dict] = Field(default=None, sa_type=JSON)
     trend: list[dict] = Field(sa_type=JSON)
     related: dict = Field(sa_type=JSON)
     raw_json: list[dict] = Field(sa_type=JSON)
