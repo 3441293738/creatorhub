@@ -12,6 +12,13 @@ from ...browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadNetworkMonitor,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 
 PUBLISH_URL = "https://www.tiktok.com/creator-center/upload?lang=en"
 PUBLISH_URLS = (
@@ -380,8 +387,23 @@ _REJECT_TEXT = (
     "Couldn't upload",
     "Upload failed",
     "Post failed",
+    "Video is too long",
+    "File is too large",
+    "Unsupported file format",
+    "Format not supported",
+    "Format isn't supported",
+    "Video couldn't be processed",
     "上传失败",
+    "转码失败",
     "发布失败",
+    "视频过长",
+    "文件过大",
+    "格式不支持",
+    "不支持该格式",
+    "超出时长限制",
+    "超出大小限制",
+    "上傳失敗",
+    "發佈失敗",
 )
 _DEBUG_DIR = Path("./data/debug")
 
@@ -1576,84 +1598,459 @@ async def _apply_tiktok_cover(page, cover_path: str, on_stage=None) -> str:
             pass
 
 
-async def _publish_button(page, *, save_as_draft: bool = False):
-    selectors = (
+_PUBLISH_BUTTON_TEXTS = frozenset({
+    "post", "publish", "post now",
+    "发布", "立即发布", "發佈", "立即發佈",
+    "posten", "veröffentlichen",
+    "publier", "publicar", "pubblica",
+    "投稿", "게시", "posting", "đăng", "โพสต์",
+    "опубликовать", "yayınla", "نشر",
+})
+_DRAFT_BUTTON_TEXTS = frozenset({
+    "save draft", "save as draft",
+    "存草稿", "保存草稿", "暂存草稿", "儲存草稿", "存為草稿",
+    "entwurf speichern", "als entwurf speichern",
+    "enregistrer le brouillon", "enregistrer comme brouillon",
+    "salvar rascunho", "guardar rascunho",
+    "guardar borrador", "salva bozza",
+    "下書きに保存", "下書き保存", "초안 저장", "임시 저장",
+    "simpan draf", "lưu bản nháp", "บันทึกร่าง",
+    "сохранить черновик", "taslak olarak kaydet", "حفظ المسودة",
+})
+
+
+async def _is_publish_button_disabled(candidate) -> bool:
+    try:
+        if await candidate.get_attribute("disabled") is not None:
+            return True
+        if (await candidate.get_attribute("aria-disabled") or "").strip().lower() == "true":
+            return True
+        if (await candidate.get_attribute("data-disabled") or "").strip().lower() == "true":
+            return True
+        if (await candidate.get_attribute("data-loading") or "").strip().lower() == "true":
+            return True
+        cls = (await candidate.get_attribute("class") or "").lower()
+        if any(tok in cls for tok in ("button--disabled", "is-disabled", "btn-disabled")):
+            return True
+    except Exception:
+        pass
+    try:
+        is_enabled = getattr(candidate, "is_enabled", None)
+        if callable(is_enabled) and not await is_enabled():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _inspect_publish_button(page, *, save_as_draft: bool = False):
+    """Return ``(locator, state)`` where ``state`` is ``'ready'``, ``'disabled'``, or ``'missing'``."""
+    exact_selectors = (
         (
             'button[data-e2e="save_draft_button"]',
+            '[role="button"][data-e2e="save_draft_button"]',
             'button[data-e2e="draft-button"]',
+            '[role="button"][data-e2e="draft-button"]',
             'button[data-e2e*="draft" i]',
-            'button',
+            '[role="button"][data-e2e*="draft" i]',
         )
         if save_as_draft
         else (
             'button[data-e2e="post_video_button"]',
+            '[role="button"][data-e2e="post_video_button"]',
             'button[data-e2e="publish-button"]',
-            'button[type="submit"]',
-            'button',
+            '[role="button"][data-e2e="publish-button"]',
         )
     )
-    want_texts = (
-        {
-            "save draft", "save as draft", "存草稿", "保存草稿", "暂存草稿", "儲存草稿", "存為草稿",
-            "entwurf speichern", "als entwurf speichern",
-            "enregistrer le brouillon", "enregistrer comme brouillon",
-            "salvar rascunho", "guardar rascunho",
-            "guardar borrador", "salva bozza",
-        }
+    fallback_selectors = (
+        ('button', '[role="button"]')
         if save_as_draft
-        else {
-            "post", "publish", "post now", "发布", "立即发布", "發佈", "立即發佈",
-            "posten", "veröffentlichen", "publier", "publicar", "pubblica",
-        }
+        else ('button[type="submit"]', 'button', '[role="button"]')
     )
-    for selector in selectors:
-        try:
-            candidates = page.locator(selector)
-            for index in range(await candidates.count() - 1, -1, -1):
-                candidate = candidates.nth(index)
-                if not await candidate.is_visible():
-                    continue
-                text = ((await candidate.inner_text()) or "").strip().lower()
-                data_e2e = (await candidate.get_attribute("data-e2e") or "").lower()
-                if save_as_draft:
-                    if "draft" not in data_e2e and text not in want_texts:
+    want_texts = _DRAFT_BUTTON_TEXTS if save_as_draft else _PUBLISH_BUTTON_TEXTS
+
+    disabled_candidate = None
+    for is_exact, group in ((True, exact_selectors), (False, fallback_selectors)):
+        for selector in group:
+            try:
+                candidates = page.locator(selector)
+                count = await candidates.count()
+                for index in range(count - 1, -1, -1):
+                    candidate = candidates.nth(index)
+                    if not await candidate.is_visible():
                         continue
-                    if text in {
-                        "post", "publish", "发布", "立即发布", "發佈", "立即發佈",
-                        "posten", "veröffentlichen", "publier", "publicar", "pubblica",
-                    }:
+                    text = " ".join(((await candidate.inner_text()) or "").split()).strip().lower()
+                    data_e2e = (await candidate.get_attribute("data-e2e") or "").lower()
+                    if save_as_draft:
+                        if "draft" not in data_e2e and text not in want_texts:
+                            continue
+                        if text in _PUBLISH_BUTTON_TEXTS:
+                            continue
+                    else:
+                        if ("post_video_button" not in data_e2e
+                                and "publish-button" not in data_e2e
+                                and text not in want_texts):
+                            continue
+                    if await _is_publish_button_disabled(candidate):
+                        if disabled_candidate is None:
+                            disabled_candidate = candidate
                         continue
-                else:
-                    if ("post_video_button" not in data_e2e
-                            and "publish-button" not in data_e2e
-                            and text not in want_texts):
-                        continue
-                if await candidate.get_attribute("aria-disabled") == "true":
-                    continue
-                try:
-                    if not await candidate.is_enabled():
-                        continue
-                except Exception:
-                    pass
-                return candidate
-        except Exception:
-            continue
-    return None
+                    return candidate, "ready"
+            except Exception:
+                continue
+        if is_exact and disabled_candidate is not None:
+            # 精准 data-e2e 目标按钮已在 DOM 中但处于禁用态，无需每秒全量扫普通 button
+            return disabled_candidate, "disabled"
+
+    if disabled_candidate is not None:
+        return disabled_candidate, "disabled"
+    return None, "missing"
+
+
+async def _publish_button(page, *, save_as_draft: bool = False):
+    button, state = await _inspect_publish_button(page, save_as_draft=save_as_draft)
+    return button if state == "ready" else None
+
+
+async def _read_tiktok_upload_state(page) -> dict:
+    """Inspect TikTok Studio upload/transcode/check indicators in one fast DOM pass."""
+    default = {
+        "phase": "idle",
+        "percent": None,
+        "bytes_text": "",
+        "eta_text": "",
+        "label": "",
+        "signature": "",
+    }
+    try:
+        data = await page.evaluate(
+            """() => {
+                const isVisible = (el) => {
+                    if (!el) return false;
+                    const st = getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const insideExcluded = (el) => {
+                    return Boolean(el.closest('[contenteditable="true"], textarea, input, script, style'));
+                };
+
+                let percent = null;
+                const bars = document.querySelectorAll('[role="progressbar"], progress');
+                for (const bar of bars) {
+                    if (!isVisible(bar) || insideExcluded(bar)) continue;
+                    const raw = bar.getAttribute('aria-valuenow') ?? bar.getAttribute('value');
+                    if (raw !== null && raw !== '') {
+                        const n = Number(raw);
+                        if (Number.isFinite(n) && n >= 0 && n <= 100) {
+                            percent = n;
+                            break;
+                        }
+                    }
+                    const sw = (bar.style && bar.style.width) || '';
+                    const m = sw.match(/(\\d{1,3}(?:\\.\\d+)?)%/);
+                    if (m) {
+                        const n = Number(m[1]);
+                        if (Number.isFinite(n) && n >= 0 && n <= 100) {
+                            percent = n;
+                            break;
+                        }
+                    }
+                }
+
+                const statusSelectors = [
+                    '[class*="upload" i]',
+                    '[class*="progress" i]',
+                    '[class*="status" i]',
+                    '[class*="info-card" i]',
+                    '[class*="infoCard" i]',
+                    '[class*="check" i]',
+                    '[data-e2e*="upload" i]',
+                    '[data-e2e*="video" i]',
+                    '[data-e2e*="status" i]',
+                    '[data-e2e*="check" i]',
+                ].join(', ');
+
+                const uploadingKws = [
+                    'uploading', '正在上传', '上传中', '正在上傳', '上傳中',
+                    'アップロード中', '업로드 중', 'subiendo', 'téléversement',
+                    'wird hochgeladen', 'carregando', 'mengunggah', 'đang tải lên',
+                    'загрузка',
+                ];
+                const processingKws = [
+                    'running a copyright check', 'copyright check', 'checking',
+                    'processing', 'transcoding', 'converting', 'preparing',
+                    '转码中', '处理中', '正在处理', '正在检查', '检测中', '版权检测',
+                    '内容检查', '處理中', '檢查中', '処理中', '확인 중',
+                    'verificando', 'comprobando', 'vérification', 'überprüfung', 'processando',
+                ];
+                const doneCheckKws = [
+                    'no issues found', 'checks complete', 'check complete',
+                    '未发现问题', '检测通过', '检查完成', '无问题',
+                ];
+                const uploadedKws = [
+                    'uploaded', '已上传', '上传完成', '上传成功', '已上傳',
+                    'アップロード完了', '업로드 완료', 'subido', 'téléversé',
+                    'hochgeladen', 'carregado',
+                ];
+
+                let bytesText = '';
+                let etaText = '';
+                let sawUploading = false;
+                let sawProcessing = false;
+                let sawUploaded = false;
+                let snippet = '';
+
+                const nodes = document.querySelectorAll(statusSelectors);
+                let scanned = 0;
+                for (const node of nodes) {
+                    if (scanned >= 120) break;
+                    if (!isVisible(node) || insideExcluded(node)) continue;
+                    if (node.querySelector('[contenteditable="true"]')) continue;
+                    const txt = (node.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (!txt || txt.length > 260) continue;
+                    scanned += 1;
+                    const low = txt.toLowerCase();
+
+                    if (percent === null) {
+                        const pm = txt.match(/(\\d{1,3}(?:\\.\\d+)?)\\s*%/);
+                        if (pm) {
+                            const n = Number(pm[1]);
+                            if (Number.isFinite(n) && n >= 0 && n <= 100) {
+                                percent = n;
+                                if (!snippet) snippet = txt.slice(0, 80);
+                            }
+                        }
+                    }
+                    if (!bytesText) {
+                        const bm = txt.match(/(\\d+(?:\\.\\d+)?\\s*(?:KB|MB|GB)\\s*\\/\\s*\\d+(?:\\.\\d+)?\\s*(?:KB|MB|GB))/i);
+                        if (bm) bytesText = bm[1].replace(/\\s+/g, ' ').trim();
+                    }
+                    if (!etaText) {
+                        const em = txt.match(/(\\d+\\s*(?:hr|h|min|m|sec|s|小时|分钟|分|秒)(?:\\s*\\d+\\s*(?:min|m|sec|s|分|秒))?\\s*(?:left|remaining))|(剩余\\s*\\d+[^,，。;；]{0,16})/i);
+                        if (em) etaText = (em[0] || '').trim();
+                    }
+                    if (uploadingKws.some(k => low.includes(k))) {
+                        sawUploading = true;
+                        if (!snippet) snippet = txt.slice(0, 80);
+                    }
+                    if (processingKws.some(k => low.includes(k)) && !doneCheckKws.some(k => low.includes(k))) {
+                        sawProcessing = true;
+                        if (!snippet) snippet = txt.slice(0, 80);
+                    }
+                    if (uploadedKws.some(k => low.includes(k))) {
+                        sawUploaded = true;
+                    }
+                }
+
+                let phase = 'idle';
+                if ((percent !== null && percent < 100) || (sawUploading && percent !== 100)) {
+                    phase = 'uploading';
+                } else if (sawProcessing) {
+                    phase = 'processing';
+                } else if (sawUploaded || percent === 100) {
+                    phase = 'uploaded';
+                }
+
+                return {
+                    phase,
+                    percent,
+                    bytes_text: bytesText,
+                    eta_text: etaText,
+                    snippet,
+                };
+            }"""
+        )
+    except Exception:
+        return default
+
+    if not isinstance(data, dict):
+        return default
+    phase = str(data.get("phase") or "idle")
+    pct_raw = data.get("percent")
+    percent = float(pct_raw) if isinstance(pct_raw, (int, float)) else None
+    bytes_text = str(data.get("bytes_text") or "").strip()
+    eta_text = str(data.get("eta_text") or "").strip()
+
+    parts = []
+    if percent is not None:
+        pct_str = f"{int(percent)}%" if abs(percent - round(percent)) < 0.05 else f"{percent:.1f}%"
+        parts.append(pct_str)
+    if bytes_text:
+        parts.append(bytes_text)
+    if eta_text and phase == "uploading":
+        parts.append(eta_text)
+    if not parts:
+        if phase == "uploading":
+            parts.append("上传中")
+        elif phase == "processing":
+            parts.append("转码/内容检测中")
+        elif phase == "uploaded":
+            parts.append("已上传")
+
+    label = " · ".join(parts)
+    sig_parts = [phase]
+    if percent is not None:
+        sig_parts.append(f"{round(percent, 1)}")
+    if bytes_text:
+        sig_parts.append(bytes_text.lower())
+    signature = ":".join(sig_parts) if phase != "idle" else ""
+    return {
+        "phase": phase,
+        "percent": percent,
+        "bytes_text": bytes_text,
+        "eta_text": eta_text,
+        "label": label,
+        "signature": signature,
+    }
+
+
+def _format_tiktok_wait_timeout(
+    *,
+    timeout_reason: str,
+    tracker: UploadProgressTracker,
+    btn_state: str,
+    action_label: str,
+    size_label: str,
+) -> str:
+    elapsed = int(round(tracker.elapsed()))
+    stall = int(round(tracker.stall_timeout))
+    size_part = f"文件 {size_label}，" if size_label else ""
+    prog_part = f"最后进度 {tracker.last_label}，" if tracker.last_label else ""
+
+    if tracker.last_phase == "uploading":
+        if timeout_reason == "hard_cap":
+            return (
+                f"TikTok 视频上传超过总等待上限（{size_part}{prog_part}已等待 {elapsed} 秒）；"
+                "网速较慢或视频较大，可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试。"
+            )
+        return (
+            f"TikTok 视频上传停滞超时（{size_part}{prog_part}已等待 {elapsed} 秒且超过 {stall} 秒无进展）；"
+            "请检查账号代理带宽或网络连接稳定性后重试。"
+        )
+
+    if tracker.last_phase in {"processing", "uploaded"} or btn_state == "disabled":
+        stage_hint = (
+            "服务端转码/内容检测超时"
+            if tracker.last_phase in {"processing", "uploaded"}
+            else f"「{action_label}」按钮持续处于禁用状态"
+        )
+        detail = f"最后状态：{tracker.last_label}，" if tracker.last_label else ""
+        return (
+            f"TikTok 视频已上传，但{stage_hint}（{size_part}{detail}已等待 {elapsed} 秒）；"
+            "可能仍在转码、版权检测未结束，或触发了时长/文案/合规限制，请查看诊断截图核对。"
+        )
+
+    return (
+        f"等待 {elapsed} 秒后未在 TikTok 页面找到「{action_label}」按钮"
+        "（页面可能未加载完整、存在弹窗遮挡或界面改版），请查看诊断截图核对。"
+    )
 
 
 async def _wait_publish_button(
-        page, *, save_as_draft: bool = False, timeout_seconds: int = 150):
-    button = None
-    deadline = asyncio.get_running_loop().time() + max(1, int(timeout_seconds))
-    while asyncio.get_running_loop().time() < deadline:
-        button = await _publish_button(page, save_as_draft=save_as_draft)
-        if button is not None:
-            return button, ""
+        page,
+        *,
+        save_as_draft: bool = False,
+        timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+        on_stage=None,
+        net_monitor: UploadNetworkMonitor | None = None,
+        size_label: str = "",
+        action_label: str = "发布",
+):
+    """Wait until the Post/Draft button becomes enabled using progress-aware dual timeouts.
+
+    Returns ``(button, status, detail)`` where ``status`` is one of:
+    ``'ready'``, ``'logged_out'``, ``'rejected'``, ``'timeout'``.
+    """
+    tracker = UploadProgressTracker(timeout_seconds)
+    last_stage_msg = ""
+    last_pulse_stage_at = 0.0
+    last_dismiss_at = 0.0
+    verify_notified = False
+    last_btn_state = "missing"
+
+    while True:
+        button, btn_state = await _inspect_publish_button(
+            page, save_as_draft=save_as_draft)
+        last_btn_state = btn_state
+        if button is not None and btn_state == "ready":
+            return button, "ready", ""
+
+        current_url = str(getattr(page, "url", "") or "").lower()
+        if "/login" in current_url:
+            return None, "logged_out", ""
+
         rejected = await _visible_text(page, _REJECT_TEXT)
         if rejected:
-            return None, rejected
-        await human_wait(page, 1000)
-    return None, ""
+            return None, "rejected", rejected
+
+        verification = await _visible_text(page, _VERIFY_TEXT)
+        if verification:
+            tracker.pause_stall()
+            if not verify_notified:
+                verify_notified = True
+                await _notify_stage(
+                    on_stage,
+                    f"需要人工安全验证（页面提示「{verification}」），请在弹出的 TikTok 窗口里完成验证",
+                )
+                _log(f"等待上传期间触发安全验证“{verification}”，暂停停滞计时等待人工处理")
+            await human_wait(page, 1200)
+            continue
+
+        up_state = await _read_tiktok_upload_state(page)
+        phase = up_state["phase"]
+        label = up_state["label"]
+        sig = up_state["signature"]
+        net_active = bool(net_monitor is not None and net_monitor.consume_new())
+
+        if sig:
+            tracker.note_activity(sig, phase=phase, label=label)
+        if net_active:
+            tracker.note_pulse(
+                phase="uploading" if phase in ("", "idle") else phase,
+                label=label,
+            )
+
+        stage_msg = ""
+        if phase == "uploading":
+            size_hint = f" · {size_label}" if (size_label and not up_state["bytes_text"]) else ""
+            stage_msg = f"正在上传 TikTok 视频（{label}{size_hint}）…"
+        elif phase == "processing":
+            stage_msg = f"TikTok 视频已上传，正在转码与内容检测（{label}）…"
+        elif phase == "uploaded":
+            stage_msg = f"TikTok 视频已上传完成，等待「{action_label}」按钮就绪…"
+        elif net_active:
+            now_elapsed = tracker.elapsed()
+            if now_elapsed - last_pulse_stage_at >= 10.0:
+                last_pulse_stage_at = now_elapsed
+                size_hint = f"（{size_label}，已耗时 {int(now_elapsed)} 秒）" if size_label else f"（已耗时 {int(now_elapsed)} 秒）"
+                stage_msg = f"正在上传 TikTok 视频，数据持续传输中{size_hint}…"
+
+        if stage_msg and stage_msg != last_stage_msg:
+            last_stage_msg = stage_msg
+            await _notify_stage(on_stage, stage_msg)
+
+        # 周期性关闭等待上传/检测期间晚弹出的引导浮层（如自动内容检查提示），不触碰安全验证弹窗
+        now_elapsed = tracker.elapsed()
+        if now_elapsed - last_dismiss_at >= 6.0:
+            last_dismiss_at = now_elapsed
+            dismissed = await _dismiss_upload_dialogs(page)
+            if dismissed:
+                _log(f"等待上传期间自动关闭 {dismissed} 个 TikTok 引导弹窗")
+
+        reason = tracker.timeout_reason()
+        if reason:
+            detail = _format_tiktok_wait_timeout(
+                timeout_reason=reason,
+                tracker=tracker,
+                btn_state=last_btn_state,
+                action_label=action_label,
+                size_label=size_label,
+            )
+            return None, "timeout", detail
+
+        await human_wait(page, 1200)
 
 
 async def publish_tiktok(
@@ -1664,6 +2061,7 @@ async def publish_tiktok(
         allow_stitch: bool = True, cover_path: str = "",
         save_as_draft: bool = False, headed: bool = True,
         timeout_seconds: int = 180,
+        upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
         on_submit: Callable[[], object | Awaitable[object]] | None = None,
         on_stage: Callable[[str], object | Awaitable[object]] | None = None,
         ) -> Tuple[bool, str, str]:
@@ -1673,9 +2071,12 @@ async def publish_tiktok(
     if validation_error:
         return False, "", validation_error
     caption = build_caption(title, desc, topics)
+    size_label = format_media_size([video])
+    effective_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
 
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
+    net_monitor: UploadNetworkMonitor | None = None
     clicked = False
     try:
         await _notify_stage(on_stage, "正在打开 TikTok Studio 并加载上传页…")
@@ -1696,24 +2097,60 @@ async def publish_tiktok(
             return False, "", ("TikTok Studio 持续加载，等待后仍未出现视频上传入口；"
                                 "请检查该账号代理访问 TikTok Studio 是否完整。"
                                 f"诊断截图:{png or 'data/debug'}")
-        await _notify_stage(on_stage, "正在上传视频到 TikTok Studio…")
+        size_hint = f"（{size_label}）" if size_label else ""
+        await _notify_stage(on_stage, f"正在上传视频到 TikTok Studio{size_hint}…")
+        net_monitor = attach_upload_activity_monitor(page)
         await upload.set_input_files(video, timeout=15000)
 
         editor = None
-        deadline = asyncio.get_running_loop().time() + 90
-        while asyncio.get_running_loop().time() < deadline:
+        editor_budget = min(300, max(120, effective_upload_timeout // 3))
+        editor_tracker = UploadProgressTracker(editor_budget, min_stall=90.0, max_stall=180.0)
+        editor_stage = ""
+        editor_verify_notified = False
+        while True:
             editor = await _first_visible(page, _CAPTION_SELECTORS, timeout=500)
             if editor is not None:
                 break
+            if "/login" in str(getattr(page, "url", "") or "").lower():
+                await _dump(page, "logged-out")
+                return False, "", "logged_out:TikTok 登录态已失效，请先重新登录"
             rejected = await _visible_text(page, _REJECT_TEXT)
             if rejected:
                 await _dump(page, "upload-rejected")
                 return False, "", f"TikTok 拒绝上传:{rejected}"
+            verification = await _visible_text(page, _VERIFY_TEXT)
+            if verification:
+                editor_tracker.pause_stall()
+                if not editor_verify_notified:
+                    editor_verify_notified = True
+                    await _notify_stage(
+                        on_stage,
+                        f"需要人工安全验证（页面提示「{verification}」），请在弹出的 TikTok 窗口里完成验证",
+                    )
+                await human_wait(page, 1000)
+                continue
+            up_state = await _read_tiktok_upload_state(page)
+            if up_state["signature"]:
+                editor_tracker.note_activity(
+                    up_state["signature"], phase=up_state["phase"], label=up_state["label"]
+                )
+                msg = f"正在上传视频并加载编辑表单（{up_state['label']}）…"
+                if msg != editor_stage:
+                    editor_stage = msg
+                    await _notify_stage(on_stage, msg)
+            if net_monitor.consume_new():
+                editor_tracker.note_pulse(phase="uploading")
+            if editor_tracker.timeout_reason():
+                break
             await human_wait(page, 750)
         if editor is None:
             png = await _dump(page, "no-editor")
-            return False, "", ("视频已选择，但上传后未进入编辑状态；请核对格式、时长或转码状态。"
-                                f"诊断截图:{png or 'data/debug'}")
+            prog = f"最后状态：{editor_tracker.last_label}，" if editor_tracker.last_label else ""
+            return False, "", (
+                f"视频已选择，但等待 {int(round(editor_tracker.elapsed()))} 秒后仍未进入编辑状态"
+                f"（{prog}请核对代理网速、视频格式或大小限制）。"
+                f"诊断截图:{png or 'data/debug'}"
+            )
 
         await _notify_stage(on_stage, "正在填写说明、可见范围与互动设置…")
         dismissed = await _dismiss_upload_dialogs(page)
@@ -1732,16 +2169,25 @@ async def publish_tiktok(
             return False, "", f"未能设置 TikTok 互动权限:{missing}，已停止提交"
 
         action_label = "Save draft / 存草稿" if save_as_draft else "发布"
-        await _notify_stage(on_stage, f"正在等待视频处理与「{action_label}」按钮就绪…")
-        button, rejected = await _wait_publish_button(
-            page, save_as_draft=save_as_draft, timeout_seconds=150)
-        if rejected:
+        await _notify_stage(on_stage, f"正在等待视频上传、转码与「{action_label}」按钮就绪…")
+        button, wait_status, wait_detail = await _wait_publish_button(
+            page,
+            save_as_draft=save_as_draft,
+            timeout_seconds=effective_upload_timeout,
+            on_stage=on_stage,
+            net_monitor=net_monitor,
+            size_label=size_label,
+            action_label=action_label,
+        )
+        if wait_status == "logged_out":
+            await _dump(page, "logged-out")
+            return False, "", "logged_out:TikTok 登录态已失效，请先重新登录"
+        if wait_status == "rejected":
             await _dump(page, "upload-rejected")
-            return False, "", f"TikTok 拒绝上传:{rejected}"
+            return False, "", f"TikTok 拒绝上传:{wait_detail}"
         if button is None:
             png = await _dump(page, "draft-not-ready" if save_as_draft else "not-ready")
-            return False, "", (f"视频转码后仍未出现可用的「{action_label}」按钮。"
-                                f"诊断截图:{png or 'data/debug'}")
+            return False, "", f"{wait_detail}诊断截图:{png or 'data/debug'}"
 
         if cover_path:
             cover_err = await _apply_tiktok_cover(page, cover_path, on_stage=on_stage)
@@ -1749,15 +2195,24 @@ async def publish_tiktok(
                 png = await _dump(page, "cover-failed")
                 return False, "", f"{cover_err}。诊断截图:{png or 'data/debug'}"
             await _notify_stage(on_stage, f"自定义封面已应用，确认「{action_label}」按钮就绪…")
-            button, rejected = await _wait_publish_button(
-                page, save_as_draft=save_as_draft, timeout_seconds=45)
-            if rejected:
+            button, wait_status, wait_detail = await _wait_publish_button(
+                page,
+                save_as_draft=save_as_draft,
+                timeout_seconds=max(60, min(180, effective_upload_timeout // 4)),
+                on_stage=on_stage,
+                net_monitor=net_monitor,
+                size_label=size_label,
+                action_label=action_label,
+            )
+            if wait_status == "logged_out":
+                await _dump(page, "logged-out")
+                return False, "", "logged_out:TikTok 登录态已失效，请先重新登录"
+            if wait_status == "rejected":
                 await _dump(page, "upload-rejected")
-                return False, "", f"TikTok 拒绝上传:{rejected}"
+                return False, "", f"TikTok 拒绝上传:{wait_detail}"
             if button is None:
                 png = await _dump(page, "post-cover-not-ready")
-                return False, "", (f"设置自定义封面后未出现可用的「{action_label}」按钮。"
-                                    f"诊断截图:{png or 'data/debug'}")
+                return False, "", f"设置自定义封面后未就绪：{wait_detail}诊断截图:{png or 'data/debug'}"
 
         await _dismiss_blocking_non_cover_modals(page)
         await _notify_submit(on_submit)
@@ -1832,6 +2287,8 @@ async def publish_tiktok(
         prefix = "write_uncertain:" if clicked else ""
         return False, "", f"{prefix}TikTok 发布异常:{exc!r}"
     finally:
+        if net_monitor is not None:
+            net_monitor.detach()
         try:
             await ctx.close()
         except Exception:

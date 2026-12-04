@@ -19,6 +19,12 @@ from ...browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 from .extract import extract_graphql_posts, parse_facebook_aweme, parse_ndjson_payloads
 from .protocol import has_facebook_login_cookies
 from .selectors import (
@@ -479,10 +485,18 @@ async def _find_composer_file_input(page, dialog, timeout_ms: int = 0):
             return found
 
 
-async def _upload_media_files(page, dialog, paths: Sequence[Path], *, has_video: bool) -> None:
-    """向 Facebook 发帖弹窗上传图片/视频并等待预览渲染。"""
+async def _upload_media_files(
+    page,
+    dialog,
+    paths: Sequence[Path],
+    *,
+    has_video: bool,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    on_stage=None,
+) -> str:
+    """向 Facebook 发帖弹窗上传图片/视频并等待预览渲染（进度推进自动续期），超时返回错误文案。"""
     if not paths:
-        return
+        return ""
     file_input = await _find_composer_file_input(page, dialog, timeout_ms=1200)
 
     if file_input is None:
@@ -517,44 +531,87 @@ async def _upload_media_files(page, dialog, paths: Sequence[Path], *, has_video:
     if file_input is None:
         raise RuntimeError("未找到 Facebook 发帖弹窗的文件上传控件")
 
-    str_paths = [str(p.resolve()) for p in paths]
-    if len(str_paths) == 1:
-        await file_input.set_input_files(str_paths[0])
-    else:
-        try:
-            await file_input.set_input_files(str_paths)
-        except Exception:
-            for sp in str_paths:
-                await file_input.set_input_files(sp)
-                await human_wait(page, 700)
+    eff_budget = (
+        max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+        if has_video
+        else max(30, min(int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS), 180))
+    )
+    size_label = format_media_size(paths)
+    net_monitor = attach_upload_activity_monitor(page)
+    try:
+        str_paths = [str(p.resolve()) for p in paths]
+        if len(str_paths) == 1:
+            await file_input.set_input_files(str_paths[0])
+        else:
+            try:
+                await file_input.set_input_files(str_paths)
+            except Exception:
+                for sp in str_paths:
+                    await file_input.set_input_files(sp)
+                    await human_wait(page, 700)
 
-    # 等待上传加载指示器结束 / 预览节点就绪
-    wait_sec = 45 if has_video else 15
-    deadline = asyncio.get_running_loop().time() + wait_sec
-    await human_wait(page, 1800 if has_video else 1000)
-    while asyncio.get_running_loop().time() < deadline:
-        try:
-            busy = await page.evaluate(
-                """() => {
-                    const dlgs = [...document.querySelectorAll('div[role="dialog"]')].filter(
-                        el => el.offsetWidth > 0 && el.offsetHeight > 0
-                    );
-                    const dlg = dlgs[dlgs.length - 1];
-                    if (!dlg) return false;
-                    if (dlg.querySelector('img[src*="WEhNL1y2zoZ.gif"]')) return true;
-                    const bar = dlg.querySelector('[role="progressbar"]');
-                    if (bar) {
-                        const v = bar.getAttribute('aria-valuenow');
-                        if (v === null || Number(v) < 100) return true;
-                    }
-                    return false;
-                }"""
-            )
+        # 等待上传加载指示器结束 / 预览节点就绪（进度推进或分片上传活跃时自动续期）
+        tracker = UploadProgressTracker(eff_budget)
+        last_prog_msg = ""
+        await human_wait(page, 1800 if has_video else 1000)
+        while True:
+            try:
+                state = await page.evaluate(
+                    """() => {
+                        const dlgs = [...document.querySelectorAll('div[role="dialog"]')].filter(
+                            el => el.offsetWidth > 0 && el.offsetHeight > 0
+                        );
+                        const dlg = dlgs[dlgs.length - 1];
+                        if (!dlg) return { busy: false, pct: null };
+                        const bar = dlg.querySelector('[role="progressbar"]');
+                        if (bar) {
+                            const raw = bar.getAttribute('aria-valuenow');
+                            if (raw !== null && raw !== '') {
+                                const n = Number(raw);
+                                if (Number.isFinite(n) && n < 100) {
+                                    return { busy: true, pct: n };
+                                }
+                            } else {
+                                return { busy: true, pct: null };
+                            }
+                        }
+                        if (dlg.querySelector('img[src*="WEhNL1y2zoZ.gif"]')) {
+                            return { busy: true, pct: null };
+                        }
+                        return { busy: false, pct: null };
+                    }"""
+                )
+            except Exception:
+                return ""
+            busy = bool(isinstance(state, dict) and state.get("busy"))
             if not busy:
-                break
-        except Exception:
-            break
-        await human_wait(page, 900)
+                return ""
+            pct = state.get("pct") if isinstance(state, dict) else None
+            if isinstance(pct, (int, float)):
+                pct_str = f"{int(round(pct))}%"
+                tracker.note_activity(f"uploading:{pct_str}", phase="uploading", label=pct_str)
+                msg = f"正在上传 Facebook 媒体（{pct_str}）…"
+                if msg != last_prog_msg:
+                    last_prog_msg = msg
+                    await _notify_stage(on_stage, msg)
+            if net_monitor.consume_new():
+                tracker.note_pulse(phase="uploading")
+            reason = tracker.timeout_reason()
+            if reason:
+                size_part = f"文件 {size_label}，" if size_label else ""
+                prog_part = f"最后进度：{tracker.last_label}，" if tracker.last_label else ""
+                hint = (
+                    "可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试"
+                    if reason == "hard_cap"
+                    else "长时间无上传进展，请检查代理网络或视频大小后重试"
+                )
+                return (
+                    f"Facebook 媒体上传超时（{size_part}{prog_part}"
+                    f"已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
+                )
+            await human_wait(page, 1000)
+    finally:
+        net_monitor.detach()
 
 
 async def _find_composer_submit_button(page, dialog, timeout_ms: int = 15000):
@@ -760,6 +817,7 @@ async def publish_facebook(
     fb_options: Optional[Mapping[str, Any]] = None,
     headed: bool = True,
     timeout_seconds: int = 180,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
 ) -> Tuple[bool, str, str]:
@@ -982,7 +1040,17 @@ async def publish_facebook(
         # 4) 上传图片/视频附件
         if paths:
             await _notify_stage(on_stage, "uploading")
-            await _upload_media_files(page, composer_dialog, paths, has_video=has_video)
+            upload_err = await _upload_media_files(
+                page,
+                composer_dialog,
+                paths,
+                has_video=has_video,
+                upload_timeout_seconds=upload_timeout_seconds,
+                on_stage=on_stage,
+            )
+            if upload_err:
+                png = await _dump(page, "upload-timeout")
+                return False, "", f"{upload_err}。诊断截图:{png or 'data/debug'}"
             if cover_path and has_video:
                 await _apply_facebook_video_cover(page, cover_path, on_stage=on_stage)
 

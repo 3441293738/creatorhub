@@ -22,6 +22,12 @@ from ...browser.human_interaction import (
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 
 log = logging.getLogger("creatorhub.channels")
 
@@ -394,12 +400,16 @@ async def _dismiss_original_intercept(page) -> None:
 
 
 async def _wait_upload_ready(page, media_type: str, timeout_seconds: int,
-                             on_stage=None) -> Tuple[bool, str]:
-    """监听预览区上传进度、图文加载遮罩与媒体报错状态。"""
-    budget = max(1, min(int(timeout_seconds), 180 if media_type == "video" else 60))
-    deadline = asyncio.get_running_loop().time() + budget
+                             on_stage=None, net_monitor=None,
+                             size_label: str = "") -> Tuple[bool, str]:
+    """监听预览区上传进度、图文加载遮罩与媒体报错状态（支持进度推进自动续期）。"""
+    budget = max(30, int(timeout_seconds)) if media_type == "video" else max(30, min(int(timeout_seconds), 180))
+    tracker = UploadProgressTracker(budget)
     last_prog = ""
-    while asyncio.get_running_loop().time() < deadline:
+    last_prog_busy = False
+    last_busy_kw = ""
+    last_mask_count = 0
+    while True:
         await _dismiss_original_intercept(page)
         media_err = await _first_text_in_frames(page, _MEDIA_STATUS_ERR_SEL)
         if media_err:
@@ -419,27 +429,50 @@ async def _wait_upload_ready(page, media_type: str, timeout_seconds: int,
                     except Exception:
                         continue
         prog_busy = bool(prog_txt and "%" in prog_txt and "100%" not in prog_txt)
-        if prog_busy and prog_txt != last_prog:
-            last_prog = prog_txt
-            await _notify_stage(on_stage, f"正在上传视频（{prog_txt}）…")
+        busy_kw = await _any_text_in_frames(page, _UPLOAD_BUSY_KW)
+        last_prog_busy = prog_busy
+        last_busy_kw = busy_kw
+        last_mask_count = mask_count
+
+        if prog_busy:
+            tracker.note_activity(f"uploading:{prog_txt}", phase="uploading", label=prog_txt)
+            if prog_txt != last_prog:
+                last_prog = prog_txt
+                await _notify_stage(on_stage, f"正在上传视频（{prog_txt}）…")
         elif mask_count > 0:
             msg = f"正在上传图片（还剩 {mask_count} 张）…"
+            tracker.note_activity(f"images:{mask_count}", phase="uploading", label=f"剩余 {mask_count} 张")
             if msg != last_prog:
                 last_prog = msg
                 await _notify_stage(on_stage, msg)
+        elif busy_kw:
+            tracker.note_activity(f"busy:{busy_kw}", phase="processing", label=busy_kw)
+            if busy_kw != last_prog:
+                last_prog = busy_kw
+                await _notify_stage(on_stage, f"视频号正在{busy_kw}…")
+
+        if net_monitor is not None and net_monitor.consume_new():
+            tracker.note_pulse(phase="uploading")
+
         desc_el, _ = await _find_in_frames(page, _DESC_SEL)
         title_el, _ = await _find_in_frames(page, _SHORT_TITLE_SEL)
         editor = desc_el or title_el
-        if editor is not None and not prog_busy and mask_count == 0:
-            busy_kw = await _any_text_in_frames(page, _UPLOAD_BUSY_KW)
-            if not busy_kw:
-                return True, ""
+        if editor is not None and not prog_busy and mask_count == 0 and not busy_kw:
+            return True, ""
+
+        reason = tracker.timeout_reason()
+        if reason:
+            break
         await human_wait(page, 1000)
-    desc_el, _ = await _find_in_frames(page, _DESC_SEL)
-    title_el, _ = await _find_in_frames(page, _SHORT_TITLE_SEL)
-    if desc_el is not None or title_el is not None:
-        return True, ""
-    return False, "上传超时或未进入编辑表单"
+
+    if not last_prog_busy and not last_busy_kw and last_mask_count == 0:
+        desc_el, _ = await _find_in_frames(page, _DESC_SEL)
+        title_el, _ = await _find_in_frames(page, _SHORT_TITLE_SEL)
+        if desc_el is not None or title_el is not None:
+            return True, ""
+    size_part = f"文件 {size_label}，" if size_label else ""
+    prog_part = f"最后进度：{tracker.last_label}，" if tracker.last_label else ""
+    return False, f"视频号媒体上传或转码超时（{size_part}{prog_part}已等待 {int(round(tracker.elapsed()))} 秒）"
 
 
 async def _clear_and_fill(el, page, text: str, *, use_keyboard_fallback: bool = True) -> None:
@@ -470,6 +503,7 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
                            storage_state_json: str, media_type: str, title: str,
                            desc: str, media_paths: List[str], topics: str = "",
                            headed: bool = True, timeout_seconds: int = 180,
+                           upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
                            location: str = "",
                            cover_path: str = "", save_as_draft: bool = False,
                            on_submit: Callable[[], object | Awaitable[object]] | None = None,
@@ -604,8 +638,15 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             return False, "", (f"上传失败(未找到可用上传入口/文件选择器)。DOM诊断: {diag}")
 
         # 主动等待上传/转码就绪并监测上传失败提示
-        ready, upload_err = await _wait_upload_ready(
-            page, media_type, timeout_seconds, on_stage=on_stage)
+        eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+        size_label = format_media_size(want)
+        net_monitor = attach_upload_activity_monitor(page)
+        try:
+            ready, upload_err = await _wait_upload_ready(
+                page, media_type, eff_upload_timeout,
+                on_stage=on_stage, net_monitor=net_monitor, size_label=size_label)
+        finally:
+            net_monitor.detach()
         if not ready:
             diag = await _collect_diag(page, "upload-not-ready")
             return False, "", f"{upload_err}。DOM诊断: {diag}"
@@ -645,8 +686,8 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
         action_label = "保存草稿" if save_as_draft else "发表"
         await _notify_stage(on_stage, f"正在准备点击「{action_label}」…")
         pub = None
-        btn_deadline = asyncio.get_running_loop().time() + max(5, min(120, int(timeout_seconds)))
-        while asyncio.get_running_loop().time() < btn_deadline:
+        btn_tracker = UploadProgressTracker(max(120, min(eff_upload_timeout, 600)))
+        while True:
             err_kw = (await _first_text_in_frames(page, _MEDIA_STATUS_ERR_SEL)
                       or await _any_text_in_frames(page, _UPLOAD_ERR_KW))
             if err_kw:
@@ -655,10 +696,19 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             pub, _pf = await _find_enabled_publish_button(page, save_as_draft=save_as_draft)
             if pub is not None:
                 break
+            prog_txt = await _first_text_in_frames(page, _PROGRESS_TEXT_SEL)
+            busy_kw = await _any_text_in_frames(page, _UPLOAD_BUSY_KW)
+            if prog_txt and "%" in prog_txt and "100%" not in prog_txt:
+                btn_tracker.note_activity(f"uploading:{prog_txt}", phase="uploading", label=prog_txt)
+            elif busy_kw:
+                btn_tracker.note_activity(f"busy:{busy_kw}", phase="processing", label=busy_kw)
+            if btn_tracker.timeout_reason():
+                break
             await human_wait(page, 1000)
         if pub is None:
             diag = await _collect_diag(page, "no-draft-btn" if save_as_draft else "no-publish-btn")
-            return False, "", (f"上传/填写已完成但未找到可用的「{action_label}」按钮(可能仍在转码或缺少必填项)。DOM诊断: {diag}")
+            extra = f"，最后状态：{btn_tracker.last_label}" if btn_tracker.last_label else ""
+            return False, "", (f"上传/填写已完成但等待 {int(round(btn_tracker.elapsed()))} 秒后仍未出现可用的「{action_label}」按钮(可能仍在转码或缺少必填项{extra})。DOM诊断: {diag}")
 
         await _notify_submit(on_submit)
         submitted["clicked"] = True

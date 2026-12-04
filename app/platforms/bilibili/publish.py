@@ -31,6 +31,12 @@ from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from ...media_tools import video_cover_and_meta
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 from .formatter import (
     CREATION_STATEMENT_OPTIONS,
     build_bili_form_from_task,
@@ -691,12 +697,14 @@ async def _wait_bili_video_uploaded(
     timeout_ms: int,
     preupload_state: Dict[str, str],
     on_stage=None,
+    net_monitor=None,
+    size_label: str = "",
 ) -> str:
-    """轮询 `.file-item-content-status-text` 直到视频分片上传完成。"""
-    deadline = asyncio.get_running_loop().time() + max(15.0, timeout_ms / 1000.0)
+    """轮询 `.file-item-content-status-text` 直到视频分片上传完成（进度推进自动续期）。"""
+    tracker = UploadProgressTracker(max(30.0, timeout_ms / 1000.0))
     last_status = ""
     saw_progress = False
-    while asyncio.get_running_loop().time() < deadline:
+    while True:
         if preupload_state.get("error"):
             return preupload_state["error"]
         err_kw = await _visible_text(page, _UPLOAD_ERROR_KEYWORDS)
@@ -716,6 +724,7 @@ async def _wait_bili_video_uploaded(
 
         if status_text:
             saw_progress = True
+            tracker.note_activity(f"uploading:{status_text}", phase="uploading", label=status_text)
             if status_text != last_status:
                 last_status = status_text
                 await _notify_stage(on_stage, f"正在上传 B 站视频（{status_text}）…")
@@ -733,8 +742,21 @@ async def _wait_bili_video_uploaded(
                 except Exception:
                     continue
 
+        if net_monitor is not None and net_monitor.consume_new():
+            tracker.note_pulse(phase="uploading")
+
+        reason = tracker.timeout_reason()
+        if reason:
+            size_part = f"文件 {size_label}，" if size_label else ""
+            prog_part = f"最后进度：{tracker.last_label}，" if tracker.last_label else ""
+            hint = (
+                "可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试"
+                if reason == "hard_cap"
+                else "长时间无上传进展，请检查网络或视频大小后重试"
+            )
+            return f"B 站视频上传超时（{size_part}{prog_part}已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
+
         await human_wait(page, 1200)
-    return "B 站视频上传超时，请检查网络或视频大小后重试"
 
 
 async def _find_submit_button(page, *, save_as_draft: bool = False):
@@ -946,6 +968,7 @@ async def publish_bilibili(
     bili_options: Optional[Mapping[str, Any]] = None,
     headed: bool = True,
     timeout_seconds: int = 240,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     on_submit: Callable[[], object | Awaitable[object]] | None = None,
     on_stage: Callable[[str], object | Awaitable[object]] | None = None,
     **_unused_kwargs: Any,
@@ -1145,13 +1168,21 @@ async def publish_bilibili(
             await _dump(page, "no-video-input")
             return False, "", "未找到 B 站创作中心视频上传输入框(.bcc-upload input)"
 
+        eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+        size_label = format_media_size(files[:1])
         await _notify_stage(on_stage, "正在上传视频分片并等待编辑表单…")
-        up_err = await _wait_bili_video_uploaded(
-            page,
-            timeout_ms=max(120_000, int(timeout_seconds) * 1000),
-            preupload_state=preupload_state,
-            on_stage=on_stage,
-        )
+        net_monitor = attach_upload_activity_monitor(page)
+        try:
+            up_err = await _wait_bili_video_uploaded(
+                page,
+                timeout_ms=max(120_000, eff_upload_timeout * 1000),
+                preupload_state=preupload_state,
+                on_stage=on_stage,
+                net_monitor=net_monitor,
+                size_label=size_label,
+            )
+        finally:
+            net_monitor.detach()
         if up_err:
             await _dump(page, "upload-error")
             return False, "", up_err

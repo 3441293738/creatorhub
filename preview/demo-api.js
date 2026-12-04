@@ -24,7 +24,7 @@
     comment_recent_days: 7, comment_max_scrolls: 6,
     danmaku_recent_works: 5, danmaku_recent_days: 7, danmaku_max_scrolls: 6,
     request_timeout_seconds: 20,
-    download_timeout_seconds: 120, xhs_item_gap_seconds: 2.5, xhs_request_jitter: .35,
+    download_timeout_seconds: 120, publish_upload_timeout_seconds: 900, xhs_item_gap_seconds: 2.5, xhs_request_jitter: .35,
     xhs_publish_mode: "browser", rednote_publish_mode: "browser", xhs_comment_write_mode: "browser", xhs_comment_review_before_publish: false,
     work_health_enabled: false, work_health_interval_seconds: 3600, work_health_zero_play_hours: 6,
     work_health_recent_days: 7, work_health_stat_snapshots: true,

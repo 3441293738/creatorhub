@@ -15,6 +15,7 @@ from typing import List, Optional, Tuple
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage
+from .._upload_wait import DEFAULT_UPLOAD_TIMEOUT_SECONDS
 from .browser_writes import XhsWriteOutcome, publish_xhs_browser
 from .client import XhsApiError, cookie_str_from_state, extract_b1_from_state, has_a1
 from .deadline import PublishCancelEvent, deadline_after, remaining_seconds, timeout_error
@@ -149,6 +150,7 @@ async def publish_xhs(mgr: BrowserManager, identity: Identity, storage_state_jso
                       media_type: str, title: str, desc: str, media_paths: List[str],
                       topics: str = "", headed: bool = True,
                       timeout_seconds: int = 180,
+                      upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
                       mode: str = "browser",
                       visibility: str = "public",
                       cover_path: str = "",
@@ -177,7 +179,9 @@ async def publish_xhs(mgr: BrowserManager, identity: Identity, storage_state_jso
     if mode == "browser":
         outcome = await publish_xhs_browser(
             mgr, identity, media_type, title, desc, tags, files,
-            timeout_seconds=timeout_seconds, visibility=visibility,
+            timeout_seconds=timeout_seconds,
+            upload_timeout_seconds=upload_timeout_seconds,
+            visibility=visibility,
             cover_path=cover_path, save_as_draft=save_as_draft,
             on_submit=on_submit, on_stage=on_stage)
         return outcome.legacy()

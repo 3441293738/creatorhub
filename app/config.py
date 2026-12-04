@@ -43,6 +43,7 @@ class EngineConfig:
     douyin_captcha_wait_seconds: int = 300  # 浏览器模式遇验证时等待人工处理；API 风控直接冷却
     douyin_keyword_gap_seconds: float = 8.0  # 同一任务内相邻抖音关键词的最小停顿
     download_timeout_seconds: int = 120
+    publish_upload_timeout_seconds: int = 900  # 发布媒体上传/转码最长等待总上限(秒)，上传进度持续推进时自动续期
     media_dir: str = "./data/media"
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -321,6 +322,8 @@ def load_config(path: str | None = None) -> Config:
         cfg.engine.douyin_open_cli_path = str(cfg.engine.douyin_open_cli_path or "").strip()
         cfg.engine.douyin_open_cli_timeout_seconds = max(
             15, min(600, int(cfg.engine.douyin_open_cli_timeout_seconds or 120)))
+        cfg.engine.publish_upload_timeout_seconds = max(
+            120, min(3600, int(cfg.engine.publish_upload_timeout_seconds or 900)))
         cfg.engine.xhs_keyword_gap_seconds = max(
             0.0, float(cfg.engine.xhs_keyword_gap_seconds))
         cfg.engine.xhs_item_gap_seconds = max(

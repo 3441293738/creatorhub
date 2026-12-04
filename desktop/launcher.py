@@ -238,6 +238,7 @@ def update_health_check() -> int:
             os.environ["CREATORHUB_CONFIG_PATH"] = str(Path(temp) / "absent.yaml")
             import app as app_pkg
             from app.main import app, WEB_DIR
+            from app.platforms._upload_wait import UploadProgressTracker, attach_upload_activity_monitor
             from app.platforms.douyin import (
                 DouyinClient,
                 DouyinOpenCliClient,
@@ -311,7 +312,7 @@ def update_health_check() -> int:
             from imageio_ffmpeg import get_ffmpeg_exe
             import webview
             channels_js = Path(app_pkg.__file__).parent / "platforms" / "channels" / "js"
-            assert app and DouyinClient and DouyinOpenCliClient and publish_douyin_open_cli and pick_authorized_cli_client and is_cli_meta_stale and TikTokNativeClient and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
+            assert app and UploadProgressTracker and attach_upload_activity_monitor and DouyinClient and DouyinOpenCliClient and publish_douyin_open_cli and pick_authorized_cli_client and is_cli_meta_stale and TikTokNativeClient and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
             assert douyin_cli_settings.export_douyin_cli_settings and api_douyin_cli.router
             assert InstagramClient and publish_instagram
             assert TwitterClient and publish_twitter

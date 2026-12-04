@@ -69,6 +69,7 @@ class EngineSettingsPatch(BaseModel):
     danmaku_max_scrolls: int | None = Field(None, ge=1, le=30)
     request_timeout_seconds: int | None = Field(None, ge=5, le=300)
     download_timeout_seconds: int | None = Field(None, ge=30, le=1800)
+    publish_upload_timeout_seconds: int | None = Field(None, ge=120, le=3600)
     xhs_item_gap_seconds: float | None = Field(None, ge=0, le=120)
     xhs_request_jitter: float | None = Field(None, ge=0, le=1)
     xhs_publish_mode: Literal["browser", "api"] | None = None

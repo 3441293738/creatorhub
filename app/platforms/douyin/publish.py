@@ -31,6 +31,12 @@ from ...browser.human_interaction import (
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 
 UPLOAD_URL = "https://creator.douyin.com/creator-micro/content/upload"
 MANAGE_URL = "https://creator.douyin.com/creator-micro/content/manage"
@@ -214,11 +220,12 @@ async def _read_upload_progress(page) -> str:
     return ""
 
 
-async def _wait_upload_complete(page, timeout_ms: int, on_stage=None) -> str:
-    """等待预览区真实上传进度与转码完成；忽略封面推荐生成及底部静态提示。"""
-    deadline = asyncio.get_running_loop().time() + max(5.0, timeout_ms / 1000)
+async def _wait_upload_complete(page, timeout_ms: int, on_stage=None,
+                                net_monitor=None, size_label: str = "") -> str:
+    """等待预览区真实上传进度与转码完成（进度推进自动续期）；忽略封面推荐生成及底部静态提示。"""
+    tracker = UploadProgressTracker(max(30.0, timeout_ms / 1000.0))
     last_prog = ""
-    while asyncio.get_running_loop().time() < deadline:
+    while True:
         err_kw = await _visible_any(page, _UPLOAD_ERR_KW)
         if err_kw:
             return f"抖音媒体上传失败({err_kw})"
@@ -226,16 +233,30 @@ async def _wait_upload_complete(page, timeout_ms: int, on_stage=None) -> str:
         prog_busy = bool(prog_txt and "%" in prog_txt and "100%" not in prog_txt)
         busy_kw = await _visible_any(page, _UPLOAD_BUSY_KW)
         if prog_busy:
+            tracker.note_activity(f"uploading:{prog_txt}", phase="uploading", label=prog_txt)
             if prog_txt != last_prog:
                 last_prog = prog_txt
                 await _notify_stage(on_stage, f"正在上传视频（{prog_txt}）…")
-        elif busy_kw and last_prog != busy_kw:
-            last_prog = busy_kw
-            await _notify_stage(on_stage, f"正在{busy_kw}…")
+        elif busy_kw:
+            tracker.note_activity(f"busy:{busy_kw}", phase="processing", label=busy_kw)
+            if last_prog != busy_kw:
+                last_prog = busy_kw
+                await _notify_stage(on_stage, f"正在{busy_kw}…")
+        if net_monitor is not None and net_monitor.consume_new():
+            tracker.note_pulse(phase="uploading")
         if not prog_busy and not busy_kw:
             return ""
+        reason = tracker.timeout_reason()
+        if reason:
+            size_part = f"文件 {size_label}，" if size_label else ""
+            prog_part = f"最后进度：{tracker.last_label}，" if tracker.last_label else ""
+            hint = (
+                "可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试"
+                if reason == "hard_cap"
+                else "长时间无进展，请检查网络或文件状态后重试"
+            )
+            return f"抖音视频上传或转码超时（{size_part}{prog_part}已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
         await human_wait(page, 1500)
-    return "抖音视频上传或转码超时，请检查文件后重试"
 
 
 async def _dismiss_guides(page) -> None:
@@ -578,6 +599,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
                          visibility: str = "public", allow_save: bool = True,
                          cover_path: str = "", save_as_draft: bool = False,
                          headed: bool = True, timeout_seconds: int = 300,
+                         upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
                          on_submit: Callable[[], object | Awaitable[object]] | None = None,
                          on_stage: Callable[[str], object | Awaitable[object]] | None = None,
                          ) -> Tuple[bool, str, str]:
@@ -696,42 +718,61 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
         if media_type == "images":
             await _click_first(page, _TAB_IMAGE, timeout=2000)
             await human_wait(page, 1200)
+        eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+        target_files = files if media_type == "images" else files[:1]
+        size_label = format_media_size(target_files)
+        net_monitor = attach_upload_activity_monitor(page)
         try:
-            await _set_upload_files(page, media_type, files if media_type == "images" else files[:1])
+            await _set_upload_files(page, media_type, target_files)
             _log("已提交文件,等待上传/转码…")
         except Exception as e:
+            net_monitor.detach()
             await _dump(page, "nofileinput")
             return False, "", f"上传文件失败(未找到文件输入框?): {e!r}"
 
-        # 等表单编辑器挂载后先关闭引导气泡并填表，再确认上传进度条完成
-        await _notify_stage(on_stage, "正在等待编辑表单加载…")
-        edit_timeout = 120000 if media_type == "video" else 45000
-        if not await _wait_editor(page, edit_timeout):
-            await _dump(page, "noeditor")
-            return False, "", ("上传后未进入编辑页(视频可能仍在转码或上传失败)。"
-                               "请在弹出的窗口里查看,或到抖音创作平台重试。")
-        _log(f"已进入编辑页 url={page.url}")
-        await _notify_stage(on_stage, "正在填写作品标题、简介与发布设置…")
-        await human_wait(page, 800)
-        await _dismiss_guides(page)
+        try:
+            # 等表单编辑器挂载后先关闭引导气泡并填表，再确认上传进度条完成
+            await _notify_stage(on_stage, "正在等待编辑表单加载…")
+            edit_timeout = (
+                min(300_000, max(120_000, eff_upload_timeout * 1000 // 3))
+                if media_type == "video"
+                else 60_000
+            )
+            if not await _wait_editor(page, edit_timeout):
+                await _dump(page, "noeditor")
+                return False, "", ("上传后未进入编辑页(视频可能仍在转码或上传失败)。"
+                                   "请在弹出的窗口里查看,或到抖音创作平台重试。")
+            _log(f"已进入编辑页 url={page.url}")
+            await _notify_stage(on_stage, "正在填写作品标题、简介与发布设置…")
+            await human_wait(page, 800)
+            await _dismiss_guides(page)
 
-        if title:
-            await _fill_first(page, _TITLE_SEL, title.strip()[:30])
-            await human_wait(page, 400)
-        if body:
-            if not await _fill_first(page, _DESC_SEL, body):
-                await _dump(page, "nodesc")
-                return False, "", "已进入发布页，但未能填入作品简介(选择器可能改版)"
-        await human_wait(page, 800)
+            if title:
+                await _fill_first(page, _TITLE_SEL, title.strip()[:30])
+                await human_wait(page, 400)
+            if body:
+                if not await _fill_first(page, _DESC_SEL, body):
+                    await _dump(page, "nodesc")
+                    return False, "", "已进入发布页，但未能填入作品简介(选择器可能改版)"
+            await human_wait(page, 800)
 
-        # 发布设置:谁可以看 / 保存权限(非默认设置失败时阻止提交，防止隐私外泄)
-        setting_err = await _apply_publish_settings(page, visibility, allow_save)
-        if setting_err:
-            await _dump(page, "settingsfail")
-            return False, "", setting_err
-        await human_wait(page, 600)
+            # 发布设置:谁可以看 / 保存权限(非默认设置失败时阻止提交，防止隐私外泄)
+            setting_err = await _apply_publish_settings(page, visibility, allow_save)
+            if setting_err:
+                await _dump(page, "settingsfail")
+                return False, "", setting_err
+            await human_wait(page, 600)
 
-        upload_err = await _wait_upload_complete(page, edit_timeout, on_stage=on_stage)
+            upload_wait_ms = (
+                eff_upload_timeout * 1000
+                if media_type == "video"
+                else max(60_000, min(eff_upload_timeout, 180) * 1000)
+            )
+            upload_err = await _wait_upload_complete(
+                page, upload_wait_ms, on_stage=on_stage,
+                net_monitor=net_monitor, size_label=size_label)
+        finally:
+            net_monitor.detach()
         if upload_err:
             await _dump(page, "uploaderr")
             return False, "", upload_err

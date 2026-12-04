@@ -906,12 +906,21 @@ class PublishJobMixin:
                  "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube",
                  "xhs": "小红书"}.get(platform, platform)
         call_kwargs = dict(kwargs)
+        upload_timeout = max(
+            120,
+            int(getattr(self.cfg.engine, "publish_upload_timeout_seconds", 900) or 900),
+        )
         try:
             params = inspect.signature(publish_fn).parameters
-            if "on_stage" in params or any(
+            has_varkw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-            ):
+            )
+            if "on_stage" in params or has_varkw:
                 call_kwargs["on_stage"] = lambda msg: self._set_publish_stage(task_id, msg)
+            if "upload_timeout_seconds" not in call_kwargs and (
+                "upload_timeout_seconds" in params or has_varkw
+            ):
+                call_kwargs["upload_timeout_seconds"] = upload_timeout
         except Exception:
             pass
         default_channel = "api" if channel in {"api", "hybrid"} else "browser"

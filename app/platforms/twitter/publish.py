@@ -18,6 +18,12 @@ from ...browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 from .client import classify_twitter_payload_error
 from .extract import extract_graphql_tweets, parse_twitter_aweme
 from .formatter import (
@@ -307,6 +313,7 @@ async def publish_twitter(
     tw_options: Optional[Mapping[str, Any]] = None,
     headed: bool = True,
     timeout_seconds: int = 180,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
 ) -> Tuple[bool, str, str]:
@@ -345,6 +352,8 @@ async def publish_twitter(
     create_err = ""
     upload_err = ""
     media_finalized = False
+    media_progress_events = 0
+    media_progress_label = ""
 
     async def _invoke_submit() -> None:
         nonlocal submitted
@@ -377,6 +386,7 @@ async def publish_twitter(
 
     async def _on_response(resp) -> None:
         nonlocal captured_url, create_err, upload_err, media_finalized
+        nonlocal media_progress_events, media_progress_label
         u = str(resp.url or "")
         if "/media/upload" in u:
             try:
@@ -386,10 +396,16 @@ async def publish_twitter(
             if int(resp.status) >= 400 or (isinstance(up_payload, Mapping) and up_payload.get("errors")):
                 upload_err = classify_twitter_payload_error(int(resp.status), up_payload)
                 return
+            media_progress_events += 1
             if isinstance(up_payload, Mapping):
                 pinfo = up_payload.get("processing_info")
                 if isinstance(pinfo, Mapping):
                     pstate = str(pinfo.get("state") or "").lower()
+                    pct = pinfo.get("progress_percent")
+                    if isinstance(pct, (int, float)):
+                        media_progress_label = f"转码 {int(pct)}%"
+                    elif pstate in ("pending", "in_progress"):
+                        media_progress_label = "转码处理中"
                     if pstate == "failed":
                         perr = pinfo.get("error") if isinstance(pinfo.get("error"), Mapping) else {}
                         upload_err = f"X 媒体转码失败: {(perr or {}).get('message') or (perr or {}).get('name') or 'processing_failed'}"
@@ -519,28 +535,67 @@ async def publish_twitter(
                 await _apply_reply_permission(page, reply_perm)
 
             has_video = any(p.suffix.lower() in VIDEO_EXTS for p in paths)
-            ready_timeout_ms = 120_000 if has_video else (35_000 if paths else 12_000)
+            eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+            ready_timeout_ms = (
+                eff_upload_timeout * 1000
+                if has_video
+                else (min(eff_upload_timeout, 180) * 1000 if paths else 12_000)
+            )
             if paths:
-                await _notify_stage(on_stage, "正在等待 X 媒体上传与处理完成…")
-                up_deadline = asyncio.get_running_loop().time() + (ready_timeout_ms / 1000.0)
-                while asyncio.get_running_loop().time() < up_deadline:
-                    if upload_err:
-                        return False, "", upload_err
-                    dom_up_err = await page.evaluate(
-                        """() => {
-                            const bodyTxt = document.body ? (document.body.innerText || '') : '';
-                            if (bodyTxt.includes('媒体上传失败') || bodyTxt.toLowerCase().includes('failed to upload')) {
-                                return 'X 页面提示媒体上传失败';
-                            }
-                            return '';
-                        }"""
-                    )
-                    if dom_up_err:
-                        return False, "", (upload_err or dom_up_err)
-                    if media_finalized:
-                        break
-                    await human_wait(page, 700)
-                await _wait_for_media_upload_ready(page, has_video=has_video, timeout_ms=10_000)
+                size_label = format_media_size(paths)
+                size_hint = f"（{size_label}）" if size_label else ""
+                await _notify_stage(on_stage, f"正在等待 X 媒体上传与处理完成{size_hint}…")
+                tracker = UploadProgressTracker(ready_timeout_ms / 1000.0)
+                net_monitor = attach_upload_activity_monitor(page)
+                last_events = media_progress_events
+                last_label = ""
+                try:
+                    while True:
+                        if upload_err:
+                            return False, "", upload_err
+                        dom_up_err = await page.evaluate(
+                            """() => {
+                                const bodyTxt = document.body ? (document.body.innerText || '') : '';
+                                if (bodyTxt.includes('媒体上传失败') || bodyTxt.toLowerCase().includes('failed to upload')) {
+                                    return 'X 页面提示媒体上传失败';
+                                }
+                                return '';
+                            }"""
+                        )
+                        if dom_up_err:
+                            return False, "", (upload_err or dom_up_err)
+                        if media_finalized:
+                            break
+                        if media_progress_events > last_events:
+                            last_events = media_progress_events
+                            tracker.note_pulse(phase="uploading", label=media_progress_label)
+                        if media_progress_label and media_progress_label != last_label:
+                            last_label = media_progress_label
+                            tracker.note_activity(
+                                f"processing:{media_progress_label}",
+                                phase="processing",
+                                label=media_progress_label,
+                            )
+                            await _notify_stage(on_stage, f"正在等待 X 媒体处理（{media_progress_label}）…")
+                        if net_monitor.consume_new():
+                            tracker.note_pulse(phase="uploading")
+                        reason = tracker.timeout_reason()
+                        if reason:
+                            size_part = f"文件 {size_label}，" if size_label else ""
+                            prog_part = f"最后进度：{tracker.last_label}，" if tracker.last_label else ""
+                            hint = (
+                                "可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试"
+                                if reason == "hard_cap"
+                                else "长时间无上传或转码进展，请检查代理网络或视频大小后重试"
+                            )
+                            return False, "", (
+                                f"X 媒体上传或转码超时（{size_part}{prog_part}"
+                                f"已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
+                            )
+                        await human_wait(page, 900)
+                finally:
+                    net_monitor.detach()
+                await _wait_for_media_upload_ready(page, has_video=has_video, timeout_ms=15_000)
                 if upload_err:
                     return False, "", upload_err
 
@@ -591,7 +646,7 @@ async def publish_twitter(
                 return True, "https://x.com/compose/post/unsent/drafts", ""
 
             submit_btn = await _find_first_visible(
-                page, COMPOSE_SUBMIT_BUTTON_SELECTORS, timeout_ms=ready_timeout_ms
+                page, COMPOSE_SUBMIT_BUTTON_SELECTORS, timeout_ms=min(ready_timeout_ms, 60_000)
             )
             if submit_btn is None:
                 return False, "", "X 发送按钮一直处于禁用状态（可能字数超限或视频转码超时）"

@@ -75,6 +75,7 @@ engine:
   douyin_captcha_wait_seconds: 300 # 浏览器模式等待人工验证；API风控直接冷却
   douyin_keyword_gap_seconds: 8    # 同一任务内相邻抖音关键词的停顿秒数
   download_timeout_seconds: 120
+  publish_upload_timeout_seconds: 900  # 大视频发布上传与转码等待上限(秒，120-3600)；进度推进时自动续期，停滞自动超时
   media_dir: ./data/media         # 下载文件落地目录
   user_agent: >-
     Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36

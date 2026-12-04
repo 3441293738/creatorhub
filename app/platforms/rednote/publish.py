@@ -40,6 +40,12 @@ from ...browser.xhs_selectors import (
     selector_diagnostic,
 )
 from .._submit import notify_stage as _notify_stage
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 from ..xhs.browser_writes import (
     XhsWriteOutcome as RednoteWriteOutcome,
     _PublishWebComponentLocator,
@@ -288,30 +294,57 @@ async def _wait_upload_complete(
     page: Any,
     interaction: Any,
     *,
-    attempts: int = 120,
+    attempts: int | None = None,
+    timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     on_stage: Any = None,
     error_out: dict | None = None,
+    net_monitor: Any = None,
+    size_label: str = "",
 ) -> bool:
+    budget = (
+        max(15.0, float(attempts) * 0.5)
+        if attempts is not None
+        else max(60.0, float(timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+    )
+    tracker = UploadProgressTracker(budget)
     stable = 0
     last_op = ""
-    for _ in range(max(1, attempts)):
+    while True:
         op = await _upload_operator_text(page)
         low = op.lower()
         if op and ("失败" in op or "failed" in low or "error" in low):
             if error_out is not None:
                 error_out["error"] = f"海外小红书媒体上传失败: {op}"
             return False
-        if op and ("上传中" in op or "uploading" in low) and op != last_op:
-            last_op = op
-            await _notify_stage(on_stage, f"正在上传媒体（{op}）…")
+        if op and ("上传中" in op or "uploading" in low or "转码" in op or "processing" in low or "%" in op):
+            tracker.note_activity(f"uploading:{op}", phase="uploading", label=op)
+            if op != last_op:
+                last_op = op
+                await _notify_stage(on_stage, f"正在上传媒体（{op}）…")
+        if net_monitor is not None and net_monitor.consume_new():
+            tracker.note_pulse(phase="uploading")
         if not await _upload_is_busy(page):
             stable += 1
             if stable >= 2:
                 return True
         else:
             stable = 0
-        await interaction.pause(0.25, 0.55)
-    return False
+        reason = tracker.timeout_reason()
+        if reason:
+            if error_out is not None:
+                size_part = f"文件 {size_label}，" if size_label else ""
+                prog_part = f"最后状态：{tracker.last_label}，" if tracker.last_label else ""
+                hint = (
+                    "可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试"
+                    if reason == "hard_cap"
+                    else "长时间无进展，请检查代理网络或文件大小后重试"
+                )
+                error_out["error"] = (
+                    f"海外小红书媒体上传超时（{size_part}{prog_part}"
+                    f"已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
+                )
+            return False
+        await interaction.pause(0.5, 0.9)
 
 
 def _matches_visibility_group(text: str, vis_key: str) -> bool:
@@ -794,6 +827,7 @@ async def publish_rednote_browser(
     files: Sequence[str],
     *,
     timeout_seconds: int = 180,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     visibility: str = "public",
     cover_path: str = "",
     save_as_draft: bool = False,
@@ -825,6 +859,8 @@ async def publish_rednote_browser(
         body = encoded.decode("utf-16-le", errors="ignore").strip()
 
     interaction = mgr.xhs_interaction
+    eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+    size_label = format_media_size(paths)
     submitted = {"clicked": False}
     evidence: dict[str, Any] = {
         "accepted": False,
@@ -855,12 +891,27 @@ async def publish_rednote_browser(
                     "failed",
                     error=f"未找到媒体上传控件(发布页可能改版或需重新登录)；{diagnostic}",
                 )
-            await file_input.set_input_files(paths, timeout=15_000)
-            await _notify_stage(on_stage, "正在等待海外小红书媒体上传完成…")
-            upload_err: dict[str, str] = {}
-            if not await _wait_upload_complete(
-                page, interaction, on_stage=on_stage, error_out=upload_err
-            ):
+            net_monitor = attach_upload_activity_monitor(page)
+            try:
+                await file_input.set_input_files(paths, timeout=15_000)
+                await _notify_stage(on_stage, "正在等待海外小红书媒体上传完成…")
+                upload_err: dict[str, str] = {}
+                uploaded_ok = await _wait_upload_complete(
+                    page,
+                    interaction,
+                    timeout_seconds=(
+                        eff_upload_timeout
+                        if str(media_type or "").lower() == "video"
+                        else max(60, min(eff_upload_timeout, 240))
+                    ),
+                    on_stage=on_stage,
+                    error_out=upload_err,
+                    net_monitor=net_monitor,
+                    size_label=size_label,
+                )
+            finally:
+                net_monitor.detach()
+            if not uploaded_ok:
                 return RednoteWriteOutcome(
                     "failed",
                     error=upload_err.get("error") or "媒体上传在限定时间内未完成",
@@ -1149,6 +1200,7 @@ async def publish_rednote(
     headed: bool = True,
     mode: str = "browser",
     timeout_seconds: int = 180,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     visibility: str = "public",
     cover_path: str = "",
     save_as_draft: bool = False,
@@ -1175,6 +1227,7 @@ async def publish_rednote(
             tags,
             media_paths,
             timeout_seconds=timeout_seconds,
+            upload_timeout_seconds=upload_timeout_seconds,
             visibility=visibility,
             cover_path=cover_path,
             save_as_draft=save_as_draft,

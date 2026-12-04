@@ -24,6 +24,11 @@ from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from ...media_tools import MediaToolError, video_cover_and_meta
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+)
 from .client import InstagramClient
 from .extract import has_ig_login_cookies
 from .protocol import ig_thumbnail_wait_ms
@@ -338,6 +343,7 @@ async def publish_instagram_browser(
     save_as_draft: bool = False,
     headed: bool = True,
     timeout_seconds: int = 180,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
 ) -> Tuple[bool, str, str]:
@@ -673,7 +679,13 @@ async def publish_instagram_browser(
                 share_btn, page=active_page, timeout=5000
             )
 
-            deadline = asyncio.get_running_loop().time() + max(30, int(timeout_seconds))
+            confirm_budget = (
+                max(int(timeout_seconds), int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+                if has_video_media
+                else max(60, int(timeout_seconds))
+            )
+            tracker = UploadProgressTracker(confirm_budget)
+            net_monitor = attach_upload_activity_monitor(active_page)
             success_markers = (
                 "Your post has been shared",
                 "Your reel has been shared",
@@ -691,17 +703,24 @@ async def publish_instagram_browser(
                 "已發佈你的貼文",
                 "已分享你的連續短片",
             )
-            while asyncio.get_running_loop().time() < deadline:
-                if captured_url:
-                    return True, captured_url, ""
-                if configure_err:
-                    return False, "", f"Instagram 发布接口拒绝: {configure_err}"
-                body_txt = await active_page.evaluate(
-                    "() => (document.querySelector('div[role=\"dialog\"]')?.innerText || '')"
-                )
-                if any(m.lower() in str(body_txt).lower() for m in success_markers):
-                    return True, captured_url or INSTAGRAM_HOME_URL, ""
-                await human_wait(active_page, 1500)
+            try:
+                while True:
+                    if captured_url:
+                        return True, captured_url, ""
+                    if configure_err:
+                        return False, "", f"Instagram 发布接口拒绝: {configure_err}"
+                    body_txt = await active_page.evaluate(
+                        "() => (document.querySelector('div[role=\"dialog\"]')?.innerText || '')"
+                    )
+                    if any(m.lower() in str(body_txt).lower() for m in success_markers):
+                        return True, captured_url or INSTAGRAM_HOME_URL, ""
+                    if net_monitor.consume_new():
+                        tracker.note_pulse(phase="uploading")
+                    if tracker.timeout_reason():
+                        break
+                    await human_wait(active_page, 1500)
+            finally:
+                net_monitor.detach()
 
             return False, "", "write_uncertain:已点击 Share 提交，但等待 Instagram 发布完成确认超时，请前往主页核对"
         finally:
@@ -745,6 +764,7 @@ async def publish_instagram(
     mode: str = "hybrid",
     headed: bool = True,
     timeout_seconds: int = 180,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
     api_client: Optional[InstagramClient] = None,
@@ -853,6 +873,7 @@ async def publish_instagram(
         save_as_draft=save_as_draft,
         headed=headed,
         timeout_seconds=timeout_seconds,
+        upload_timeout_seconds=upload_timeout_seconds,
         on_submit=_tracked_browser_submit,
         on_stage=on_stage,
     )

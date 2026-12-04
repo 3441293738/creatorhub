@@ -20,6 +20,12 @@ from ...browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 from .protocol import has_youtube_login_cookies, normalize_yt_publish_options
 from .resolve import normalize_youtube_url
 from .selectors import (
@@ -359,7 +365,7 @@ async def publish_youtube(
     headed: bool = True,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
-    upload_timeout_seconds: int = 180,
+    upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
 ) -> Tuple[bool, str, str]:
     """在账号隔离浏览器中通过 YouTube Studio 上传并发布视频 / Shorts（支持自定义缩略图与自动存 Studio 草稿）。
 
@@ -557,7 +563,9 @@ async def publish_youtube(
                     pass
 
         # 4) 切到检查页并等待视频链接与上传进度
-        await _notify_stage(on_stage, "正在等待视频上传与版权检查...")
+        size_label = format_media_size(video_paths)
+        size_hint = f"（{size_label}）" if size_label else ""
+        await _notify_stage(on_stage, f"正在等待视频上传与版权检查{size_hint}...")
         video_link = await _read_studio_video_url(page)
 
         checks_tab = page.locator(STUDIO_STEP_CHECKS).first
@@ -565,27 +573,69 @@ async def publish_youtube(
             await DEFAULT_HUMAN_ENGINE.click_locator(checks_tab, page=page, timeout=4000)
             await human_wait(page, 1200)
 
-        # 等待视频上传完成（最久 upload_timeout_seconds 秒）
-        deadline = asyncio.get_running_loop().time() + max(30, int(upload_timeout_seconds))
-        while asyncio.get_running_loop().time() < deadline:
-            if not video_link:
-                video_link = await _read_studio_video_url(page)
-            checks_done = await page.locator(
-                'ytcp-video-upload-progress[checks-summary-status-v2="UPLOAD_CHECKS_DATA_SUMMARY_STATUS_COMPLETED"]'
-            ).count()
-            progress_text = await page.evaluate(
-                """() => {
-                    const el = document.querySelector('ytcp-video-upload-progress .progress-label');
-                    return el ? (el.innerText || '') : '';
-                }"""
-            )
-            pl = str(progress_text or "").lower()
-            if checks_done > 0 or any(k in pl for k in ("checks complete", "finished processing", "处理完毕", "检查完毕", "未发现问题")):
-                break
-            # 若已生成视频链接且不再显示 Uploading 百分比，可进入 Visibility 步骤
-            if video_link and "uploading" not in pl and "正在上传" not in pl and "%" not in pl:
-                break
-            await human_wait(page, 1800)
+        # 等待视频上传与检查完成（进度推进时自动续期，停滞或达到总上限则明确报错）
+        net_monitor = attach_upload_activity_monitor(page)
+        tracker = UploadProgressTracker(max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS)))
+        last_prog_text = ""
+        upload_completed = False
+        try:
+            while True:
+                if not video_link:
+                    video_link = await _read_studio_video_url(page)
+                checks_done = await page.locator(
+                    'ytcp-video-upload-progress[checks-summary-status-v2="UPLOAD_CHECKS_DATA_SUMMARY_STATUS_COMPLETED"]'
+                ).count()
+                progress_text = await page.evaluate(
+                    """() => {
+                        const el = document.querySelector('ytcp-video-upload-progress .progress-label');
+                        return el ? (el.innerText || '').trim() : '';
+                    }"""
+                )
+                pt = str(progress_text or "").strip()
+                pl = pt.lower()
+                if any(err_k in pl for err_k in (
+                    "upload failed", "processing abandoned", "couldn't process",
+                    "duplicate upload", "上传失败", "处理已中止", "无法处理",
+                )):
+                    return False, "", f"YouTube Studio 视频上传或处理失败：{pt}"
+                if checks_done > 0 or any(k in pl for k in (
+                    "checks complete", "finished processing", "处理完毕", "检查完毕", "未发现问题",
+                )):
+                    upload_completed = True
+                    break
+                still_uploading = ("uploading" in pl or "正在上传" in pl or "%" in pl)
+                # 若已生成视频链接且不再显示 Uploading 百分比，可进入 Visibility 步骤
+                if video_link and not still_uploading:
+                    upload_completed = True
+                    break
+                if pt:
+                    phase = "uploading" if still_uploading else "processing"
+                    tracker.note_activity(f"{phase}:{pt}", phase=phase, label=pt)
+                    if pt != last_prog_text:
+                        last_prog_text = pt
+                        await _notify_stage(on_stage, f"正在等待 YouTube 视频上传与处理（{pt}）...")
+                if net_monitor.consume_new():
+                    tracker.note_pulse(phase="uploading")
+                reason = tracker.timeout_reason()
+                if reason:
+                    if still_uploading or not video_link:
+                        size_part = f"文件 {size_label}，" if size_label else ""
+                        prog_part = f"最后进度：{pt}，" if pt else ""
+                        hint = (
+                            "可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试"
+                            if reason == "hard_cap"
+                            else "长时间无上传进展，请检查账号代理带宽或网络稳定性后重试"
+                        )
+                        return False, "", (
+                            f"YouTube 视频上传超时（{size_part}{prog_part}"
+                            f"已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
+                        )
+                    # 上传与视频链接均已就绪，仅高画质/版权复检耗尽预算时继续进入可见性发布步骤
+                    break
+                await human_wait(page, 1800)
+        finally:
+            net_monitor.detach()
+        _ = upload_completed
 
         # 4.5) 草稿模式：YouTube Studio 上传完毕后点击关闭弹窗即可自动保存为 Studio 草稿(Draft)，不点最终发布
         if save_as_draft:

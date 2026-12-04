@@ -24,6 +24,12 @@ from ...browser.human_interaction import (
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
+from .._upload_wait import (
+    DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+    UploadProgressTracker,
+    attach_upload_activity_monitor,
+    format_media_size,
+)
 
 PUBLISH_URL = "https://cp.kuaishou.com/article/publish/video"
 MANAGE_URL = "https://cp.kuaishou.com/article/manage/video"
@@ -241,11 +247,12 @@ async def _upload_error_message(page) -> str:
     return await _visible_text(page, _UPLOAD_ERR_KW)
 
 
-async def _wait_upload_complete(page, timeout_ms: int, on_stage=None) -> str:
-    """轮询 .ant-progress 上传进度与失败文案，完成后再提交发布。"""
-    deadline = asyncio.get_running_loop().time() + max(5.0, timeout_ms / 1000)
+async def _wait_upload_complete(page, timeout_ms: int, on_stage=None,
+                                net_monitor=None, size_label: str = "") -> str:
+    """轮询 .ant-progress 上传进度与失败文案（进度推进自动续期），完成后再提交发布。"""
+    tracker = UploadProgressTracker(max(30.0, timeout_ms / 1000.0))
     last_prog = ""
-    while asyncio.get_running_loop().time() < deadline:
+    while True:
         err = await _upload_error_message(page)
         if err:
             return f"快手媒体上传失败: {err}"
@@ -262,11 +269,23 @@ async def _wait_upload_complete(page, timeout_ms: int, on_stage=None) -> str:
                 continue
         if not busy_prog:
             return ""
+        tracker.note_activity(f"uploading:{busy_prog}", phase="uploading", label=busy_prog)
         if busy_prog != last_prog:
             last_prog = busy_prog
             await _notify_stage(on_stage, f"正在上传媒体（{busy_prog}）…")
+        if net_monitor is not None and net_monitor.consume_new():
+            tracker.note_pulse(phase="uploading")
+        reason = tracker.timeout_reason()
+        if reason:
+            size_part = f"文件 {size_label}，" if size_label else ""
+            prog_part = f"最后进度：{tracker.last_label}，" if tracker.last_label else ""
+            hint = (
+                "可在「系统设置 → 专家参数」调大「发布上传等待上限（秒）」后重试"
+                if reason == "hard_cap"
+                else "长时间无进展，请检查网络或视频格式/大小后重试"
+            )
+            return f"快手媒体上传超时（{size_part}{prog_part}已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
         await human_wait(page, 1200)
-    return "快手媒体上传超时，请检查视频格式/大小后重试"
 
 
 async def _wait_editor(page, timeout_ms: int) -> bool:
@@ -447,6 +466,7 @@ async def publish_kuaishou(mgr: BrowserManager, identity: Identity,
                            storage_state_json: str, media_type: str, title: str,
                            desc: str, media_paths: List[str], topics: str = "",
                            headed: bool = True, timeout_seconds: int = 180,
+                           upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
                            visibility: str = "public", allow_save: bool = True,
                            cover_path: str = "", save_as_draft: bool = False,
                            on_submit: Callable[[], object | Awaitable[object]] | None = None,
@@ -524,30 +544,47 @@ async def publish_kuaishou(mgr: BrowserManager, identity: Identity,
                 return False, "", "未找到“上传图文”标签(发布页可能改版)"
             await human_wait(page, 700)
 
-        if not await _upload_files(page, media_type, files):
-            await _dump(page, "upload-failed")
-            return False, "", "上传文件失败:未找到可用的快手上传入口"
+        eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
+        size_label = format_media_size(files)
+        net_monitor = attach_upload_activity_monitor(page)
+        try:
+            if not await _upload_files(page, media_type, files):
+                await _dump(page, "upload-failed")
+                return False, "", "上传文件失败:未找到可用的快手上传入口"
 
-        editor_timeout = 120000 if media_type == "video" else 45000
-        await _notify_stage(on_stage, "正在等待编辑页加载…")
-        if not await _wait_editor(page, editor_timeout):
-            await _dump(page, "no-editor")
-            return False, "", ("文件已选择，但上传后未进入编辑页。请查看弹出的快手窗口，"
-                                  "确认文件格式、尺寸或转码状态")
+            editor_timeout = (
+                min(300_000, max(120_000, eff_upload_timeout * 1000 // 3))
+                if media_type == "video"
+                else 60_000
+            )
+            await _notify_stage(on_stage, "正在等待编辑页加载…")
+            if not await _wait_editor(page, editor_timeout):
+                await _dump(page, "no-editor")
+                return False, "", ("文件已选择，但上传后未进入编辑页。请查看弹出的快手窗口，"
+                                      "确认文件格式、尺寸或转码状态")
 
-        await _dismiss_guides(page)
-        await _notify_stage(on_stage, "正在填写快手描述与可见权限…")
-        if body and not await _fill_first(page, _DESC_SEL, body):
-            await _dump(page, "no-editor-fill")
-            return False, "", "已上传媒体，但未找到作品描述输入框"
-        if not await _choose_visibility(page, visibility):
-            await _dump(page, "visibility-failed")
-            return False, "", f"未能设置快手查看权限({visibility})，已停止提交以保留你的权限设置"
-        # 当前快手图文页未提供稳定的“允许下载”控件；保留参数兼容队列模型。
-        _ = allow_save
-        await human_wait(page, 700)
+            await _dismiss_guides(page)
+            await _notify_stage(on_stage, "正在填写快手描述与可见权限…")
+            if body and not await _fill_first(page, _DESC_SEL, body):
+                await _dump(page, "no-editor-fill")
+                return False, "", "已上传媒体，但未找到作品描述输入框"
+            if not await _choose_visibility(page, visibility):
+                await _dump(page, "visibility-failed")
+                return False, "", f"未能设置快手查看权限({visibility})，已停止提交以保留你的权限设置"
+            # 当前快手图文页未提供稳定的“允许下载”控件；保留参数兼容队列模型。
+            _ = allow_save
+            await human_wait(page, 700)
 
-        upload_err = await _wait_upload_complete(page, editor_timeout, on_stage=on_stage)
+            upload_wait_ms = (
+                eff_upload_timeout * 1000
+                if media_type == "video"
+                else max(60_000, min(eff_upload_timeout, 180) * 1000)
+            )
+            upload_err = await _wait_upload_complete(
+                page, upload_wait_ms, on_stage=on_stage,
+                net_monitor=net_monitor, size_label=size_label)
+        finally:
+            net_monitor.detach()
         if upload_err:
             await _dump(page, "upload-err")
             return False, "", upload_err
