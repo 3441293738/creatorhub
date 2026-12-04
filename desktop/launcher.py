@@ -238,7 +238,13 @@ def update_health_check() -> int:
             os.environ["CREATORHUB_CONFIG_PATH"] = str(Path(temp) / "absent.yaml")
             import app as app_pkg
             from app.main import app, WEB_DIR
-            from app.platforms.douyin import DouyinClient
+            from app.platforms.douyin import (
+                DouyinClient,
+                DouyinOpenCliClient,
+                is_cli_meta_stale,
+                pick_authorized_cli_client,
+                publish_douyin_open_cli,
+            )
             from app.platforms.tiktok import TikTokNativeClient
             from app.platforms.bilibili import BilibiliClient, publish_bilibili, receive_bili_broadcast
             from app.platforms.rednote import RednoteApiClient, publish_rednote_browser
@@ -257,7 +263,7 @@ def update_health_check() -> int:
             from app.platforms.channels.local_ca import LocalCaManager
             from app.browser.human_interaction import HumanInteractionEngine
             from app.services import login_sessions, session_keepalive, thumb_cache
-            from app import ai_copywriting, pacing, reporting, risk_admin
+            from app import ai_copywriting, douyin_cli_settings, pacing, reporting, risk_admin
             from app.progress_hub import progress_hub
             from app.logging_setup import configure_logging, read_log_tail
             from app.diagnostics import build_diagnostic_summary, build_diagnostic_zip
@@ -285,6 +291,7 @@ def update_health_check() -> int:
             from app.agent import mcp_server as agent_mcp_server, tools as agent_tools
             from app.api import (
                 diagnostics as api_diagnostics,
+                douyin_cli as api_douyin_cli,
                 matrix as api_matrix,
                 progress as api_progress,
                 remix as api_remix,
@@ -304,7 +311,8 @@ def update_health_check() -> int:
             from imageio_ffmpeg import get_ffmpeg_exe
             import webview
             channels_js = Path(app_pkg.__file__).parent / "platforms" / "channels" / "js"
-            assert app and DouyinClient and TikTokNativeClient and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
+            assert app and DouyinClient and DouyinOpenCliClient and publish_douyin_open_cli and pick_authorized_cli_client and is_cli_meta_stale and TikTokNativeClient and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
+            assert douyin_cli_settings.export_douyin_cli_settings and api_douyin_cli.router
             assert InstagramClient and publish_instagram
             assert TwitterClient and publish_twitter
             assert FacebookClient and publish_facebook

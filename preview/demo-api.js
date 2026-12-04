@@ -318,8 +318,80 @@
     };
   }
 
+  const demoDouyinCli = {
+    installed: true,
+    version: "1.0.0",
+    binary_path: "C:\\Users\\Demo\\AppData\\Local\\douyin-open-cli\\bin\\douyin-open-cli.exe",
+    enabled: true,
+    use_for_publish: true,
+    use_for_comments_write: true,
+    use_for_comments_read: true,
+    use_for_account_works: true,
+    use_for_search: true,
+    use_for_health: true,
+    use_for_transcript: true,
+    timeout_seconds: 120,
+    douyin_publish_mode: "hybrid",
+    douyin_write_mode: "hybrid",
+    authorized_ids: new Set([1]),
+  };
+
+  function douyinCliPayload() {
+    const dyAccounts = accounts.filter(a => a.platform === "douyin").map(a => {
+      const authed = demoDouyinCli.authorized_ids.has(a.id);
+      return {
+        id: a.id,
+        nickname: a.nickname,
+        alias: "",
+        display_name: a.nickname,
+        douyin_id: a.douyin_id,
+        avatar: "",
+        status: a.status,
+        account_role: "hybrid",
+        cli_logged_in: authed,
+        cli_credential_status: authed ? "valid" : "missing",
+        cli_open_id: authed ? "_000DEMO_OPEN_ID_8888" : "",
+        cli_expires_at: authed ? iso(-3600 * 5) : "",
+        cli_token_expired: false,
+        cli_capabilities: authed
+          ? { publish: true, comment_write: true, comment_read: true, video_list: true, video_text: true, search: true }
+          : {},
+        cli_checked_at: iso(120) + "Z",
+      };
+    });
+    return {
+      platform: "douyin",
+      installed: demoDouyinCli.installed,
+      binary_path: demoDouyinCli.binary_path,
+      version: demoDouyinCli.version,
+      version_error: "",
+      supports_self_update: false,
+      guide_url: "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md",
+      notice_url: "https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html",
+      config: {
+        enabled: demoDouyinCli.enabled,
+        binary_path: "",
+        resolved_binary_path: demoDouyinCli.binary_path,
+        installed: demoDouyinCli.installed,
+        use_for_publish: demoDouyinCli.use_for_publish,
+        use_for_comments_write: demoDouyinCli.use_for_comments_write,
+        use_for_comments_read: demoDouyinCli.use_for_comments_read,
+        use_for_account_works: demoDouyinCli.use_for_account_works,
+        use_for_search: demoDouyinCli.use_for_search,
+        use_for_health: demoDouyinCli.use_for_health,
+        use_for_transcript: demoDouyinCli.use_for_transcript,
+        timeout_seconds: demoDouyinCli.timeout_seconds,
+        douyin_publish_mode: demoDouyinCli.douyin_publish_mode,
+        douyin_write_mode: demoDouyinCli.douyin_write_mode,
+        saved_fields: ["douyin_open_cli_enabled"],
+      },
+      authorized_count: dyAccounts.filter(a => a.cli_logged_in).length,
+      accounts: dyAccounts,
+    };
+  }
+
   const accounts = [
-    { id: 1, platform: "douyin", nickname: "示例账号 A", douyin_id: "creator_demo", sec_uid: "DEMO_DOUYIN_ACCOUNT", aweme_count: 56, follower_count: 1280, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 2, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
+    { id: 1, platform: "douyin", nickname: "示例账号 A", douyin_id: "creator_demo", sec_uid: "DEMO_DOUYIN_ACCOUNT", aweme_count: 56, follower_count: 1280, login_type: "browser", has_storage: true, has_creator: true, open_cli_authorized: true, status: "active", monitor_count: 2, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
     { id: 2, platform: "xhs", nickname: "小红书示例号", douyin_id: "red_demo", sec_uid: "DEMO_XHS_ACCOUNT", aweme_count: 24, follower_count: 860, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 1, created_at: iso(86400 * 3), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
     { id: 3, platform: "kuaishou", nickname: "快手示例号", douyin_id: "ks_demo", sec_uid: "DEMO_KS_ACCOUNT", aweme_count: 38, follower_count: 620, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 1, created_at: iso(86400 * 4), has_proxy: false, proxy_status: "unknown" },
     { id: 4, platform: "shipinhao", nickname: "视频号示例号", douyin_id: "channels_demo", sec_uid: "DEMO_CHANNELS_ACCOUNT", aweme_count: 18, follower_count: 430, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 0, created_at: iso(86400 * 5), has_proxy: false, proxy_status: "unknown" },
@@ -678,6 +750,7 @@
       ai_api_key_set: false, ai_config: demoAiConfig, ai_channels: demoAiChannels,
     };
     if (path === "/api/channels/protocol/status" || path === "/api/channels/protocol/config") return channelsProtoPayload();
+    if (path === "/api/douyin/open-cli/status") return douyinCliPayload();
     if (path === "/api/channels/protocol/discover") return { endpoints: [], wechat_processes: [], bridge: channelsProtoPayload().bridge };
     if (path === "/api/settings/engine") return {
       values: { ...engineValues }, defaults: engineDefaults, saved_fields: [],
@@ -967,6 +1040,37 @@
     let body = {};
     if (typeof rawBody === "string" && rawBody.trim()) {
       try { body = JSON.parse(rawBody); } catch (_) {}
+    }
+    if (path === "/api/douyin/open-cli/install") {
+      demoDouyinCli.installed = true;
+      demoDouyinCli.enabled = true;
+      return { ok: true, version: demoDouyinCli.version, binary_path: demoDouyinCli.binary_path, status: douyinCliPayload() };
+    }
+    if (/^\/api\/douyin\/open-cli\/accounts\/\d+\/probe$/.test(path)) {
+      const aid = Number(path.split("/")[5] || 1);
+      const acc = accounts.find(a => a.id === aid) || accounts[0];
+      return {
+        ok: true,
+        account: { id: acc.id, nickname: acc.nickname, douyin_id: acc.douyin_id },
+        profile: { nickname: acc.nickname, follower_count: acc.follower_count, aweme_count: acc.aweme_count },
+        checks: [
+          { key: "profile", label: "账号资料", ok: true, detail: `${acc.nickname} · ${acc.follower_count} 粉丝 · ${acc.aweme_count} 作品` },
+          { key: "works", label: "作品列表", ok: true, detail: "抽检获取到 5 条公开作品" },
+          { key: "comments", label: "作品评论", ok: true, detail: "可正常读取（抽检 3 条）" },
+          { key: "write_scopes", label: "投稿 / 评论 / 搜索授权", ok: true, detail: "已授予投稿、评论写入与 V3 搜索权限" },
+        ],
+      };
+    }
+    if (/^\/api\/douyin\/open-cli\/accounts\/\d+\/auth\/(begin|complete)$/.test(path)) {
+      const aid = Number(path.split("/")[5] || 1);
+      const acc = accounts.find(a => a.id === aid) || accounts[0];
+      demoDouyinCli.authorized_ids.add(aid);
+      return { ok: true, status: "logged_in", account: { id: acc.id, nickname: acc.nickname } };
+    }
+    if (/^\/api\/douyin\/open-cli\/accounts\/\d+\/auth\/logout$/.test(path)) {
+      const aid = Number(path.split("/")[5] || 1);
+      demoDouyinCli.authorized_ids.delete(aid);
+      return { ok: true, logged_in: false };
     }
     if (path === "/api/channels/protocol/probe") return { ok: false, ready: false, configured: false, error: "在线演示模式不连接本机微信进程" };
     if (path === "/api/channels/protocol/proxy/start") {
@@ -1270,6 +1374,28 @@
       if (body.risk_control) Object.assign(demoRiskConfig.risk_control, body.risk_control);
       if (body.schedule) Object.assign(demoRiskConfig.schedule, body.schedule);
       return new Response(JSON.stringify({ ...demoRiskConfig, woken_tasks: 0 }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (url.pathname === "/api/douyin/open-cli/config") {
+      if (method === "PUT") {
+        const body = JSON.parse(init.body || "{}");
+        for (const k of [
+          "enabled", "use_for_publish", "use_for_comments_write", "use_for_comments_read",
+          "use_for_account_works", "use_for_search", "use_for_health", "use_for_transcript",
+          "timeout_seconds", "douyin_publish_mode", "douyin_write_mode",
+        ]) {
+          if (k in body) demoDouyinCli[k] = body[k];
+        }
+      } else if (method === "DELETE") {
+        demoDouyinCli.enabled = false;
+        demoDouyinCli.use_for_publish = true;
+        demoDouyinCli.use_for_comments_write = true;
+        demoDouyinCli.use_for_comments_read = true;
+        demoDouyinCli.use_for_account_works = true;
+        demoDouyinCli.use_for_search = true;
+        demoDouyinCli.use_for_health = true;
+        demoDouyinCli.use_for_transcript = true;
+      }
+      return new Response(JSON.stringify(douyinCliPayload()), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (url.pathname === "/api/channels/protocol/config") {
       if (method === "PUT") {
