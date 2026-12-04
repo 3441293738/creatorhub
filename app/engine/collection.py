@@ -322,11 +322,14 @@ class KeywordCollector(
         douyin_client = None
         xhs_client = None
         if job.platform == "douyin":
-            douyin_client = DouyinClient(
-                douyin_cookie_from_state(account.storage_state), identity.ua,
-                timeout=self.cfg.engine.request_timeout_seconds, proxy=proxy,
-                storage_state=account.storage_state,
-                **douyin_client_environment(identity))
+            dy_state = (getattr(account, "storage_state", "") or "") if account is not None else ""
+            dy_cookie = douyin_cookie_from_state(dy_state)
+            if dy_cookie:
+                douyin_client = DouyinClient(
+                    dy_cookie, identity.ua,
+                    timeout=self.cfg.engine.request_timeout_seconds, proxy=proxy,
+                    storage_state=dy_state,
+                    **douyin_client_environment(identity))
         elif job.platform == "xhs" and not self._xhs_browser_reads_enabled():
             cookie = cookie_str_from_state(account.storage_state)
             if not has_a1(cookie):
@@ -345,20 +348,28 @@ class KeywordCollector(
             if mode == "api":
                 # 纯 API：只创建 HTTP session，不启动 Chromium，也不给后续评论
                 # 路径传 page context。失败由任务记录，不做隐式浏览器回退。
-                self._progress(job_id, step="启动抖音 API 采集")
-                async with douyin_client.session_scope():
-                    return await self._run_keywords(
-                        job_id, job, account, keywords, proxy,
-                        douyin_client=douyin_client, context=None)
+                self._progress(job_id, step="启动抖音官方 CLI / API 采集")
+                if douyin_client is not None:
+                    async with douyin_client.session_scope():
+                        return await self._run_keywords(
+                            job_id, job, account, keywords, proxy,
+                            douyin_client=douyin_client, context=None)
+                return await self._run_keywords(
+                    job_id, job, account, keywords, proxy,
+                    douyin_client=None, context=None)
 
-            # Hybrid 先走 API；只有普通兼容性失败才允许浏览器回退。
+            # Hybrid 先走官方 CLI / API；只有普通兼容性失败才允许浏览器回退。
             # verification_required/风控/登录/网络信号由调度器冷却，不开浏览器。
             if mode == "hybrid":
-                self._progress(job_id, step="启动抖音 API 优先采集")
-                async with douyin_client.session_scope():
-                    return await self._run_keywords(
-                        job_id, job, account, keywords, proxy,
-                        douyin_client=douyin_client, context=None)
+                self._progress(job_id, step="启动抖音官方 CLI / API 优先采集")
+                if douyin_client is not None:
+                    async with douyin_client.session_scope():
+                        return await self._run_keywords(
+                            job_id, job, account, keywords, proxy,
+                            douyin_client=douyin_client, context=None)
+                return await self._run_keywords(
+                    job_id, job, account, keywords, proxy,
+                    douyin_client=None, context=None)
             self._progress(job_id, step="启动抖音可见采集窗口")
             async with self.browser.temporary_headed_context(identity) as context:
                 return await self._run_keywords(
@@ -708,17 +719,64 @@ class KeywordCollector(
                 detail_raw = raw
                 source = ""
                 if job.platform == "douyin":
-                    aweme = parse_aweme(raw, job.video_quality or "highest")
-                    if aweme is None and raw.get("aweme_id"):
+                    if raw.get("_cli_source") == "douyin_open_cli":
                         author = raw.get("author") or {}
+                        stats = raw.get("statistics") or {}
+                        vid_obj = raw.get("video") or {}
+                        cov_list = (vid_obj.get("cover") or {}).get("url_list") or []
+                        av_list = (author.get("avatar_thumb") or {}).get("url_list") or []
+                        dur_ms = int(vid_obj.get("duration") or 0)
                         aweme = Aweme(
-                            aweme_id=str(raw.get("aweme_id")),
+                            aweme_id=str(raw.get("aweme_id") or ""),
                             desc=(raw.get("desc") or "").strip(),
                             create_time=int(raw.get("create_time") or 0),
                             author_name=author.get("nickname") or "",
-                            media_type="images" if raw.get("images") else "video",
+                            media_type=str(raw.get("_cli_media_type") or "video"),
+                            cover=cov_list[0] if cov_list else None,
+                            like_count=int(stats.get("digg_count") or 0),
+                            comment_count=int(stats.get("comment_count") or 0),
+                            duration=int(dur_ms / 1000) if dur_ms else 0,
+                            avatar=av_list[0] if av_list else "",
+                            platform="douyin",
+                            source_url=str(raw.get("_cli_source_url") or ""),
                         )
-                        detail_error = "未取得媒体地址"
+                        # 仅当本任务需要下载媒体时，按需用原生 DouyinClient 补全无水印媒体直链
+                        if _collection_should_download(aweme, job) and douyin_client is not None and aweme.aweme_id:
+                            try:
+                                det = await douyin_client.fetch_video_detail(aweme.aweme_id)
+                                if det:
+                                    full_aw = parse_aweme(det, job.video_quality or "highest")
+                                    if full_aw is not None:
+                                        full_aw.like_count = max(full_aw.like_count, aweme.like_count)
+                                        full_aw.comment_count = max(full_aw.comment_count, aweme.comment_count)
+                                        if not full_aw.author_name:
+                                            full_aw.author_name = aweme.author_name
+                                        if not full_aw.desc:
+                                            full_aw.desc = aweme.desc
+                                        if not full_aw.cover:
+                                            full_aw.cover = aweme.cover
+                                        if not full_aw.avatar:
+                                            full_aw.avatar = aweme.avatar
+                                        if not full_aw.source_url:
+                                            full_aw.source_url = aweme.source_url
+                                        aweme = full_aw
+                                        detail_raw = det
+                            except Exception as exc:
+                                log.debug("抖音 CLI 搜索条目补全媒体详情失败(%s): %s", aweme.aweme_id, exc)
+                        if _collection_should_download(aweme, job) and not aweme.medias:
+                            detail_error = "官方 CLI 搜索已保存元数据，未能取得无水印媒体直链（可稍后点手动下载）"
+                    else:
+                        aweme = parse_aweme(raw, job.video_quality or "highest")
+                        if aweme is None and raw.get("aweme_id"):
+                            author = raw.get("author") or {}
+                            aweme = Aweme(
+                                aweme_id=str(raw.get("aweme_id")),
+                                desc=(raw.get("desc") or "").strip(),
+                                create_time=int(raw.get("create_time") or 0),
+                                author_name=author.get("nickname") or "",
+                                media_type="images" if raw.get("images") else "video",
+                            )
+                            detail_error = "未取得媒体地址"
                     token = ""
                 elif job.platform == "kuaishou":
                     aweme = parse_ks_feed(raw, job.video_quality or "highest")

@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
+
+from sqlmodel import select
 
 from app.account_lifecycle import AccountUnavailableError
 from app.browser import douyin_secure_post_api, post_bili_comment, post_channels_comment, post_comment_browser, post_facebook_comment, post_ig_comment, post_ks_comment, post_twitter_comment, post_youtube_comment
 from app.browser.tiktok_actions import post_tiktok_comment
 from app.db import get_session
 from app.engine.monitor_helpers import _AccountCheckBusy, log
-from app.models import CommentTask, DouyinAccount
+from app.models import CommentRecord, CommentTask, DouyinAccount, KeywordCollectionComment
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state
+from app.platforms.douyin.open_cli import (
+    DouyinOpenCliClient,
+    find_douyin_open_cli,
+    read_account_cli_meta,
+)
 from app.platforms.instagram import InstagramClient
 from app.platforms.xhs import comment_xhs_browser
 from app.risk import OperationKind, RiskCategory, classify_platform_error
@@ -119,7 +127,7 @@ class CommentTaskRunnerMixin:
                 if platform == "instagram" else "browser"
             )
             api_only = (
-                (platform == "douyin" and dy_write_mode == "api")
+                (platform == "douyin" and dy_write_mode in {"api", "cli"})
                 or (platform == "bilibili" and bili_write_mode == "api")
                 or (platform == "instagram" and ig_write_mode == "api")
             )
@@ -377,37 +385,115 @@ class CommentTaskRunnerMixin:
                         ),
                     )
                     result = "ok" if ok else ""
-            elif platform == "douyin" and dy_write_mode in {"api", "hybrid"}:
-                method = "api"
-                cookie = dy_cookie_from_state(state)
-                if not cookie:
-                    ok, err = False, "api_missing_cookie"
-                else:
-                    client = DouyinClient(
-                        cookie, ua,
-                        timeout=self.cfg.engine.request_timeout_seconds,
-                        proxy=proxy,
-                        **direct_environment)
-                    async with client.session_scope():
-                        ok, result, err = await client.post_comment(
-                            aweme_id, content, reply_comment_id=target_cid)
-                # Only a response that clearly rejected the POST (or requested
-                # browser security context) may enter the real UI fallback.
-                if (not ok and dy_write_mode == "hybrid"
-                        and not str(err or "").startswith("write_uncertain:")):
-                    category, _signal = classify_platform_error(err)
-                    if (
-                        str(err or "").startswith("api_requires_browser_security:")
-                        or category in {RiskCategory.BUSINESS, RiskCategory.RISK}
-                    ):
-                        ok, err = await post_comment_browser(
-                            self.browser, identity, aweme_id, content,
-                            reply_to_text=target_text if target_cid else "",
-                            require_reply=bool(target_cid),
-                            headed=(True if native_mode
-                                    else self.cfg.engine.comment_browser_headed))
-                        method = "browser_fallback"
-                        result = "ok" if ok else ""
+            elif platform == "douyin" and dy_write_mode in {"api", "hybrid", "cli"}:
+                data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
+                cli_path = str(getattr(self.cfg.engine, "douyin_open_cli_path", "") or "")
+                cli_enabled = (
+                    bool(getattr(self.cfg.engine, "douyin_open_cli_enabled", False))
+                    and bool(getattr(self.cfg.engine, "douyin_open_cli_use_for_comments_write", True))
+                )
+                cli_ready_for_hybrid = (
+                    cli_enabled
+                    and bool(find_douyin_open_cli(cli_path))
+                    and bool(read_account_cli_meta(data_dir, account_id).get("logged_in"))
+                )
+                cli_attempted = False
+                cli_submitted = {"flag": False}
+                if dy_write_mode == "cli" or (dy_write_mode == "hybrid" and cli_ready_for_hybrid):
+                    cli_attempted = True
+                    method = "open_cli"
+                    cli_client = DouyinOpenCliClient(
+                        binary_path=cli_path,
+                        data_dir=data_dir,
+                        account_id=account_id,
+                        timeout_seconds=float(
+                            getattr(self.cfg.engine, "douyin_open_cli_timeout_seconds", 120) or 120
+                        ),
+                    )
+
+                    def _on_cli_cmt_submit():
+                        cli_submitted["flag"] = True
+                        self._mark_write_submit(CommentTask, task_id, channel="api")
+
+                    # 自动识别目标评论层级：若 target_cid 本身是二级子回复，补齐 ReplyId（一级父评论）与 ReplyToReplyId（目标子回复）
+                    cli_reply_id = str(target_cid or "").strip()
+                    cli_reply_to_reply_id = ""
+                    if cli_reply_id.isdigit():
+                        parent_l1 = ""
+                        with get_session() as s:
+                            rec = s.exec(
+                                select(CommentRecord)
+                                .where(CommentRecord.aweme_id == aweme_id)
+                                .where(CommentRecord.comment_id == cli_reply_id)
+                            ).first()
+                            if rec and str(rec.reply_to or "").strip().isdigit():
+                                parent_l1 = str(rec.reply_to).strip()
+                            else:
+                                krec = s.exec(
+                                    select(KeywordCollectionComment)
+                                    .where(KeywordCollectionComment.aweme_id == aweme_id)
+                                    .where(KeywordCollectionComment.comment_id == cli_reply_id)
+                                ).first()
+                                if krec and str(krec.reply_to or "").strip().isdigit():
+                                    parent_l1 = str(krec.reply_to).strip()
+                        if parent_l1 and parent_l1 != "0" and parent_l1 != cli_reply_id:
+                            cli_reply_to_reply_id = cli_reply_id
+                            cli_reply_id = parent_l1
+
+                    ok, result, err = await cli_client.post_comment(
+                        aweme_id,
+                        content,
+                        reply_comment_id=cli_reply_id,
+                        reply_to_reply_id=cli_reply_to_reply_id,
+                        on_submit=_on_cli_cmt_submit,
+                    )
+                    if str(err or "").startswith("write_uncertain:"):
+                        uncertain = True
+
+                # 若非 cli-only，且官方 CLI 未成功且非不确定提交（尚未发包或网关明确拒绝），按混合策略回退 Web API / 浏览器
+                cli_definite_reject = (
+                    not ok
+                    and not uncertain
+                    and str(err or "").startswith((
+                        "api_rejected:",
+                        "cli_not_installed:",
+                        "cli_not_authorized:",
+                        "cli_scope_missing:",
+                        "invalid_aweme_id:",
+                    ))
+                )
+                if not ok and dy_write_mode != "cli" and not uncertain and (not cli_submitted["flag"] or cli_definite_reject):
+                    method = "api"
+                    cookie = dy_cookie_from_state(state)
+                    if not cookie:
+                        ok, err = False, (err if cli_attempted else "api_missing_cookie")
+                    else:
+                        client = DouyinClient(
+                            cookie, ua,
+                            timeout=self.cfg.engine.request_timeout_seconds,
+                            proxy=proxy,
+                            **direct_environment)
+                        async with client.session_scope():
+                            ok, result, err = await client.post_comment(
+                                aweme_id, content, reply_comment_id=target_cid)
+                    # Only a response that clearly rejected the POST (or requested
+                    # browser security context) may enter the real UI fallback.
+                    if (not ok and dy_write_mode == "hybrid"
+                            and identity is not None
+                            and not str(err or "").startswith("write_uncertain:")):
+                        category, _signal = classify_platform_error(err)
+                        if (
+                            str(err or "").startswith("api_requires_browser_security:")
+                            or category in {RiskCategory.BUSINESS, RiskCategory.RISK}
+                        ):
+                            ok, err = await post_comment_browser(
+                                self.browser, identity, aweme_id, content,
+                                reply_to_text=target_text if target_cid else "",
+                                require_reply=bool(target_cid),
+                                headed=(True if native_mode
+                                        else self.cfg.engine.comment_browser_headed))
+                            method = "browser_fallback"
+                            result = "ok" if ok else ""
             else:
                 method = "browser"
                 ok, err = await post_comment_browser(

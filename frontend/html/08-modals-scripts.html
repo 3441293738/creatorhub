@@ -153,6 +153,42 @@
   </div>
 </div>
 
+<div id="douyin-cli-auth-modal" class="pv-overlay" style="display:none" role="dialog" aria-modal="true"
+     aria-labelledby="dy-cli-auth-title" onclick="if(event.target.id==='douyin-cli-auth-modal')CreatorHubDouyinCli.closeAuthModal()">
+  <div class="rp-box dy-cli-modal-box">
+    <div class="ui-modal-head">
+      <div class="ui-modal-heading"><span class="ui-modal-icon" aria-hidden="true"><svg><use href="#i-qr"/></svg></span><h2 id="dy-cli-auth-title">抖音官方 CLI 扫码授权</h2></div>
+      <button class="pv-close" onclick="CreatorHubDouyinCli.closeAuthModal()" aria-label="关闭"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="dy-cli-qr-body">
+      <div class="dy-cli-qr-steps">
+        <span>1. 打开抖音扫一扫</span>
+        <span>2. 手机点击确认授权</span>
+        <span>3. 自动生效</span>
+      </div>
+      <div class="dy-cli-qr-frame">
+        <span class="dy-cli-qr-placeholder" id="dy-cli-auth-qr-loading">正在生成官方二维码…</span>
+        <img id="dy-cli-auth-qr" alt="抖音官方 CLI 授权二维码" hidden>
+      </div>
+      <div class="dy-cli-auth-pill" id="dy-cli-auth-status-wrap" role="status" aria-live="polite">
+        <span class="dy-cli-auth-dot"></span>
+        <span id="dy-cli-auth-status">准备中…</span>
+      </div>
+      <div class="dy-cli-qr-extra">
+        <a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener noreferrer">官方使用说明</a>
+        <button type="button" class="dy-cli-link-btn" id="dy-cli-copy-url-btn" hidden onclick="CreatorHubDouyinCli.copyVerificationUrl()">无法扫码？复制授权链接</button>
+      </div>
+    </div>
+    <div class="dy-cli-modal-footer">
+      <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.refreshQr()"><svg aria-hidden="true"><use href="#i-refresh"/></svg>换一个码</button>
+      <div class="dy-cli-modal-footer-right">
+        <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.closeAuthModal()">取消</button>
+        <button type="button" class="sm" onclick="CreatorHubDouyinCli.checkAuthOnce()"><svg aria-hidden="true"><use href="#i-check"/></svg>我已扫码，立即核对</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="risk-event-modal" class="pv-overlay" style="display:none" role="dialog" aria-modal="true"
      aria-labelledby="risk-event-title" onclick="if(event.target.id==='risk-event-modal')hideRiskEvents()">
   <div class="rp-box" style="width:min(94vw,840px);max-height:88vh;display:flex;flex-direction:column">

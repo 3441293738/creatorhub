@@ -50,6 +50,7 @@ from app.models import (
     RemixProject,
     ShareDownloadRecord,
 )
+from app.platforms.douyin.open_cli import read_account_cli_meta
 from app.platforms.rednote import has_web_session as rednote_has_web_session, weighted_truncate
 from app.platforms.xhs import has_creator_cookies
 from app.progress_hub import progress_hub
@@ -755,6 +756,13 @@ async def list_matrix_accounts(platform: str = ""):
             tags = _parse_account_tags(acc.tags)
             p_key = profile_keys.get(aid, "")
             t_roll = rollups.get(aid, {"total": 0, "pending": 0, "running": 0, "blocked": 0, "failed": 0})
+            cli_meta = (
+                read_account_cli_meta(
+                    Path(app_runtime.cfg.db_path).expanduser().resolve().parent, aid
+                )
+                if acc.platform == "douyin"
+                else {}
+            )
             items.append({
                 "id": aid,
                 "platform": acc.platform,
@@ -773,6 +781,8 @@ async def list_matrix_accounts(platform: str = ""):
                 "health_state": h_state,
                 "has_creator": has_creator,
                 "has_read_login": has_read,
+                "open_cli_authorized": bool(cli_meta.get("logged_in")),
+                "open_cli_open_id": str(cli_meta.get("open_id") or ""),
                 "login_type": "cookie" if acc.cookie else "scan",
                 "follower_count": int(acc.follower_count or 0) or fan_counts.get(aid, 0),
                 "following_count": int(acc.following_count or 0) or following_counts.get(aid, 0),

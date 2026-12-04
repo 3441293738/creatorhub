@@ -2838,14 +2838,24 @@ let qrTimer = null;
 let preLoginBrowserBackend = "default";
 let preLoginBrowserCatalog = null;
 function browserChoiceParts(choice) {
-  const [backend, runtimeId = ""] = String(choice || "default").split("::", 2);
-  return { backend: backend || "default", runtimeId };
+  const parts = String(choice || "default").split("::");
+  const backend = parts[0] || "default";
+  if (backend === "bitbrowser") {
+    return {
+      backend: "bitbrowser",
+      runtimeId: "",
+      externalProfileId: parts[1] || "",
+      externalProfileName: parts.slice(2).join("::") || "",
+    };
+  }
+  return { backend, runtimeId: parts[1] || "", externalProfileId: "", externalProfileName: "" };
 }
-function browserChoiceOptions(catalog, { localOnly = false } = {}) {
+function browserChoiceOptions(catalog, { localOnly = false, includeBitbrowser = true } = {}) {
   const backends = catalog.backends || [];
   const defaultBackend = backends.find(item => item.name === catalog.default);
   const local = backends.find(item => item.name === "local");
   const fingerprint = backends.find(item => item.name === "fingerprint_chromium");
+  const bitbrowser = backends.find(item => item.name === "bitbrowser");
   const runtimes = catalog.runtimes || [];
   const options = [];
   if (!localOnly || catalog.default === "local") options.push({
@@ -2867,6 +2877,11 @@ function browserChoiceOptions(catalog, { localOnly = false } = {}) {
     value: "fingerprint_chromium",
     label: fingerprint.label + (fingerprint.available ? "" : ` · 不可用：${fingerprint.detail || "未配置"}`),
     disabled: !fingerprint.available,
+  });
+  if (!localOnly && includeBitbrowser && bitbrowser) options.push({
+    value: "bitbrowser",
+    label: "比特浏览器（接管外部已养窗口）" + (bitbrowser.available ? "" : ` · 不可用：${bitbrowser.detail || "未配置"}`),
+    disabled: !bitbrowser.available,
   });
   return options;
 }
@@ -3550,8 +3565,10 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     toast("读取登录环境失败：" + e.message, "err");
     return null;
   }
-  const backendOpts = browserChoiceOptions(catalog, { localOnly: false });
-  const initialBackend = isXhs && preLoginBrowserBackend === "default" ? "local" : preLoginBrowserBackend;
+  const backendOpts = browserChoiceOptions(catalog, { localOnly: false, includeBitbrowser: true });
+  const initialRaw = browserChoiceParts(preLoginBrowserBackend).backend === "bitbrowser"
+    ? "bitbrowser" : preLoginBrowserBackend;
+  const initialBackend = isXhs && initialRaw === "default" ? "local" : initialRaw;
   const effectiveFor = val => {
     const parts = browserChoiceParts(val);
     return parts.backend === "default" ? catalog.default : parts.backend;
@@ -3561,6 +3578,8 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     _uiResolve = resolve; _uiCancelVal = null;
     let fpMode = "auto";
     let latestSummary = "";
+    let bitProfilesLoaded = false;
+    let bitProfiles = [];
     const body = $("ui-body");
     body.innerHTML = `
       <div class="prelogin-section">
@@ -3572,7 +3591,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
           ${backendOpts.map(o => `<option value="${esc(o.value)}"${o.value === initialBackend ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`).join("")}
         </select>
         <p class="prelogin-env-hint">${isXhs
-          ? "单号推荐使用系统 Chrome/CDP 原生环境；同机运营多个小红书号可选 Fingerprint Chromium 隔离底层硬件指纹。"
+          ? "单号推荐使用系统 Chrome/CDP 原生环境；同机多小红书号推荐 Fingerprint Chromium 或直接接管比特浏览器独立窗口。"
           : "扫码、Cookie 落地与后续任务共用同一独立 Profile，确保登录态与环境一致。"}</p>
         <div class="prelogin-fp-row" id="pl-fp-row" hidden>
           <div>
@@ -3584,8 +3603,19 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
             <button type="button" data-pl-fp="custom">下一步手动设置…</button>
           </div>
         </div>
+        <div id="pl-bitbrowser-row" hidden style="margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg-subtle,transparent)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+            <b style="font-size:12.5px">选择比特浏览器窗口</b>
+            <button type="button" class="ghost sm" id="pl-bit-refresh">${ic("i-refresh")}刷新列表</button>
+          </div>
+          <select id="pl-bit-select" style="width:100%;margin-bottom:8px" aria-label="比特浏览器窗口列表">
+            <option value="">正在读取比特浏览器窗口列表…</option>
+          </select>
+          <input id="pl-bit-manual" placeholder="或直接粘贴比特浏览器窗口 ID" style="width:100%">
+          <p class="mut" id="pl-bit-hint" style="font-size:11px;margin:6px 0 0">网络代理、WebRTC 与硬件指纹将完全由所选比特浏览器窗口托管；若该窗口内已登录此平台，也可在「账号管理 → 浏览器内核」直接免扫码导入。</p>
+        </div>
       </div>
-      <div class="prelogin-section" style="margin-bottom:0">
+      <div class="prelogin-section" id="pl-proxy-section" style="margin-bottom:0">
         <div class="prelogin-sec-head">
           <span class="prelogin-sec-title">${ic("i-globe")}<span>本次登录使用的代理</span></span>
           <span class="mut" style="font-size:11px">建议一号一独立代理防关联</span>
@@ -3596,12 +3626,51 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     const backendSel = $("pl-backend");
     enhanceSelect(backendSel);
     const fpRow = $("pl-fp-row");
+    const bitRow = $("pl-bitbrowser-row");
+    const bitSel = $("pl-bit-select");
+    const bitManual = $("pl-bit-manual");
+    const bitHint = $("pl-bit-hint");
+    const proxySection = $("pl-proxy-section");
+
+    const fetchBitProfiles = async () => {
+      bitSel.innerHTML = `<option value="">正在连接比特浏览器 Local API…</option>`;
+      try {
+        const res = await api("/api/external-browsers/bitbrowser/profiles?page=1&page_size=100");
+        bitProfiles = res.profiles || [];
+        bitProfilesLoaded = true;
+        if (!bitProfiles.length) {
+          bitSel.innerHTML = `<option value="">未读取到比特浏览器窗口，请在下方手动填写窗口 ID</option>`;
+        } else {
+          bitSel.innerHTML = `<option value="">— 请选择一个比特浏览器窗口 —</option>`
+            + bitProfiles.map(item => {
+              const boundSame = (item.bound_accounts || []).find(b => b.platform === pf);
+              const tag = boundSame ? ` [已绑定 ${boundSame.nickname}]` : "";
+              const seqTag = item.serial_number ? `#${item.serial_number} ` : "";
+              const label = `${seqTag}${item.name || item.profile_id} (${item.profile_id})${item.ip_country ? ` · ${item.ip_country}` : ""}${tag}`;
+              return `<option value="${esc(item.profile_id)}" data-name="${esc(item.name || "")}"${boundSame ? " disabled" : ""}>${esc(label)}</option>`;
+            }).join("");
+        }
+      } catch (err) {
+        bitSel.innerHTML = `<option value="">无法连接比特浏览器：${esc(err.message)}</option>`;
+        if (bitHint) bitHint.textContent = "请先启动并登录比特浏览器客户端，在「账号管理 → 浏览器内核」核对 Local API 地址/Token，或手动填写窗口 ID。";
+      }
+    };
+    const refreshBtn = $("pl-bit-refresh");
+    if (refreshBtn) refreshBtn.addEventListener("click", fetchBitProfiles);
+
     const syncOkLabel = () => {
-      const isFp = effectiveFor(backendSel.value) === "fingerprint_chromium";
+      const eff = effectiveFor(backendSel.value);
+      const isFp = eff === "fingerprint_chromium";
+      const isBit = eff === "bitbrowser";
       if (fpRow) fpRow.hidden = !isFp;
+      if (bitRow) bitRow.hidden = !isBit;
+      if (proxySection) proxySection.hidden = isBit;
+      if (isBit && !bitProfilesLoaded) fetchBitProfiles();
       const okBtn = $("ui-ok");
       if (okBtn && !_uiBusy) {
-        const nextTxt = (isFp && fpMode === "custom") ? "下一步：配置指纹" : "开始扫码登录";
+        const nextTxt = (isFp && fpMode === "custom")
+          ? "下一步：配置指纹"
+          : (isBit ? "启动比特浏览器并登录" : "开始扫码登录");
         okBtn.innerHTML = `<svg aria-hidden="true"><use href="#${(isFp && fpMode === "custom") ? "i-fingerprint" : "i-qr"}"/></svg>${esc(nextTxt)}`;
       }
     };
@@ -3626,11 +3695,25 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       },
     });
 
-    _uiGetVal = () => ({
-      browserBackend: backendSel.value,
-      fpMode: effectiveFor(backendSel.value) === "fingerprint_chromium" ? fpMode : "off",
-      choice: picker.getValue(),
-    });
+    _uiGetVal = () => {
+      const eff = effectiveFor(backendSel.value);
+      let resolvedBackend = backendSel.value;
+      let bitId = "";
+      let bitName = "";
+      if (eff === "bitbrowser") {
+        bitId = String((bitManual && bitManual.value.trim()) || (bitSel && bitSel.value) || "").trim();
+        const found = bitProfiles.find(item => item.profile_id === bitId);
+        bitName = found ? (found.name || "") : "";
+        resolvedBackend = `bitbrowser::${bitId}::${bitName}`;
+      }
+      return {
+        browserBackend: resolvedBackend,
+        isBitBrowser: eff === "bitbrowser",
+        bitId,
+        fpMode: eff === "fingerprint_chromium" ? fpMode : "off",
+        choice: eff === "bitbrowser" ? { proxy: "", mode: "direct" } : picker.getValue(),
+      };
+    };
     _uiOpen(
       `配置扫码登录环境 · ${pfName}`,
       domestic
@@ -3643,6 +3726,12 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
         busyText: "准备中",
         noticeText: latestSummary,
         submit: async payload => {
+          if (payload.isBitBrowser) {
+            if (!payload.bitId) {
+              throw new Error("请先选择一个比特浏览器窗口或手动输入窗口 ID");
+            }
+            return;
+          }
           await picker.validateAndCommitCustom(payload.choice);
         },
       },
@@ -3651,8 +3740,8 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
   });
 
   if (!result) return null;
-  preLoginBrowserBackend = result.browserBackend;
-  notifyProxyChoiceRisk(result.choice, pf);
+  preLoginBrowserBackend = result.isBitBrowser ? "bitbrowser" : result.browserBackend;
+  if (!result.isBitBrowser) notifyProxyChoiceRisk(result.choice, pf);
   let fingerprint = "";
   if (result.fpMode === "custom") {
     fingerprint = await configurePreLoginFingerprint(result.browserBackend, pf);
@@ -3666,9 +3755,14 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
 }
 function loginStartUrl(path, proxy, browserBackend) {
   const choice = browserChoiceParts(browserBackend);
-  return path + "?proxy=" + encodeURIComponent(proxy)
+  let url = path + "?proxy=" + encodeURIComponent(choice.backend === "bitbrowser" ? "" : proxy)
     + "&browser_backend=" + encodeURIComponent(choice.backend)
     + "&browser_runtime_id=" + encodeURIComponent(choice.runtimeId);
+  if (choice.backend === "bitbrowser" && choice.externalProfileId) {
+    url += "&external_profile_id=" + encodeURIComponent(choice.externalProfileId)
+      + "&external_profile_name=" + encodeURIComponent(choice.externalProfileName || "");
+  }
+  return url;
 }
 function loginStartOptions(fingerprint) {
   if (!fingerprint || typeof fingerprint !== "object") return { method: "POST" };
@@ -3695,7 +3789,9 @@ function loginEnvironmentText(env) {
   if (!env || !env.backend_label) return "";
   let text = env.backend_label;
   if (env.runtime_version && !text.includes(env.runtime_version)) text += " · " + env.runtime_version;
-  text += env.has_proxy ? " · 账号代理" : " · 本机直连";
+  text += env.browser === "bitbrowser"
+    ? " · 窗口独立代理/指纹"
+    : (env.has_proxy ? " · 账号代理" : " · 本机直连");
   if (env.fallback_reason) text += "（" + env.fallback_reason + "）";
   return text;
 }
@@ -4622,7 +4718,10 @@ async function refreshAccounts() {
     const proxyWarnDetail = pxWarnings.length
       ? `<div class="ic-text" style="font-size:11px;margin-top:3px;color:var(--warn)">${ic("i-info")}${esc(pxWarnTitle)}</div>`
       : "";
-    const proxyLine = a.has_proxy
+    const isBitBrowser = a.browser_backend === "bitbrowser";
+    const proxyLine = isBitBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">网络与代理 <span class="pill active">比特浏览器窗口托管</span>（${esc(a.external_profile_name || a.external_profile_id || "已绑定")}）</div>`
+      : a.has_proxy
       ? `<div class="mut" style="font-size:11px;margin-top:2px">代理 <code>${esc(a.proxy)}</code> <span class="pill ${pxCls}">${pxText[a.proxy_status] || a.proxy_status}</span> ${sharedBadge}</div>${proxyWarnDetail}`
       : `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--warn)">${ic("i-info")}${esc(pxWarnTitle || "未配置代理（当前走本机直连；不拦截任务，同平台多账号建议配置独立代理防关联）")}</div>`;
     const browserLine = a.environment
@@ -4630,15 +4729,19 @@ async function refreshAccounts() {
       : "";
     const fingerprintPlace = [a.fingerprint_country, a.fingerprint_region, a.fingerprint_city]
       .filter(Boolean).join(" · ");
-    const fingerprintLine = a.fingerprint_ip
+    const fingerprintLine = isBitBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">指纹与 WebRTC <span class="pill active">比特浏览器内核托管</span> · ID <code>${esc(a.external_profile_id || "-")}</code></div>`
+      : a.fingerprint_ip
       ? `<div class="mut" style="font-size:11px;margin-top:2px">指纹 ${esc(a.fingerprint_id || "-")} · IP ${esc(a.fingerprint_ip)} · ${esc(fingerprintPlace || a.fingerprint_timezone || "未知地区")}${a.exit_ip && !a.fingerprint_ip_matches_exit ? ' <span class="pill invalid">与当前出口不一致</span>' : ""}</div>`
       : `<div class="mut" style="font-size:11px;margin-top:2px">指纹尚未按出口 IP 生成</div>`;
-    const isolationLine = a.profile_isolated
+    const isolationLine = isBitBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境隔离 <span class="pill active">比特浏览器独立窗口 ${esc(a.external_profile_id || "")}</span></div>`
+      : a.profile_isolated
       ? `<div class="mut" style="font-size:11px;margin-top:2px">环境隔离 <span class="pill active">独立 Profile ${esc(a.profile_isolation_id || "")}</span></div>`
       : `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--danger)">${ic("i-info")}环境隔离异常：Profile 与其他账号重复或尚未分配</div>`;
     const environmentCheck = a.environment_check;
     const checkLine = environmentCheck && environmentCheck.enabled
-      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : "已提示"}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : " · 新环境首次启动自动打开"}</div>`
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : (isBitBrowser ? "可手动体检" : "已提示")}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : (isBitBrowser ? " · 支持随时打开 BrowserScan 自检" : " · 新环境首次启动自动打开")}</div>`
       : "";
     const reloginButton = isXhs && !a.has_read_login
       ? `<button class="sm warning-action" onclick="relogin(${a.id},'read')">补读取登录</button>`
@@ -4656,7 +4759,7 @@ async function refreshAccounts() {
           <div>
             <button type="button" class="wb-account-name" data-account-detail="${a.id}" aria-haspopup="dialog">${esc(a.nickname || "未命名账号")}${ic("i-next")}</button>
             <div class="wb-account-meta">${idline || `账号 #${a.id}`} · ${a.monitor_count || 0} 个监控</div>
-            <div class="wb-account-pills">${pill}${!a.has_proxy ? directPill : `<span class="pill ${pxCls}">${pxText[a.proxy_status] || "代理状态未知"}</span>${sharedBadge}`}</div>
+            <div class="wb-account-pills">${pill}${isBitBrowser ? `<span class="pill active" title="网络与硬件指纹由比特浏览器独立窗口托管">比特浏览器 · ${esc(a.external_profile_name || a.external_profile_id || "已绑定")}</span>` : (!a.has_proxy ? directPill : `<span class="pill ${pxCls}">${pxText[a.proxy_status] || "代理状态未知"}</span>${sharedBadge}`)}</div>
           </div>
         </div>
         <div data-account-info hidden><div class="wb-inspector-block"><h3>账号资料</h3><p>${idline}</p><p>${esc(detail)}</p></div>
@@ -7316,28 +7419,122 @@ async function setBrowserBackend(id) {
     return;
   }
   const isXhs = account.platform === "xhs";
-  const options = browserChoiceOptions(catalog, { localOnly: false });
-  const currentChoice = account.browser_backend === "fingerprint_chromium" && account.browser_runtime_id
-    ? `fingerprint_chromium::${account.browser_runtime_id}`
-    : (account.browser_backend || (isXhs ? "local" : "default"));
-  const selected = await uiSelect({
-    title: "账号浏览器环境",
-    hint: isXhs
-      ? `${account.nickname} · 单号推荐系统 Chrome/CDP；同机多小红书号推荐切换至 Fingerprint Chromium 隔离硬件指纹。`
-      : `${account.nickname} · 切换时会关闭该账号当前浏览器，下次任务使用新内核。`,
-    options,
-    value: currentChoice,
+  const options = browserChoiceOptions(catalog, { localOnly: false, includeBitbrowser: true });
+  const currentChoice = account.browser_backend === "bitbrowser"
+    ? "bitbrowser"
+    : account.browser_backend === "fingerprint_chromium" && account.browser_runtime_id
+      ? `fingerprint_chromium::${account.browser_runtime_id}`
+      : (account.browser_backend || (isXhs ? "local" : "default"));
+
+  const payload = await new Promise(resolve => {
+    _uiResolve = resolve; _uiCancelVal = null;
+    let bitProfiles = [];
+    let bitLoaded = false;
+    $("ui-body").innerHTML = `
+      <div class="form-field">
+        <label for="acc-be-select">浏览器内核 / 外部环境</label>
+        <select id="acc-be-select" style="width:100%">
+          ${options.map(o => `<option value="${esc(o.value)}"${o.value === currentChoice ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`).join("")}
+        </select>
+      </div>
+      <div id="acc-be-bit-box" hidden style="margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <b style="font-size:12.5px">绑定比特浏览器窗口</b>
+          <button type="button" class="ghost sm" id="acc-be-bit-refresh">${ic("i-refresh")}刷新窗口列表</button>
+        </div>
+        <select id="acc-be-bit-select" style="width:100%;margin-bottom:8px">
+          <option value="">正在读取比特浏览器窗口列表…</option>
+        </select>
+        <div class="form-grid cols-2">
+          <div class="form-field">
+            <label for="acc-be-bit-id">窗口 ID（id）</label>
+            <input id="acc-be-bit-id" value="${esc(account.external_profile_id || "")}" placeholder="如 2c9f5b...（可从上方列表选择）">
+          </div>
+          <div class="form-field">
+            <label for="acc-be-bit-name">窗口备注名（可选）</label>
+            <input id="acc-be-bit-name" value="${esc(account.external_profile_name || "")}" placeholder="便于账号列表展示">
+          </div>
+        </div>
+        <p class="mut" style="font-size:11px;margin:6px 0 0">切换为比特浏览器后，该账号的网络代理、WebRTC 与设备指纹由比特浏览器接管，小红书读写自动走浏览器通道。</p>
+      </div>`;
+    const sel = $("acc-be-select");
+    const bitBox = $("acc-be-bit-box");
+    const bitSel = $("acc-be-bit-select");
+    const bitIdInput = $("acc-be-bit-id");
+    const bitNameInput = $("acc-be-bit-name");
+    enhanceSelect(sel);
+
+    const fetchBit = async () => {
+      bitSel.innerHTML = `<option value="">正在连接比特浏览器 Local API…</option>`;
+      try {
+        const res = await api("/api/external-browsers/bitbrowser/profiles?page=1&page_size=100");
+        bitProfiles = res.profiles || [];
+        bitLoaded = true;
+        bitSel.innerHTML = `<option value="">— 从比特浏览器列表中选择 —</option>`
+          + bitProfiles.map(item => {
+            const boundOther = (item.bound_accounts || []).find(
+              b => b.platform === account.platform && Number(b.id) !== Number(account.id)
+            );
+            const selectedAttr = item.profile_id === (bitIdInput.value || "").trim() ? " selected" : "";
+            const seqTag = item.serial_number ? `#${item.serial_number} ` : "";
+            const label = `${seqTag}${item.name || item.profile_id} (${item.profile_id})${item.ip_country ? ` · ${item.ip_country}` : ""}${boundOther ? ` [已绑定 ${boundOther.nickname}]` : ""}`;
+            return `<option value="${esc(item.profile_id)}"${selectedAttr}${boundOther ? " disabled" : ""}>${esc(label)}</option>`;
+          }).join("");
+      } catch (err) {
+        bitSel.innerHTML = `<option value="">无法读取列表：${esc(err.message)}（可下方手填窗口 ID）</option>`;
+      }
+    };
+    bitSel.addEventListener("change", () => {
+      const picked = bitProfiles.find(item => item.profile_id === bitSel.value);
+      if (picked) {
+        bitIdInput.value = picked.profile_id;
+        if (!bitNameInput.value.trim() || bitProfiles.some(p => p.name === bitNameInput.value.trim())) {
+          bitNameInput.value = picked.name || "";
+        }
+      }
+    });
+    const refreshBtn = $("acc-be-bit-refresh");
+    if (refreshBtn) refreshBtn.addEventListener("click", fetchBit);
+
+    const syncBitBox = () => {
+      const isBit = browserChoiceParts(sel.value).backend === "bitbrowser";
+      bitBox.hidden = !isBit;
+      if (isBit && !bitLoaded) fetchBit();
+    };
+    sel.addEventListener("change", syncBitBox);
+
+    _uiGetVal = () => {
+      const choice = browserChoiceParts(sel.value);
+      return {
+        browser_backend: choice.backend,
+        browser_runtime_id: choice.runtimeId,
+        external_profile_id: choice.backend === "bitbrowser" ? bitIdInput.value.trim() : "",
+        external_profile_name: choice.backend === "bitbrowser" ? bitNameInput.value.trim() : "",
+      };
+    };
+    _uiOpen(
+      "账号浏览器环境",
+      isXhs
+        ? `${account.nickname} · 单号推荐系统 Chrome/CDP；多号推荐 Fingerprint Chromium 或绑定比特浏览器独立窗口。`
+        : `${account.nickname} · 切换时会关闭该账号当前浏览器，下次任务使用新内核。`,
+      {
+        okText: "保存切换",
+        wide: true,
+        submit: async val => {
+          if (val.browser_backend === "bitbrowser" && !val.external_profile_id) {
+            throw new Error("请先选择或填写一个比特浏览器窗口 ID");
+          }
+        },
+      },
+    );
+    syncBitBox();
   });
-  if (selected === null) return;
+  if (!payload) return;
   try {
-    const choice = browserChoiceParts(selected);
     const result = await api(`/api/accounts/${id}/browser-backend`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        browser_backend: choice.backend,
-        browser_runtime_id: choice.runtimeId,
-      }),
+      body: JSON.stringify(payload),
     });
     toast("浏览器环境已切换：" + loginEnvironmentText(result.environment), "ok");
     refreshAccounts();
@@ -7347,7 +7544,173 @@ async function setBrowserBackend(id) {
   }
 }
 
+let BITBROWSER_PROFILES = [];
+async function refreshBitbrowserPanel() {
+  const urlInput = $("bitbrowser-api-url");
+  if (!urlInput) return;
+  try {
+    const cfg = await api("/api/external-browsers/bitbrowser/config");
+    urlInput.value = cfg.api_url || "http://127.0.0.1:54345";
+    const keyInput = $("bitbrowser-api-key");
+    if (keyInput) {
+      keyInput.value = "";
+      keyInput.placeholder = cfg.api_key_set ? "已保存 Token（留空保持不变）" : "未开启接口 Token 校验可留空";
+    }
+    const closeIdle = $("bitbrowser-close-idle");
+    if (closeIdle) closeIdle.checked = cfg.close_on_idle !== false;
+  } catch (e) {
+    // 忽略初始化读取失败，保持默认值
+  }
+}
+
+async function saveBitbrowserConfig() {
+  const button = evtBtn();
+  const apiUrl = ($("bitbrowser-api-url") || {}).value || "";
+  const apiKey = ($("bitbrowser-api-key") || {}).value || "";
+  const closeIdle = Boolean(($("bitbrowser-close-idle") || {}).checked);
+  await withBusy(button, "保存中", async () => {
+    try {
+      await api("/api/external-browsers/bitbrowser/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_url: apiUrl.trim(),
+          api_key: apiKey.trim() || null,
+          close_on_idle: closeIdle,
+        }),
+      });
+      toast("比特浏览器配置已保存", "ok");
+      await refreshBitbrowserPanel();
+    } catch (e) {
+      toast("保存失败：" + e.message, "err");
+    }
+  });
+}
+
+async function testBitbrowserConnection() {
+  const button = evtBtn();
+  const pill = $("bitbrowser-status-pill");
+  const apiUrl = ($("bitbrowser-api-url") || {}).value || "";
+  const apiKey = ($("bitbrowser-api-key") || {}).value || "";
+  await withBusy(button, "检测中", async () => {
+    try {
+      const res = await api("/api/external-browsers/bitbrowser/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_url: apiUrl.trim() || null,
+          api_key: apiKey.trim() || null,
+        }),
+      });
+      if (pill) {
+        pill.className = "pill active";
+        pill.textContent = "已连接";
+      }
+      toast(res.message || "比特浏览器 Local API 连接正常", "ok");
+    } catch (e) {
+      if (pill) {
+        pill.className = "pill invalid";
+        pill.textContent = "未连接";
+      }
+      toast("检测失败：" + e.message, "err", 7000);
+    }
+  });
+}
+
+function renderBitbrowserProfiles() {
+  const table = $("bitbrowser-profiles-table");
+  if (!table) return;
+  const query = String(($("bitbrowser-profile-search") || {}).value || "").trim().toLowerCase();
+  const rows = BITBROWSER_PROFILES.filter(item => {
+    if (!query) return true;
+    return [item.name, item.profile_id, item.serial_number, item.group_name, item.remark, item.ip, item.ip_country, item.proxy_label]
+      .some(v => String(v || "").toLowerCase().includes(query));
+  });
+  table.querySelector("tbody").innerHTML = rows.map(item => {
+    const boundHtml = (item.bound_accounts || []).map(
+      b => `<span class="pill active" style="margin-right:4px">${esc((typeof PF_NAME !== "undefined" && PF_NAME[b.platform]) || b.platform)} · ${esc(b.nickname)}</span>`
+    ).join("");
+    const safeId = esc(item.profile_id);
+    const safeName = esc(item.name || item.profile_id);
+    const netText = [item.ip_country, item.ip || item.proxy_label].filter(Boolean).join(" · ") || "代理由窗口内配置";
+    return `<tr>
+      <td>
+        <div><b>${safeName}</b> <code style="font-size:11px">${safeId}</code>${item.serial_number ? ` <span class="mut" style="font-size:11px">#${esc(item.serial_number)}</span>` : ""}</div>
+        ${item.remark ? `<div class="mut" style="font-size:11px;margin-top:2px">${esc(item.remark)}</div>` : ""}
+        ${boundHtml ? `<div style="margin-top:4px">${boundHtml}</div>` : ""}
+      </td>
+      <td>
+        <div style="font-size:12px">${esc(item.group_name || "默认分组")}</div>
+        <div class="mut" style="font-size:11px;margin-top:2px">${esc(netText)}</div>
+      </td>
+      <td class="acttd">
+        <button type="button" class="ghost sm" data-bit-import-id="${safeId}" data-bit-import-name="${esc(item.name || "")}" onclick="importBitbrowserAccount(this.dataset.bitImportId, this.dataset.bitImportName, this)">${ic("i-plus")}免扫码导入</button>
+      </td>
+    </tr>`;
+  }).join("") || empty(3, "未匹配到比特浏览器窗口", "i-inbox", "请确认比特浏览器已创建窗口或清空搜索词");
+}
+
+async function loadBitbrowserProfiles() {
+  const button = evtBtn();
+  const wrap = $("bitbrowser-profiles-wrap");
+  const pill = $("bitbrowser-status-pill");
+  const pfSel = $("bitbrowser-import-platform");
+  if (pfSel && typeof PLATFORM === "string" && [...pfSel.options].some(o => o.value === PLATFORM)) {
+    pfSel.value = PLATFORM;
+  }
+  await withBusy(button, "拉取中", async () => {
+    try {
+      const res = await api("/api/external-browsers/bitbrowser/profiles?page=1&page_size=100");
+      BITBROWSER_PROFILES = res.profiles || [];
+      if (wrap) wrap.hidden = false;
+      if (pill) {
+        pill.className = "pill active";
+        pill.textContent = `已连接 · ${BITBROWSER_PROFILES.length} 个窗口`;
+      }
+      renderBitbrowserProfiles();
+      toast(`已读取 ${BITBROWSER_PROFILES.length} 个比特浏览器窗口`, "ok");
+    } catch (e) {
+      if (pill) {
+        pill.className = "pill invalid";
+        pill.textContent = "连接失败";
+      }
+      toast("拉取比特浏览器窗口失败：" + e.message, "err", 7000);
+    }
+  });
+}
+
+async function importBitbrowserAccount(profileId, profileName, button) {
+  const pfSel = $("bitbrowser-import-platform");
+  const roleSel = $("bitbrowser-import-role");
+  const platform = (pfSel && pfSel.value) || (typeof PLATFORM === "string" ? PLATFORM : "xhs");
+  const accountRole = (roleSel && roleSel.value) || "publish";
+  await withBusy(button || evtBtn(), "导入中", async () => {
+    try {
+      const res = await api("/api/external-browsers/bitbrowser/import-account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profile_id: profileId,
+          profile_name: profileName || "",
+          platform,
+          account_role: accountRole,
+        }),
+      });
+      const acc = res.account || {};
+      toast(`已免扫码导入比特浏览器账号：${acc.nickname || profileId}`, "ok", 6000);
+      await Promise.all([
+        refreshAccounts(),
+        loadBitbrowserProfiles(),
+      ]);
+      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    } catch (e) {
+      toast("导入失败：" + e.message, "err", 8000);
+    }
+  });
+}
+
 async function refreshBrowserRuntimes() {
+  refreshBitbrowserPanel();
   const table = $("runtime-table");
   if (!table) return;
   try {
@@ -7528,7 +7891,7 @@ function uiFingerprintEditor(account, fp, options = {}) {
           </div>
           <div class="fp-config-row"><div><b>时区</b><span>可跟随来源 IP 匹配 IANA 时区</span></div>${modeButtons("timezone", [{value:"auto",label:"跟随 IP"},{value:"custom",label:"自定义"}], fp.timezone_mode || "auto")}</div>
           <div class="fp-mode-fields" data-fp-custom="timezone"><div class="form-field"><label for="fp-edit-timezone">IANA 时区</label><input id="fp-edit-timezone" value="${esc(fp.timezone || "Asia/Shanghai")}"></div></div>
-          <div class="fp-config-row"><div><b>WebRTC</b><span>隐藏模式阻止非代理 UDP 暴露本机 IP</span></div>${modeButtons("webrtc", [{value:"conceal",label:"隐藏"},{value:"allow",label:"允许"}], fp.webrtc_mode || "conceal")}</div>
+          <div class="fp-config-row"><div><b>WebRTC</b><span>隐藏模式阻止非代理 UDP 暴露真实 IP（推荐）；禁用模式同时屏蔽页面 WebRTC 与设备枚举接口</span></div>${modeButtons("webrtc", [{value:"conceal",label:"隐藏"},{value:"disable",label:"禁用"},{value:"allow",label:"允许"}], fp.webrtc_mode || "conceal")}</div>
           <div class="fp-config-row"><div><b>地理位置权限</b><span>控制网站读取浏览器定位的权限</span></div>${modeButtons("geo-permission", [{value:"ask",label:"询问"},{value:"allow",label:"允许"},{value:"deny",label:"禁止"}], fp.geolocation_permission || "allow")}</div>
           <div class="fp-config-row"><div><b>地理位置数据</b><span>可跟随来源 IP 自动生成坐标</span></div>${modeButtons("location", [{value:"auto",label:"跟随 IP"},{value:"custom",label:"自定义"}], fp.location_mode || "auto")}</div>
           <div class="form-grid fp-mode-fields" data-fp-custom="location">
@@ -8419,12 +8782,14 @@ async function delAccount(id) {
 // ─── API 兼容矩阵 / 多账号环境隔离 ───
 let TRANSPORT_MATRIX = null;
 function transportModeLabel(mode) {
-  return ({ api: "API 直连", browser: "浏览器", hybrid: "API → 浏览器回退",
-    auto: "原生协议优先", protocol: "仅原生协议",
+  return ({ api: "API 直连", browser: "浏览器", hybrid: "API / CLI → 浏览器回退",
+    cli: "官方 CLI", auto: "原生协议优先", protocol: "仅原生协议",
     manual: "人工草稿", unavailable: "当前不可用", deferred: "已暂缓" })[mode] || mode || "未知";
 }
 function transportModeTag(mode) {
-  const safe = ["api", "browser", "hybrid", "manual", "unavailable", "deferred"].includes(mode) ? mode : "manual";
+  const safe = ["api", "browser", "hybrid", "manual", "unavailable", "deferred"].includes(mode)
+    ? mode
+    : (mode === "cli" ? "api" : "manual");
   return `<span class="transport-mode ${safe}">${esc(transportModeLabel(mode))}</span>`;
 }
 function transportSupportTag(enabled, label) {
@@ -8436,7 +8801,7 @@ function transportRoute(platform, operation) {
   return TRANSPORT_MATRIX?.rows?.find(row => row.platform === platform && row.operation === operation) || null;
 }
 function transportSourceSuffix(source) {
-  const labels = { api: "API 直连", web_api: "API 直连", browser: "浏览器",
+  const labels = { api: "API 直连", web_api: "API 直连", open_cli: "官方 CLI", browser: "浏览器",
     browser_fallback: "浏览器回退", api_browser_context: "浏览器上下文 API" };
   return labels[source] ? ` · ${labels[source]}` : "";
 }
@@ -8448,10 +8813,10 @@ function renderTransportMatrix(data) {
   body.innerHTML = rows.length ? rows.map(row => `<tr>
     <td><b>${esc(platformNames[row.platform] || row.platform)}</b></td>
     <td>${esc(row.label || row.operation)}</td>
-    <td>${transportSupportTag(!!row.api, "API")}</td>
+    <td>${transportSupportTag(!!(row.api || row.cli), row.cli && !row.api ? "官方 CLI" : "API")}</td>
     <td>${transportSupportTag(!!row.browser, "浏览器")}</td>
     <td>${transportModeTag(row.effective_mode)}${row.configured_mode !== row.effective_mode ? `<div class="isolation-note">配置：${esc(transportModeLabel(row.configured_mode))}</div>` : ""}</td>
-    <td>${esc(row.reason || row.note || (row.fallback === "browser_on_confirmed_failure" ? "明确失败时回退；不确定写结果不重试" : "—"))}${row.platform === "shipinhao" && row.requires_channels_cdp ? `<div class="isolation-note"><a class="channels-inline-jump" href="#channels-protocol-card" onclick="event.preventDefault();openChannelsProtocolSettings()">${data?.settings?.channels_cdp_ready ? "管理本机微信通道 →" : "去配置本机微信通道 →"}</a></div>` : ""}</td>
+    <td>${esc(row.reason || row.note || (row.fallback === "browser_on_confirmed_failure" ? "明确失败时回退；不确定写结果不重试" : "—"))}${row.platform === "shipinhao" && row.requires_channels_cdp ? `<div class="isolation-note"><a class="channels-inline-jump" href="#channels-protocol-card" onclick="event.preventDefault();openChannelsProtocolSettings()">${data?.settings?.channels_cdp_ready ? "管理本机微信通道 →" : "去配置本机微信通道 →"}</a></div>` : ""}${row.platform === "douyin" && row.cli ? `<div class="isolation-note"><a class="channels-inline-jump" href="#douyin-cli-card" onclick="event.preventDefault();openDouyinCliSettings()">${data?.settings?.douyin_open_cli_ready ? "管理抖音官方 CLI →" : "去配置抖音官方 CLI →"}</a></div>` : ""}</td>
   </tr>`).join("") : empty(6, "尚无兼容矩阵", "i-info");
   const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
   isolation.innerHTML = accounts.length ? accounts.map(account => {
@@ -8722,6 +9087,7 @@ async function refreshAiSharedChannels() {
 }
 async function loadSettings() {
   globalThis.CreatorHubEngineSettings?.load();
+  globalThis.CreatorHubDouyinCli?.load?.();
   globalThis.CreatorHubChannelsProtocol?.load?.();
   globalThis.CreatorHubDiagnostics?.load?.();
   if (typeof loadTranscriptSettings === "function") loadTranscriptSettings();
@@ -10241,6 +10607,824 @@ const CreatorHubDiagnostics = (() => {
 
 globalThis.CreatorHubDiagnostics = CreatorHubDiagnostics;
 
+// 10c-douyin-cli.js — 抖音官方开放 CLI (`douyin-open-cli`) 三步向导、自动保存配置、分账号扫码授权与连通实测。
+function openDouyinCliSettings() {
+  if (typeof switchTab === "function") switchTab("settings", true);
+  globalThis.CreatorHubWorkbench?.showSection?.("settings", "douyin-cli");
+  globalThis.CreatorHubDouyinCli?.load?.();
+}
+
+const CreatorHubDouyinCli = (() => {
+  let state = null;
+  let authPollTimer = null;
+  let authAccountId = 0;
+  let authPollingInFlight = false;
+  let lastVerificationUrl = "";
+  let accFilter = "all";
+  let accSearch = "";
+  let batchProbeRunning = false;
+  const probeResults = new Map();
+
+  function setMsg(text, tone = "") {
+    const el = $("dy-cli-msg");
+    if (!el) return;
+    el.textContent = text || "";
+    if (tone) el.dataset.tone = tone;
+    else el.removeAttribute("data-tone");
+  }
+
+  function setAuthMsg(text, tone = "") {
+    const el = $("dy-cli-auth-status");
+    const wrap = $("dy-cli-auth-status-wrap");
+    if (el) el.textContent = text || "";
+    if (wrap) {
+      if (tone) wrap.dataset.tone = tone;
+      else wrap.removeAttribute("data-tone");
+    }
+  }
+
+  function clearAuthPoll() {
+    if (authPollTimer) {
+      clearTimeout(authPollTimer);
+      authPollTimer = null;
+    }
+    authPollingInFlight = false;
+  }
+
+  function modeChipText(mode, enabled, flagOn) {
+    if (!enabled || !flagOn) return "未启用（浏览器）";
+    if (mode === "cli") return "仅官方 CLI";
+    if (mode === "hybrid") return "官方 CLI 优先";
+    if (mode === "api") return "网页 API";
+    return "仅浏览器（需切换）";
+  }
+
+  function updateStep(stepIdx, statusClass, numText, descText) {
+    const box = $(`dy-cli-step-${stepIdx}`);
+    const num = $(`dy-cli-step-${stepIdx}-num`);
+    const desc = $(`dy-cli-step-${stepIdx}-desc`);
+    if (box) box.className = `dy-cli-step${statusClass ? ` ${statusClass}` : ""}`;
+    if (num) num.textContent = numText;
+    if (desc) desc.textContent = descText;
+  }
+
+  function renderStatus(data) {
+    state = data || null;
+    const card = $("douyin-cli-card");
+    if (!card || !data) return;
+
+    const cfg = data.config || {};
+    const installed = Boolean(data.installed);
+    const enabled = Boolean(cfg.enabled);
+    const authCount = Number(data.authorized_count || 0);
+    const pubMode = String(cfg.douyin_publish_mode || "browser");
+    const writeMode = String(cfg.douyin_write_mode || "browser");
+    const pubActive = enabled && cfg.use_for_publish !== false && (pubMode === "hybrid" || pubMode === "cli");
+    const cmtActive = enabled && cfg.use_for_comments_write !== false && (writeMode === "hybrid" || writeMode === "cli");
+    const anyReadActive = enabled && (
+      cfg.use_for_comments_read !== false
+      || cfg.use_for_account_works !== false
+      || cfg.use_for_search !== false
+      || cfg.use_for_health !== false
+      || cfg.use_for_transcript !== false
+    );
+    const needsPolicyUpgrade = installed && authCount > 0 && (!enabled || (!pubActive && !cmtActive));
+
+    // 1. 三步进度条
+    updateStep(
+      1,
+      installed ? "is-done" : "is-warn",
+      installed ? "✓" : "1",
+      installed ? `已就绪${data.version ? ` v${data.version}` : ""}` : "点击下方按钮一键安装"
+    );
+    updateStep(
+      2,
+      authCount > 0 ? "is-done" : (installed ? "is-warn" : ""),
+      authCount > 0 ? "✓" : "2",
+      authCount > 0 ? `已有 ${authCount} 个抖音号授权` : "点击账号右侧「扫码授权」"
+    );
+    updateStep(
+      3,
+      (enabled && (pubActive || cmtActive || anyReadActive) && !needsPolicyUpgrade)
+        ? "is-done"
+        : (installed && authCount > 0 ? "is-warn" : ""),
+      (enabled && !needsPolicyUpgrade && authCount > 0) ? "✓" : "3",
+      !enabled
+        ? "总开关未开启"
+        : (pubActive || cmtActive)
+          ? `${pubActive ? "投稿" : ""}${pubActive && cmtActive ? "与" : ""}${cmtActive ? "评论" : ""}已走官方 CLI`
+          : "发布与评论仍为仅浏览器"
+    );
+
+    // 2. 顶部环境状态条
+    const badge = $("dy-cli-badge");
+    const verTag = $("dy-cli-ver-tag");
+    const summary = $("dy-cli-summary-text");
+    const installBtn = $("dy-cli-install-btn");
+
+    if (badge) {
+      if (installed && enabled && authCount > 0 && !needsPolicyUpgrade) {
+        badge.className = "pill active";
+        badge.textContent = `已生效 · ${authCount} 号已授权`;
+      } else if (installed && needsPolicyUpgrade) {
+        badge.className = "pill pending";
+        badge.textContent = `待开启推荐策略`;
+      } else if (installed && enabled) {
+        badge.className = "pill downloading";
+        badge.textContent = "已启用 · 待扫码授权";
+      } else if (installed) {
+        badge.className = "pill bare";
+        badge.textContent = "已安装 · 未启用";
+      } else {
+        badge.className = "pill pending";
+        badge.textContent = "未安装官方 CLI";
+      }
+    }
+    if (verTag) {
+      if (installed && data.version) {
+        verTag.textContent = `v${data.version}`;
+        verTag.hidden = false;
+      } else {
+        verTag.hidden = true;
+      }
+    }
+    if (summary) {
+      if (installed) {
+        const p = data.binary_path || "默认安装路径";
+        summary.textContent = p;
+        summary.title = p;
+      } else {
+        summary.textContent = "本机尚未检测到 douyin-open-cli，点击右侧按钮即可自动从官方源下载并完成 SHA-256 校验安装。";
+        summary.title = "";
+      }
+    }
+    if (installBtn) {
+      if (installed) {
+        installBtn.className = "ghost sm";
+        installBtn.innerHTML = `<svg aria-hidden="true"><use href="#i-download"/></svg>检查 / 更新`;
+      } else {
+        installBtn.className = "sm";
+        installBtn.innerHTML = `<svg aria-hidden="true"><use href="#i-download"/></svg>一键安装官方 CLI`;
+      }
+    }
+
+    // 3. 智能推荐横幅
+    const recBanner = $("dy-cli-recommend-banner");
+    if (recBanner) {
+      recBanner.hidden = !needsPolicyUpgrade;
+      if (needsPolicyUpgrade) {
+        const titleEl = $("dy-cli-recommend-title");
+        const descEl = $("dy-cli-recommend-desc");
+        if (titleEl) {
+          titleEl.textContent = !enabled
+            ? "账号已就绪，开启推荐配置即可生效"
+            : "就差最后一步：将发布与评论切换为官方 CLI 优先";
+        }
+        if (descEl) {
+          descEl.textContent = `已有 ${authCount} 个抖音号完成授权，但当前发布策略为「${pubMode === "browser" ? "仅浏览器" : pubMode}」、评论策略为「${writeMode === "browser" ? "仅浏览器" : writeMode}」。点击一键切换为「官方 CLI 优先（图文/草稿或失败自动回退浏览器）」。`;
+        }
+      }
+    }
+
+    // 4. 场景开关卡片
+    const setChecked = (id, val) => {
+      const el = $(id);
+      if (el) el.checked = Boolean(val);
+    };
+    setChecked("dy-cli-enabled", enabled);
+    setChecked("dy-cli-cap-publish", pubActive);
+    setChecked("dy-cli-cap-cmt-write", cmtActive);
+    setChecked("dy-cli-cap-cmt-read", cfg.use_for_comments_read !== false);
+    setChecked("dy-cli-cap-works", cfg.use_for_account_works !== false);
+    setChecked("dy-cli-cap-search", cfg.use_for_search !== false);
+    setChecked("dy-cli-cap-health", cfg.use_for_health !== false);
+    setChecked("dy-cli-cap-transcript", cfg.use_for_transcript !== false);
+
+    const setCardState = (cardId, tagId, on, labelText) => {
+      const c = $(cardId);
+      const t = $(tagId);
+      if (c) c.classList.toggle("is-on", Boolean(on));
+      if (t) t.textContent = labelText;
+    };
+    setCardState("dy-cli-card-publish", "dy-cli-tag-publish", pubActive, modeChipText(pubMode, enabled, cfg.use_for_publish !== false));
+    setCardState("dy-cli-card-cmt-write", "dy-cli-tag-cmt-write", cmtActive, modeChipText(writeMode, enabled, cfg.use_for_comments_write !== false));
+    setCardState("dy-cli-card-cmt-read", "dy-cli-tag-cmt-read", enabled && cfg.use_for_comments_read !== false, enabled && cfg.use_for_comments_read !== false ? "CLI 优先" : "未启用");
+    setCardState("dy-cli-card-works", "dy-cli-tag-works", enabled && cfg.use_for_account_works !== false, enabled && cfg.use_for_account_works !== false ? "CLI 优先" : "未启用");
+    setCardState("dy-cli-card-search", "dy-cli-tag-search", enabled && cfg.use_for_search !== false, enabled && cfg.use_for_search !== false ? "V3 搜索" : "未启用");
+    setCardState("dy-cli-card-health", "dy-cli-tag-health", enabled && cfg.use_for_health !== false, enabled && cfg.use_for_health !== false ? "免浏览器" : "未启用");
+    setCardState("dy-cli-card-transcript", "dy-cli-tag-transcript", enabled && cfg.use_for_transcript !== false, enabled && cfg.use_for_transcript !== false ? "免 ASR 加速" : "未启用");
+
+    // 5. 高级表单同步
+    if ($("dy-cli-path")) $("dy-cli-path").value = cfg.binary_path || "";
+    if ($("dy-cli-timeout")) $("dy-cli-timeout").value = String(cfg.timeout_seconds || 120);
+    if ($("dy-cli-pub-mode") && cfg.douyin_publish_mode) $("dy-cli-pub-mode").value = cfg.douyin_publish_mode;
+    if ($("dy-cli-write-mode") && cfg.douyin_write_mode) $("dy-cli-write-mode").value = cfg.douyin_write_mode;
+    if (typeof csSyncAll === "function") csSyncAll();
+
+    renderAccounts(Array.isArray(data.accounts) ? data.accounts : [], installed);
+  }
+
+  function sortAccountsForDisplay(accounts) {
+    return accounts
+      .map((acc, idx) => ({ acc, idx }))
+      .sort((a, b) => {
+        const aAuth = a.acc.cli_logged_in ? 1 : 0;
+        const bAuth = b.acc.cli_logged_in ? 1 : 0;
+        if (aAuth !== bAuth) return bAuth - aAuth;
+        return a.idx - b.idx;
+      })
+      .map(x => x.acc);
+  }
+
+  function renderAccounts(accounts, installed, { preserveScroll = true } = {}) {
+    const box = $("dy-cli-accounts-list");
+    const toolbar = $("dy-cli-acc-toolbar");
+    const filtersEl = $("dy-cli-acc-filters");
+    const summaryEl = $("dy-cli-acc-toolbar-summary");
+    const searchEl = $("dy-cli-acc-search");
+    const probeAllBtn = $("dy-cli-probe-all-btn");
+    const footEl = $("dy-cli-acc-foot");
+    if (!box) return;
+
+    const prevScroll = preserveScroll ? box.scrollTop : 0;
+
+    if (!accounts.length) {
+      if (toolbar) toolbar.hidden = true;
+      if (footEl) footEl.hidden = true;
+      box.classList.remove("is-compact", "is-scrollable");
+      box.innerHTML = `<div class="empty"><b>尚未添加抖音账号</b><span>请先在「账号矩阵」添加抖音账号，再回到这里一键扫码授权官方 CLI。</span></div>`;
+      return;
+    }
+
+    const sorted = sortAccountsForDisplay(accounts);
+    const totalCount = sorted.length;
+    const authedCount = sorted.filter(a => Boolean(a.cli_logged_in)).length;
+    const unauthedCount = totalCount - authedCount;
+
+    const showFilterTools = totalCount > 3;
+    const showBatchProbe = authedCount >= 2;
+
+    if (!showFilterTools) {
+      accFilter = "all";
+      accSearch = "";
+    }
+
+    if (toolbar) toolbar.hidden = !(showFilterTools || showBatchProbe);
+    if (filtersEl) {
+      filtersEl.hidden = !showFilterTools;
+      if (showFilterTools) {
+        if ($("dy-cli-cnt-all")) $("dy-cli-cnt-all").textContent = String(totalCount);
+        if ($("dy-cli-cnt-authed")) $("dy-cli-cnt-authed").textContent = String(authedCount);
+        if ($("dy-cli-cnt-unauthed")) $("dy-cli-cnt-unauthed").textContent = String(unauthedCount);
+        filtersEl.querySelectorAll(".dy-cli-filter-tab").forEach(btn => {
+          btn.classList.toggle("is-active", btn.dataset.filter === accFilter);
+        });
+      }
+    }
+    if (summaryEl) {
+      const showSummaryOnly = !showFilterTools && showBatchProbe;
+      summaryEl.hidden = !showSummaryOnly;
+      if (showSummaryOnly) {
+        summaryEl.textContent = `共 ${totalCount} 个抖音号 · ${authedCount} 个已授权（已授权账号已置前）`;
+      }
+    }
+    if (searchEl) {
+      searchEl.hidden = !showFilterTools;
+      if (showFilterTools && searchEl.value !== accSearch) searchEl.value = accSearch;
+    }
+    if (probeAllBtn) {
+      probeAllBtn.hidden = !showBatchProbe;
+      probeAllBtn.disabled = !installed || batchProbeRunning;
+    }
+
+    const kw = accSearch.trim().toLowerCase();
+    const filtered = sorted.filter(acc => {
+      if (accFilter === "authed" && !acc.cli_logged_in) return false;
+      if (accFilter === "unauthed" && acc.cli_logged_in) return false;
+      if (kw) {
+        const hay = [
+          acc.display_name,
+          acc.nickname,
+          acc.alias,
+          acc.douyin_id,
+          `#${acc.id}`,
+        ].filter(Boolean).join(" ").toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    const expandedProbeCount = filtered.reduce(
+      (n, acc) => n + (probeResults.get(Number(acc.id))?.checks?.length ? 1 : 0),
+      0
+    );
+    const isCompact = totalCount > 3;
+    const isScrollable = filtered.length > 4 || (filtered.length >= 3 && expandedProbeCount >= 2);
+    box.classList.toggle("is-compact", isCompact);
+    box.classList.toggle("is-scrollable", isScrollable);
+
+    if (!filtered.length) {
+      box.innerHTML = `<div class="dy-cli-acc-empty-filter">
+        <span>当前筛选条件下没有匹配的抖音账号（共 ${totalCount} 个账号）。</span>
+        <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.resetAccountFilters()">显示全部账号</button>
+      </div>`;
+      if (footEl) footEl.hidden = true;
+      return;
+    }
+
+    box.innerHTML = filtered.map(acc => {
+      const ok = Boolean(acc.cli_logged_in);
+      const expired = Boolean(acc.cli_token_expired);
+      const name = acc.display_name || acc.nickname || `抖音账号 #${acc.id}`;
+      const nickHint = (acc.alias && acc.nickname && acc.alias !== acc.nickname) ? `${acc.nickname} · ` : "";
+      const avatarHtml = acc.avatar
+        ? `<img class="dy-cli-avatar" src="${esc(acc.avatar)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-grid'"><span class="dy-cli-avatar-ph" style="display:none">${esc(name.slice(0, 1))}</span>`
+        : `<span class="dy-cli-avatar-ph">${esc(name.slice(0, 1))}</span>`;
+      const pill = ok
+        ? (expired
+          ? `<span class="pill pending">已授权 · 待自动续期</span>`
+          : `<span class="pill active">CLI 已授权</span>`)
+        : `<span class="pill bare">未授权</span>`;
+      const oidText = acc.cli_open_id ? ` · OpenID ${acc.cli_open_id.slice(0, 12)}…` : "";
+      const caps = acc.cli_capabilities || {};
+      const capLabels = [
+        ["publish", "视频投稿"],
+        ["comment_write", "发评论"],
+        ["comment_read", "读评论"],
+        ["search", "关键词搜索"],
+        ["video_text", "文案直取"],
+        ["video_list", "作品列表"],
+      ];
+      const capHtml = ok
+        ? capLabels.map(([k, lb]) =>
+          `<span class="dy-cli-cap-chip${caps[k] ? "" : " is-off"}">${caps[k] ? "✓" : "–"} ${esc(lb)}</span>`
+        ).join("")
+        : `<span class="mut" style="font-size:12px">点击右侧「扫码授权」后自动解锁视频投稿、评论与文案直取</span>`;
+
+      const disableAttr = installed ? "" : "disabled";
+      const actionsHtml = ok
+        ? `<button type="button" class="sm" ${disableAttr} onclick="CreatorHubDouyinCli.probeAccount(${acc.id})"><svg aria-hidden="true"><use href="#i-bolt"/></svg>检测连通</button>
+           <button type="button" class="ghost sm" ${disableAttr} onclick="CreatorHubDouyinCli.openAuthModal(${acc.id}, { force: true })">重新授权</button>
+           <button type="button" class="ghost sm danger" onclick="CreatorHubDouyinCli.logoutAccount(${acc.id})">退出</button>`
+        : `<button type="button" class="sm" ${disableAttr} onclick="CreatorHubDouyinCli.openAuthModal(${acc.id}, { force: false })"><svg aria-hidden="true"><use href="#i-qr"/></svg>扫码授权</button>`;
+
+      const probe = probeResults.get(Number(acc.id));
+      let probeHtml = "";
+      if (probe && Array.isArray(probe.checks) && probe.checks.length) {
+        probeHtml = `<div class="dy-cli-probe-box">${probe.checks.map(chk => `
+          <div class="dy-cli-probe-item">
+            <span class="dy-cli-probe-dot ${chk.ok ? "ok" : "err"}">${chk.ok ? "✓" : "!"}</span>
+            <div><b>${esc(chk.label)}</b>：<span class="mut">${esc(chk.detail)}</span></div>
+          </div>
+        `).join("")}</div>`;
+      }
+
+      return `<div class="dy-cli-acc-card${ok ? " is-authed" : ""}">
+        <div class="dy-cli-acc-main">
+          <div class="dy-cli-acc-id">
+            ${avatarHtml}
+            <div class="dy-cli-acc-names">
+              <div class="dy-cli-acc-name-row"><b>${esc(name)}</b>${pill}</div>
+              <div class="dy-cli-acc-sub">${esc(nickHint)}${esc(acc.douyin_id || `#${acc.id}`)}${esc(oidText)}</div>
+            </div>
+          </div>
+          <div class="dy-cli-acc-caps">${capHtml}</div>
+          <div class="dy-cli-acc-acts">${actionsHtml}</div>
+        </div>
+        ${probeHtml}
+      </div>`;
+    }).join("");
+
+    if (preserveScroll) box.scrollTop = prevScroll;
+
+    if (footEl) {
+      if (isScrollable) {
+        footEl.hidden = false;
+        const filterNote = (accFilter !== "all" || kw)
+          ? `当前显示 ${filtered.length} / ${totalCount} 个抖音号`
+          : `共 ${totalCount} 个抖音号（${authedCount} 已授权，已置前）`;
+        footEl.textContent = `${filterNote} · 列表区域可独立上下滚动，不影响下方场景配置`;
+      } else {
+        footEl.hidden = true;
+      }
+    }
+  }
+
+  function setAccountFilter(filter) {
+    accFilter = ["all", "authed", "unauthed"].includes(filter) ? filter : "all";
+    if (state) renderAccounts(Array.isArray(state.accounts) ? state.accounts : [], Boolean(state.installed), { preserveScroll: false });
+  }
+
+  function setAccountSearch(query) {
+    accSearch = String(query || "");
+    if (state) renderAccounts(Array.isArray(state.accounts) ? state.accounts : [], Boolean(state.installed), { preserveScroll: false });
+  }
+
+  function resetAccountFilters() {
+    accFilter = "all";
+    accSearch = "";
+    const searchEl = $("dy-cli-acc-search");
+    if (searchEl) searchEl.value = "";
+    if (state) renderAccounts(Array.isArray(state.accounts) ? state.accounts : [], Boolean(state.installed), { preserveScroll: false });
+  }
+
+  async function patchConfig(patch, okToast = "配置已保存并生效") {
+    try {
+      const data = await api("/api/douyin/open-cli/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      renderStatus(data);
+      setMsg(okToast + " ✓", "ok");
+      toast(okToast, "ok", 2600);
+      globalThis.CreatorHubEngineSettings?.load?.();
+      globalThis.CreatorHubTransportMatrix?.load?.();
+      return data;
+    } catch (e) {
+      setMsg("保存失败：" + e.message, "err");
+      toast("保存失败：" + e.message, "err", 6000);
+      await load();
+      return null;
+    }
+  }
+
+  async function onMasterToggle(checked) {
+    const cfg = state?.config || {};
+    const patch = { enabled: Boolean(checked) };
+    if (checked) {
+      if ((cfg.douyin_publish_mode || "browser") === "browser") {
+        patch.douyin_publish_mode = "hybrid";
+        patch.use_for_publish = true;
+      }
+      if ((cfg.douyin_write_mode || "browser") === "browser") {
+        patch.douyin_write_mode = "hybrid";
+        patch.use_for_comments_write = true;
+      }
+    }
+    await patchConfig(
+      patch,
+      checked ? "已开启抖音官方 CLI（默认优先走 CLI，失败自动回退浏览器）" : "已关闭抖音官方 CLI 通道"
+    );
+  }
+
+  async function onSceneToggle(scene, checked) {
+    const on = Boolean(checked);
+    const patch = {};
+    if (on && !state?.config?.enabled) {
+      patch.enabled = true;
+    }
+    if (scene === "publish") {
+      patch.use_for_publish = on;
+      patch.douyin_publish_mode = on ? "hybrid" : "browser";
+    } else if (scene === "comment_write") {
+      patch.use_for_comments_write = on;
+      patch.douyin_write_mode = on ? "hybrid" : "browser";
+    } else if (scene === "comment_read") {
+      patch.use_for_comments_read = on;
+    } else if (scene === "works") {
+      patch.use_for_account_works = on;
+    } else if (scene === "search") {
+      patch.use_for_search = on;
+    } else if (scene === "health") {
+      patch.use_for_health = on;
+    } else if (scene === "transcript") {
+      patch.use_for_transcript = on;
+    }
+    const labels = {
+      publish: on ? "视频投稿已切换为官方 CLI 优先" : "视频投稿已切回创作中心浏览器",
+      comment_write: on ? "评论发表已切换为官方 CLI 优先" : "评论发表已切回浏览器模式",
+      comment_read: on ? "已开启作品与全网评论官方 CLI 抓取" : "已关闭作品与全网评论官方 CLI 抓取",
+      works: on ? "已开启本账号作品官方 CLI 同步" : "已关闭本账号作品官方 CLI 同步",
+      search: on ? "已开启关键词爆款官方 V3 搜索采集" : "已关闭关键词爆款官方 V3 搜索采集",
+      health: on ? "已开启账号体检与粉丝快照官方 CLI 通道" : "已关闭账号体检官方 CLI 通道",
+      transcript: on ? "已开启抖音视频文案快速通道" : "已关闭抖音视频文案快速通道",
+    };
+    await patchConfig(patch, labels[scene] || "已更新场景设置");
+  }
+
+  async function applyRecommended() {
+    const btn = $("dy-cli-recommend-btn");
+    await withBusy(btn, "应用中…", async () => {
+      await patchConfig({
+        enabled: true,
+        use_for_publish: true,
+        use_for_comments_write: true,
+        use_for_comments_read: true,
+        use_for_account_works: true,
+        use_for_search: true,
+        use_for_health: true,
+        use_for_transcript: true,
+        douyin_publish_mode: "hybrid",
+        douyin_write_mode: "hybrid",
+      }, "已应用推荐配置：官方 CLI 优先，图文/草稿与异常自动回退浏览器");
+    });
+  }
+
+  async function load({ refresh = false } = {}) {
+    if (!$("douyin-cli-card")) return null;
+    try {
+      const url = refresh ? "/api/douyin/open-cli/status?refresh=true" : "/api/douyin/open-cli/status";
+      const data = await api(url);
+      renderStatus(data);
+      return data;
+    } catch (e) {
+      setMsg("读取官方 CLI 状态失败：" + e.message, "err");
+      return null;
+    }
+  }
+
+  async function save() {
+    const payload = {
+      enabled: Boolean($("dy-cli-enabled")?.checked),
+      binary_path: String($("dy-cli-path")?.value || "").trim(),
+      timeout_seconds: Math.max(15, Math.min(600, Number($("dy-cli-timeout")?.value || 120) || 120)),
+      douyin_publish_mode: String($("dy-cli-pub-mode")?.value || "hybrid"),
+      douyin_write_mode: String($("dy-cli-write-mode")?.value || "hybrid"),
+    };
+    if (payload.douyin_publish_mode === "hybrid" || payload.douyin_publish_mode === "cli") {
+      payload.use_for_publish = true;
+    }
+    if (payload.douyin_write_mode === "hybrid" || payload.douyin_write_mode === "cli") {
+      payload.use_for_comments_write = true;
+    }
+    const btn = $("dy-cli-save-btn");
+    await withBusy(btn, "保存中", async () => {
+      await patchConfig(payload, "抖音官方 CLI 高级配置已保存");
+    });
+  }
+
+  async function reset() {
+    if (!await uiConfirm({
+      title: "恢复默认配置",
+      message: "将重置抖音官方 CLI 开关与路径配置（不会删除已扫码授权的账号凭据）。确认继续？",
+      okText: "恢复默认",
+    })) return;
+    try {
+      const data = await api("/api/douyin/open-cli/config", { method: "DELETE" });
+      renderStatus(data);
+      setMsg("已恢复默认配置", "ok");
+      toast("已恢复抖音官方 CLI 默认配置", "ok");
+      globalThis.CreatorHubTransportMatrix?.load?.();
+    } catch (e) {
+      toast("重置失败：" + e.message, "err");
+    }
+  }
+
+  async function install() {
+    const btn = $("dy-cli-install-btn");
+    setMsg("正在从抖音开放平台官方源下载并校验 SHA-256，请稍候…");
+    await withBusy(btn, "安装中…", async () => {
+      try {
+        const res = await api("/api/douyin/open-cli/install", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enable_after_install: true }),
+        });
+        if (res.status) renderStatus(res.status);
+        else await load();
+        const msg = `安装成功：douyin-open-cli v${res.version || ""}（SHA-256 校验通过）`;
+        setMsg(msg, "ok");
+        toast(msg, "ok", 5000);
+        globalThis.CreatorHubEngineSettings?.load?.();
+        globalThis.CreatorHubTransportMatrix?.load?.();
+      } catch (e) {
+        setMsg("安装失败：" + e.message, "err");
+        toast("安装失败：" + e.message, "err", 8000);
+      }
+    });
+  }
+
+  function closeAuthModal() {
+    clearAuthPoll();
+    authAccountId = 0;
+    lastVerificationUrl = "";
+    const modal = $("douyin-cli-auth-modal");
+    if (modal) modal.style.display = "none";
+  }
+
+  async function copyVerificationUrl() {
+    if (!lastVerificationUrl) return;
+    try {
+      await navigator.clipboard.writeText(lastVerificationUrl);
+      toast("已复制官方授权链接", "ok", 2200);
+    } catch (_) {
+      toast("复制失败，请直接用抖音 App 扫码", "err");
+    }
+  }
+
+  function scheduleAuthPoll(delaySec) {
+    clearAuthPoll();
+    if (!authAccountId) return;
+    const ms = Math.max(2000, Math.min(15000, (Number(delaySec) || 3) * 1000));
+    authPollTimer = setTimeout(() => checkAuthOnce({ silentPending: true }), ms);
+  }
+
+  async function checkAuthOnce({ silentPending = false } = {}) {
+    if (!authAccountId || authPollingInFlight) return;
+    authPollingInFlight = true;
+    try {
+      const res = await api(`/api/douyin/open-cli/accounts/${authAccountId}/auth/complete`, { method: "POST" });
+      if (res.status === "logged_in") {
+        clearAuthPoll();
+        setAuthMsg("授权成功 ✓ 已自动保存到该账号独占凭据目录", "ok");
+        toast(`抖音官方 CLI 授权成功：${res.account?.nickname || `#${authAccountId}`}`, "ok", 4500);
+        await load();
+        if (typeof refreshAccounts === "function") refreshAccounts();
+        window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        setTimeout(() => closeAuthModal(), 800);
+        return;
+      }
+      if (res.status === "pending") {
+        if (!silentPending) setAuthMsg("尚未检测到手机端确认，请在抖音 App 内点击「确认授权」…");
+        scheduleAuthPoll(res.retry_after_seconds || 3);
+        return;
+      }
+      clearAuthPoll();
+      setAuthMsg(res.error || "二维码已失效，请点击左下角「换一个码」", "err");
+    } catch (e) {
+      clearAuthPoll();
+      setAuthMsg("核对授权状态失败：" + e.message, "err");
+    } finally {
+      authPollingInFlight = false;
+    }
+  }
+
+  async function openAuthModal(accountId, { force = false } = {}) {
+    clearAuthPoll();
+    authAccountId = Number(accountId || 0);
+    lastVerificationUrl = "";
+    if (!authAccountId) return;
+    const modal = $("douyin-cli-auth-modal");
+    if (!modal) {
+      openDouyinCliSettings();
+      return;
+    }
+    const title = $("dy-cli-auth-title");
+    const img = $("dy-cli-auth-qr");
+    const ph = $("dy-cli-auth-qr-loading");
+    const copyBtn = $("dy-cli-copy-url-btn");
+    if (title) title.textContent = `抖音官方 CLI 扫码授权 · 账号 #${authAccountId}`;
+    if (img) { img.hidden = true; img.src = ""; }
+    if (ph) { ph.hidden = false; ph.textContent = "正在生成官方二维码…"; }
+    if (copyBtn) copyBtn.hidden = true;
+    setAuthMsg("正在向抖音开放平台申请授权二维码…");
+    modal.style.display = "flex";
+
+    try {
+      const res = await api(`/api/douyin/open-cli/accounts/${authAccountId}/auth/begin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: Boolean(force) }),
+      });
+      if (title && res.account?.nickname) {
+        title.textContent = `扫码授权 · ${res.account.nickname}`;
+      }
+      if (res.status === "logged_in") {
+        if (ph) ph.textContent = "该账号已授权 ✓";
+        setAuthMsg("该账号已有有效官方 CLI 授权，可直接复用 ✓", "ok");
+        await load();
+        if (typeof refreshAccounts === "function") refreshAccounts();
+        window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        return;
+      }
+      if (img && res.qr_data_url) {
+        img.src = res.qr_data_url;
+        img.hidden = false;
+        if (ph) ph.hidden = true;
+      } else if (ph) {
+        ph.textContent = "二维码生成异常，请点击「换一个码」";
+      }
+      if (res.verification_url) {
+        lastVerificationUrl = res.verification_url;
+        if (copyBtn) copyBtn.hidden = false;
+      }
+      setAuthMsg("正在自动检测扫码结果，请在手机端点击确认…");
+      scheduleAuthPoll(res.retry_after_seconds || 3);
+    } catch (e) {
+      if (ph) ph.textContent = "加载失败";
+      setAuthMsg("发起授权失败：" + e.message, "err");
+      toast("发起官方 CLI 授权失败：" + e.message, "err", 6000);
+    }
+  }
+
+  async function refreshQr() {
+    if (!authAccountId) return;
+    await openAuthModal(authAccountId, { force: true });
+  }
+
+  async function probeAccount(accountId) {
+    const btn = evtBtn();
+    await withBusy(btn, "实测中…", async () => {
+      try {
+        const res = await api(`/api/douyin/open-cli/accounts/${accountId}/probe`, { method: "POST" });
+        probeResults.set(Number(accountId), res);
+        if (res.ok) {
+          const nick = res.profile?.nickname ? `「${res.profile.nickname}」` : "";
+          toast(`官方 CLI 实测通过 ✓ ${nick}可正常读取资料、作品与评论`, "ok", 5000);
+        } else {
+          toast(`官方 CLI 探测未通过：${res.error || res.profile_error || "请查看下方明细"}`, "err", 6500);
+        }
+        await load();
+      } catch (e) {
+        toast("探测失败：" + e.message, "err");
+      }
+    });
+  }
+
+  async function probeAllAuthorized() {
+    if (batchProbeRunning || !state?.installed) return;
+    const targets = sortAccountsForDisplay(Array.isArray(state.accounts) ? state.accounts : [])
+      .filter(a => Boolean(a.cli_logged_in));
+    if (!targets.length) {
+      toast("当前没有已授权的抖音账号可检测", "err");
+      return;
+    }
+    const btn = $("dy-cli-probe-all-btn");
+    const origHtml = btn ? btn.innerHTML : "";
+    batchProbeRunning = true;
+    if (btn) btn.disabled = true;
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const acc = targets[i];
+        if (btn) btn.textContent = `实测中 ${i + 1}/${targets.length}…`;
+        try {
+          const res = await api(`/api/douyin/open-cli/accounts/${acc.id}/probe`, { method: "POST" });
+          probeResults.set(Number(acc.id), res);
+          if (res.ok) okCount++;
+          else failCount++;
+        } catch (e) {
+          failCount++;
+          probeResults.set(Number(acc.id), {
+            ok: false,
+            checks: [{ key: "error", label: "连通探测", ok: false, detail: e.message || "请求失败" }],
+          });
+        }
+        if (state) {
+          renderAccounts(Array.isArray(state.accounts) ? state.accounts : [], Boolean(state.installed), { preserveScroll: true });
+        }
+      }
+      await load();
+      if (failCount === 0) {
+        toast(`全部实测通过 ✓ 共 ${okCount}/${targets.length} 个已授权账号接口正常`, "ok", 5000);
+      } else {
+        toast(`批量实测完成：${okCount} 个正常，${failCount} 个异常（请查看各卡片明细）`, "err", 6500);
+      }
+    } finally {
+      batchProbeRunning = false;
+      if (btn) {
+        btn.innerHTML = origHtml;
+        btn.disabled = !state?.installed;
+      }
+    }
+  }
+
+  async function logoutAccount(accountId) {
+    if (!await uiConfirm({
+      title: "退出官方 CLI 授权",
+      message: "将退出并删除该账号本地独占的 douyin-open-cli 凭据目录（不影响主站/创作者浏览器登录态）。确认继续？",
+      okText: "退出授权",
+      danger: true,
+    })) return;
+    try {
+      await api(`/api/douyin/open-cli/accounts/${accountId}/auth/logout`, { method: "POST" });
+      probeResults.delete(Number(accountId));
+      toast("已退出该账号的抖音官方 CLI 授权", "ok");
+      await load();
+      if (typeof refreshAccounts === "function") refreshAccounts();
+      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    } catch (e) {
+      toast("退出失败：" + e.message, "err");
+    }
+  }
+
+  return {
+    load,
+    save,
+    reset,
+    install,
+    onMasterToggle,
+    onSceneToggle,
+    applyRecommended,
+    openAuthModal,
+    closeAuthModal,
+    copyVerificationUrl,
+    checkAuthOnce,
+    refreshQr,
+    probeAccount,
+    probeAllAuthorized,
+    setAccountFilter,
+    setAccountSearch,
+    resetAccountFilters,
+    logoutAccount,
+  };
+})();
+
+globalThis.openDouyinCliSettings = openDouyinCliSettings;
+globalThis.CreatorHubDouyinCli = CreatorHubDouyinCli;
+
 // 11-share-notifications.js — 通用分享链接无水印下载、下载历史管理及通知渠道与 Webhook。
 // ─── 通用分享链接下载 ───
 let SHARE_LINKS = [], SHARE_LINK_INDEX = 0, SHARE_SOURCE = "", SHARE_ACCOUNTS = [];
@@ -10317,7 +11501,30 @@ function renderShareLinks(links) {
       · ${esc(link.host)}<br><code style="word-break:break-all">${esc(link.url)}</code></span>
     </label>`).join("");
   box.style.display = "block";
-  box.innerHTML = `<b>已识别 ${SHARE_LINKS.length} 条候选链接</b>${labels}`;
+  const multiHint = SHARE_LINKS.length > 1
+    ? ` <span class="mut" style="font-weight:400;font-size:12px">（当前仅下载选中的 1 条；若要全下请开启「全部链接」，或点右上角「清空」重新粘贴）</span>`
+    : "";
+  box.innerHTML = `<b>已识别 ${SHARE_LINKS.length} 条候选链接</b>${multiHint}${labels}`;
+}
+
+function clearShareText() {
+  clearTimeout(_SD_PASTE_TIMER);
+  const ta = $("sd-text");
+  if (ta) {
+    ta.value = "";
+    ta.focus();
+  }
+  SHARE_LINKS = [];
+  SHARE_LINK_INDEX = 0;
+  SHARE_SOURCE = "";
+  const box = $("sd-links");
+  if (box) {
+    box.style.display = "none";
+    box.innerHTML = "";
+  }
+  const msg = $("sd-msg");
+  if (msg) msg.textContent = "";
+  filterShareAccounts();
 }
 
 let _SD_PASTE_TIMER = null;

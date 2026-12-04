@@ -9084,6 +9084,671 @@
 .rx-asset-order-btn:disabled {
   opacity: 0.35;
 }
+
+/* ── 抖音官方开放 CLI (douyin-open-cli) 三步向导、账号卡片与扫码弹窗 ── */
+.dy-cli-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.dy-cli-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  transition: border-color .15s var(--ease), background .15s var(--ease);
+}
+.dy-cli-step.is-done {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--line));
+  background: color-mix(in srgb, var(--success-soft) 55%, var(--surface));
+}
+.dy-cli-step.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+}
+.dy-cli-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  flex: 0 0 24px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--mut);
+}
+.dy-cli-step.is-done .dy-cli-step-num {
+  background: var(--success);
+  border-color: var(--success);
+  color: #fff;
+}
+.dy-cli-step.is-warn .dy-cli-step-num {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #fff;
+}
+.dy-cli-step-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dy-cli-step-copy b {
+  font-size: 13px;
+  color: var(--fg-strong);
+  line-height: 1.3;
+}
+.dy-cli-step-copy span {
+  font-size: 11.5px;
+  color: var(--mut);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dy-cli-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.dy-cli-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.dy-cli-hero-left .pill {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.dy-cli-hero-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dy-cli-hero-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+.dy-cli-ver-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+.dy-cli-path-line {
+  font-size: 11.5px;
+  color: var(--mut);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 520px;
+}
+.dy-cli-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.dy-cli-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
+  background: color-mix(in srgb, var(--warn-soft) 65%, var(--surface));
+}
+.dy-cli-callout-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 320px;
+}
+.dy-cli-callout-copy b {
+  font-size: 13px;
+  color: var(--fg-strong);
+}
+.dy-cli-callout-copy span {
+  font-size: 12px;
+  color: var(--fg);
+  line-height: 1.45;
+}
+
+.dy-cli-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dy-cli-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dy-cli-section-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--fg-strong);
+}
+.dy-cli-section-head .sub {
+  font-size: 12px;
+  color: var(--mut);
+}
+
+.dy-cli-acc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dy-cli-acc-toolbar[hidden] {
+  display: none !important;
+}
+.dy-cli-filter-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+}
+.dy-cli-filter-tabs[hidden] {
+  display: none !important;
+}
+.dy-cli-filter-tab {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  min-height: 26px !important;
+  padding: 3px 10px !important;
+  border-radius: 7px !important;
+  font-size: 12px !important;
+  font-weight: 550 !important;
+  color: var(--mut) !important;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .14s var(--ease), color .14s var(--ease);
+}
+.dy-cli-filter-tab:hover {
+  color: var(--fg-strong) !important;
+}
+.dy-cli-filter-tab.is-active {
+  background: var(--surface) !important;
+  color: var(--fg-strong) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .08) !important;
+}
+.dy-cli-filter-cnt {
+  font-size: 11px;
+  opacity: .72;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.dy-cli-acc-toolbar-summary {
+  font-size: 12px;
+  color: var(--mut);
+}
+.dy-cli-acc-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.dy-cli-acc-search {
+  width: 204px;
+  min-height: 30px !important;
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+  border-radius: 9px !important;
+}
+.dy-cli-acc-search[hidden] {
+  display: none !important;
+}
+
+.dy-cli-acc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dy-cli-acc-list.is-compact {
+  gap: 8px;
+}
+.dy-cli-acc-list.is-compact .dy-cli-acc-card {
+  padding: 10px 13px;
+  gap: 8px;
+}
+.dy-cli-acc-list.is-compact .dy-cli-avatar,
+.dy-cli-acc-list.is-compact .dy-cli-avatar-ph {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+}
+.dy-cli-acc-list.is-scrollable {
+  max-height: 372px;
+  overflow-y: auto;
+  padding-right: 4px;
+  overscroll-behavior: contain;
+}
+.dy-cli-acc-list.is-scrollable::-webkit-scrollbar {
+  width: 6px;
+}
+.dy-cli-acc-list.is-scrollable::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dy-cli-acc-list.is-scrollable::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 999px;
+}
+.dy-cli-acc-foot {
+  font-size: 11.5px;
+  color: var(--mut);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dy-cli-acc-foot[hidden] {
+  display: none !important;
+}
+.dy-cli-acc-empty-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px dashed var(--line);
+  background: var(--surface-2);
+  font-size: 12.5px;
+  color: var(--mut);
+}
+.dy-cli-acc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  transition: border-color .15s var(--ease);
+}
+.dy-cli-acc-card.is-authed {
+  border-color: color-mix(in srgb, var(--success) 26%, var(--line));
+}
+.dy-cli-acc-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dy-cli-acc-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 190px;
+  flex: 1 1 220px;
+}
+.dy-cli-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: 0 0 38px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.dy-cli-avatar-ph {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  flex: 0 0 38px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 650;
+  background: var(--acc-soft);
+  color: var(--acc);
+  border: 1px solid var(--acc-ring);
+}
+.dy-cli-acc-names {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dy-cli-acc-name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.dy-cli-acc-name-row b {
+  font-size: 13.5px;
+  color: var(--fg-strong);
+}
+.dy-cli-acc-name-row .pill {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.dy-cli-acc-sub {
+  font-size: 11.5px;
+  color: var(--mut);
+}
+.dy-cli-acc-caps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1 1 240px;
+}
+.dy-cli-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  border: 1px solid color-mix(in srgb, var(--success) 26%, transparent);
+  background: var(--success-soft);
+  color: var(--success);
+}
+.dy-cli-cap-chip.is-off {
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--mut);
+}
+.dy-cli-acc-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.dy-cli-probe-box {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+}
+.dy-cli-probe-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.dy-cli-probe-dot {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+.dy-cli-probe-dot.ok { background: var(--success-soft); color: var(--success); }
+.dy-cli-probe-dot.err { background: var(--danger-soft); color: var(--danger); }
+
+.dy-cli-scene-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.dy-cli-scene-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color .15s var(--ease), background .15s var(--ease);
+}
+.dy-cli-scene-card:hover {
+  border-color: var(--acc-ring);
+}
+.dy-cli-scene-card.is-on {
+  border-color: color-mix(in srgb, var(--acc) 36%, var(--line));
+  background: color-mix(in srgb, var(--acc-soft) 35%, var(--surface));
+}
+.dy-cli-scene-card.is-wide {
+  grid-column: 1 / -1;
+}
+.dy-cli-scene-card input[type="checkbox"] {
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
+.dy-cli-scene-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 auto;
+}
+.dy-cli-scene-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dy-cli-scene-top b {
+  font-size: 13px;
+  color: var(--fg-strong);
+}
+.dy-cli-scene-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  background: var(--surface-2);
+  color: var(--mut);
+  border: 1px solid var(--line);
+}
+.dy-cli-scene-card.is-on .dy-cli-scene-tag {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 28%, transparent);
+}
+.dy-cli-scene-desc {
+  font-size: 11.8px;
+  color: var(--mut);
+  line-height: 1.45;
+}
+
+.dy-cli-note {
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.55;
+}
+
+/* ── 抖音官方 CLI 扫码授权弹窗 ── */
+.dy-cli-modal-box {
+  width: min(94vw, 440px) !important;
+  padding: 20px 22px 18px !important;
+}
+.dy-cli-qr-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0 12px;
+  text-align: center;
+}
+.dy-cli-qr-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--mut);
+}
+.dy-cli-qr-steps span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  color: var(--fg);
+  font-weight: 500;
+}
+.dy-cli-qr-frame {
+  width: 226px;
+  height: 226px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: var(--sh-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  margin: 2px auto 0;
+}
+.dy-cli-qr-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.dy-cli-qr-placeholder {
+  font-size: 12.5px;
+  color: #64748b;
+  padding: 16px;
+}
+.dy-cli-auth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  background: var(--info-soft);
+  color: var(--info);
+  border: 1px solid color-mix(in srgb, var(--info) 26%, transparent);
+  max-width: 100%;
+}
+.dy-cli-auth-pill[data-tone="ok"] {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 30%, transparent);
+}
+.dy-cli-auth-pill[data-tone="err"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.dy-cli-auth-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+.dy-cli-qr-extra {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--mut);
+}
+.dy-cli-link-btn {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 2px 4px !important;
+  min-height: 0 !important;
+  font-size: 12px !important;
+  color: var(--acc) !important;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dy-cli-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.dy-cli-modal-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.dy-cli-modal-footer button {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 760px) {
+  .dy-cli-stepper,
+  .dy-cli-scene-grid,
+  .dy-cli-probe-box {
+    grid-template-columns: 1fr;
+  }
+  .dy-cli-path-line {
+    max-width: 100%;
+  }
+  .dy-cli-acc-search {
+    width: 100%;
+  }
+  .dy-cli-modal-footer {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
 </style>
 <link rel="stylesheet" href="/static/appearance.css">
 <link rel="stylesheet" href="/static/workbench.css">
@@ -9389,6 +10054,62 @@
         <button class="ghost" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
       </div>
       <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+
+      <!-- 比特浏览器外部指纹浏览器接入 -->
+      <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line)">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <b style="font-size:14px">比特浏览器（BitBrowser）外部指纹浏览器</b>
+            <span class="pill bare" id="bitbrowser-status-pill" style="margin-left:8px">未检测</span>
+          </div>
+          <span class="mut" style="font-size:12px">接管本机已养好的比特浏览器窗口（指纹/代理/WebRTC 全权由比特浏览器托管，支持免扫码导入）</span>
+        </div>
+        <div class="form-grid cols-2" style="margin-bottom:10px">
+          <div class="form-field">
+            <label for="bitbrowser-api-url">Local API 地址</label>
+            <input id="bitbrowser-api-url" placeholder="http://127.0.0.1:54345" value="http://127.0.0.1:54345">
+          </div>
+          <div class="form-field">
+            <label for="bitbrowser-api-key">API Token / x-api-key（可选，留空表示不修改/免密）</label>
+            <input id="bitbrowser-api-key" type="password" autocomplete="off" placeholder="未开启接口 Token 校验可留空">
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+            <input id="bitbrowser-close-idle" type="checkbox" checked>
+            <span>空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口（不会关闭你手动打开的窗口）</span>
+          </label>
+          <div class="form-actions" style="margin:0">
+            <button type="button" class="ghost sm" onclick="saveBitbrowserConfig()"><svg><use href="#i-check"/></svg>保存配置</button>
+            <button type="button" class="ghost sm" onclick="testBitbrowserConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
+            <button type="button" class="ghost sm" onclick="loadBitbrowserProfiles()"><svg><use href="#i-refresh"/></svg>拉取窗口列表</button>
+          </div>
+        </div>
+        <div id="bitbrowser-profiles-wrap" hidden>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input id="bitbrowser-profile-search" placeholder="筛选窗口名称 / 序号 / ID / 分组 / IP…" style="flex:1;min-width:180px" oninput="renderBitbrowserProfiles()">
+            <select id="bitbrowser-import-platform" aria-label="导入目标平台" style="min-width:130px">
+              <option value="xhs">导入为小红书</option>
+              <option value="douyin">导入为抖音</option>
+              <option value="rednote">导入为海外小红书</option>
+              <option value="kuaishou">导入为快手</option>
+              <option value="shipinhao">导入为视频号</option>
+              <option value="bilibili">导入为哔哩哔哩</option>
+              <option value="tiktok">导入为 TikTok</option>
+              <option value="instagram">导入为 Instagram</option>
+              <option value="twitter">导入为 X (Twitter)</option>
+              <option value="facebook">导入为 Facebook</option>
+              <option value="youtube">导入为 YouTube</option>
+            </select>
+            <select id="bitbrowser-import-role" aria-label="导入账号角色" style="min-width:120px">
+              <option value="publish">发布主号（推荐）</option>
+              <option value="hybrid">综合账号</option>
+              <option value="crawler">采集小号</option>
+            </select>
+          </div>
+          <div class="table-wrap mini-table"><table id="bitbrowser-profiles-table" aria-label="比特浏览器窗口列表"><thead><tr><th>比特浏览器窗口</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
     </div>
 
     <!-- 代理池(提前配置好,账号从池里关联) -->
@@ -10360,7 +11081,10 @@
       </div>
       <div class="stack">
         <div>
-          <label class="field" for="sd-text">分享链接 / 分享口令 / 含中文和符号的完整文案</label>
+          <div class="row-between" style="margin-bottom:6px">
+            <label class="field" for="sd-text" style="margin:0">分享链接 / 分享口令 / 含中文和符号的完整文案</label>
+            <button type="button" class="ghost sm" id="sd-clear-btn" onclick="clearShareText()" title="清空输入框与已识别的候选链接"><svg aria-hidden="true"><use href="#i-x"/></svg>清空</button>
+          </div>
           <textarea id="sd-text" rows="5" onpaste="handleShareTextPaste()" placeholder="例如：复制这段内容，打开对应平台查看作品 https://v.douyin.com/xxxx/ 😄&#10;支持全角符号、HTML 实体、URL 编码、Unicode 转义和一段文字中的多个链接"></textarea>
         </div>
         <div class="form-grid cols-4">
@@ -11398,6 +12122,10 @@
                 <input id="engine-block_media_resources" name="block_media_resources" type="checkbox" disabled>
                 <span class="switch-copy"><b>浏览器采集时屏蔽图片/视频（省流量）</b><span>建议保持关闭。开启虽省流量，但可能导致部分页面数据加载不全。</span></span>
               </label>
+              <label class="switch-row" for="engine-browser_force_headed">
+                <input id="engine-browser_force_headed" name="browser_force_headed" type="checkbox" disabled>
+                <span class="switch-copy"><b>全平台后台任务强制使用有头浏览器（防无头特征打标）</b><span>开启后，抖音/快手/TikTok 等后台采集也以正常窗口停靠屏幕外运行，不再使用无头渲染；内存占用略增但显著降低平台标记概率。</span></span>
+              </label>
             </div>
             <details class="risk-module-details">
               <summary>展开：精细调整并发与内存上限 <span class="eng-summary-meta">并发项需重启生效</span></summary>
@@ -11459,12 +12187,22 @@
                     </select>
                   </div>
                   <div class="form-field">
-                    <label for="engine-douyin_write_mode">评论、关注与私信写入</label>
-                    <select id="engine-douyin_write_mode" name="douyin_write_mode" disabled title="推荐走真实浏览器模拟操作以对齐原生签名栈、降低风控概率；作品发布固定走创作中心浏览器">
-                      <option value="browser">仅浏览器模拟操作（推荐 · 防风控）</option>
-                      <option value="hybrid">API 优先，明确失败回退浏览器</option>
-                      <option value="api">仅 API 直连（不打开浏览器）</option>
+                    <label for="engine-douyin_publish_mode">作品发布通道</label>
+                    <select id="engine-douyin_publish_mode" name="douyin_publish_mode" disabled title="视频投稿与自定义封面可走抖音官方 CLI；图文与存草稿箱固定走创作中心浏览器">
+                      <option value="browser">仅创作中心浏览器（默认）</option>
+                      <option value="hybrid">官方 CLI 优先（视频），图文/草稿/失败回退浏览器</option>
+                      <option value="cli">仅官方 CLI（免开浏览器，仅支持普通视频投稿）</option>
                     </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="engine-douyin_write_mode">评论、关注与私信写入</label>
+                    <select id="engine-douyin_write_mode" name="douyin_write_mode" disabled title="推荐走真实浏览器或官方 CLI；选择官方 CLI 时评论发表与回复直接走抖音开放接口，免开浏览器">
+                      <option value="browser">仅浏览器模拟操作（推荐 · 防风控）</option>
+                      <option value="hybrid">CLI / API 优先，明确失败回退浏览器</option>
+                      <option value="cli">官方 CLI 优先（评论走官方接口，免开浏览器）</option>
+                      <option value="api">仅网页 API 直连（不打开浏览器）</option>
+                    </select>
+                    <p class="field-help">开启官方 CLI 并扫码授权后，视频投稿、评论与文案提取可走抖音官方开放接口。<a class="channels-inline-jump" href="#douyin-cli-card" onclick="event.preventDefault();openDouyinCliSettings()">前往抖音官方 CLI 配置 →</a></p>
                   </div>
                   <details class="eng-sub-details">
                     <summary>细分：本账号资料、粉丝、私信与弹幕读取通道</summary>
@@ -11484,10 +12222,19 @@
                 <div class="stack">
                   <div class="form-field">
                     <label for="engine-xhs_read_mode">作品与公开评论读取</label>
-                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="默认使用常驻签名客户端 API 直连，不打开页面；需要页面兼容时切浏览器">
-                      <option value="api">API 直连（推荐 · 不打开浏览器）</option>
-                      <option value="browser">浏览器页面</option>
+                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="API 直连适合采集小号；发布主号与绑定比特浏览器的账号会自动优先走浏览器通道防风控">
+                      <option value="api">API 直连（推荐采集小号 · 轻量不弹窗）</option>
+                      <option value="browser">浏览器页面（推荐主号 · 协议完全一致）</option>
                     </select>
+                  </div>
+                  <label class="switch-row" for="engine-xhs_publish_role_force_browser">
+                    <input id="engine-xhs_publish_role_force_browser" name="xhs_publish_role_force_browser" type="checkbox" disabled>
+                    <span class="switch-copy"><b>发布主号强制走浏览器读取与体检</b><span>推荐开启。标记为「发布主号」的小红书账号不混用算法直连，减少与真实浏览器的指纹割裂。</span></span>
+                  </label>
+                  <div class="form-field">
+                    <label for="engine-xhs_keepalive_interval_seconds">小红书保活体检间隔（分钟）</label>
+                    <input id="engine-xhs_keepalive_interval_seconds" name="xhs_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="10" required disabled>
+                    <p class="field-help">推荐 240 分钟（4 小时）并配合夜间静默，避免每 30 分钟机械心跳；填 0 表示跟随全局间隔。</p>
                   </div>
                   <div class="form-field">
                     <label for="engine-xhs_publish_mode">笔记发布方式</label>
@@ -11726,6 +12473,229 @@
         </div>
       </div>
     </form>
+  </div>
+  <!-- 抖音官方开放 CLI 可视化配置与分账号扫码授权 -->
+  <div class="card" id="douyin-cli-card" data-section="douyin-cli">
+    <div class="card-head">
+      <span class="card-ic"><svg aria-hidden="true"><use href="#i-bolt"/></svg></span>
+      <h2>抖音官方 CLI <span class="sub">douyin-open-cli · 三步开启官方稳定投稿、评论与文案直取</span></h2>
+    </div>
+    <div class="stack">
+      <!-- 1. 三步上手进度条 -->
+      <div class="dy-cli-stepper" aria-label="抖音官方 CLI 上手步骤">
+        <div class="dy-cli-step" id="dy-cli-step-1">
+          <span class="dy-cli-step-num" id="dy-cli-step-1-num">1</span>
+          <div class="dy-cli-step-copy">
+            <b>安装官方 CLI</b>
+            <span id="dy-cli-step-1-desc">正在检测…</span>
+          </div>
+        </div>
+        <div class="dy-cli-step" id="dy-cli-step-2">
+          <span class="dy-cli-step-num" id="dy-cli-step-2-num">2</span>
+          <div class="dy-cli-step-copy">
+            <b>抖音账号扫码授权</b>
+            <span id="dy-cli-step-2-desc">等待检查账号</span>
+          </div>
+        </div>
+        <div class="dy-cli-step" id="dy-cli-step-3">
+          <span class="dy-cli-step-num" id="dy-cli-step-3-num">3</span>
+          <div class="dy-cli-step-copy">
+            <b>开启官方加速场景</b>
+            <span id="dy-cli-step-3-desc">等待确认策略</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. 本机客户端状态条 -->
+      <div class="dy-cli-hero">
+        <div class="dy-cli-hero-left">
+          <span class="pill pending" id="dy-cli-badge">正在检测…</span>
+          <div class="dy-cli-hero-meta">
+            <div class="dy-cli-hero-title">
+              <span id="dy-cli-hero-label">抖音官方开放 CLI</span>
+              <span class="dy-cli-ver-tag" id="dy-cli-ver-tag" hidden>v1.0.0</span>
+            </div>
+            <div class="dy-cli-path-line" id="dy-cli-summary-text" title="">正在检测本机 douyin-open-cli 安装与账号授权状态…</div>
+          </div>
+        </div>
+        <div class="dy-cli-hero-actions">
+          <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.load({ refresh: true })"><svg aria-hidden="true"><use href="#i-refresh"/></svg>刷新状态</button>
+          <button type="button" class="sm" id="dy-cli-install-btn" onclick="CreatorHubDouyinCli.install()"><svg aria-hidden="true"><use href="#i-download"/></svg>一键安装官方 CLI</button>
+        </div>
+      </div>
+
+      <!-- 智能引导提示条（例如：已安装已授权但发布/评论仍停留在仅浏览器时一键应用推荐策略） -->
+      <div class="dy-cli-callout" id="dy-cli-recommend-banner" hidden>
+        <div class="dy-cli-callout-copy">
+          <b id="dy-cli-recommend-title">就差最后一步：切换为官方 CLI 优先模式</b>
+          <span id="dy-cli-recommend-desc">你已完成安装和账号授权，但当前发布与评论策略仍为「仅浏览器」。点击右侧按钮一键切换为推荐配置（官方 CLI 优先，图文/草稿或异常时自动回退浏览器）。</span>
+        </div>
+        <button type="button" class="sm" id="dy-cli-recommend-btn" onclick="CreatorHubDouyinCli.applyRecommended()"><svg aria-hidden="true"><use href="#i-check"/></svg>一键开启推荐配置</button>
+      </div>
+
+      <!-- 3. 账号授权管理（置前，直观可测；多号自动启用筛选、搜索与限高滚动） -->
+      <div class="dy-cli-section">
+        <div class="dy-cli-section-head">
+          <h3>账号扫码授权与连通实测</h3>
+          <span class="sub">每账号独占凭据目录，删号自动清理；授权后点击「检测连通」可立即核实线上接口</span>
+        </div>
+        <div class="dy-cli-acc-toolbar" id="dy-cli-acc-toolbar" hidden>
+          <div class="dy-cli-filter-tabs" id="dy-cli-acc-filters" role="tablist" aria-label="按授权状态筛选抖音账号" hidden>
+            <button type="button" class="dy-cli-filter-tab is-active" data-filter="all" onclick="CreatorHubDouyinCli.setAccountFilter('all')">全部 <span class="dy-cli-filter-cnt" id="dy-cli-cnt-all">0</span></button>
+            <button type="button" class="dy-cli-filter-tab" data-filter="authed" onclick="CreatorHubDouyinCli.setAccountFilter('authed')">已授权 <span class="dy-cli-filter-cnt" id="dy-cli-cnt-authed">0</span></button>
+            <button type="button" class="dy-cli-filter-tab" data-filter="unauthed" onclick="CreatorHubDouyinCli.setAccountFilter('unauthed')">未授权 <span class="dy-cli-filter-cnt" id="dy-cli-cnt-unauthed">0</span></button>
+          </div>
+          <span class="dy-cli-acc-toolbar-summary" id="dy-cli-acc-toolbar-summary" hidden></span>
+          <div class="dy-cli-acc-toolbar-right">
+            <input type="search" class="dy-cli-acc-search" id="dy-cli-acc-search" placeholder="搜索昵称 / 备注 / 抖音号…" aria-label="搜索抖音账号" oninput="CreatorHubDouyinCli.setAccountSearch(this.value)" hidden>
+            <button type="button" class="ghost sm" id="dy-cli-probe-all-btn" onclick="CreatorHubDouyinCli.probeAllAuthorized()" hidden><svg aria-hidden="true"><use href="#i-bolt"/></svg>全部检测连通</button>
+          </div>
+        </div>
+        <div class="dy-cli-acc-list" id="dy-cli-accounts-list">
+          <div class="empty">正在读取抖音账号列表…</div>
+        </div>
+        <div class="dy-cli-acc-foot" id="dy-cli-acc-foot" hidden></div>
+      </div>
+
+      <!-- 4. 极简场景开关（点击即保存，自动联动发布与评论路由） -->
+      <div class="dy-cli-section">
+        <div class="dy-cli-section-head">
+          <h3>启用场景 <span class="sub" style="font-weight:400">· 点击开关即自动保存生效</span></h3>
+          <span class="status-text" id="dy-cli-msg" role="status" aria-live="polite"></span>
+        </div>
+
+        <label class="switch-row" for="dy-cli-enabled">
+          <input type="checkbox" id="dy-cli-enabled" onchange="CreatorHubDouyinCli.onMasterToggle(this.checked)">
+          <span class="switch-copy">
+            <b>启用抖音官方 CLI 增强通道（总开关）</b>
+            <span>开启后，下方勾选的场景对已扫码授权的抖音账号优先走官方 OpenAPI（不依赖网页签名与页面改版），不支持的场景自动回退浏览器。</span>
+          </span>
+        </label>
+
+        <div class="dy-cli-scene-grid" id="dy-cli-scene-grid">
+          <label class="dy-cli-scene-card" id="dy-cli-card-publish" for="dy-cli-cap-publish">
+            <input type="checkbox" id="dy-cli-cap-publish" checked onchange="CreatorHubDouyinCli.onSceneToggle('publish', this.checked)">
+            <div class="dy-cli-scene-body">
+              <div class="dy-cli-scene-top">
+                <b>视频投稿与自定义封面</b>
+                <span class="dy-cli-scene-tag" id="dy-cli-tag-publish">浏览器</span>
+              </div>
+              <span class="dy-cli-scene-desc">纯视频与封面免开浏览器直发；图文作品与存草稿箱自动回退创作中心浏览器。</span>
+            </div>
+          </label>
+
+          <label class="dy-cli-scene-card" id="dy-cli-card-cmt-write" for="dy-cli-cap-cmt-write">
+            <input type="checkbox" id="dy-cli-cap-cmt-write" checked onchange="CreatorHubDouyinCli.onSceneToggle('comment_write', this.checked)">
+            <div class="dy-cli-scene-body">
+              <div class="dy-cli-scene-top">
+                <b>评论发表与回复</b>
+                <span class="dy-cli-scene-tag" id="dy-cli-tag-cmt-write">浏览器</span>
+              </div>
+              <span class="dy-cli-scene-desc">一级评论与二级回复优先走官方接口，免弹浏览器窗口，明确拒绝时按策略回退。</span>
+            </div>
+          </label>
+
+          <label class="dy-cli-scene-card" id="dy-cli-card-cmt-read" for="dy-cli-cap-cmt-read">
+            <input type="checkbox" id="dy-cli-cap-cmt-read" checked onchange="CreatorHubDouyinCli.onSceneToggle('comment_read', this.checked)">
+            <div class="dy-cli-scene-body">
+              <div class="dy-cli-scene-top">
+                <b>作品与全网评论抓取 / 监控</b>
+                <span class="dy-cli-scene-tag" id="dy-cli-tag-cmt-read">已开启</span>
+              </div>
+              <span class="dy-cli-scene-desc">本账号作品评论、关键词爆款评论采集与评论截流监控优先走官方稳定分页，免吃验证码。</span>
+            </div>
+          </label>
+
+          <label class="dy-cli-scene-card" id="dy-cli-card-works" for="dy-cli-cap-works">
+            <input type="checkbox" id="dy-cli-cap-works" checked onchange="CreatorHubDouyinCli.onSceneToggle('works', this.checked)">
+            <div class="dy-cli-scene-body">
+              <div class="dy-cli-scene-top">
+                <b>本账号作品列表同步</b>
+                <span class="dy-cli-scene-tag" id="dy-cli-tag-works">已开启</span>
+              </div>
+              <span class="dy-cli-scene-desc">同步已发布作品标题、封面与互动数据，稳定不吃网页版风控。</span>
+            </div>
+          </label>
+
+          <label class="dy-cli-scene-card" id="dy-cli-card-search" for="dy-cli-cap-search">
+            <input type="checkbox" id="dy-cli-cap-search" checked onchange="CreatorHubDouyinCli.onSceneToggle('search', this.checked)">
+            <div class="dy-cli-scene-body">
+              <div class="dy-cli-scene-top">
+                <b>关键词爆款搜索采集</b>
+                <span class="dy-cli-scene-tag" id="dy-cli-tag-search">已开启</span>
+              </div>
+              <span class="dy-cli-scene-desc">关键词采集优先走官方 V3 搜索（按点赞/时间筛选、零验证码），下载无水印原片时按需补全。</span>
+            </div>
+          </label>
+
+          <label class="dy-cli-scene-card" id="dy-cli-card-health" for="dy-cli-cap-health">
+            <input type="checkbox" id="dy-cli-cap-health" checked onchange="CreatorHubDouyinCli.onSceneToggle('health', this.checked)">
+            <div class="dy-cli-scene-body">
+              <div class="dy-cli-scene-top">
+                <b>账号体检与粉丝数据快照</b>
+                <span class="dy-cli-scene-tag" id="dy-cli-tag-health">已开启</span>
+              </div>
+              <span class="dy-cli-scene-desc">日常体检与每日粉丝/作品/获赞趋势快照直连官方 <code>user profile</code>，免开浏览器、零风控。</span>
+            </div>
+          </label>
+
+          <label class="dy-cli-scene-card is-wide" id="dy-cli-card-transcript" for="dy-cli-cap-transcript">
+            <input type="checkbox" id="dy-cli-cap-transcript" checked onchange="CreatorHubDouyinCli.onSceneToggle('transcript', this.checked)">
+            <div class="dy-cli-scene-body">
+              <div class="dy-cli-scene-top">
+                <b>抖音视频文案提取快速通道</b>
+                <span class="dy-cli-scene-tag" id="dy-cli-tag-transcript">已开启</span>
+              </div>
+              <span class="dy-cli-scene-desc">在文案提取时优先调用官方 <code>video text</code> 直取高质量口播与画面文案（免抽音、免 ASR 费用）；无收录时无缝回退本地转写。</span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <!-- 5. 高级设置（默认折叠：精细策略、自定义路径与超时） -->
+      <details class="collection-advanced" id="dy-cli-advanced">
+        <summary>高级选项：精细路由模式（混合 / 仅 CLI）、自定义路径与超时</summary>
+        <div class="collection-advanced-body stack">
+          <div class="form-grid cols-2">
+            <div class="form-field">
+              <label for="dy-cli-pub-mode">抖音作品发布精细策略</label>
+              <select id="dy-cli-pub-mode">
+                <option value="hybrid">官方 CLI 优先（视频），图文/草稿/失败回退浏览器（推荐）</option>
+                <option value="cli">仅官方 CLI（绝不开浏览器，仅支持普通视频）</option>
+                <option value="browser">仅创作中心浏览器</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="dy-cli-write-mode">抖音评论写入精细策略</label>
+              <select id="dy-cli-write-mode">
+                <option value="hybrid">CLI / API 优先，明确失败回退浏览器（推荐）</option>
+                <option value="cli">仅官方 CLI（评论免开浏览器）</option>
+                <option value="browser">仅浏览器模拟操作</option>
+                <option value="api">仅网页 API 直连</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="dy-cli-path">自定义 CLI 可执行文件路径（可选）</label>
+              <input id="dy-cli-path" placeholder="留空自动探测默认安装目录或系统 PATH">
+              <div class="field-help">参考 <a href="https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md" target="_blank" rel="noopener noreferrer">官方安装指南</a>。</div>
+            </div>
+            <div class="form-field">
+              <label for="dy-cli-timeout">单次命令 / 上传超时（秒）</label>
+              <input id="dy-cli-timeout" type="number" min="15" max="600" step="5" value="120">
+              <div class="field-help">大视频上传建议 120–300 秒；写操作超时后绝不自动重发。</div>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.reset()">恢复默认</button>
+            <button type="button" class="sm" id="dy-cli-save-btn" onclick="CreatorHubDouyinCli.save()"><svg aria-hidden="true"><use href="#i-check"/></svg>保存高级设置</button>
+          </div>
+        </div>
+      </details>
+
+      <div class="dy-cli-note">
+        <b>说明与边界</b>：他人主页监控、无水印下载、私信与弹幕仍由 CreatorHub 原生引擎提供。CLI 登录会通过字节 PC 设备 SDK 采集本机硬件指纹，推荐用于<b>个人/自营核心号</b>，不建议用于高频多号营销矩阵。详见 <a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener noreferrer">抖音 CLI 开放接口使用说明</a>。
+      </div>
+    </div>
   </div>
   <!-- 视频号本机微信通道可视化配置 -->
   <div class="card" id="channels-protocol-card" data-section="channels">
@@ -13408,6 +14378,42 @@
       <div class="row" id="ui-actions">
         <button class="ghost" onclick="uiModalCancel()">取消</button>
         <button id="ui-ok" onclick="uiModalOk()"><svg aria-hidden="true"><use href="#i-check"/></svg>确定</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="douyin-cli-auth-modal" class="pv-overlay" style="display:none" role="dialog" aria-modal="true"
+     aria-labelledby="dy-cli-auth-title" onclick="if(event.target.id==='douyin-cli-auth-modal')CreatorHubDouyinCli.closeAuthModal()">
+  <div class="rp-box dy-cli-modal-box">
+    <div class="ui-modal-head">
+      <div class="ui-modal-heading"><span class="ui-modal-icon" aria-hidden="true"><svg><use href="#i-qr"/></svg></span><h2 id="dy-cli-auth-title">抖音官方 CLI 扫码授权</h2></div>
+      <button class="pv-close" onclick="CreatorHubDouyinCli.closeAuthModal()" aria-label="关闭"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="dy-cli-qr-body">
+      <div class="dy-cli-qr-steps">
+        <span>1. 打开抖音扫一扫</span>
+        <span>2. 手机点击确认授权</span>
+        <span>3. 自动生效</span>
+      </div>
+      <div class="dy-cli-qr-frame">
+        <span class="dy-cli-qr-placeholder" id="dy-cli-auth-qr-loading">正在生成官方二维码…</span>
+        <img id="dy-cli-auth-qr" alt="抖音官方 CLI 授权二维码" hidden>
+      </div>
+      <div class="dy-cli-auth-pill" id="dy-cli-auth-status-wrap" role="status" aria-live="polite">
+        <span class="dy-cli-auth-dot"></span>
+        <span id="dy-cli-auth-status">准备中…</span>
+      </div>
+      <div class="dy-cli-qr-extra">
+        <a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener noreferrer">官方使用说明</a>
+        <button type="button" class="dy-cli-link-btn" id="dy-cli-copy-url-btn" hidden onclick="CreatorHubDouyinCli.copyVerificationUrl()">无法扫码？复制授权链接</button>
+      </div>
+    </div>
+    <div class="dy-cli-modal-footer">
+      <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.refreshQr()"><svg aria-hidden="true"><use href="#i-refresh"/></svg>换一个码</button>
+      <div class="dy-cli-modal-footer-right">
+        <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.closeAuthModal()">取消</button>
+        <button type="button" class="sm" onclick="CreatorHubDouyinCli.checkAuthOnce()"><svg aria-hidden="true"><use href="#i-check"/></svg>我已扫码，立即核对</button>
       </div>
     </div>
   </div>

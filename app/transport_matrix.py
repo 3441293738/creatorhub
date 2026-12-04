@@ -17,25 +17,27 @@ from typing import Any, Iterable
 TRANSPORT_SPECS: tuple[dict[str, Any], ...] = (
     # Douyin reads controlled by douyin_read_mode.
     {"platform": "douyin", "operation": "keyword_collection", "label": "关键词采集",
-     "setting": "douyin_read_mode", "api": True, "browser": True,
+     "setting": "douyin_read_mode", "api": True, "browser": True, "cli": True,
      "hybrid_order": "api_first",
-     "note": "Hybrid 先直连 search/single API；普通兼容性失败可回退浏览器，verification_required/风控时进入冷却且不打开浏览器"},
+     "note": "已启用并授权官方 CLI 时优先走 OpenAPI V3 搜索与评论抓取（零验证码）；未命中时回退网页 API/浏览器"},
     {"platform": "douyin", "operation": "public_monitor", "label": "公开作品/评论/弹幕监控",
-     "setting": "douyin_read_mode", "api": True, "browser": True,
-     "auth_protocol": "a_bogus + account-bound webSign",
-     "wire_protocol": "JSON / WebSocket protobuf"},
+     "setting": "douyin_read_mode", "api": True, "browser": True, "cli": True,
+     "auth_protocol": "douyin-open-cli OAuth / a_bogus + account-bound webSign",
+     "wire_protocol": "OpenAPI HTTPS JSON / WebSocket protobuf",
+     "note": "评论监控在已启用官方 CLI 时优先走 OpenAPI 稳定分页，其余监控保持原生通道"},
     {"platform": "douyin", "operation": "account_works", "label": "本账号作品同步",
-     "setting": "douyin_read_mode", "api": True, "browser": True},
+     "setting": "douyin_read_mode", "api": True, "browser": True, "cli": True},
     {"platform": "douyin", "operation": "share_download", "label": "通用链接下载详情",
      "setting": "douyin_read_mode", "api": True, "browser": True,
      "hybrid_order": "api_first",
      "note": "默认优先 API，普通读取失败时回退账号浏览器；登录失效或安全验证时停止"},
     {"platform": "douyin", "operation": "own_work_comments", "label": "本账号作品评论抓取",
-     "setting": "douyin_read_mode", "api": True, "browser": True},
+     "setting": "douyin_read_mode", "api": True, "browser": True, "cli": True},
     {"platform": "douyin", "operation": "following_list", "label": "关注列表同步",
      "setting": "douyin_read_mode", "api": True, "browser": True},
     {"platform": "douyin", "operation": "account_profile", "label": "账号资料/登录态体检",
-     "setting": "douyin_profile_mode", "api": True, "browser": True},
+     "setting": "douyin_profile_mode", "api": True, "browser": True, "cli": True,
+     "note": "已授权官方 CLI 的抖音号体检与每日粉丝快照优先走 OpenAPI user profile（免开浏览器）"},
     {"platform": "douyin", "operation": "followers_list", "label": "粉丝列表同步",
      "setting": "douyin_followers_mode", "api": True, "browser": True,
      "note": "直连接口受账号风控影响时，混合模式会回退浏览器"},
@@ -48,8 +50,9 @@ TRANSPORT_SPECS: tuple[dict[str, Any], ...] = (
      "note": "API 按本账号作品 ID 读取弹幕；浏览器模式保留创作中心流程"},
     # Douyin writes controlled by douyin_write_mode.
     {"platform": "douyin", "operation": "comment_write", "label": "评论/回复发送",
-     "setting": "douyin_write_mode", "api": True, "browser": True,
-     "hybrid_order": "api_first"},
+     "setting": "douyin_write_mode", "api": True, "browser": True, "cli": True,
+     "hybrid_order": "api_first",
+     "note": "支持浏览器、网页 API 或抖音官方 CLI（开启并完成 CLI 扫码授权后自动生效）"},
     {"platform": "douyin", "operation": "follow_write", "label": "关注/取关",
      "setting": "douyin_write_mode", "api": True, "browser": True,
      "hybrid_order": "api_first"},
@@ -58,8 +61,11 @@ TRANSPORT_SPECS: tuple[dict[str, Any], ...] = (
      "hybrid_order": "api_first", "auth_protocol": "account Cookie",
      "wire_protocol": "imapi protobuf"},
     {"platform": "douyin", "operation": "publish", "label": "发布作品",
-     "setting": "douyin_publish_mode", "api": False, "browser": True,
-     "note": "上传鉴权和提交签名仍依赖创作中心页面"},
+     "setting": "douyin_publish_mode", "api": False, "browser": True, "cli": True,
+     "requires_douyin_open_cli": True,
+     "auth_protocol": "douyin-open-cli OAuth (video.create) / creator.douyin.com RPA",
+     "wire_protocol": "OpenAPI HTTPS JSON + multipart / Browser RPA",
+     "note": "视频与封面支持抖音官方 CLI 直发；图文与存草稿箱固定走创作中心浏览器"},
 
     # XHS modes that are actually configurable today.
     {"platform": "xhs", "operation": "public_monitor", "label": "作品/关键词/公开评论读取",
@@ -378,6 +384,22 @@ def _channels_cdp_readiness(cfg: Any) -> dict[str, Any]:
     }
 
 
+def _douyin_open_cli_readiness(cfg: Any) -> dict[str, Any]:
+    from .platforms.douyin.open_cli import find_douyin_open_cli
+
+    engine = getattr(cfg, "engine", cfg)
+    enabled = bool(getattr(engine, "douyin_open_cli_enabled", False))
+    custom_path = str(getattr(engine, "douyin_open_cli_path", "") or "").strip()
+    binary = find_douyin_open_cli(custom_path)
+    installed = bool(binary)
+    return {
+        "enabled": enabled,
+        "installed": installed,
+        "ready": bool(enabled and installed),
+        "binary_path": binary,
+    }
+
+
 def transport_spec(platform: str, operation: str) -> dict[str, Any]:
     for spec in TRANSPORT_SPECS:
         if spec["platform"] == platform and spec["operation"] == operation:
@@ -407,10 +429,39 @@ def resolve_transport(cfg: Any, platform: str, operation: str,
         else:
             effective = "unavailable"
             reason = str(spec.get("note") or "该操作不支持原生协议")
+    elif configured == "cli":
+        if spec.get("cli"):
+            cli_state = _douyin_open_cli_readiness(cfg)
+            if cli_state["ready"]:
+                effective = "cli"
+                reason = "使用抖音官方 CLI（需目标账号已完成官方 CLI 扫码授权）"
+            else:
+                effective = "unavailable"
+                reason = (
+                    "未检测到 douyin-open-cli，请前往「设置 → 抖音官方 CLI」安装或指定路径"
+                    if not cli_state["installed"]
+                    else "尚未启用抖音官方 CLI 通道，请在「设置 → 抖音官方 CLI」开启"
+                )
+        elif spec.get("browser"):
+            effective = "browser"
+            reason = "抖音官方 CLI 暂不支持该操作，继续使用浏览器通道"
+        else:
+            effective = "unavailable"
+            reason = "该操作不支持官方 CLI"
     elif configured == "manual" and spec.get("manual"):
         effective = "manual"
     elif configured in {"hybrid", "auto"}:
-        if spec.get("api") and spec.get("browser"):
+        if spec.get("requires_douyin_open_cli") and spec.get("cli") and spec.get("browser"):
+            cli_state = _douyin_open_cli_readiness(cfg)
+            if cli_state["ready"]:
+                effective = "hybrid"
+                reason = "视频投稿优先走抖音官方 CLI，图文/存草稿或未授权时自动回退浏览器"
+            else:
+                effective = "browser"
+                reason = (
+                    "抖音官方 CLI 未启用或未安装，当前回退创作中心浏览器发布"
+                )
+        elif spec.get("api") and spec.get("browser"):
             effective = "hybrid"
         elif spec.get("api"):
             effective = "api"
@@ -425,7 +476,7 @@ def resolve_transport(cfg: Any, platform: str, operation: str,
     elif configured == "browser" and not spec.get("browser"):
         effective = "unavailable"
         reason = str(spec.get("note") or "该操作不支持浏览器")
-    elif configured not in {"api", "browser", "manual", "unavailable"}:
+    elif configured not in {"api", "browser", "cli", "manual", "unavailable"}:
         effective = "unavailable"
         reason = "配置值无效"
 
@@ -582,6 +633,7 @@ def build_transport_matrix(cfg: Any, accounts: Iterable[Any]) -> dict[str, Any]:
             "warnings": warnings,
         })
     channels_readiness = _channels_cdp_readiness(cfg)
+    douyin_cli_readiness = _douyin_open_cli_readiness(cfg)
     return {
         "settings": {
             "douyin_read_mode": _setting_value(cfg, "douyin_read_mode", "hybrid"),
@@ -591,7 +643,10 @@ def build_transport_matrix(cfg: Any, accounts: Iterable[Any]) -> dict[str, Any]:
             "douyin_creator_danmaku_mode": _setting_value(
                 cfg, "douyin_creator_danmaku_mode", "hybrid"),
             "douyin_publish_mode": _setting_value(cfg, "douyin_publish_mode", "browser"),
-            "douyin_write_mode": _setting_value(cfg, "douyin_write_mode", "hybrid"),
+            "douyin_write_mode": _setting_value(cfg, "douyin_write_mode", "browser"),
+            "douyin_open_cli_enabled": douyin_cli_readiness["enabled"],
+            "douyin_open_cli_installed": douyin_cli_readiness["installed"],
+            "douyin_open_cli_ready": douyin_cli_readiness["ready"],
             "xhs_read_mode": _setting_value(cfg, "xhs_read_mode", "api"),
             "rednote_read_mode": _setting_value(cfg, "rednote_read_mode", "hybrid"),
             "rednote_publish_mode": _setting_value(cfg, "rednote_publish_mode", "browser"),

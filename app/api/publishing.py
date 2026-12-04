@@ -380,7 +380,18 @@ async def add_publish(body: PublishIn, request: Request = None):
             if acc.platform == "rednote":
                 if not (acc.creator_storage_state or acc.storage_state):
                     raise HTTPException(400, f"该{pname}账号不可发布:请先在账号页完成登录")
-            elif acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
+            elif acc.platform == "douyin":
+                from app.platforms.douyin.open_cli import read_account_cli_meta
+                cli_ok = bool(
+                    acc.id
+                    and read_account_cli_meta(
+                        Path(app_runtime.cfg.db_path).expanduser().resolve().parent,
+                        acc.id,
+                    ).get("logged_in")
+                )
+                if not (acc.creator_storage_state or acc.storage_state or acc.cookie or cli_ok):
+                    raise HTTPException(400, f"该{pname}账号不可发布:请先在账号页完成登录或抖音官方 CLI 授权")
+            elif acc.platform in ("kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
                 if not (acc.creator_storage_state or acc.storage_state or acc.cookie):
                     raise HTTPException(400, f"该{pname}账号不可发布:请先在账号页完成登录")
             elif not (acc.creator_storage_state or has_creator_cookies(acc.storage_state)):

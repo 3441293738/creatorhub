@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 import time
 
 from sqlmodel import select
@@ -12,7 +13,14 @@ from app.db import get_session
 from app.engine.monitor_helpers import log
 from app.models import CommentRecord, CommentWatch, DouyinAccount
 from app.platforms.channels import ChannelsProtocolClient, flatten_channels_comments, parse_channels_comment, parse_channels_feed, parse_self_user as parse_channels_self_user
-from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state, parse_comment, parse_creator_comment
+from app.platforms.douyin import (
+    DouyinClient,
+    cli_comment_to_parsed_record,
+    cookie_from_state as dy_cookie_from_state,
+    parse_comment,
+    parse_creator_comment,
+    pick_authorized_cli_client,
+)
 from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment, parse_ks_feed, parse_self_user as parse_ks_self_user
 from app.platforms.rednote import RednoteApiError
 from app.platforms.tiktok import TikTokNativeClient, parse_tiktok_aweme, parse_tiktok_comment
@@ -252,11 +260,11 @@ class CommentWatchMixin:
             elif kind == "user":
                 total_new, author = await self._cw_user_public(
                     watch_id, identity, sec_uid, name, first_scan,
-                    api_client=api_client)
+                    api_client=api_client, watch_account_id=w.account_id)
             else:  # video
                 total_new, author = await self._cw_video(
                     watch_id, identity, aweme_id, name, first_scan,
-                    api_client=api_client)
+                    api_client=api_client, watch_account_id=w.account_id)
         except (XhsApiError, RednoteApiError) as e:
             error = e
         except Exception as e:
@@ -321,13 +329,47 @@ class CommentWatchMixin:
             }
 
     async def _cw_video(self, watch_id, identity, aweme_id, name, first_scan,
-                        api_client=None, work_desc=""):
+                        api_client=None, work_desc="", watch_account_id: int | None = None):
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
         with get_session() as s:
             known = set(s.exec(select(CommentRecord.comment_id)
                                .where(CommentRecord.watch_id == watch_id)
                                .where(CommentRecord.aweme_id == aweme_id)).all())
+
+        # 优先使用抖音官方 CLI 稳定分页读取评论（支持任意公开视频，免签名/免弹验证码）
+        if (
+            cfg.douyin_read_mode != "browser"
+            and bool(getattr(cfg, "douyin_open_cli_use_for_comments_read", True))
+        ):
+            data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
+            cli_client = pick_authorized_cli_client(
+                self.cfg,
+                data_dir,
+                preferred_account_id=watch_account_id,
+                allow_any_authorized=(not watch_account_id),
+            )
+            if cli_client is not None:
+                try:
+                    cli_cmts, cli_err = await cli_client.fetch_comments(
+                        aweme_id,
+                        max_pages=max(1, min(8, int(settings["max_scrolls"] or 3))),
+                        page_size=20,
+                        with_replies=True,
+                        max_reply_pages=3,
+                    )
+                    if not cli_err:
+                        fresh = [
+                            rec for rec in (cli_comment_to_parsed_record(item) for item in cli_cmts)
+                            if rec["comment_id"] and rec["comment_id"] not in known
+                        ]
+                        return (await self._ingest(
+                            watch_id, aweme_id, fresh, name, work_desc or name,
+                            first_scan), None)
+                    log.debug("抖音评论监控(视频=%s) 官方 CLI 失败(%s)，回退原通道", aweme_id, cli_err[:120])
+                except Exception as exc:
+                    log.debug("抖音评论监控(视频=%s) 官方 CLI 异常(%s)，回退原通道", aweme_id, type(exc).__name__)
+
         raw, err = [], ""
         if api_client is not None and cfg.douyin_read_mode in {"api", "hybrid"}:
             try:
@@ -364,7 +406,7 @@ class CommentWatchMixin:
         return n, None
 
     async def _cw_user_public(self, watch_id, identity, sec_uid, name, first_scan,
-                              api_client=None):
+                              api_client=None, watch_account_id: int | None = None):
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
         items, author, err = [], None, ""
@@ -410,7 +452,8 @@ class CommentWatchMixin:
                                    .where(CommentRecord.aweme_id == aid)).all())
             n, _ = await self._cw_video(
                 watch_id, identity, aid, name, first_scan,
-                api_client=api_client, work_desc=desc)
+                api_client=api_client, work_desc=desc,
+                watch_account_id=watch_account_id)
             total += n
         return total, author
 

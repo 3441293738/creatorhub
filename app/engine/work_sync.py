@@ -1,6 +1,7 @@
 """本账号单作品评论同步与抖音直连关注列表读取。"""
 from __future__ import annotations
 
+from pathlib import Path
 from sqlmodel import select
 import inspect
 
@@ -12,6 +13,12 @@ from app.models import CommentRecord, DouyinAccount
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.channels import ChannelsProtocolClient, flatten_channels_comments, parse_channels_comment
 from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state, parse_comment
+from app.platforms.douyin.open_cli import (
+    DouyinOpenCliClient,
+    cli_comment_to_parsed_record,
+    find_douyin_open_cli,
+    read_account_cli_meta,
+)
 from app.platforms.instagram import InstagramClient
 from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment
 from app.platforms.rednote import RednoteApiError, flatten_rednote_comments, parse_rednote_comment
@@ -91,7 +98,35 @@ class WorkSyncMixin:
                 mode = transport["effective_mode"]
                 raw: list = []
                 api_error = ""
+                cli_used = False
                 if mode in {"api", "hybrid"}:
+                    eng = self.cfg.engine
+                    cli_path = str(getattr(eng, "douyin_open_cli_path", "") or "")
+                    data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
+                    if (
+                        bool(getattr(eng, "douyin_open_cli_enabled", False))
+                        and bool(getattr(eng, "douyin_open_cli_use_for_comments_read", True))
+                        and find_douyin_open_cli(cli_path)
+                        and read_account_cli_meta(data_dir, account_id).get("logged_in")
+                    ):
+                        cli_client = DouyinOpenCliClient(
+                            binary_path=cli_path,
+                            data_dir=data_dir,
+                            account_id=account_id,
+                            timeout_seconds=float(getattr(eng, "douyin_open_cli_timeout_seconds", 120) or 120),
+                        )
+                        cli_comments, cli_err = await cli_client.fetch_comments(item_id)
+                        if not cli_err:
+                            cli_used = True
+                            source = "open_cli"
+                            fresh = [
+                                rec
+                                for rec in (cli_comment_to_parsed_record(c) for c in cli_comments)
+                                if rec["comment_id"] and rec["comment_id"] not in known
+                            ]
+                        else:
+                            log.info("抖音官方 CLI 读取本账号作品评论失败(%s)，回退原通道", cli_err[:120])
+                if not cli_used and mode in {"api", "hybrid"}:
                     cookie = dy_cookie_from_state(state)
                     if not cookie:
                         api_error = "api_missing_cookie"
@@ -117,7 +152,7 @@ class WorkSyncMixin:
                             "error": f"douyin_api_comments:{api_error}",
                             "source": "api", "configured_mode": configured_mode,
                         }
-                if mode == "browser" or (mode == "hybrid" and api_error):
+                if not cli_used and (mode == "browser" or (mode == "hybrid" and api_error)):
                     raw, browser_error = await fetch_comments(
                         self.browser, identity, item_id, known,
                         max_scrolls=self.cfg.engine.comment_max_scrolls,
@@ -130,8 +165,9 @@ class WorkSyncMixin:
                             "error": error, "source": source,
                             "configured_mode": configured_mode,
                         }
-                fresh = [c for c in (parse_comment(rc) for rc in raw)
-                         if c and c["comment_id"] not in known]
+                if not cli_used:
+                    fresh = [c for c in (parse_comment(rc) for rc in raw)
+                             if c and c["comment_id"] not in known]
             elif platform == "xhs":
                 source = "api"
                 configured_mode = "api"

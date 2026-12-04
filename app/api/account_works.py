@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Literal
 import logging
 
@@ -17,6 +18,11 @@ from app.models import AccountStatSnapshot, AccountWork, CommentRecord, DanmakuR
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.douyin import cookie_from_state as douyin_cookie_from_state
+from app.platforms.douyin.open_cli import (
+    DouyinOpenCliClient,
+    find_douyin_open_cli,
+    read_account_cli_meta,
+)
 from app.platforms.facebook import FacebookClient
 from app.platforms.instagram import InstagramClient
 from app.platforms.rednote import delete_rednote_work, update_rednote_visibility
@@ -131,6 +137,28 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
     async def _fetch():
         nonlocal source
         if platform == "douyin" and effective_mode in {"api", "hybrid"}:
+            eng = app_runtime.cfg.engine
+            cli_path = str(getattr(eng, "douyin_open_cli_path", "") or "")
+            data_dir = Path(app_runtime.cfg.db_path).expanduser().resolve().parent
+            if (
+                bool(getattr(eng, "douyin_open_cli_enabled", False))
+                and bool(getattr(eng, "douyin_open_cli_use_for_account_works", True))
+                and find_douyin_open_cli(cli_path)
+                and read_account_cli_meta(data_dir, account_id).get("logged_in")
+            ):
+                cli_client = DouyinOpenCliClient(
+                    binary_path=cli_path,
+                    data_dir=data_dir,
+                    account_id=account_id,
+                    timeout_seconds=float(getattr(eng, "douyin_open_cli_timeout_seconds", 120) or 120),
+                )
+                cli_items, cli_err = await cli_client.fetch_own_videos(max_pages=10, count=30)
+                if not cli_err:
+                    source = "open_cli"
+                    return cli_items, ("" if cli_items else "empty_confirmed")
+                logging.getLogger("creatorhub.works").info(
+                    "抖音官方 CLI 同步本账号作品失败(%s)，账号#%s 回退网页 API/浏览器", cli_err[:120], account_id
+                )
             cookie = douyin_cookie_from_state(acc.storage_state or acc.creator_storage_state or "")
             api_items, api_err = await fetch_douyin_account_works_api(
                 cookie, direct_ua, uid,

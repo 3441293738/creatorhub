@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 from app.browser import fetch_douyin_search, fetch_ks_search, fetch_rednote_comments, fetch_rednote_note_detail, fetch_rednote_search, fetch_xhs_note_detail, fetch_xhs_search
 from app.browser.tiktok_fetcher import fetch_tiktok_search
@@ -9,7 +10,7 @@ from app.engine.collection_helpers import _XHS_NOTE_TYPE, _XHS_SEARCH_SORT, _sor
 from app.engine.monitor_helpers import log
 from app.models import KeywordCollectionJob
 from app.platforms.channels import ChannelsProtocolClient
-from app.platforms.douyin import DouyinClient
+from app.platforms.douyin import DouyinClient, pick_authorized_cli_client
 from app.platforms.douyin.extract import Aweme
 from app.platforms.rednote import RednoteApiClient, flatten_rednote_comments, parse_rednote_brief, parse_rednote_comment, parse_rednote_detail
 from app.platforms.tiktok.client import TikTokNativeClient
@@ -22,7 +23,46 @@ class CollectionDiscoverMixin:
                                job: KeywordCollectionJob,
                                client: DouyinClient | None = None,
                                context=None) -> tuple[list[dict], str]:
-        mode = str(getattr(self.cfg.engine, "douyin_read_mode", "hybrid") or "hybrid")
+        mode = str(getattr(self.cfg.engine, "douyin_read_mode", "hybrid") or "hybrid").lower()
+        # 优先尝试抖音官方 douyin-open-cli V3 搜索（零验证码、免开浏览器，且附带高质量文案）
+        if (
+            mode != "browser"
+            and bool(getattr(self.cfg.engine, "douyin_open_cli_use_for_search", True))
+        ):
+            data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
+            cli_client = pick_authorized_cli_client(
+                self.cfg,
+                data_dir,
+                preferred_account_id=getattr(account, "id", None),
+                allow_any_authorized=(account is None),
+            )
+            if cli_client is not None:
+                try:
+                    cli_items, cli_err = await cli_client.search_contents(
+                        keyword,
+                        max_results=job.max_contents_per_keyword,
+                        max_pages=job.max_pages_per_keyword,
+                        stagnant_pages=job.stagnant_pages,
+                        search_sort=job.search_sort,
+                        publish_time=job.publish_time,
+                        content_type=job.content_type,
+                        min_likes=job.min_likes,
+                        min_comments=job.min_comments,
+                    )
+                    if cli_items:
+                        log.info(
+                            "抖音官方 CLI 关键词搜索命中 %s 条 (job=%s, kw=%s)",
+                            len(cli_items), job.id, keyword,
+                        )
+                        return cli_items, ""
+                    if cli_err:
+                        log.info(
+                            "抖音官方 CLI 搜索未命中(%s)，回退原网页 API/浏览器 (job=%s)",
+                            cli_err[:120], job.id,
+                        )
+                except Exception as exc:
+                    log.info("抖音官方 CLI 搜索异常(%s)，回退原通道 (job=%s)", type(exc).__name__, job.id)
+
         if mode in {"api", "hybrid"} and client is not None:
             items, error = [], ""
             api_compatibility_failure = False

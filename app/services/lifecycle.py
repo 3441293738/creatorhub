@@ -17,6 +17,7 @@ from app.account_merge import (
 )
 from app.browser import BrowserManager
 from app.channels_settings import load_persisted_channels_settings
+from app.douyin_cli_settings import load_persisted_douyin_cli_settings
 from app.db import get_session, init_db
 from app.engine import MonitorEngine
 from app.engine_settings import load_persisted_engine_settings
@@ -94,6 +95,8 @@ async def lifespan(app: FastAPI):
 
         if load_persisted_channels_settings(app_runtime.cfg):
             loaded_overrides.append("channels")
+        if load_persisted_douyin_cli_settings(app_runtime.cfg):
+            loaded_overrides.append("douyin_open_cli")
 
         try:
             auto_proxy = await metadata_service.auto_start_persisted_channels_proxy(

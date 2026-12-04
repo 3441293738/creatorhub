@@ -125,7 +125,10 @@
       </div>
       <div class="stack">
         <div>
-          <label class="field" for="sd-text">分享链接 / 分享口令 / 含中文和符号的完整文案</label>
+          <div class="row-between" style="margin-bottom:6px">
+            <label class="field" for="sd-text" style="margin:0">分享链接 / 分享口令 / 含中文和符号的完整文案</label>
+            <button type="button" class="ghost sm" id="sd-clear-btn" onclick="clearShareText()" title="清空输入框与已识别的候选链接"><svg aria-hidden="true"><use href="#i-x"/></svg>清空</button>
+          </div>
           <textarea id="sd-text" rows="5" onpaste="handleShareTextPaste()" placeholder="例如：复制这段内容，打开对应平台查看作品 https://v.douyin.com/xxxx/ 😄&#10;支持全角符号、HTML 实体、URL 编码、Unicode 转义和一段文字中的多个链接"></textarea>
         </div>
         <div class="form-grid cols-4">

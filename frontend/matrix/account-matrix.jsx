@@ -717,6 +717,14 @@ export function AccountMatrixCenter({ ctx }) {
     if (acc.health_state !== "invalid") {
       items.push({ key: "relogin-alt", icon: "qr", label: "重新扫码登录", onSelect: () => actions?.relogin?.(acc.id) });
     }
+    if (acc.platform === "douyin") {
+      items.push({
+        key: "douyin-cli-auth",
+        icon: "bolt",
+        label: acc.open_cli_authorized ? "官方 CLI 授权管理（已授权）" : "官方 CLI 扫码授权",
+        onSelect: () => window.CreatorHubDouyinCli?.openAuthModal?.(acc.id, { force: !!acc.open_cli_authorized }),
+      });
+    }
     items.push({ type: "separator" });
     items.push({ key: "meta", icon: "edit", label: "编辑归类 / 备注 / 标签", onSelect: () => openEditMeta(acc) });
     items.push({ key: "pin", icon: "star", label: acc.pinned ? "取消置顶" : "置顶核心账号", onSelect: () => togglePin(acc) });
@@ -1284,6 +1292,9 @@ export function AccountMatrixCenter({ ctx }) {
                                 />
                                 <span className="mx-mini-pf inline" style={{ "--pf-c": pf.color }}>{pf.name}</span>
                                 <span className={`mx-role-tag role-${acc.account_role}`} title={role.hint}>{role.label}</span>
+                                {acc.platform === "douyin" && acc.open_cli_authorized && (
+                                  <span className="pill done bare" style={{ fontSize: "10.5px", padding: "1px 6px" }} title="已完成抖音官方 CLI 扫码授权">CLI</span>
+                                )}
                                 <span className={`mx-st-pill ${hb.cls}`} style={{ marginLeft: "auto" }}>{hb.text}</span>
                               </div>
 

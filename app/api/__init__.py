@@ -9,6 +9,7 @@ from . import contents
 from . import workbench
 from . import matrix
 from . import channels
+from . import douyin_cli
 from . import accounts
 from . import progress
 from . import task_queue
@@ -58,6 +59,7 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(workbench.router)
     app.include_router(matrix.router)
     app.include_router(channels.router)
+    app.include_router(douyin_cli.router)
     app.include_router(accounts.router)
     app.include_router(progress.router)
     app.include_router(task_queue.router)

@@ -417,6 +417,67 @@ async def _execute_transcript_job(
                         extract_source = "subtitle_native"
                         if duration_seconds <= 0 and native_segs:
                             duration_seconds = float(native_segs[-1].get("end") or 0.0)
+                    else:
+                        # 2B) 抖音官方 CLI 视频文案快速通道（免抽音/免 ASR，拿不到自动回退本地转写）
+                        if (
+                            not force_asr
+                            and ctx.platform == "douyin"
+                            and ctx.media_type == "video"
+                            and str(ctx.item_key or "").strip().isdigit()
+                            and bool(getattr(cfg.engine, "douyin_open_cli_enabled", False))
+                            and bool(getattr(cfg.engine, "douyin_open_cli_use_for_transcript", True))
+                        ):
+                            from app.platforms.douyin.open_cli import (
+                                DouyinOpenCliClient,
+                                find_douyin_open_cli,
+                                list_authorized_account_ids,
+                            )
+                            cli_path = str(getattr(cfg.engine, "douyin_open_cli_path", "") or "")
+                            data_dir = Path(cfg.db_path).expanduser().resolve().parent
+                            auth_ids = list_authorized_account_ids(data_dir)
+                            if auth_ids and find_douyin_open_cli(cli_path):
+                                _update_progress(
+                                    transcript_id,
+                                    title=display_title,
+                                    platform=ctx.platform,
+                                    source_kind=source_kind,
+                                    source_id=source_id,
+                                    status="running",
+                                    phase="transcribing",
+                                    phase_label="正在尝试通过抖音官方 CLI 直取视频高质量文案…",
+                                    percent=20.0,
+                                )
+                                cli_client = DouyinOpenCliClient(
+                                    binary_path=cli_path,
+                                    data_dir=data_dir,
+                                    account_id=auth_ids[0],
+                                    timeout_seconds=float(
+                                        getattr(cfg.engine, "douyin_open_cli_timeout_seconds", 120) or 120
+                                    ),
+                                )
+                                cli_text, cli_err = await cli_client.fetch_video_text(str(ctx.item_key).strip())
+                                if cli_text:
+                                    raw_transcript = cli_text
+                                    extract_source = "douyin_open_cli"
+                                    asr_provider = "douyin-open-cli"
+                                    asr_model = "high_quality_text"
+                                    if duration_seconds <= 0 and ctx.local_files:
+                                        try:
+                                            probe_info = await run_in_media_pool(
+                                                probe_media_streams, ctx.local_files[0]
+                                            )
+                                            if float(probe_info.get("duration") or 0.0) > 0:
+                                                duration_seconds = float(probe_info["duration"])
+                                        except Exception:
+                                            pass
+                                elif cli_err:
+                                    log.info(
+                                        "抖音官方 CLI 文案直取未命中(%s)，自动回退本地转写: item=%s",
+                                        cli_err[:120], ctx.item_key,
+                                    )
+
+                    if raw_transcript:
+                        pass
                     elif ctx.media_type == "images" and ctx.local_files:
                         # 3A) 图文/图集：压缩图片 -> 多模态视觉提取画面文字
                         with get_session() as s:

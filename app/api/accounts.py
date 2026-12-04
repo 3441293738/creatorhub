@@ -24,6 +24,7 @@ from app.browser.ip_fingerprint import derive_ip_fingerprint
 from app.db import get_session
 from app.logging_setup import sanitize_log_text
 from app.models import AccountRiskState, AccountWork, DouyinAccount, FollowEdge, MonitorTarget
+from app.platforms.douyin.open_cli import cleanup_account_cli_auth, read_account_cli_meta
 from app.platforms.rednote import has_web_session as rednote_has_web_session
 from app.platforms.xhs import has_creator_cookies
 from app.progress_hub import progress_hub
@@ -170,8 +171,10 @@ async def list_accounts(platform: str | None = None):
                 .group_by(AccountWork.account_id)
             ).all():
                 work_counts[int(aid)] = int(cnt or 0)
+        data_dir = Path(app_runtime.cfg.db_path).expanduser().resolve().parent
         out = []
         for a in accs:
+            cli_meta = read_account_cli_meta(data_dir, a.id) if (a.platform == "douyin" and a.id) else {}
             profile_key = profile_keys.get(a.id or 0, "")
             risk_state = s.get(AccountRiskState, a.id) if a.id else None
             next_write_at = risk_controller.next_write_at(a.id) if a.id else None
@@ -220,6 +223,9 @@ async def list_accounts(platform: str | None = None):
                 "gender": a.gender,
                 "has_creator": has_creator,
                 "has_read_login": has_read_login,
+                "open_cli_authorized": bool(cli_meta.get("logged_in")),
+                "open_cli_open_id": str(cli_meta.get("open_id") or ""),
+                "open_cli_capabilities": dict(cli_meta.get("capabilities") or {}),
                 "kind": "creator" if has_creator else "fetch",
                 "has_storage": has_read_login,
                 "login_type": "cookie" if a.cookie else "scan",
@@ -630,6 +636,11 @@ async def del_account(account_id: int):
                 profile_cleanup_error = str(exc)[:240]
         else:
             profile_cleanup_error = "Profile 不在受管目录内，已跳过磁盘清理"
+    # 删号同时清理其抖音官方 CLI 独占凭据目录
+    try:
+        cleanup_account_cli_auth(Path(app_runtime.cfg.db_path).expanduser().resolve().parent, account_id)
+    except Exception:
+        pass
     return {
         "ok": True,
         "profile_removed": profile_removed,

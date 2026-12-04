@@ -114,6 +114,7 @@ def _safe_engine_snapshot() -> dict[str, Any]:
         },
         "write_modes": {
             "douyin": eng.douyin_write_mode,
+            "douyin_publish": eng.douyin_publish_mode,
             "xhs_publish": eng.xhs_publish_mode,
             "xhs_comment": eng.xhs_comment_write_mode,
             "rednote_publish": eng.rednote_publish_mode,
@@ -189,10 +190,21 @@ def _runtime_dependencies() -> dict[str, Any]:
     pub_sem = getattr(eng, "_publish_sem", None) if eng is not None else None
     pub_worker = getattr(eng, "_publish_worker_task", None) if eng is not None else None
 
+    try:
+        from app.platforms.douyin.open_cli import find_douyin_open_cli
+        dy_cli_bin = find_douyin_open_cli(str(getattr(app_runtime.cfg.engine, "douyin_open_cli_path", "") or ""))
+        douyin_open_cli_info = {
+            "enabled": bool(getattr(app_runtime.cfg.engine, "douyin_open_cli_enabled", False)),
+            "installed": bool(dy_cli_bin),
+        }
+    except Exception:
+        douyin_open_cli_info = {"enabled": False, "installed": False}
+
     return {
         "node_available": bool(find_node()),
         "ffmpeg_available": bool(find_ffmpeg()),
         "patchright_driver_available": patchright_ok,
+        "douyin_open_cli": douyin_open_cli_info,
         "engine_running": bool(getattr(eng, "_running", False)),
         "engine_last_tick_at": (
             last_tick.isoformat(timespec="seconds") + "Z" if last_tick is not None else None

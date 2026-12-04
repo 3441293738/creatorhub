@@ -17,7 +17,15 @@ from app.models import KeywordCollectionComment, KeywordCollectionContent, Keywo
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import cookie_map_from_state as bili_cookie_map
 from app.platforms.channels import ChannelsProtocolClient
-from app.platforms.douyin import DouyinClient, parse_comment, safe_title
+from app.platforms.douyin import (
+    DouyinClient,
+    cli_comment_to_parsed_record,
+    cookie_from_state as douyin_cookie_from_state,
+    parse_aweme,
+    parse_comment,
+    pick_authorized_cli_client,
+    safe_title,
+)
 from app.platforms.douyin.extract import Aweme, MediaItem
 from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment
 from app.platforms.tiktok import parse_tiktok_comment
@@ -328,6 +336,36 @@ class CollectionCommentsMixin:
                         session.add(cur)
                         session.commit()
 
+        elif not aweme.medias and aweme.platform == "douyin" and account is not None:
+            dy_state = account.storage_state or account.creator_storage_state or ""
+            dy_cookie = douyin_cookie_from_state(dy_state)
+            if dy_cookie:
+                from app.transport_matrix import douyin_client_environment
+                dcli = DouyinClient(
+                    dy_cookie,
+                    self._direct_request_ua(identity if identity is not None else account),
+                    timeout=self.cfg.engine.request_timeout_seconds,
+                    proxy=proxy,
+                    storage_state=dy_state,
+                    **douyin_client_environment(identity),
+                )
+                try:
+                    async with dcli.session_scope():
+                        det = await dcli.fetch_video_detail(row.aweme_id)
+                    if det:
+                        full_aw = parse_aweme(det, job.video_quality or "highest")
+                        if full_aw is not None and full_aw.medias:
+                            aweme = full_aw
+                            aweme.quality_label = job.video_quality or aweme.quality_label
+                            with get_session() as session:
+                                cur = session.get(KeywordCollectionContent, content_id)
+                                if cur:
+                                    cur.media_json = _media_json(aweme)
+                                    session.add(cur)
+                                    session.commit()
+                except Exception as exc:
+                    log.debug("抖音手动补下详情解析失败(%s): %s", row.aweme_id, exc)
+
         if not aweme.medias:
             msg = "该作品无可用媒体直链快照（可能为纯文本帖或需重新采集）"
             with get_session() as session:
@@ -417,7 +455,7 @@ class CollectionCommentsMixin:
             "missing": missing,
         }
 
-    async def _douyin_comments(self, account, client: DouyinClient,
+    async def _douyin_comments(self, account, client: DouyinClient | None,
                                 aweme: Aweme, limit: int,
                                 include_replies: bool,
                                 context=None) -> tuple[list[dict], str]:
@@ -427,9 +465,42 @@ class CollectionCommentsMixin:
             self.cfg.engine, "douyin_read_mode", "hybrid") or "hybrid").lower()
         if mode not in {"api", "hybrid", "browser"}:
             mode = "hybrid"
+
+        # 优先使用抖音官方 CLI 读取评论（免签名、免弹验证码，支持一级与二级回复分页）
+        if (
+            mode != "browser"
+            and bool(getattr(self.cfg.engine, "douyin_open_cli_use_for_comments_read", True))
+        ):
+            data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
+            cli_client = pick_authorized_cli_client(
+                self.cfg,
+                data_dir,
+                preferred_account_id=getattr(account, "id", None),
+                allow_any_authorized=(account is None),
+            )
+            if cli_client is not None:
+                try:
+                    cli_cmts, cli_err = await cli_client.fetch_comments(
+                        aweme.aweme_id,
+                        max_pages=max(1, min(10, math.ceil(limit / 20))),
+                        page_size=20,
+                        with_replies=include_replies,
+                        max_reply_pages=max(1, min(5, math.ceil(limit / 20))),
+                    )
+                    if not cli_err:
+                        parsed_cli = [cli_comment_to_parsed_record(item) for item in cli_cmts]
+                        if not include_replies:
+                            parsed_cli = [item for item in parsed_cli if not item.get("reply_to")]
+                        if parsed_cli or aweme.comment_count == 0:
+                            return self._dedupe_comments(parsed_cli, limit), ""
+                    else:
+                        log.debug("抖音官方 CLI 采集评论失败(%s)，回退原通道: %s", aweme.aweme_id, cli_err[:120])
+                except Exception as exc:
+                    log.debug("抖音官方 CLI 采集评论异常(%s)，回退原通道: %s", aweme.aweme_id, type(exc).__name__)
+
         error = ""
         raw: list[dict] = []
-        if mode in {"api", "hybrid"}:
+        if mode in {"api", "hybrid"} and client is not None:
             try:
                 raw = await client.fetch_all_comments(
                     aweme.aweme_id,

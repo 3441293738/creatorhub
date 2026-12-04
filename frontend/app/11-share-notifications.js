@@ -74,7 +74,30 @@ function renderShareLinks(links) {
       · ${esc(link.host)}<br><code style="word-break:break-all">${esc(link.url)}</code></span>
     </label>`).join("");
   box.style.display = "block";
-  box.innerHTML = `<b>已识别 ${SHARE_LINKS.length} 条候选链接</b>${labels}`;
+  const multiHint = SHARE_LINKS.length > 1
+    ? ` <span class="mut" style="font-weight:400;font-size:12px">（当前仅下载选中的 1 条；若要全下请开启「全部链接」，或点右上角「清空」重新粘贴）</span>`
+    : "";
+  box.innerHTML = `<b>已识别 ${SHARE_LINKS.length} 条候选链接</b>${multiHint}${labels}`;
+}
+
+function clearShareText() {
+  clearTimeout(_SD_PASTE_TIMER);
+  const ta = $("sd-text");
+  if (ta) {
+    ta.value = "";
+    ta.focus();
+  }
+  SHARE_LINKS = [];
+  SHARE_LINK_INDEX = 0;
+  SHARE_SOURCE = "";
+  const box = $("sd-links");
+  if (box) {
+    box.style.display = "none";
+    box.innerHTML = "";
+  }
+  const msg = $("sd-msg");
+  if (msg) msg.textContent = "";
+  filterShareAccounts();
 }
 
 let _SD_PASTE_TIMER = null;

@@ -33,6 +33,7 @@ const ACTIVE_TR_STATES = new Set(["queued", "preparing", "transcribing", "analyz
 
 const EXTRACT_SOURCE_LABELS = {
   subtitle_native: "原生字幕 · 0成本",
+  douyin_open_cli: "抖音官方 CLI · 直取文案",
   asr_api: "ASR 语音转写",
   multimodal_llm: "多模态音频直出",
   ocr_vlm: "视觉画面提取",

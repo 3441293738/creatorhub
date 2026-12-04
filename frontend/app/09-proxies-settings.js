@@ -719,12 +719,14 @@ async function delAccount(id) {
 // ─── API 兼容矩阵 / 多账号环境隔离 ───
 let TRANSPORT_MATRIX = null;
 function transportModeLabel(mode) {
-  return ({ api: "API 直连", browser: "浏览器", hybrid: "API → 浏览器回退",
-    auto: "原生协议优先", protocol: "仅原生协议",
+  return ({ api: "API 直连", browser: "浏览器", hybrid: "API / CLI → 浏览器回退",
+    cli: "官方 CLI", auto: "原生协议优先", protocol: "仅原生协议",
     manual: "人工草稿", unavailable: "当前不可用", deferred: "已暂缓" })[mode] || mode || "未知";
 }
 function transportModeTag(mode) {
-  const safe = ["api", "browser", "hybrid", "manual", "unavailable", "deferred"].includes(mode) ? mode : "manual";
+  const safe = ["api", "browser", "hybrid", "manual", "unavailable", "deferred"].includes(mode)
+    ? mode
+    : (mode === "cli" ? "api" : "manual");
   return `<span class="transport-mode ${safe}">${esc(transportModeLabel(mode))}</span>`;
 }
 function transportSupportTag(enabled, label) {
@@ -736,7 +738,7 @@ function transportRoute(platform, operation) {
   return TRANSPORT_MATRIX?.rows?.find(row => row.platform === platform && row.operation === operation) || null;
 }
 function transportSourceSuffix(source) {
-  const labels = { api: "API 直连", web_api: "API 直连", browser: "浏览器",
+  const labels = { api: "API 直连", web_api: "API 直连", open_cli: "官方 CLI", browser: "浏览器",
     browser_fallback: "浏览器回退", api_browser_context: "浏览器上下文 API" };
   return labels[source] ? ` · ${labels[source]}` : "";
 }
@@ -748,10 +750,10 @@ function renderTransportMatrix(data) {
   body.innerHTML = rows.length ? rows.map(row => `<tr>
     <td><b>${esc(platformNames[row.platform] || row.platform)}</b></td>
     <td>${esc(row.label || row.operation)}</td>
-    <td>${transportSupportTag(!!row.api, "API")}</td>
+    <td>${transportSupportTag(!!(row.api || row.cli), row.cli && !row.api ? "官方 CLI" : "API")}</td>
     <td>${transportSupportTag(!!row.browser, "浏览器")}</td>
     <td>${transportModeTag(row.effective_mode)}${row.configured_mode !== row.effective_mode ? `<div class="isolation-note">配置：${esc(transportModeLabel(row.configured_mode))}</div>` : ""}</td>
-    <td>${esc(row.reason || row.note || (row.fallback === "browser_on_confirmed_failure" ? "明确失败时回退；不确定写结果不重试" : "—"))}${row.platform === "shipinhao" && row.requires_channels_cdp ? `<div class="isolation-note"><a class="channels-inline-jump" href="#channels-protocol-card" onclick="event.preventDefault();openChannelsProtocolSettings()">${data?.settings?.channels_cdp_ready ? "管理本机微信通道 →" : "去配置本机微信通道 →"}</a></div>` : ""}</td>
+    <td>${esc(row.reason || row.note || (row.fallback === "browser_on_confirmed_failure" ? "明确失败时回退；不确定写结果不重试" : "—"))}${row.platform === "shipinhao" && row.requires_channels_cdp ? `<div class="isolation-note"><a class="channels-inline-jump" href="#channels-protocol-card" onclick="event.preventDefault();openChannelsProtocolSettings()">${data?.settings?.channels_cdp_ready ? "管理本机微信通道 →" : "去配置本机微信通道 →"}</a></div>` : ""}${row.platform === "douyin" && row.cli ? `<div class="isolation-note"><a class="channels-inline-jump" href="#douyin-cli-card" onclick="event.preventDefault();openDouyinCliSettings()">${data?.settings?.douyin_open_cli_ready ? "管理抖音官方 CLI →" : "去配置抖音官方 CLI →"}</a></div>` : ""}</td>
   </tr>`).join("") : empty(6, "尚无兼容矩阵", "i-info");
   const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
   isolation.innerHTML = accounts.length ? accounts.map(account => {
@@ -1022,6 +1024,7 @@ async function refreshAiSharedChannels() {
 }
 async function loadSettings() {
   globalThis.CreatorHubEngineSettings?.load();
+  globalThis.CreatorHubDouyinCli?.load?.();
   globalThis.CreatorHubChannelsProtocol?.load?.();
   globalThis.CreatorHubDiagnostics?.load?.();
   if (typeof loadTranscriptSettings === "function") loadTranscriptSettings();
