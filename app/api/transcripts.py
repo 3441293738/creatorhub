@@ -20,6 +20,7 @@ from app.transcript.analyzer import TranscriptAnalyzeError, test_llm_connection
 from app.transcript.asr import TranscriptAsrError, test_asr_connection
 from app.transcript.config import (
     TranscriptSettingsUpdate,
+    classify_model_id,
     get_transcript_settings,
     public_transcript_settings,
     resolve_runtime_asr,
@@ -45,6 +46,7 @@ from app.transcript.pipeline import (
     ACTIVE_TRANSCRIPT_STATUSES,
     cancel_batch_job,
     cancel_transcript,
+    create_local_upload_record,
     enqueue_batch_extract,
     enqueue_extract,
     enqueue_local_upload_extract,
@@ -56,7 +58,45 @@ from app.transcript.pipeline import (
 router = APIRouter()
 
 TRANSCRIPT_UPLOAD_DIR = Path("./data/uploads/transcripts")
-MAX_UPLOAD_TOTAL_BYTES = 1024 * 1024 * 1024  # 1 GB 上限
+MAX_UPLOAD_TOTAL_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB 上限（支持整目录多视频导入）
+MAX_UPLOAD_FILES = 200
+
+
+def cleanup_transcript_local_files(rec: ContentTranscript, *, delete_uploaded_media: bool = True) -> int:
+    """安全清理一条文案记录对应的本地上传副本（仅限 TRANSCRIPT_UPLOAD_DIR 内）和 sidecar 文件。"""
+    removed = 0
+    upload_root = TRANSCRIPT_UPLOAD_DIR.expanduser().resolve()
+    if delete_uploaded_media and rec.source_kind == "local":
+        raw_paths: list[str] = []
+        try:
+            parsed = json.loads(rec.media_paths_json or "[]")
+            if isinstance(parsed, list):
+                raw_paths.extend(str(p) for p in parsed if p)
+        except Exception:
+            pass
+        if rec.local_media_path and rec.local_media_path not in raw_paths:
+            raw_paths.append(rec.local_media_path)
+        for raw_p in raw_paths:
+            try:
+                p = Path(raw_p).expanduser().resolve()
+                if p.is_file() and (upload_root == p.parent or upload_root in p.parents):
+                    p.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                continue
+
+    for sidecar_raw in (rec.sidecar_md_path, rec.sidecar_srt_path):
+        if not sidecar_raw:
+            continue
+        try:
+            sp = Path(sidecar_raw).expanduser().resolve()
+            low = sp.name.lower()
+            if sp.is_file() and (low.endswith(".transcript.md") or low.endswith(".transcript.srt")):
+                sp.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def _write_chunk(handle, data: bytes) -> None:
@@ -132,12 +172,14 @@ async def test_setup_endpoint(body: AsrTestIn | None = Body(default=None)):
         return {"ok": False, "error": str(exc)}
 
     asr_part: dict[str, Any]
+    asr_warning = ""
     if asr_cfg["mode"] == "subtitle_only" or (asr_cfg["mode"] == "openai_whisper" and not asr_cfg.get("base_url")):
         asr_part = {
             "ok": True,
             "skipped": True,
-            "detail": "免语音接口模式（优先直读原生字幕，无软字幕视频自动提取画面硬字幕/花字）",
+            "detail": "未启用语音转写（仅直读软字幕与抽帧识别画面文字；如需口播完整逐字原稿，请选硅基流动/本地离线/Groq）",
         }
+        asr_warning = "未开启语音转写（ASR），口播视频无法识别完整人声原稿"
     elif asr_cfg["mode"] == "multimodal_audio":
         asr_part = {
             "ok": True,
@@ -154,26 +196,35 @@ async def test_setup_endpoint(body: AsrTestIn | None = Body(default=None)):
 
     llm_part: dict[str, Any]
     llm_enabled = draft.llm_enabled if draft is not None else get_transcript_settings().llm_enabled
+    llm_model_checked = ""
     if not llm_enabled:
-        llm_part = {"ok": True, "skipped": True, "detail": "AI 拆解开关已关闭（仅输出逐字稿）"}
+        llm_part = {"ok": True, "skipped": True, "detail": "AI 精校拆解已关闭（仅直接输出原始逐字稿，不做改写）"}
     else:
         try:
             llm_route = resolve_runtime_llm(draft=draft)
+            llm_model_checked = str((llm_route or {}).get("model") or "")
             llm_part = await test_llm_connection(llm_route)
         except (TranscriptAnalyzeError, ValueError) as exc:
             llm_part = {"ok": False, "error": str(exc)}
         except Exception as exc:
             llm_part = {"ok": False, "error": redact(str(exc) or exc.__class__.__name__)}
 
+    vision_warning = ""
+    if asr_warning and llm_model_checked and not classify_model_id(llm_model_checked).get("vision_likely"):
+        vision_warning = f"提示：模型 {llm_model_checked} 可能不支持图片视觉识别，无软字幕视频将提取失败，建议配置语音转写"
+
     both_ok = bool(asr_part.get("ok") and llm_part.get("ok"))
     summary_parts = [
         asr_part.get("detail") or f"语音层：{asr_part.get('error')}",
         llm_part.get("detail") or f"AI 拆解层：{llm_part.get('error')}",
     ]
+    if vision_warning:
+        summary_parts.append(vision_warning)
     return {
         "ok": both_ok,
         "asr": asr_part,
         "llm": llm_part,
+        "warning": vision_warning or asr_warning,
         "detail": " ｜ ".join(p for p in summary_parts if p),
         "error": "" if both_ok else "；".join(
             p for p in [asr_part.get("error"), llm_part.get("error")] if p
@@ -223,62 +274,130 @@ async def extract_upload_endpoint(
 ):
     if not files:
         raise HTTPException(400, "请选择要提取文案的本地视频、音频或图片文件")
-    if len(files) > 18:
-        raise HTTPException(400, "单次最多上传 18 个文件")
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(400, f"单次最多上传 {MAX_UPLOAD_FILES} 个文件")
 
     TRANSCRIPT_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    saved_paths: list[Path] = []
+    saved_entries: list[dict[str, Any]] = []
+    skipped_files: list[str] = []
     total_written = 0
-    exts: set[str] = set()
 
     try:
         for uf in files:
-            ext = Path(uf.filename or "").suffix.lower()
-            if ext not in MEDIA_EXTENSIONS:
-                raise HTTPException(400, f"不支持的媒体格式：{uf.filename or ext}（支持常见视频/音频/图片）")
-            exts.add(ext)
+            raw_name = Path(uf.filename or "").name
+            ext = Path(raw_name).suffix.lower()
+            low_name = raw_name.lower()
+            # 整目录上传或多选文件时，自动跳过下载器生成的 .cover.* 封面图与非媒体杂项文件
+            if not raw_name or ext not in MEDIA_EXTENSIONS or ".cover." in low_name:
+                if raw_name:
+                    skipped_files.append(raw_name)
+                continue
             safe_name = f"{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{ext}"
             dest = TRANSCRIPT_UPLOAD_DIR / safe_name
             with dest.open("wb") as out_fh:
                 while chunk := await uf.read(1 << 20):
                     total_written += len(chunk)
                     if total_written > MAX_UPLOAD_TOTAL_BYTES:
-                        raise HTTPException(413, "上传媒体总大小超过 1 GB 上限")
+                        raise HTTPException(413, "上传媒体总大小超过 4 GB 上限")
                     await run_in_io_pool(_write_chunk, out_fh, chunk)
             if dest.stat().st_size == 0:
                 dest.unlink(missing_ok=True)
+                skipped_files.append(raw_name)
                 continue
-            saved_paths.append(dest)
-            if not title.strip() and uf.filename:
-                title = Path(uf.filename).stem
+            kind = (
+                "video" if ext in VIDEO_EXTENSIONS
+                else ("audio" if ext in AUDIO_EXTENSIONS else "images")
+            )
+            saved_entries.append({
+                "path": dest,
+                "name": raw_name,
+                "stem": Path(raw_name).stem,
+                "kind": kind,
+            })
     except HTTPException:
-        for p in saved_paths:
-            p.unlink(missing_ok=True)
+        for entry in saved_entries:
+            entry["path"].unlink(missing_ok=True)
         raise
 
-    if not saved_paths:
+    if not saved_entries:
+        if skipped_files:
+            raise HTTPException(400, "所选文件中没有可提取的视频、音频或有效图文图片（已自动跳过封面 .cover.* 与非媒体文件）")
         raise HTTPException(400, "上传的文件内容为空")
 
-    if exts & VIDEO_EXTENSIONS:
-        media_type = "video"
-    elif exts & AUDIO_EXTENSIONS:
-        media_type = "audio"
-    elif exts & IMAGE_EXTENSIONS:
-        media_type = "images"
-    else:
-        media_type = "video"
+    av_entries = [e for e in saved_entries if e["kind"] in {"video", "audio"}]
+    img_entries = [e for e in saved_entries if e["kind"] == "images"]
 
+    # 若包含音视频文件：多视频/音频各自独立建记录（绝不合并成 1 条只提第 1 个），同批次附带的散图一并忽略清理
+    if av_entries:
+        for ie in img_entries:
+            ie["path"].unlink(missing_ok=True)
+            skipped_files.append(ie["name"])
+
+        if len(av_entries) == 1:
+            one = av_entries[0]
+            try:
+                res = enqueue_local_upload_extract(
+                    [one["path"]],
+                    title=title.strip() or one["stem"],
+                    platform=platform,
+                    media_type=one["kind"],
+                    preset_id=preset_id,
+                    custom_instruction=custom_instruction,
+                    channel_id=channel_id,
+                    model_override=model,
+                )
+                return {**res, "count": 1, "skipped_files": skipped_files}
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+
+        # 多个本地视频/音频：逐条创建独立记录，再统一提交批量队列顺序/并发提取
+        created_records: list[dict[str, Any]] = []
+        batch_refs: list[dict[str, Any]] = []
+        prefix_title = title.strip()
+        for idx, entry in enumerate(av_entries, 1):
+            item_title = f"{prefix_title} - {entry['stem']}" if prefix_title else entry["stem"]
+            rec_meta = create_local_upload_record(
+                [entry["path"]],
+                title=item_title,
+                platform=platform,
+                media_type=entry["kind"],
+                preset_id=preset_id,
+            )
+            created_records.append(rec_meta)
+            batch_refs.append({"source_kind": "local", "source_id": int(rec_meta["id"])})
+
+        try:
+            batch_res = enqueue_batch_extract(
+                batch_refs,
+                name=f"本地批量提文案（{len(av_entries)} 个音视频）",
+                preset_id=preset_id,
+                include_comments=False,
+                channel_id=channel_id,
+                model_override=model,
+            )
+            return {
+                **batch_res,
+                "count": len(av_entries),
+                "transcript": created_records[0],
+                "transcripts": created_records,
+                "skipped_files": skipped_files,
+            }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    # 纯图片上传：作为一条图集记录提取画面文字
     try:
-        return enqueue_local_upload_extract(
-            saved_paths,
-            title=title,
+        res = enqueue_local_upload_extract(
+            [e["path"] for e in img_entries],
+            title=title.strip() or img_entries[0]["stem"],
             platform=platform,
-            media_type=media_type,
+            media_type="images",
             preset_id=preset_id,
             custom_instruction=custom_instruction,
             channel_id=channel_id,
             model_override=model,
         )
+        return {**res, "count": 1, "skipped_files": skipped_files}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -496,7 +615,7 @@ async def update_transcript_endpoint(transcript_id: int, body: TranscriptEditIn)
 
 
 @router.delete("/api/transcripts/{transcript_id:int}")
-async def delete_transcript_endpoint(transcript_id: int):
+async def delete_transcript_endpoint(transcript_id: int, with_files: bool = True):
     with get_session() as session:
         rec = session.get(ContentTranscript, transcript_id)
         if not rec:
@@ -507,12 +626,15 @@ async def delete_transcript_endpoint(transcript_id: int):
             cancel_transcript(transcript_id)
         except Exception:
             pass
+    files_removed = 0
     with get_session() as session:
         rec = session.get(ContentTranscript, transcript_id)
         if rec:
+            if with_files:
+                files_removed = cleanup_transcript_local_files(rec, delete_uploaded_media=True)
             session.delete(rec)
             session.commit()
-    return {"ok": True, "deleted": transcript_id}
+    return {"ok": True, "deleted": transcript_id, "files_removed": files_removed}
 
 
 # ─────────────────── 单条多格式导出与批量 Excel 导出 ───────────────────

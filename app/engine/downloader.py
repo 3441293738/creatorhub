@@ -55,9 +55,19 @@ class Downloader:
                              user_agent: str = "",
                              cookies: Mapping[str, str] | None = None,
                              referer: str = "",
+                             save_cover: bool | None = None,
                              on_progress: Callable[[dict[str, Any]], None] | None = None) -> Tuple[bool, str, str]:
         """下载一条作品的全部媒体(并发)，可选通过 on_progress 回传字节/速率/合流/解密实时进度。"""
         from ..netfp import curl_proxy_url
+        if save_cover is None:
+            try:
+                from ..settings import get_setting
+                raw_cov = str(get_setting("download_cover", "true") or "true").strip().lower()
+                effective_save_cover = raw_cov not in {"0", "false", "no", "off"}
+            except Exception:
+                effective_save_cover = True
+        else:
+            effective_save_cover = bool(save_cover)
         norm_proxy = curl_proxy_url(proxy) or None
         out_dir = self._target_dir(aweme.author_name, base_dir)
         title = (safe_title(aweme.desc)
@@ -218,6 +228,8 @@ class Downloader:
                         return (str(fpath), "") if not err else ("", err)
 
                 async def fetch_cover() -> None:
+                    if not effective_save_cover:
+                        return
                     cover_u = str(getattr(aweme, "cover", "") or "").strip()
                     if not cover_u or any(getattr(m, "kind", "") == "image" for m in (aweme.medias or ())):
                         return

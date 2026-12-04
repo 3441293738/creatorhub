@@ -80,6 +80,7 @@ def _safe_json_loads(raw: str, default: Any) -> Any:
 def serialize_transcript(rec: ContentTranscript, *, include_heavy: bool = True) -> dict[str, Any]:
     """将 ContentTranscript 序列化为前端/API 安全字典（不含任何凭据）。"""
     preset = find_analysis_preset(rec.analysis_preset)
+    usage_obj = _safe_json_loads(rec.usage_json, {})
     data: dict[str, Any] = {
         "id": rec.id,
         "source_kind": rec.source_kind,
@@ -105,7 +106,8 @@ def serialize_transcript(rec: ContentTranscript, *, include_heavy: bool = True) 
         "sidecar_srt_path": rec.sidecar_srt_path,
         "status": rec.status,
         "error": rec.error,
-        "usage": _safe_json_loads(rec.usage_json, {}),
+        "usage": usage_obj,
+        "diagnostics": usage_obj.get("diagnostics") if isinstance(usage_obj.get("diagnostics"), dict) else None,
         "created_at": utc_iso(rec.created_at),
         "updated_at": utc_iso(rec.updated_at),
         "finished_at": utc_iso(rec.finished_at),
@@ -381,13 +383,58 @@ async def _execute_transcript_job(
             duration_seconds = float(rec.duration_seconds or ctx.duration_seconds or 0.0)
             media_sha256 = rec.media_sha256
             usage_acc: dict[str, Any] = {}
+            prev_usage_init = _safe_json_loads(rec.usage_json, {}) if reanalyze_only else {}
+            prev_diag = prev_usage_init.get("diagnostics") if isinstance(prev_usage_init.get("diagnostics"), dict) else {}
+            diag: dict[str, Any] = (
+                {
+                    **prev_diag,
+                    "reanalyze_only": True,
+                    "force_asr": bool(force_asr),
+                    "llm_skipped_reason": "",
+                    "warnings": [
+                        w for w in (prev_diag.get("warnings") or [])
+                        if isinstance(w, str) and "AI 精校字数" not in w
+                    ],
+                }
+                if reanalyze_only and prev_diag
+                else {
+                    "reanalyze_only": bool(reanalyze_only),
+                    "force_asr": bool(force_asr),
+                    "asr_mode": cfg.asr_mode,
+                    "asr_configured": False,
+                    "asr_skipped_reason": "",
+                    "asr_error": "",
+                    "asr_chunks": 0,
+                    "vision_frames": 0,
+                    "vision_model": "",
+                    "vision_error": "",
+                    "llm_skipped_reason": "",
+                    "reused_sha256": False,
+                    "warnings": [],
+                }
+            )
 
             if not reanalyze_only:
                 if ctx.local_files:
                     media_sha256 = await run_in_media_pool(compute_media_sha256, ctx.local_files)
 
                 # 1) SHA-256 指纹去重短路：同视频绝不重复调用付费 ASR
+                asr_cfg_pre = resolve_runtime_asr()
+                asr_ready_now = (
+                    asr_cfg_pre["mode"] == "multimodal_audio"
+                    or (asr_cfg_pre["mode"] == "openai_whisper" and bool(asr_cfg_pre.get("base_url")))
+                )
+                diag["asr_mode"] = str(asr_cfg_pre.get("mode") or cfg.asr_mode)
+                diag["asr_configured"] = bool(asr_ready_now)
                 cached = None if force_asr else _find_cached_asr_by_sha256(media_sha256, transcript_id)
+                # 若历史缓存仅有视觉抽帧/标题而当前已配置有效 ASR，则不复用残缺视觉缓存，改跑真正语音转写
+                if (
+                    cached is not None
+                    and ctx.media_type == "video"
+                    and asr_ready_now
+                    and not (cached.raw_transcript or "").strip()
+                ):
+                    cached = None
                 if cached is not None:
                     raw_transcript = cached.raw_transcript
                     segments = _safe_json_loads(cached.segments_json, [])
@@ -398,6 +445,7 @@ async def _execute_transcript_job(
                     language = cached.language
                     duration_seconds = float(cached.duration_seconds or duration_seconds)
                     usage_acc["reused_sha256"] = True
+                    diag["reused_sha256"] = True
                 else:
                     # 2) L0 原生字幕优先短路（0 成本，瞬间完成）
                     native_segs: list[dict[str, Any]] = []
@@ -419,21 +467,24 @@ async def _execute_transcript_job(
                             duration_seconds = float(native_segs[-1].get("end") or 0.0)
                     else:
                         # 2B) 抖音官方 CLI 视频文案快速通道（免抽音/免 ASR，拿不到自动回退本地转写）
+                        app_cfg = app_runtime.cfg
+                        app_eng = getattr(app_cfg, "engine", None) if app_cfg is not None else None
                         if (
                             not force_asr
                             and ctx.platform == "douyin"
                             and ctx.media_type == "video"
                             and str(ctx.item_key or "").strip().isdigit()
-                            and bool(getattr(cfg.engine, "douyin_open_cli_enabled", False))
-                            and bool(getattr(cfg.engine, "douyin_open_cli_use_for_transcript", True))
+                            and app_eng is not None
+                            and bool(getattr(app_eng, "douyin_open_cli_enabled", False))
+                            and bool(getattr(app_eng, "douyin_open_cli_use_for_transcript", True))
                         ):
                             from app.platforms.douyin.open_cli import (
                                 DouyinOpenCliClient,
                                 find_douyin_open_cli,
                                 list_authorized_account_ids,
                             )
-                            cli_path = str(getattr(cfg.engine, "douyin_open_cli_path", "") or "")
-                            data_dir = Path(cfg.db_path).expanduser().resolve().parent
+                            cli_path = str(getattr(app_eng, "douyin_open_cli_path", "") or "")
+                            data_dir = Path(getattr(app_cfg, "db_path", "./data/creatorhub.db")).expanduser().resolve().parent
                             auth_ids = list_authorized_account_ids(data_dir)
                             if auth_ids and find_douyin_open_cli(cli_path):
                                 _update_progress(
@@ -452,7 +503,7 @@ async def _execute_transcript_job(
                                     data_dir=data_dir,
                                     account_id=auth_ids[0],
                                     timeout_seconds=float(
-                                        getattr(cfg.engine, "douyin_open_cli_timeout_seconds", 120) or 120
+                                        getattr(app_eng, "douyin_open_cli_timeout_seconds", 120) or 120
                                     ),
                                 )
                                 cli_text, cli_err = await cli_client.fetch_video_text(str(ctx.item_key).strip())
@@ -596,6 +647,7 @@ async def _execute_transcript_job(
                                         percent=28.0,
                                     )
 
+                                    diag["asr_chunks"] = len(chunks)
                                     try:
                                         if asr_cfg["mode"] == "multimodal_audio":
                                             mm_route = resolve_runtime_llm(
@@ -630,11 +682,19 @@ async def _execute_transcript_job(
                                         segments = list(asr_res.get("segments") or [])
                                         language = str(asr_res.get("language") or "")
                                     except TranscriptAsrError as asr_exc:
+                                        diag["asr_error"] = str(asr_exc)[:240]
                                         if ctx.media_type == "video" and resolve_runtime_vision(cfg) and not force_asr:
                                             log.warning("ASR 转写未成功，自动切换画面关键帧视觉识别兜底: %s", asr_exc)
+                                            diag["warnings"].append(f"语音转写失败，已降级为关键帧画面识别：{str(asr_exc)[:120]}")
                                         else:
                                             raise
+                                elif not has_audio:
+                                    diag["asr_skipped_reason"] = "视频不含音轨或音轨为空"
                         else:
+                            if asr_cfg["mode"] == "subtitle_only":
+                                diag["asr_skipped_reason"] = "当前为「仅用现有 AI 渠道（免语音 Key）」模式，已跳过音频转写"
+                            else:
+                                diag["asr_skipped_reason"] = "未配置语音转写 (ASR) 接口地址，已跳过音频转写"
                             try:
                                 probe_info = await run_in_media_pool(probe_media_streams, ctx.local_files[0])
                                 if float(probe_info.get("duration") or 0.0) > 0:
@@ -647,6 +707,7 @@ async def _execute_transcript_job(
                         if ctx.media_type == "video" and compact_len < 18:
                             vision_route = resolve_runtime_vision(cfg)
                             if vision_route:
+                                diag["vision_model"] = str(vision_route.get("model") or "")
                                 _update_progress(
                                     transcript_id,
                                     title=display_title,
@@ -655,7 +716,7 @@ async def _execute_transcript_job(
                                     source_id=source_id,
                                     status="running",
                                     phase="transcribing",
-                                    phase_label="检测到无声或少口播视频，正在抽取关键帧提取画面花字…",
+                                    phase_label="未启用语音转写或口播极少，正在抽取 8 帧关键帧识别画面文字…",
                                     percent=58.0,
                                 )
                                 frame_uris = await run_in_media_pool(
@@ -664,6 +725,7 @@ async def _execute_transcript_job(
                                     duration_seconds=duration_seconds,
                                     max_frames=8,
                                 )
+                                diag["vision_frames"] = len(frame_uris)
                                 if frame_uris:
                                     try:
                                         v_text, v_usage = await extract_visual_text_vlm(
@@ -677,15 +739,30 @@ async def _execute_transcript_job(
                                         usage_acc["vision"] = v_usage
                                         if not raw_transcript:
                                             extract_source = "ocr_vlm"
+                                            asr_provider = str(vision_route.get("source_label") or "")
+                                            asr_model = str(vision_route.get("model") or "")
+                                            diag["warnings"].append(
+                                                f"当前未做语音转写，仅抽取了 {len(frame_uris)} 帧视频画面识别硬字幕（并非完整口播原文稿）；"
+                                                "如需 100% 完整口播原稿，请在「接口配置」中启用硅基流动 / 本地离线 / Groq 语音转写。"
+                                            )
                                     except TranscriptAsrError as v_exc:
-                                        log.warning("关键帧视觉花字识别跳过: %s", v_exc)
+                                        diag["vision_error"] = str(v_exc)[:240]
+                                        log.warning("关键帧视觉花字识别失败: %s", v_exc)
 
-                        if not raw_transcript and not visual_ocr_text and not ctx.title.strip():
-                            if asr_cfg["mode"] == "subtitle_only":
+                        if not raw_transcript and not visual_ocr_text:
+                            if diag.get("vision_error"):
                                 raise MediaPrepError(
-                                    "该视频未包含原生软字幕且未提取到画面文字；请在「设置 → 文案提取」中开启语音转写 API"
+                                    f"该视频未启用语音转写且关键帧视觉提取失败（{diag['vision_error']}）；"
+                                    "请点击「接口配置」启用硅基流动 / 本地离线 / Groq 语音转写以提取完整口播原文稿"
                                 )
-                            raise MediaPrepError("未能从该媒体中识别到有效人声或画面文字")
+                            if diag.get("asr_error"):
+                                raise MediaPrepError(f"语音转写失败且未能提取画面文字：{diag['asr_error']}")
+                            if asr_cfg["mode"] == "subtitle_only" or not asr_has_endpoint:
+                                raise MediaPrepError(
+                                    "该视频未包含原生软字幕且未提取到有效画面文字；请点击「接口配置」开启硅基流动 / 本地离线 / Groq 语音转写以提取口播原文稿"
+                                )
+                            if not ctx.title.strip():
+                                raise MediaPrepError("未能从该媒体中识别到有效人声或画面文字")
                         if not extract_source:
                             extract_source = "metadata_only"
 
@@ -731,12 +808,19 @@ async def _execute_transcript_job(
                 session.commit()
                 _emit_transcript_sse(rec)
 
-            llm_route = resolve_runtime_llm(
-                cfg=cfg,
-                channel_id_override=channel_id,
-                model_override=model_override,
-                preset_id=preset_id or cfg.default_preset_id,
-                extra_instruction=custom_instruction,
+            eff_preset_obj = find_analysis_preset(preset_id or cfg.default_preset_id, cfg)
+            is_raw_verbatim = eff_preset_obj.output_kind == "raw_verbatim"
+
+            llm_route = (
+                None
+                if is_raw_verbatim
+                else resolve_runtime_llm(
+                    cfg=cfg,
+                    channel_id_override=channel_id,
+                    model_override=model_override,
+                    preset_id=eff_preset_obj.id,
+                    extra_instruction=custom_instruction,
+                )
             )
 
             polished_text = ""
@@ -775,14 +859,23 @@ async def _execute_transcript_job(
                 llm_model_name = ai_res["model"]
                 usage_acc["llm"] = ai_res["usage"]
             else:
-                if reanalyze_only:
+                if reanalyze_only and not is_raw_verbatim:
                     raise TranscriptAnalyzeError(
                         "尚未配置可用的 AI 解析模型：请先在右下角「AI 助手」或「设置 → 文案提取」中配置模型渠道"
                     )
+                diag["llm_skipped_reason"] = (
+                    "已选择「纯原文逐字稿（不改写）」预设，直接输出原始提取文本"
+                    if is_raw_verbatim
+                    else "已关闭 AI 精校开关或未配置拆解渠道，直接输出原始提取文本"
+                )
                 polished_text = (raw_transcript or visual_ocr_text or ctx.title or "").strip()
                 structured = {
-                    "preset_kind": preset_id or cfg.default_preset_id,
-                    "summary": "当前未配置或未启用 AI 解析渠道，已直接输出原始转写/画面提取文本。",
+                    "preset_kind": eff_preset_obj.id,
+                    "summary": (
+                        "当前使用「纯原文逐字稿（不改写）」模式，已完整保留原始提取文本，未做任何 AI 删改。"
+                        if is_raw_verbatim
+                        else "当前未启用 AI 解析渠道，已直接输出原始转写/画面提取文本。"
+                    ),
                     "keywords": [],
                     "hook": "",
                     "pain_points": [],
@@ -791,6 +884,24 @@ async def _execute_transcript_job(
                     "storyboard": [],
                     "rewrite": {"title": "", "body": "", "topics": []},
                 }
+
+            raw_len = len(re.sub(r"\s+", "", raw_transcript or ""))
+            ocr_len = len(re.sub(r"\s+", "", visual_ocr_text or ""))
+            pol_len = len(re.sub(r"\s+", "", polished_text or ""))
+            diag["extract_source"] = extract_source
+            diag["raw_chars"] = raw_len
+            diag["ocr_chars"] = ocr_len
+            diag["polished_chars"] = pol_len
+            if (
+                eff_preset_obj.output_kind != "cross_platform_rewrite"
+                and not is_raw_verbatim
+                and raw_len >= 120
+                and 0 < pol_len < int(raw_len * 0.65)
+            ):
+                diag["warnings"].append(
+                    f"AI 精校字数（{pol_len} 字）明显少于原始逐字稿（{raw_len} 字），可切换「逐字稿」标签查看 100% 原话，或换用「纯原文逐字稿（不改写）」预设。"
+                )
+            usage_acc["diagnostics"] = diag
 
             now = datetime.utcnow()
             with get_session() as session:
@@ -861,6 +972,14 @@ async def _execute_transcript_job(
                 if rec_err and rec_err.status != "canceled":
                     rec_err.status = "failed"
                     rec_err.error = safe_err
+                    try:
+                        prev_u = _safe_json_loads(rec_err.usage_json, {})
+                        if "diag" in locals():
+                            diag["last_error"] = safe_err
+                            prev_u["diagnostics"] = diag
+                            rec_err.usage_json = json.dumps(prev_u, ensure_ascii=False)
+                    except Exception:
+                        pass
                     rec_err.updated_at = now
                     rec_err.finished_at = now
                     session.add(rec_err)
@@ -918,11 +1037,20 @@ def enqueue_extract(
             return {"queued": True, "already_running": True, "transcript": serialize_transcript(existing)}
 
         now = datetime.utcnow()
+        asr_cfg_now = resolve_runtime_asr()
+        asr_ready_now = (
+            asr_cfg_now["mode"] == "multimodal_audio"
+            or (asr_cfg_now["mode"] == "openai_whisper" and bool(asr_cfg_now.get("base_url")))
+        )
         if existing and kind != "local":
             rec = existing
-            # 若已有转写结果且未要求强制重跑 ASR，直接转入换模板重分析快速通道
-            has_existing_raw = bool((rec.raw_transcript or "").strip() or (rec.visual_ocr_text or "").strip())
-            reanalyze_fast = has_existing_raw and not force_asr
+            # 若已有转写结果且未要求强制重跑 ASR，直接转入换模板重分析快速通道；
+            # 但若为视频且此前仅有视觉抽帧/标题而现在已配好有效 ASR，则重新提取完整口播原文
+            has_usable_raw = bool((rec.raw_transcript or "").strip()) or (
+                bool((rec.visual_ocr_text or "").strip())
+                and not (ctx.media_type == "video" and asr_ready_now)
+            )
+            reanalyze_fast = has_usable_raw and not force_asr
             rec.analysis_preset = eff_preset
             rec.status = "queued"
             rec.error = ""
@@ -1080,18 +1208,15 @@ def enqueue_reanalyze(
     return {"queued": True, "already_running": False, "transcript": payload}
 
 
-def enqueue_local_upload_extract(
+def create_local_upload_record(
     saved_paths: list[Path],
     *,
     title: str = "",
     platform: str = "generic",
     media_type: str = "video",
     preset_id: str = "",
-    custom_instruction: str = "",
-    channel_id: str = "",
-    model_override: str = "",
 ) -> dict[str, Any]:
-    """针对用户直接上传的本地视频/音频/图集创建 source_kind='local' 记录并异步提取。"""
+    """创建一条 source_kind='local' 记录并落库（不立即入队，便于多视频统一走批量队列）。"""
     if not saved_paths:
         raise ValueError("请至少上传一个媒体文件")
     cfg = get_transcript_settings()
@@ -1119,11 +1244,33 @@ def enqueue_local_upload_extract(
         session.add(rec)
         session.commit()
         session.refresh(rec)
-        rec_id = int(rec.id)
+        return serialize_transcript(rec, include_heavy=False)
 
+
+def enqueue_local_upload_extract(
+    saved_paths: list[Path],
+    *,
+    title: str = "",
+    platform: str = "generic",
+    media_type: str = "video",
+    preset_id: str = "",
+    custom_instruction: str = "",
+    channel_id: str = "",
+    model_override: str = "",
+) -> dict[str, Any]:
+    """针对用户直接上传的本地视频/音频/图集创建 source_kind='local' 记录并异步提取。"""
+    cfg = get_transcript_settings()
+    eff_preset = (preset_id or "").strip() or cfg.default_preset_id
+    created = create_local_upload_record(
+        saved_paths,
+        title=title,
+        platform=platform,
+        media_type=media_type,
+        preset_id=eff_preset,
+    )
     return enqueue_extract(
         source_kind="local",
-        source_id=rec_id,
+        source_id=int(created["id"]),
         preset_id=eff_preset,
         custom_instruction=custom_instruction,
         force_asr=False,
@@ -1216,7 +1363,13 @@ def enqueue_batch_extract(
         done_cnt = 0
         fail_cnt = 0
         skip_cnt = 0
+        fail_reasons: list[str] = []
         total = len(cleaned_refs)
+        asr_cfg_batch = resolve_runtime_asr()
+        asr_ready_batch = (
+            asr_cfg_batch["mode"] == "multimodal_audio"
+            or (asr_cfg_batch["mode"] == "openai_whisper" and bool(asr_cfg_batch.get("base_url")))
+        )
 
         try:
             for idx, ref in enumerate(cleaned_refs):
@@ -1238,8 +1391,10 @@ def enqueue_batch_extract(
                 # 先准备或复用 ContentTranscript 记录
                 try:
                     ctx = await run_in_media_pool(resolve_source_context, sk, sid, include_comments=False)
-                except Exception:
+                except Exception as ctx_exc:
                     fail_cnt += 1
+                    if len(fail_reasons) < 5:
+                        fail_reasons.append(f"{sk}:{sid} {str(ctx_exc)[:80]}")
                     continue
 
                 with get_session() as s:
@@ -1248,10 +1403,27 @@ def enqueue_batch_extract(
                         .where(ContentTranscript.source_kind == sk, ContentTranscript.source_id == sid)
                         .order_by(ContentTranscript.id.desc())
                     ).first()
+                    has_real_content = bool(
+                        existing
+                        and (
+                            (existing.raw_transcript or "").strip()
+                            or (existing.visual_ocr_text or "").strip()
+                            or (existing.polished_text or "").strip()
+                        )
+                    )
+                    # 若是视频且历史仅通过视觉抽帧/标题兜底，现在已配置有效 ASR，则不跳过而是升级为完整语音转写
+                    needs_asr_upgrade = bool(
+                        existing
+                        and ctx.media_type == "video"
+                        and asr_ready_batch
+                        and not (existing.raw_transcript or "").strip()
+                    )
                     if (
                         existing
                         and existing.status == "done"
                         and existing.analysis_preset == eff_preset
+                        and has_real_content
+                        and not needs_asr_upgrade
                         and not force_asr
                     ):
                         skip_cnt += 1
@@ -1264,7 +1436,12 @@ def enqueue_batch_extract(
 
                     if existing:
                         t_rec = existing
-                        re_fast = bool((t_rec.raw_transcript or t_rec.visual_ocr_text) and not force_asr)
+                        re_fast = bool(
+                            ((t_rec.raw_transcript or "").strip() or (
+                                (t_rec.visual_ocr_text or "").strip() and not needs_asr_upgrade
+                            ))
+                            and not force_asr
+                        )
                         t_rec.analysis_preset = eff_preset
                         t_rec.status = "queued"
                         t_rec.error = ""
@@ -1310,8 +1487,15 @@ def enqueue_batch_extract(
                         done_cnt += 1
                     else:
                         fail_cnt += 1
-                except Exception:
+                        if len(fail_reasons) < 5:
+                            err_txt = (res_rec.error if res_rec else "") or "未知错误"
+                            item_lbl = (ctx.title or f"{sk}:{sid}").splitlines()[0][:24]
+                            fail_reasons.append(f"《{item_lbl}》{err_txt[:90]}")
+                except Exception as item_exc:
                     fail_cnt += 1
+                    if len(fail_reasons) < 5:
+                        item_lbl = (ctx.title or f"{sk}:{sid}").splitlines()[0][:24]
+                        fail_reasons.append(f"《{item_lbl}》{str(item_exc)[:90]}")
 
                 with get_session() as s:
                     jb = s.get(TranscriptBatchJob, batch_id)
@@ -1328,6 +1512,7 @@ def enqueue_batch_extract(
                 if batch_cancel.is_set()
                 else ("failed" if (fail_cnt > 0 and done_cnt == 0 and skip_cnt == 0) else ("partial" if fail_cnt > 0 else "done"))
             )
+            fail_summary = "；".join(fail_reasons)[:480]
             with get_session() as s:
                 jb = s.get(TranscriptBatchJob, batch_id)
                 if jb:
@@ -1335,6 +1520,7 @@ def enqueue_batch_extract(
                     jb.failed_count = fail_cnt
                     jb.skipped_count = skip_cnt
                     jb.status = final_status
+                    jb.error = fail_summary
                     jb.finished_at = fin_now
                     s.add(jb)
                     s.commit()
@@ -1350,6 +1536,8 @@ def enqueue_batch_extract(
                 status=hub_status,
                 phase=hub_status,
                 phase_label=f"批量提取结束：成功 {done_cnt} · 跳过已提取 {skip_cnt}" + (f" · 失败 {fail_cnt}" if fail_cnt else ""),
+                detail=fail_summary if fail_summary else "",
+                error=fail_summary if final_status == "failed" else "",
                 current=total,
                 total=total,
                 percent=100.0 if hub_status == "completed" else None,

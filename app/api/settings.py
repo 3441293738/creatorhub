@@ -37,6 +37,7 @@ router = APIRouter()
 class SettingsIn(BaseModel):
     download_dir: str | None = None
     video_quality: str | None = None
+    download_cover: bool | None = None
     # 新版统一 AI 文案配置（复用 AI 助手共享渠道或独立多协议接口）
     ai_config: CopywritingConfigUpdate | None = None
     # 兼容旧版扁平字段
@@ -52,9 +53,11 @@ def _settings_dict() -> dict:
     ai_cfg = get_copywriting_config()
     ai_public = public_copywriting_config(ai_cfg)
     ai_channels = get_shared_channels_summary()
+    raw_dl_cover = str(get_setting("download_cover", "true") or "true").strip().lower()
     return {
         "download_dir": get_setting("download_dir", app_runtime.cfg.engine.media_dir),
         "video_quality": get_setting("video_quality", "highest"),
+        "download_cover": raw_dl_cover not in {"0", "false", "no", "off"},
         # 保留兼容字段
         "ai_enabled": ai_cfg.enabled,
         "ai_base_url": ai_cfg.base_url if ai_cfg.source == "custom" else "",
@@ -149,6 +152,8 @@ async def put_settings(body: SettingsIn):
         if q not in metadata_service.QUALITY_CHOICES:
             raise HTTPException(400, f"画质取值无效: {q}")
         set_setting("video_quality", q)
+    if body.download_cover is not None:
+        set_setting("download_cover", "true" if body.download_cover else "false")
 
     if body.ai_config is not None:
         try:

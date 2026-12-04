@@ -2966,7 +2966,21 @@
     background:rgba(16,185,129,.88); backdrop-filter:blur(4px);
   }
   .mx-mini-tr.running { background:rgba(59,130,246,.88); }
+  .mx-mini-tr.failed { background:rgba(239,68,68,.92); }
   .mx-mini-tr svg { width:11.5px !important; height:11.5px !important; }
+  .mx-gcard-del {
+    position:absolute; bottom:8px; left:8px; z-index:3;
+    width:26px; height:26px; min-height:26px; padding:0;
+    border-radius:7px; border:1px solid rgba(255,255,255,.16);
+    background:rgba(15,23,42,.66); color:#fff; backdrop-filter:blur(6px);
+    display:grid; place-items:center; cursor:pointer; box-shadow:none;
+    opacity:0; transition:opacity .15s ease, background-color .15s ease, border-color .15s ease;
+  }
+  .mx-gcard:hover .mx-gcard-del,
+  .mx-gcard:focus-within .mx-gcard-del,
+  .mx-gcard-del:focus-visible { opacity:1; }
+  .mx-gcard-del:hover { background:rgba(239,68,68,.94); border-color:rgba(248,113,113,.6); color:#fff; }
+  .mx-gcard-del svg { width:13px !important; height:13px !important; }
   .mx-st-pill.tr-ok { background:color-mix(in srgb,var(--success) 14%,var(--surface)); color:var(--success); border:1px solid color-mix(in srgb,var(--success) 32%,transparent); }
   .mx-st-pill.tr-run { background:var(--acc-soft); color:var(--acc); border:1px solid var(--acc-ring); }
 
@@ -3015,6 +3029,77 @@
   .mx-tr-err-msg { display:flex; align-items:flex-start; gap:7px; color:var(--danger); line-height:1.45; }
   .mx-tr-err-msg svg { width:15px !important; height:15px !important; flex:0 0 15px; margin-top:1px; }
   .mx-tr-err-actions { display:flex; gap:6px; justify-content:flex-end; }
+  .mx-tr-warn-banner {
+    display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+    padding:8px 12px; border-radius:10px; font-size:12px; line-height:1.45;
+    background:var(--warn-soft); border:1px solid color-mix(in srgb,var(--warn) 34%,transparent);
+    color:var(--fg-strong);
+  }
+  .mx-tr-warn-msg { display:flex; align-items:flex-start; gap:7px; flex:1 1 260px; min-width:0; }
+  .mx-tr-warn-msg svg { width:14px !important; height:14px !important; flex:0 0 14px; color:var(--warn); margin-top:2px; }
+  .mx-tr-warn-actions { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .mx-tr-diag-box {
+    display:grid; gap:8px; padding:10px 12px; border-radius:10px;
+    background:var(--surface-2); border:1px solid var(--line); font-size:12px;
+  }
+  .mx-tr-diag-head {
+    display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+  }
+  .mx-tr-diag-head b {
+    display:inline-flex; align-items:center; gap:5px; font-size:12.5px; color:var(--fg-strong);
+  }
+  .mx-tr-diag-head svg { width:13.5px !important; height:13.5px !important; color:var(--acc); }
+  .mx-tr-diag-grid {
+    display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:6px 10px;
+  }
+  .mx-tr-diag-grid > div {
+    display:grid; gap:2px; padding:6px 8px; border-radius:8px;
+    background:var(--surface); border:1px solid var(--line-soft);
+  }
+  .mx-tr-diag-grid span { font-size:11px; color:var(--mut); }
+  .mx-tr-diag-grid b {
+    font-size:12px; color:var(--fg-strong); font-weight:600;
+    overflow-wrap:anywhere;
+  }
+  .mx-tr-diag-notes {
+    display:grid; gap:4px; padding:7px 9px; border-radius:8px;
+    background:var(--surface); border:1px solid var(--line-soft);
+    font-size:11.5px; line-height:1.5; color:var(--fg);
+  }
+  .mx-tr-diag-notes .is-err { color:var(--danger); }
+  .mx-tr-diag-warns {
+    margin:0; padding:7px 10px 7px 24px; border-radius:8px;
+    background:var(--warn-soft); border:1px solid color-mix(in srgb,var(--warn) 28%,transparent);
+    color:var(--fg-strong); font-size:11.5px; line-height:1.5; display:grid; gap:3px;
+  }
+  .mx-upload-drop-row {
+    display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;
+  }
+  .mx-upload-summary {
+    margin-top:6px; padding:8px 10px; border-radius:9px;
+    background:var(--surface-2); border:1px solid var(--line);
+    font-size:12px; line-height:1.5; color:var(--fg);
+  }
+  .mx-upload-summary-top {
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+  }
+  .mx-del-preview-list {
+    display:grid; gap:5px; max-height:150px; overflow-y:auto;
+    padding:8px 10px; border-radius:10px;
+    background:var(--surface-2); border:1px solid var(--line-soft);
+  }
+  .mx-del-preview-item {
+    display:flex; align-items:center; gap:7px; font-size:12px; color:var(--fg); min-width:0;
+  }
+  .mx-del-preview-item > span:last-child {
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .mx-del-confirm-note {
+    display:flex; align-items:flex-start; gap:7px; padding:8px 10px; border-radius:9px;
+    background:var(--acc-soft); border:1px solid var(--acc-ring);
+    font-size:12px; line-height:1.45; color:var(--fg-strong);
+  }
+  .mx-del-confirm-note svg { width:14px !important; height:14px !important; flex:0 0 14px; color:var(--acc); margin-top:2px; }
   .mx-tr-empty-hint {
     padding:9px 11px; border-radius:9px; background:var(--surface); border:1px dashed var(--line);
     color:var(--mut); font-size:12px; line-height:1.5;
@@ -3216,6 +3301,14 @@
   .mx-studio-origin .mx-detail-actions-grid > button:hover:not(:disabled),
   .mx-studio-origin .mx-detail-actions-grid > a:hover {
     border-color:var(--acc-ring); color:var(--acc); background:var(--acc-soft);
+  }
+  .mx-studio-origin .mx-detail-actions-grid > button.danger {
+    color:var(--danger);
+  }
+  .mx-studio-origin .mx-detail-actions-grid > button.danger:hover:not(:disabled) {
+    border-color:color-mix(in srgb,var(--danger) 42%,transparent);
+    color:var(--danger);
+    background:var(--danger-soft);
   }
   .mx-studio-origin .mx-detail-actions-grid svg { width:14px; height:14px; flex:0 0 14px; }
   .mx-studio-caption-wrap {
@@ -4119,6 +4212,7 @@
     border:1px solid var(--line); background:var(--surface-2); font-size:12.5px; line-height:1.55;
   }
   .ai-test-result[data-tone="ok"] { border-color:color-mix(in srgb, var(--success) 38%, var(--line)); background:var(--success-soft); }
+  .ai-test-result[data-tone="warn"] { border-color:color-mix(in srgb, var(--warn) 42%, var(--line)); background:var(--warn-soft); color:var(--fg-strong); }
   .ai-test-result[data-tone="err"] { border-color:color-mix(in srgb, var(--danger) 38%, var(--line)); background:var(--danger-soft); color:var(--danger); }
   .ai-preset-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
   .ai-preset-item {
@@ -4448,6 +4542,11 @@
   background: var(--acc-soft);
   color: var(--acc);
   border-color: var(--acc-ring);
+}
+.tr-scene-badge.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 36%, transparent);
 }
 .tr-scene-inline-box {
   margin-top: 10px;
@@ -10054,62 +10153,6 @@
         <button class="ghost" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
       </div>
       <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
-
-      <!-- 比特浏览器外部指纹浏览器接入 -->
-      <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line)">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
-          <div>
-            <b style="font-size:14px">比特浏览器（BitBrowser）外部指纹浏览器</b>
-            <span class="pill bare" id="bitbrowser-status-pill" style="margin-left:8px">未检测</span>
-          </div>
-          <span class="mut" style="font-size:12px">接管本机已养好的比特浏览器窗口（指纹/代理/WebRTC 全权由比特浏览器托管，支持免扫码导入）</span>
-        </div>
-        <div class="form-grid cols-2" style="margin-bottom:10px">
-          <div class="form-field">
-            <label for="bitbrowser-api-url">Local API 地址</label>
-            <input id="bitbrowser-api-url" placeholder="http://127.0.0.1:54345" value="http://127.0.0.1:54345">
-          </div>
-          <div class="form-field">
-            <label for="bitbrowser-api-key">API Token / x-api-key（可选，留空表示不修改/免密）</label>
-            <input id="bitbrowser-api-key" type="password" autocomplete="off" placeholder="未开启接口 Token 校验可留空">
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
-            <input id="bitbrowser-close-idle" type="checkbox" checked>
-            <span>空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口（不会关闭你手动打开的窗口）</span>
-          </label>
-          <div class="form-actions" style="margin:0">
-            <button type="button" class="ghost sm" onclick="saveBitbrowserConfig()"><svg><use href="#i-check"/></svg>保存配置</button>
-            <button type="button" class="ghost sm" onclick="testBitbrowserConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
-            <button type="button" class="ghost sm" onclick="loadBitbrowserProfiles()"><svg><use href="#i-refresh"/></svg>拉取窗口列表</button>
-          </div>
-        </div>
-        <div id="bitbrowser-profiles-wrap" hidden>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <input id="bitbrowser-profile-search" placeholder="筛选窗口名称 / 序号 / ID / 分组 / IP…" style="flex:1;min-width:180px" oninput="renderBitbrowserProfiles()">
-            <select id="bitbrowser-import-platform" aria-label="导入目标平台" style="min-width:130px">
-              <option value="xhs">导入为小红书</option>
-              <option value="douyin">导入为抖音</option>
-              <option value="rednote">导入为海外小红书</option>
-              <option value="kuaishou">导入为快手</option>
-              <option value="shipinhao">导入为视频号</option>
-              <option value="bilibili">导入为哔哩哔哩</option>
-              <option value="tiktok">导入为 TikTok</option>
-              <option value="instagram">导入为 Instagram</option>
-              <option value="twitter">导入为 X (Twitter)</option>
-              <option value="facebook">导入为 Facebook</option>
-              <option value="youtube">导入为 YouTube</option>
-            </select>
-            <select id="bitbrowser-import-role" aria-label="导入账号角色" style="min-width:120px">
-              <option value="publish">发布主号（推荐）</option>
-              <option value="hybrid">综合账号</option>
-              <option value="crawler">采集小号</option>
-            </select>
-          </div>
-          <div class="table-wrap mini-table"><table id="bitbrowser-profiles-table" aria-label="比特浏览器窗口列表"><thead><tr><th>比特浏览器窗口</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
-        </div>
-      </div>
     </div>
 
     <!-- 代理池(提前配置好,账号从池里关联) -->
@@ -11274,6 +11317,13 @@
         <div class="field-help">单个监控目标可单独覆盖</div>
       </div>
     </div>
+    <label class="switch-row" style="margin-top:12px">
+      <input type="checkbox" id="dl-cover" checked>
+      <span class="switch-copy">
+        <b>下载视频时同时保存封面图（<code>.cover.jpg</code>）</b>
+        <span>关闭后监控与采集仅下载视频文件，保持下载目录整洁（软件内预览封面仍正常显示；可在单条详情按需单独下载原封面）。</span>
+      </span>
+    </label>
     <div class="form-actions">
       <span class="status-text" id="dl-msg" role="status" aria-live="polite"></span>
       <button onclick="saveSettings()"><svg><use href="#i-check"/></svg>保存下载设置</button>
@@ -11544,9 +11594,9 @@
           <button type="button" class="tr-scene-card" data-tr-scene="no_asr" onclick="selectTrQuickScene('no_asr')">
             <div class="tr-scene-top">
               <b>✨ 仅用现有 AI 渠道</b>
-              <span class="tr-scene-badge ok">零配置 · 免语音 Key</span>
+              <span class="tr-scene-badge">仅字幕 / 图文</span>
             </div>
-            <p>不申请额外语音接口；自动直读原生软字幕 + 视觉识别视频画面硬字幕/图文文字 + AI 拆解。</p>
+            <p>不调用语音转写；仅直读软字幕与抽取 8 帧画面文字（口播完整原文稿请选硅基流动 / 本地离线 / Groq）。</p>
           </button>
 
           <button type="button" class="tr-scene-card" data-tr-scene="siliconflow" onclick="selectTrQuickScene('siliconflow')">
@@ -11576,7 +11626,7 @@
 
         <!-- 免配语音模式说明条 -->
         <div id="tr-scene-no-asr-note" class="tr-scene-inline-box" hidden>
-          <span>✓ 当前无需填写任何语音转写地址或密钥：带字幕视频 0 成本直出；抖音/小红书等画面自带硬字幕或图文作品将由下方所选 AI 模型直接识别拆解。</span>
+          <span>⚠️ 当前模式不识别音频：仅适用于自带软字幕的视频或图文作品；抖音/快手等口播视频仅会抽取 8 帧画面文字，无法得到 100% 完整逐字原文稿。如需逐字原文稿，请切换到右侧「硅基流动 SenseVoice / 本地离线 / Groq」。</span>
         </div>
 
         <!-- 硅基流动极简单输入框 -->
@@ -12122,10 +12172,6 @@
                 <input id="engine-block_media_resources" name="block_media_resources" type="checkbox" disabled>
                 <span class="switch-copy"><b>浏览器采集时屏蔽图片/视频（省流量）</b><span>建议保持关闭。开启虽省流量，但可能导致部分页面数据加载不全。</span></span>
               </label>
-              <label class="switch-row" for="engine-browser_force_headed">
-                <input id="engine-browser_force_headed" name="browser_force_headed" type="checkbox" disabled>
-                <span class="switch-copy"><b>全平台后台任务强制使用有头浏览器（防无头特征打标）</b><span>开启后，抖音/快手/TikTok 等后台采集也以正常窗口停靠屏幕外运行，不再使用无头渲染；内存占用略增但显著降低平台标记概率。</span></span>
-              </label>
             </div>
             <details class="risk-module-details">
               <summary>展开：精细调整并发与内存上限 <span class="eng-summary-meta">并发项需重启生效</span></summary>
@@ -12222,19 +12268,10 @@
                 <div class="stack">
                   <div class="form-field">
                     <label for="engine-xhs_read_mode">作品与公开评论读取</label>
-                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="API 直连适合采集小号；发布主号与绑定比特浏览器的账号会自动优先走浏览器通道防风控">
-                      <option value="api">API 直连（推荐采集小号 · 轻量不弹窗）</option>
-                      <option value="browser">浏览器页面（推荐主号 · 协议完全一致）</option>
+                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="默认使用常驻签名客户端 API 直连，不打开页面；需要页面兼容时切浏览器">
+                      <option value="api">API 直连（推荐 · 不打开浏览器）</option>
+                      <option value="browser">浏览器页面</option>
                     </select>
-                  </div>
-                  <label class="switch-row" for="engine-xhs_publish_role_force_browser">
-                    <input id="engine-xhs_publish_role_force_browser" name="xhs_publish_role_force_browser" type="checkbox" disabled>
-                    <span class="switch-copy"><b>发布主号强制走浏览器读取与体检</b><span>推荐开启。标记为「发布主号」的小红书账号不混用算法直连，减少与真实浏览器的指纹割裂。</span></span>
-                  </label>
-                  <div class="form-field">
-                    <label for="engine-xhs_keepalive_interval_seconds">小红书保活体检间隔（分钟）</label>
-                    <input id="engine-xhs_keepalive_interval_seconds" name="xhs_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="10" required disabled>
-                    <p class="field-help">推荐 240 分钟（4 小时）并配合夜间静默，避免每 30 分钟机械心跳；填 0 表示跟随全局间隔。</p>
                   </div>
                   <div class="form-field">
                     <label for="engine-xhs_publish_mode">笔记发布方式</label>

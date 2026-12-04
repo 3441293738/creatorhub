@@ -176,7 +176,7 @@ def parse_tiktok_aweme(raw: dict, quality: str = "highest") -> Optional[Aweme]:
     aweme.comment_count = wstats["comment_count"]
     duration = _int(_first(video, "duration", default=0))
     aweme.duration = duration // 1000 if duration > 10000 else duration
-    aweme.cover = _url(_first(video, "cover", "dynamicCover", "originCover", default={}))
+    aweme.cover = _url(_first(video, "originCover", "cover", "dynamicCover", default={}))
     aweme.avatar = _url(_first(author, "avatarThumb", "avatarLarger", "avatar_thumb", default={}))
 
     addresses = []

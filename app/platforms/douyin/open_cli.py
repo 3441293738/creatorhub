@@ -642,9 +642,9 @@ def normalize_cli_own_work(raw: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     cover = (
-        _extract_url_from_media_obj(video_info.get("Cover") or video_info.get("cover"))
-        or _extract_url_from_media_obj(item_info.get("Cover") or item_info.get("cover"))
-        or str(_first_present(raw, "Cover", "cover", "CoverUrl", "cover_url") or "")
+        _extract_url_from_media_obj(_first_present(video_info, "OriginCover", "origin_cover", "CoverOriginalScale", "cover_original_scale", "Cover", "cover"))
+        or _extract_url_from_media_obj(_first_present(item_info, "OriginCover", "origin_cover", "Cover", "cover"))
+        or str(_first_present(raw, "OriginCover", "origin_cover", "Cover", "cover", "CoverUrl", "cover_url") or "")
     )
     desc = str(
         _first_present(base_info, "Desc", "desc", "ItemTitle", "item_title", "Title", "title", "Caption", "caption")
@@ -738,8 +738,8 @@ def normalize_cli_search_item(
 
     video_obj = node.get("video") if isinstance(node.get("video"), dict) else {}
     cover = (
-        _extract_url_from_media_obj(_first_present(video_obj, "cover", "Cover", "origin_cover"))
-        or _extract_url_from_media_obj(_first_present(node, "cover", "Cover", "cover_url"))
+        _extract_url_from_media_obj(_first_present(video_obj, "origin_cover", "OriginCover", "cover_original_scale", "cover", "Cover"))
+        or _extract_url_from_media_obj(_first_present(node, "origin_cover", "cover", "Cover", "cover_url"))
     )
     duration_ms = _to_int(
         _first_present(video_obj, "duration", "Duration")

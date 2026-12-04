@@ -22,12 +22,13 @@ def _norm_douyin_work(it: dict) -> Optional[dict]:
     if not aid:
         return None
     stats = it.get("statistics") or {}
-    cover = ((it.get("video") or {}).get("cover") or {}).get("url_list") or []
+    from app.platforms.douyin.extract import pick_douyin_cover
+    cover_u = pick_douyin_cover(it.get("video")) or ""
     return {
         "item_id": aid,
         "desc": (it.get("desc") or "").strip(),
         "media_type": "images" if it.get("images") else "video",
-        "cover_url": cover[0] if cover else "",
+        "cover_url": cover_u,
         "create_time": int(it.get("create_time") or 0),
         "like_count": _num(stats.get("digg_count")),
         "comment_count": _num(stats.get("comment_count")),

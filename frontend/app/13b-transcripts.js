@@ -464,7 +464,7 @@ function syncTrStatusBanner() {
 
   if (TR_ACTIVE_SCENE === "no_asr" || $("tr-asr-mode")?.value === "subtitle_only") {
     asrReady = true;
-    asrLabel = autoCand ? `自动复用 ${autoCand.channel_name}` : "原生字幕 + 画面字幕视觉兜底（免语音 Key）";
+    asrLabel = autoCand ? `自动复用 ${autoCand.channel_name}` : "仅软字幕/抽帧画面文字（口播原稿请配语音转写）";
   } else if (TR_ACTIVE_SCENE === "siliconflow") {
     const hasKey = Boolean(($("tr-sf-key")?.value || $("tr-asr-key")?.value || "").trim()) ||
       (TR_SETTINGS_STATE?.asr_api_key_set && String(TR_SETTINGS_STATE?.asr_base_url || "").includes("siliconflow.cn"));

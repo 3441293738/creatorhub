@@ -252,7 +252,7 @@ async def _douyin_native_share(
         timeout=max(30.0, app_runtime.cfg.engine.request_timeout_seconds),
     )
     ok, _local_path, error = await downloader.download_aweme(
-        aweme, base_dir=str(output_root), proxy=proxy
+        aweme, base_dir=str(output_root), proxy=proxy, save_cover=bool(save_thumbnail)
     )
     if not ok:
         raise ShareDownloadError(error or "抖音媒体下载失败")
@@ -275,25 +275,26 @@ async def _douyin_native_share(
             encoding="utf-8",
         )
 
-    # 视频封面单独保存；图文作品的图片本身已经全部下载。
+    # 视频封面单独保存（若 download_aweme 尚未落盘则补下）；图文作品的图片本身已经全部下载。
     if save_thumbnail and aweme.media_type == "video" and aweme.cover:
-        from curl_cffi.requests import AsyncSession
-        from app.netfp import curl_proxy_url, impersonate_for_ua
-
         cover_path = target_dir / f"{aweme.aweme_id}_{title}.cover.jpg"
-        headers = {"User-Agent": download_ua, "Referer": "https://www.douyin.com/"}
-        try:
-            async with AsyncSession(
-                timeout=max(30.0, app_runtime.cfg.engine.request_timeout_seconds),
-                allow_redirects=True,
-                headers=headers,
-                proxy=curl_proxy_url(proxy) or None,
-                impersonate=impersonate_for_ua(download_ua),
-                trust_env=False,
-            ) as http:
-                await downloader._download_one(http, aweme.cover, cover_path)
-        except Exception:
-            pass
+        if not (cover_path.exists() and cover_path.stat().st_size > 0):
+            from curl_cffi.requests import AsyncSession
+            from app.netfp import curl_proxy_url, impersonate_for_ua
+
+            headers = {"User-Agent": download_ua, "Referer": "https://www.douyin.com/"}
+            try:
+                async with AsyncSession(
+                    timeout=max(30.0, app_runtime.cfg.engine.request_timeout_seconds),
+                    allow_redirects=True,
+                    headers=headers,
+                    proxy=curl_proxy_url(proxy) or None,
+                    impersonate=impersonate_for_ua(download_ua),
+                    trust_env=False,
+                ) as http:
+                    await downloader._download_one(http, aweme.cover, cover_path)
+            except Exception:
+                pass
 
     files = []
     for path in sorted(target_dir.glob(f"{aweme.aweme_id}_*")):

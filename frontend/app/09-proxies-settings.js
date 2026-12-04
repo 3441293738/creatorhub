@@ -1036,6 +1036,7 @@ async function loadSettings() {
     };
     assign("dl-dir", "value", s.download_dir || "");
     assign("dl-quality", "value", s.video_quality || "highest");
+    assign("dl-cover", "checked", s.download_cover !== false);
     applyAiSettingsData(s);
     csSyncAll();
   } catch (e) {}
@@ -1243,10 +1244,15 @@ async function saveSettings() {
   try {
     const s = await api("/api/settings", {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ download_dir: $("dl-dir").value.trim(), video_quality: $("dl-quality").value }),
+      body: JSON.stringify({
+        download_dir: $("dl-dir").value.trim(),
+        video_quality: $("dl-quality").value,
+        download_cover: $("dl-cover") ? Boolean($("dl-cover").checked) : true,
+      }),
     });
     $("dl-dir").value = s.download_dir || "";
     $("dl-quality").value = s.video_quality || "highest";
+    if ($("dl-cover")) $("dl-cover").checked = s.download_cover !== false;
     csSyncAll();
     $("dl-msg").textContent = "已保存 ✓ 新作品将按此设置下载";
     toast("下载设置已保存", "ok");

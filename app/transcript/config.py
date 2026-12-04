@@ -114,7 +114,7 @@ class AnalysisPreset(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     description: str = Field(default="", max_length=240)
     system_prompt: str = Field(default="", max_length=4000)
-    output_kind: Literal["clean_copy", "viral_breakdown", "storyboard_script", "cross_platform_rewrite", "custom"] = "custom"
+    output_kind: Literal["raw_verbatim", "clean_copy", "viral_breakdown", "storyboard_script", "cross_platform_rewrite", "custom"] = "custom"
     builtin: bool = False
 
     @field_validator("name", "description", "system_prompt")
@@ -125,27 +125,36 @@ class AnalysisPreset(BaseModel):
 
 BUILTIN_ANALYSIS_PRESETS: tuple[AnalysisPreset, ...] = (
     AnalysisPreset(
+        id="raw_verbatim",
+        name="纯原文逐字稿（不改写）",
+        description="跳过 AI 改写与精简，100% 保留原始语音转写 / 原生字幕原话（0 大模型改写成本）。",
+        output_kind="raw_verbatim",
+        system_prompt="",
+        builtin=True,
+    ),
+    AnalysisPreset(
         id="clean_copy",
         name="口播精校纯文案",
-        description="剔除口癖语气词、修复语音同音错别字、按语义自然分段标点，完整保留作者原意与核心信息。",
+        description="严格保留完整原话与全部细节，仅补全标点、自然分段并修正语音同音错别字，不删减不缩写。",
         output_kind="clean_copy",
         system_prompt=(
-            "请将原始口播逐字稿与画面文字融合整理为一篇通顺、干净、可直接阅读和复用的精校纯文案。\n"
-            "要求：\n"
-            "1. 去除无意义的口头禅与语气赘词（如“嗯、啊、那个、就是说、家人们谁懂啊”等非核心废话），但保留作者的真实表达风格与关键论据；\n"
-            "2. 结合作品标题与上下文，自动修正常见的 ASR 同音错别字、专有名词与标点断句；\n"
-            "3. 按逻辑层次合理分段，提炼 1~2 句核心摘要与 3~6 个主题关键词。"
+            "请对原始口播逐字稿进行高保真标点与错别字精校，输出完整、准确、忠实于原话的纯文案。\n"
+            "严格要求：\n"
+            "1. 严禁删减、缩写、概括、重排或自行脑补原话内容，必须完整保留作者说的每一句实质内容、案例与细节；\n"
+            "2. 仅允许：补充合适标点、按语义自然分段、结合作品标题修正明显的 ASR 同音错别字与专有名词；\n"
+            "3. 不要改成书面精简稿或提纲，确保精校后的字数与信息量与原口播基本一致，同时提炼 1~2 句核心摘要与 3~6 个主题关键词。"
         ),
         builtin=True,
     ),
     AnalysisPreset(
         id="viral_breakdown",
         name="爆款结构拆解",
-        description="深度拆解黄金前 3 秒钩子、核心痛点爽点、情绪节奏推进、转化话术及评论区观众关注点对照。",
+        description="完整保留口播原稿，同时深度拆解黄金前 3 秒钩子、核心痛点爽点、情绪节奏推进、转化话术及评论区关注点。",
         output_kind="viral_breakdown",
         system_prompt=(
-            "请以资深短视频/图文内容策略专家视角，对该作品进行全维度爆款结构拆解，同时给出精校后的完整文案。\n"
-            "拆解重点：\n"
+            "请以资深短视频/图文内容策略专家视角，对该作品进行全维度爆款结构拆解，同时在 `polished_text` 字段输出高保真精校后的完整原稿。\n"
+            "严格要求：\n"
+            "0. `polished_text` 必须忠实保留完整口播原话（仅补标点、分段与纠同音错字），严禁把原稿缩写、删减或改写成精简提纲；所有分析结论请写入 `summary`/`hook`/`pain_points`/`sections` 等拆解字段；\n"
             "1. 黄金前 3 秒钩子（Hook）：分析开篇如何用悬念、反常识、痛点或视觉冲击留住用户；\n"
             "2. 核心痛点与价值点：提炼击中目标受众的核心需求、干货信息或情绪共鸣点；\n"
             "3. 叙事结构与情绪节奏：梳理起承转合、信息密度变化与留存转折设计；\n"
@@ -163,8 +172,8 @@ BUILTIN_ANALYSIS_PRESETS: tuple[AnalysisPreset, ...] = (
             "请结合带时间戳的逐字稿与画面文字信息，将作品拆解为一份结构清晰、可直接指导拍摄与剪辑的分镜逐字脚本表。\n"
             "要求：\n"
             "1. 按叙事节点划分为若干连续镜头段落（标注起止时间段，如 00:00-00:04）；\n"
-            "2. 每个分镜明确给出：画面/景别/花字要点、对应精校口播台词、剪辑节奏/音效/运镜建议；\n"
-            "3. 同时输出完整的精校纯口播稿以便提词器直接使用。"
+            "2. 每个分镜明确给出：画面/景别/花字要点、对应完整口播台词（不要删减省略）、剪辑节奏/音效/运镜建议；\n"
+            "3. 同时在 `polished_text` 中完整保留全部口播原稿以便提词器直接使用，严禁压缩删减。"
         ),
         builtin=True,
     ),
@@ -558,7 +567,7 @@ def _describe_asr_route(
             "mode": "subtitle_only",
             "auto_reused": False,
             "fallback_vision": True,
-            "label": "免语音接口模式（原生字幕直读 + 画面字幕视觉提取）",
+            "label": "仅字幕/画面抽帧（不识别音频，口播原稿请配语音转写）",
             "model": "",
             "reason": "",
         }

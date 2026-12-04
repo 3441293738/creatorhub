@@ -63,6 +63,13 @@
         <div class="field-help">单个监控目标可单独覆盖</div>
       </div>
     </div>
+    <label class="switch-row" style="margin-top:12px">
+      <input type="checkbox" id="dl-cover" checked>
+      <span class="switch-copy">
+        <b>下载视频时同时保存封面图（<code>.cover.jpg</code>）</b>
+        <span>关闭后监控与采集仅下载视频文件，保持下载目录整洁（软件内预览封面仍正常显示；可在单条详情按需单独下载原封面）。</span>
+      </span>
+    </label>
     <div class="form-actions">
       <span class="status-text" id="dl-msg" role="status" aria-live="polite"></span>
       <button onclick="saveSettings()"><svg><use href="#i-check"/></svg>保存下载设置</button>
@@ -333,9 +340,9 @@
           <button type="button" class="tr-scene-card" data-tr-scene="no_asr" onclick="selectTrQuickScene('no_asr')">
             <div class="tr-scene-top">
               <b>✨ 仅用现有 AI 渠道</b>
-              <span class="tr-scene-badge ok">零配置 · 免语音 Key</span>
+              <span class="tr-scene-badge">仅字幕 / 图文</span>
             </div>
-            <p>不申请额外语音接口；自动直读原生软字幕 + 视觉识别视频画面硬字幕/图文文字 + AI 拆解。</p>
+            <p>不调用语音转写；仅直读软字幕与抽取 8 帧画面文字（口播完整原文稿请选硅基流动 / 本地离线 / Groq）。</p>
           </button>
 
           <button type="button" class="tr-scene-card" data-tr-scene="siliconflow" onclick="selectTrQuickScene('siliconflow')">
@@ -365,7 +372,7 @@
 
         <!-- 免配语音模式说明条 -->
         <div id="tr-scene-no-asr-note" class="tr-scene-inline-box" hidden>
-          <span>✓ 当前无需填写任何语音转写地址或密钥：带字幕视频 0 成本直出；抖音/小红书等画面自带硬字幕或图文作品将由下方所选 AI 模型直接识别拆解。</span>
+          <span>⚠️ 当前模式不识别音频：仅适用于自带软字幕的视频或图文作品；抖音/快手等口播视频仅会抽取 8 帧画面文字，无法得到 100% 完整逐字原文稿。如需逐字原文稿，请切换到右侧「硅基流动 SenseVoice / 本地离线 / Groq」。</span>
         </div>
 
         <!-- 硅基流动极简单输入框 -->

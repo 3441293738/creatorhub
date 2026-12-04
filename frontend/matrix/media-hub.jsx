@@ -23,6 +23,7 @@ const SOURCE_TABS = [
 ];
 
 const FALLBACK_PRESETS = [
+  { id: "raw_verbatim", name: "纯原文逐字稿（不改写）" },
   { id: "clean_copy", name: "口播精校纯文案" },
   { id: "viral_breakdown", name: "爆款结构拆解" },
   { id: "storyboard_script", name: "分镜逐字脚本表" },
@@ -39,6 +40,59 @@ const EXTRACT_SOURCE_LABELS = {
   ocr_vlm: "视觉画面提取",
   metadata_only: "原作品文案",
 };
+
+const ASR_MODE_LABELS = {
+  subtitle_only: "仅字幕 / 视觉（未启用语音 ASR）",
+  openai_whisper: "ASR 语音转写",
+  multimodal_llm: "多模态音频直出",
+};
+
+const UPLOAD_VIDEO_EXTS = new Set([".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".flv", ".ts"]);
+const UPLOAD_AUDIO_EXTS = new Set([".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".opus"]);
+const UPLOAD_IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
+
+function getFileExt(name) {
+  const s = String(name || "").toLowerCase();
+  const idx = s.lastIndexOf(".");
+  return idx >= 0 ? s.slice(idx) : "";
+}
+
+function isCoverFileName(name) {
+  const low = String(name || "").toLowerCase();
+  const base = low.split(/[\\/]/).pop() || low;
+  return base.includes(".cover.") || /(?:^|[._-])cover\.[a-z0-9]{2,5}$/i.test(base);
+}
+
+function classifyUploadFiles(files) {
+  const mediaFiles = [];
+  const imageFiles = [];
+  const skippedFiles = [];
+  (files || []).forEach(f => {
+    const name = f?.name || "";
+    const ext = getFileExt(name);
+    if (!ext || isCoverFileName(name)) {
+      skippedFiles.push(name || "未知文件");
+      return;
+    }
+    if (UPLOAD_VIDEO_EXTS.has(ext) || UPLOAD_AUDIO_EXTS.has(ext)) {
+      mediaFiles.push(f);
+    } else if (UPLOAD_IMAGE_EXTS.has(ext)) {
+      imageFiles.push(f);
+    } else {
+      skippedFiles.push(name);
+    }
+  });
+  const effectiveFiles = mediaFiles.length > 0 ? mediaFiles : imageFiles;
+  const skippedTotal = skippedFiles.length + (mediaFiles.length > 0 ? imageFiles.length : 0);
+  return {
+    mediaFiles,
+    imageFiles,
+    skippedFiles,
+    effectiveFiles,
+    skippedTotal,
+    mode: mediaFiles.length > 0 ? "av" : (imageFiles.length > 0 ? "images" : "empty"),
+  };
+}
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(Number(sec || 0)));
@@ -94,6 +148,7 @@ export function MediaHubGallery({ ctx }) {
   const [extractBusy, setExtractBusy] = useState(false);
   const [extraInstruction, setExtraInstruction] = useState("");
   const [showPromptBox, setShowPromptBox] = useState(false);
+  const [showDiagBox, setShowDiagBox] = useState(false);
   const [liveProgress, setLiveProgress] = useState(null);
   const [videoTime, setVideoTime] = useState(0);
 
@@ -105,6 +160,11 @@ export function MediaHubGallery({ ctx }) {
   const [uploadBusy, setUploadBusy] = useState(false);
   const [exportingXlsx, setExportingXlsx] = useState(false);
 
+  // Delete Confirmation Modal state
+  const [deleteModal, setDeleteModal] = useState(null); // { items: [{source_kind, id, desc, uid}], fromStudio?: boolean }
+  const [deleteWithFiles, setDeleteWithFiles] = useState(true);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
   // Quick Inline Setup Modal state (免跳走极速配置向导)
   const [trMeta, setTrMeta] = useState(null);
   const [quickSetupOpen, setQuickSetupOpen] = useState(false);
@@ -114,6 +174,7 @@ export function MediaHubGallery({ ctx }) {
   const [qsGroqKey, setQsGroqKey] = useState("");
   const [qsChannelId, setQsChannelId] = useState("");
   const [qsModelOverride, setQsModelOverride] = useState("");
+  const [qsLlmEnabled, setQsLlmEnabled] = useState(true);
   const [qsProxyMode, setQsProxyMode] = useState("direct");
   const [qsSaving, setQsSaving] = useState(false);
   const [qsTesting, setQsTesting] = useState(false);
@@ -121,6 +182,7 @@ export function MediaHubGallery({ ctx }) {
 
   const videoRef = useRef(null);
   const autoExtractRef = useRef(null);
+  const folderInputRef = useRef(null);
 
   const pfName = PF_MAP[ctx.platform]?.name || ctx.platform || "当前平台";
   const effectivePf = ctx.globalMode ? (pfFilter === "auto" ? "all" : pfFilter) : ctx.platform;
@@ -215,7 +277,14 @@ export function MediaHubGallery({ ctx }) {
           ...prev,
           items: (prev.items || []).map(it =>
             it.source_kind === sk && Number(it.id) === Number(sid)
-              ? { ...it, transcript_id: res.latest.id, transcript_status: res.latest.status, transcript_preset: res.latest.analysis_preset }
+              ? {
+                ...it,
+                transcript_id: res.latest.id,
+                transcript_status: res.latest.status,
+                transcript_preset: res.latest.analysis_preset,
+                transcript_error: res.latest.error || "",
+                transcript_source: res.latest.extract_source || "",
+              }
               : it
           ),
         }));
@@ -252,7 +321,14 @@ export function MediaHubGallery({ ctx }) {
         ...prev,
         items: (prev.items || []).map(it =>
           it.source_kind === payload.source_kind && Number(it.id) === Number(payload.source_id)
-            ? { ...it, transcript_id: payload.id, transcript_status: payload.status, transcript_preset: payload.analysis_preset }
+            ? {
+              ...it,
+              transcript_id: payload.id,
+              transcript_status: payload.status,
+              transcript_preset: payload.analysis_preset,
+              transcript_error: payload.error || "",
+              transcript_source: payload.extract_source || it.transcript_source || "",
+            }
             : it
         ),
       }));
@@ -308,6 +384,7 @@ export function MediaHubGallery({ ctx }) {
     setDetail(null);
     setTranscript(null);
     setShowPromptBox(false);
+    setShowDiagBox(false);
     setCaptionExpanded(false);
   }, []);
 
@@ -319,6 +396,7 @@ export function MediaHubGallery({ ctx }) {
     setSlideIdx(0);
     setVideoTime(0);
     setCaptionExpanded(false);
+    setShowDiagBox(false);
     setLiveProgress(null);
     matrixApi(`/api/matrix/media-hub/detail?source_kind=${encodeURIComponent(selected.source_kind)}&id=${encodeURIComponent(selected.id)}`)
       .then(res => {
@@ -358,7 +436,7 @@ export function MediaHubGallery({ ctx }) {
 
   // Keyboard shortcuts inside Studio Workbench: Esc close, ←/→ or K/J step prev/next
   useEffect(() => {
-    if (!studioOpen || quickSetupOpen || uploadModalOpen) return;
+    if (!studioOpen || quickSetupOpen || uploadModalOpen || Boolean(deleteModal)) return;
     const onKey = e => {
       if (e.key === "Escape") {
         if (document.querySelector(".mx-select-menu")) return;
@@ -385,7 +463,7 @@ export function MediaHubGallery({ ctx }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [studioOpen, quickSetupOpen, uploadModalOpen, data.items, selected?.uid, openItem, closeStudio]);
+  }, [studioOpen, quickSetupOpen, uploadModalOpen, deleteModal, data.items, selected?.uid, openItem, closeStudio]);
 
   const triggerExtract = async (sk, sid, { forceAsr = false, overridePreset = "" } = {}) => {
     if (!sk || !sid) return;
@@ -516,6 +594,93 @@ export function MediaHubGallery({ ctx }) {
       matrixToast("已在系统文件夹中定位该文件", "ok");
     } catch (e) {
       matrixToast("打开本地目录失败：" + e.message, "err");
+    }
+  };
+
+  const downloadCoverImage = async () => {
+    if (!detail?.cover_url) return;
+    const url = safeThumb(detail.cover_url);
+    if (!url) return;
+    const safeId = String(detail.aweme_id || detail.id || "cover").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
+    try {
+      const resp = await fetch(url, { credentials: "same-origin" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const ct = (resp.headers.get("content-type") || "").toLowerCase();
+      const ext = ct.includes("png") ? "png" : (ct.includes("webp") ? "webp" : "jpg");
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = `${safeId}_cover.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      matrixToast("作品封面图已开始下载", "ok");
+    } catch (e) {
+      if (/^https?:\/\//i.test(url)) {
+        window.open(url, "_blank", "noopener,noreferrer");
+        matrixToast("已在新标签页打开原封面图，可右键保存", "info");
+      } else {
+        matrixToast("下载封面失败：" + e.message, "err");
+      }
+    }
+  };
+
+  const requestDeleteItems = (rawItems, { fromStudio = false } = {}) => {
+    const normalized = (rawItems || [])
+      .filter(x => x && x.source_kind && x.id != null)
+      .map(x => ({
+        uid: x.uid || `${x.source_kind}:${x.id}`,
+        source_kind: x.source_kind,
+        id: Number(x.id),
+        desc: String(x.desc || "").trim() || `${x.source_kind}#${x.id}`,
+      }));
+    if (!normalized.length) return;
+    setDeleteWithFiles(true);
+    setDeleteModal({ items: normalized, fromStudio });
+  };
+
+  const executeDeleteItems = async () => {
+    if (!deleteModal?.items?.length || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      const payloadItems = deleteModal.items.map(x => ({
+        source_kind: x.source_kind,
+        id: Number(x.id),
+      }));
+      const res = await matrixApi("/api/matrix/media-hub/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: payloadItems,
+          with_files: Boolean(deleteWithFiles),
+        }),
+      });
+      const delUids = new Set(deleteModal.items.map(x => x.uid));
+      setCheckedMap(prev => {
+        const next = new Map(prev);
+        delUids.forEach(uid => next.delete(uid));
+        return next;
+      });
+      if (selected && delUids.has(selected.uid)) {
+        closeStudio();
+      }
+      setDeleteModal(null);
+      await loadList({ silent: true });
+      const delCnt = Number(res?.deleted || payloadItems.length);
+      const filesCnt = Number(res?.files_removed || 0);
+      matrixToast(
+        filesCnt > 0
+          ? `已删除 ${delCnt} 条素材，并清理 ${filesCnt} 个本地文件`
+          : `已删除 ${delCnt} 条素材记录`,
+        "ok",
+        3600
+      );
+    } catch (e) {
+      matrixToast("删除失败：" + e.message, "err", 5500);
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -699,16 +864,26 @@ export function MediaHubGallery({ ctx }) {
     }
   };
 
+  const uploadPlan = useMemo(() => classifyUploadFiles(uploadFiles), [uploadFiles]);
+
   const submitLocalUploadExtract = async e => {
     e.preventDefault();
     if (!uploadFiles.length) {
       matrixToast("请先选择本地视频、音频或图片文件", "err");
       return;
     }
+    if (!uploadPlan.effectiveFiles.length) {
+      matrixToast("所选文件中没有可用的视频、音频或有效图文图片（已自动忽略封面图 .cover.* 与非媒体文件）", "err", 5500);
+      return;
+    }
+    if (uploadPlan.effectiveFiles.length > 200) {
+      matrixToast(`单次最多上传 200 个有效媒体文件（当前 ${uploadPlan.effectiveFiles.length} 个），请分批导入`, "err", 5500);
+      return;
+    }
     setUploadBusy(true);
     try {
       const fd = new FormData();
-      uploadFiles.forEach(f => fd.append("files", f));
+      uploadPlan.effectiveFiles.forEach(f => fd.append("files", f));
       if (uploadTitle.trim()) fd.append("title", uploadTitle.trim());
       fd.append("platform", ctx.globalMode ? "generic" : (ctx.platform || "generic"));
       fd.append("preset_id", uploadPreset || presetId || "clean_copy");
@@ -716,19 +891,31 @@ export function MediaHubGallery({ ctx }) {
         ? await window.apiUploadWithProgress("/api/transcripts/extract-upload", fd)
         : await matrixApi("/api/transcripts/extract-upload", { method: "POST", body: fd });
       const tr = res.transcript;
+      const count = Number(res.count || 1);
+      const skippedCount = uploadPlan.skippedTotal + (Array.isArray(res.skipped_files) ? res.skipped_files.length : 0);
       setUploadModalOpen(false);
       setUploadFiles([]);
       setUploadTitle("");
-      if (tr?.id) {
-        setSourceKind("local");
-        setPage(1);
+      setSourceKind("local");
+      setPage(1);
+      if (count <= 1 && tr?.id) {
         setLastViewedUid(`local:${tr.id}`);
         setSelected({ uid: `local:${tr.id}`, source_kind: "local", id: tr.id, keepSelection: true });
+        matrixToast(
+          skippedCount > 0 ? `本地文件已上传并开始提取文案（已自动跳过 ${skippedCount} 个封面/非媒体文件）` : "本地文件已上传并开始提取文案",
+          "ok",
+          4200
+        );
+      } else {
+        matrixToast(
+          `已拆分为 ${count} 个独立视频/音频任务并加入批量提取队列${skippedCount > 0 ? `（已自动过滤 ${skippedCount} 个封面/非媒体文件）` : ""}`,
+          "ok",
+          5200
+        );
       }
       loadList({ silent: true });
-      matrixToast("本地文件已上传并开始提取文案", "ok");
     } catch (err) {
-      matrixToast("上传提取失败：" + err.message, "err");
+      matrixToast("上传提取失败：" + err.message, "err", 6000);
     } finally {
       setUploadBusy(false);
     }
@@ -764,6 +951,7 @@ export function MediaHubGallery({ ctx }) {
       }
       setQsChannelId(s.llm_channel_id || "");
       setQsModelOverride(s.llm_model_override || "");
+      setQsLlmEnabled(s.llm_enabled !== false);
       setQsProxyMode(
         s.proxy_mode === "direct" && s.system_proxy_detected ? "system" : (s.proxy_mode || "direct")
       );
@@ -819,7 +1007,7 @@ export function MediaHubGallery({ ctx }) {
       asr_model: asrModel,
       asr_api_key: asrKey,
       clear_asr_api_key: clearAsrKey,
-      llm_enabled: true,
+      llm_enabled: Boolean(qsLlmEnabled),
       llm_source: "channel",
       llm_channel_id: qsChannelId || "",
       llm_model_override: qsModelOverride || "",
@@ -859,10 +1047,12 @@ export function MediaHubGallery({ ctx }) {
         }
       }
       const suffix = needRestart ? "（建议重启后端进程以生效全部新优化）" : "";
-      if (res.ok) {
-        setQsTestMsg({ ok: true, text: "✓ " + (res.detail || "检测通过") + suffix });
+      if (res.ok && res.warning) {
+        setQsTestMsg({ ok: true, warn: true, text: `⚠ ${res.warning}${res.detail ? `（${res.detail}）` : ""}${suffix}` });
+      } else if (res.ok) {
+        setQsTestMsg({ ok: true, warn: false, text: "✓ " + (res.detail || "检测通过") + suffix });
       } else {
-        setQsTestMsg({ ok: false, text: "✗ " + (res.error || "检测未通过") + suffix });
+        setQsTestMsg({ ok: false, warn: false, text: "✗ " + (res.error || "检测未通过") + suffix });
       }
     } catch (e) {
       setQsTestMsg({ ok: false, text: "✗ " + e.message });
@@ -945,8 +1135,27 @@ export function MediaHubGallery({ ctx }) {
   const headLikes = detail ? detail.like_count : (selectedListItem?.like_count || 0);
   const headComments = detail ? detail.comment_count : (selectedListItem?.comment_count || 0);
   const breakdownPresets = useMemo(
-    () => presets.filter(p => p.id !== "clean_copy"),
+    () => presets.filter(p => p.id !== "clean_copy" && p.id !== "raw_verbatim"),
     [presets]
+  );
+  const trDiag = transcript?.diagnostics || {};
+  const trDiagWarnings = useMemo(() => {
+    const out = [];
+    if (Array.isArray(trDiag.warnings)) {
+      trDiag.warnings.forEach(w => { if (w && !out.includes(w)) out.push(w); });
+    }
+    if (
+      transcript?.status === "done"
+      && detail?.media_type === "video"
+      && (transcript.extract_source === "ocr_vlm" || transcript.extract_source === "metadata_only")
+      && !out.some(w => w.includes("语音转写") || w.includes("画面"))
+    ) {
+      out.push("当前视频未启用语音转写（ASR），仅基于关键帧画面文字或原作品描述生成，可能与完整口播逐字稿存在差异。");
+    }
+    return out;
+  }, [trDiag.warnings, transcript?.status, transcript?.extract_source, detail?.media_type]);
+  const isVerbatimView = Boolean(
+    transcript && (transcript.analysis_preset === "raw_verbatim" || (hasTrContent && !transcript.llm_model))
   );
 
   return (
@@ -1083,6 +1292,22 @@ export function MediaHubGallery({ ctx }) {
           <button type="button" className="ghost sm" disabled={exportingXlsx} onClick={() => exportTranscriptsExcel({ selectedOnly: true })}>
             <Icon name="download" />导出所选文案 (.xlsx)
           </button>
+          <button
+            type="button"
+            className="ghost sm danger"
+            onClick={() => {
+              const byUid = new Map((data.items || []).map(it => [it.uid, it]));
+              const items = [...checkedMap.entries()].map(([uid, ref]) => ({
+                uid,
+                source_kind: ref.source_kind,
+                id: ref.source_id,
+                desc: byUid.get(uid)?.desc || `${ref.source_kind}#${ref.source_id}`,
+              }));
+              requestDeleteItems(items);
+            }}
+          >
+            <Icon name="trash" />批量删除
+          </button>
           <button type="button" className="ghost sm" onClick={() => setCheckedMap(new Map())}>
             清空选择
           </button>
@@ -1149,10 +1374,23 @@ export function MediaHubGallery({ ctx }) {
                     )}
                     <span className="mx-mini-pf" style={{ "--pf-c": pf.color }}>{pf.short}</span>
                     <span className="mx-mini-kind">{(item.platform === "twitter" || item.platform === "facebook") && !item.cover_url && !item.local_ready && item.media_type !== "video" ? "纯文本" : (item.media_type === "images" ? "图集" : "视频")}</span>
+                    <button
+                      type="button"
+                      className="mx-gcard-del"
+                      onClick={e => { e.stopPropagation(); requestDeleteItems([item]); }}
+                      title="删除此素材"
+                      aria-label={`删除作品 ${item.desc}`}
+                    >
+                      <Icon name="trash" />
+                    </button>
                     {trSt === "done" ? (
                       <span className="mx-mini-tr done"><Icon name="captions" />已提文案</span>
                     ) : ACTIVE_TR_STATES.has(trSt) ? (
                       <span className="mx-mini-tr running">提取中…</span>
+                    ) : trSt === "failed" ? (
+                      <span className="mx-mini-tr failed" title={item.transcript_error || "文案提取失败，点击查看详情"}>
+                        <Icon name="alert" />提取失败
+                      </span>
                     ) : item.local_ready ? (
                       <span className="mx-mini-local">已存本地</span>
                     ) : null}
@@ -1188,6 +1426,7 @@ export function MediaHubGallery({ ctx }) {
                   <th>作者 / 任务</th>
                   <th>互动指标</th>
                   <th>媒体与文案状态</th>
+                  <th style={{ width: "68px", textAlign: "right" }}>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -1230,7 +1469,21 @@ export function MediaHubGallery({ ctx }) {
                           {ACTIVE_TR_STATES.has(item.transcript_status) && (
                             <span className="mx-st-pill tr-run">提取中</span>
                           )}
+                          {item.transcript_status === "failed" && (
+                            <span className="mx-st-pill danger" title={item.transcript_error || "提取失败"}>提取失败</span>
+                          )}
                         </div>
+                      </td>
+                      <td style={{ textAlign: "right" }} onClick={e => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="ghost sm danger mx-icon-sq-btn"
+                          onClick={() => requestDeleteItems([item])}
+                          title="删除此素材"
+                          aria-label="删除此素材"
+                        >
+                          <Icon name="trash" />
+                        </button>
                       </td>
                     </tr>
                   );
@@ -1392,6 +1645,11 @@ export function MediaHubGallery({ ctx }) {
                       <button type="button" className="ghost sm" onClick={() => copyText(detail.desc, "原作品描述已复制")} disabled={!detail.desc}>
                         <Icon name="copy" /><span>复制描述</span>
                       </button>
+                      {detail.cover_url && (
+                        <button type="button" className="ghost sm" onClick={downloadCoverImage} title="单独下载作品原始封面图">
+                          <Icon name="image" /><span>下载封面</span>
+                        </button>
+                      )}
                       {detail.local_file_paths?.length > 0 && (
                         <button type="button" className="ghost sm" onClick={revealLocal}>
                           <Icon name="folder" /><span>定位文件</span>
@@ -1402,6 +1660,14 @@ export function MediaHubGallery({ ctx }) {
                           <Icon name="external" /><span>原网页</span>
                         </a>
                       )}
+                      <button
+                        type="button"
+                        className="ghost sm danger"
+                        onClick={() => requestDeleteItems([{ source_kind: detail.source_kind, id: detail.id, desc: detail.desc }], { fromStudio: true })}
+                        title="从汇总预览库删除此素材及本地文件"
+                      >
+                        <Icon name="trash" /><span>删除</span>
+                      </button>
                     </div>
                   </div>
                 </section>
@@ -1461,6 +1727,17 @@ export function MediaHubGallery({ ctx }) {
                             <Icon name="refresh" />
                           </button>
                         )}
+                        {transcript && (
+                          <button
+                            type="button"
+                            className={`ghost sm ${showDiagBox ? "is-active-tool" : ""}`}
+                            onClick={() => setShowDiagBox(v => !v)}
+                            title="查看本次文案提取路由、模型、字数与调试诊断详情"
+                          >
+                            <Icon name="info" />
+                            <span>调试详情</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="ghost sm mx-tr-cfg-btn"
@@ -1491,6 +1768,76 @@ export function MediaHubGallery({ ctx }) {
                       </div>
                     )}
 
+                    {showDiagBox && transcript && (() => {
+                      const rawChars = Number(trDiag.raw_chars ?? (transcript.raw_transcript || "").length);
+                      const ocrChars = Number(trDiag.ocr_chars ?? (transcript.visual_ocr_text || "").length);
+                      const polishedChars = Number(trDiag.polished_chars ?? (transcript.polished_text || "").length);
+                      const asrSummary = transcript.asr_model
+                        ? `${transcript.asr_provider || ""}${transcript.asr_provider ? " / " : ""}${transcript.asr_model}`
+                        : (ASR_MODE_LABELS[trDiag.asr_mode] || trDiag.asr_mode || "未调用语音 ASR");
+                      const llmSummary = transcript.llm_model
+                        ? `${transcript.llm_provider || ""}${transcript.llm_provider ? " / " : ""}${transcript.llm_model}`
+                        : (trDiag.llm_skipped_reason || "未调用 AI 改写（直出原文）");
+                      const diagSnapshot = {
+                        transcript_id: transcript.id,
+                        status: transcript.status,
+                        extract_source: transcript.extract_source,
+                        analysis_preset: transcript.analysis_preset,
+                        asr_provider: transcript.asr_provider,
+                        asr_model: transcript.asr_model,
+                        llm_provider: transcript.llm_provider,
+                        llm_model: transcript.llm_model,
+                        error: transcript.error,
+                        diagnostics: trDiag,
+                      };
+                      return (
+                        <div className="mx-tr-diag-box" role="region" aria-label="文案提取调试详情">
+                          <div className="mx-tr-diag-head">
+                            <b><Icon name="info" /> 提取路由与调试详情</b>
+                            <div style={{ display: "flex", gap: "6px" }}>
+                              <button
+                                type="button"
+                                className="ghost sm"
+                                onClick={() => copyText(JSON.stringify(diagSnapshot, null, 2), "调试诊断 JSON 已复制")}
+                              >
+                                <Icon name="copy" /><span>复制诊断</span>
+                              </button>
+                              <button type="button" className="ghost sm" onClick={openQuickSetupModal}>
+                                <Icon name="settings" /><span>检查配置</span>
+                              </button>
+                            </div>
+                          </div>
+                          <div className="mx-tr-diag-grid">
+                            <div><span>提取来源</span><b>{EXTRACT_SOURCE_LABELS[transcript.extract_source] || transcript.extract_source || "—"}</b></div>
+                            <div><span>语音路由</span><b>{asrSummary}</b></div>
+                            <div><span>AI 拆解模型</span><b>{llmSummary}</b></div>
+                            <div><span>字数统计</span><b>原文 {rawChars} · 画面 {ocrChars} · 展示 {polishedChars}</b></div>
+                            <div>
+                              <span>媒体处理</span>
+                              <b>
+                                音频分段 {Number(trDiag.asr_chunks || 0)} · 画面抽帧 {Number(trDiag.vision_frames || 0)}
+                                {trDiag.reused_sha256 ? " · 复用缓存" : ""}
+                              </b>
+                            </div>
+                            <div><span>当前模板</span><b>{presets.find(p => p.id === transcript.analysis_preset)?.name || transcript.analysis_preset || "—"}</b></div>
+                          </div>
+                          {(trDiag.asr_skipped_reason || trDiag.llm_skipped_reason || trDiag.asr_error || trDiag.vision_error) && (
+                            <div className="mx-tr-diag-notes">
+                              {trDiag.asr_skipped_reason && <div><b>语音跳过原因：</b>{trDiag.asr_skipped_reason}</div>}
+                              {trDiag.asr_error && <div className="is-err"><b>语音转写报错：</b>{trDiag.asr_error}</div>}
+                              {trDiag.vision_error && <div className="is-err"><b>画面识别报错：</b>{trDiag.vision_error}</div>}
+                              {trDiag.llm_skipped_reason && <div><b>AI 处理说明：</b>{trDiag.llm_skipped_reason}</div>}
+                            </div>
+                          )}
+                          {trDiagWarnings.length > 0 && (
+                            <ul className="mx-tr-diag-warns">
+                              {trDiagWarnings.map((w, idx) => <li key={idx}>{w}</li>)}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {/* 4-Tab Primary Navigation */}
                     <div className="mx-studio-tabs" role="tablist" aria-label="工作区视图切换">
                       <button
@@ -1500,7 +1847,7 @@ export function MediaHubGallery({ ctx }) {
                         className={trTab === "polished" ? "active" : ""}
                         onClick={() => setTrTab("polished")}
                       >
-                        <span>精校文案</span>
+                        <span>{isVerbatimView ? "纯原文稿" : "精校文案"}</span>
                         {polishedDirty && <em className="mx-studio-dirty-dot" title="有未保存修改" />}
                       </button>
                       <button
@@ -1510,7 +1857,7 @@ export function MediaHubGallery({ ctx }) {
                         className={trTab === "segments" ? "active" : ""}
                         onClick={() => setTrTab("segments")}
                       >
-                        <span>{segments.length > 0 ? "逐字稿" : (transcript?.visual_ocr_text ? "画面文字" : "原稿")}</span>
+                        <span>{segments.length > 0 ? "逐字稿" : (transcript?.raw_transcript ? "原稿" : (transcript?.visual_ocr_text ? "画面文字" : "原稿"))}</span>
                         {segments.length > 0 && <b className="mx-studio-tab-cnt">{segments.length}</b>}
                       </button>
                       <button
@@ -1536,8 +1883,8 @@ export function MediaHubGallery({ ctx }) {
                     </div>
                   </div>
 
-                  {/* Live Extraction Progress / Error Banner */}
-                  {(isTrRunning || (!isTrRunning && transcript?.status === "failed")) && (
+                  {/* Live Extraction Progress / Error / Diagnostic Warning Banner */}
+                  {(isTrRunning || (!isTrRunning && transcript?.status === "failed") || (!isTrRunning && transcript?.status === "done" && trDiagWarnings.length > 0)) && (
                     <div className="mx-studio-status-slot">
                       {isTrRunning && (
                         <div className="mx-tr-prog-box" role="status" aria-live="polite">
@@ -1558,11 +1905,36 @@ export function MediaHubGallery({ ctx }) {
                             <span>{transcript.error || "提取未完成，请检查媒体文件或模型接口设置"}</span>
                           </div>
                           <div className="mx-tr-err-actions">
+                            <button type="button" className="ghost sm" onClick={() => setShowDiagBox(true)}>
+                              <Icon name="info" /><span>调试详情</span>
+                            </button>
                             <button type="button" className="sm" onClick={() => triggerExtract(detail.source_kind, detail.id, { forceAsr: true })}>
                               <Icon name="refresh" /><span>立即重试</span>
                             </button>
                             <button type="button" className="ghost sm" onClick={openQuickSetupModal}>
                               <Icon name="settings" /><span>检查配置</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {!isTrRunning && transcript?.status === "done" && trDiagWarnings.length > 0 && (
+                        <div className="mx-tr-warn-banner" role="note">
+                          <div className="mx-tr-warn-msg">
+                            <Icon name="alert" />
+                            <span>{trDiagWarnings[0]}</span>
+                          </div>
+                          <div className="mx-tr-warn-actions">
+                            <button type="button" className="ghost sm" onClick={() => setShowDiagBox(v => !v)}>
+                              {showDiagBox ? "收起详情" : "调试详情"}
+                            </button>
+                            {transcript.raw_transcript && trTab !== "segments" && (
+                              <button type="button" className="ghost sm" onClick={() => setTrTab("segments")}>
+                                查看原稿
+                              </button>
+                            )}
+                            <button type="button" className="ghost sm" onClick={openQuickSetupModal}>
+                              配置语音 ASR
                             </button>
                           </div>
                         </div>
@@ -1708,6 +2080,26 @@ export function MediaHubGallery({ ctx }) {
                                 </details>
                               )}
                             </>
+                          ) : transcript.raw_transcript ? (
+                            <>
+                              <div className="mx-tr-hint-row">
+                                <span className="mut">原始转写逐字稿（共 {transcript.raw_transcript.length} 字，未经 AI 改写）</span>
+                                <button type="button" className="ghost sm" onClick={() => copyText(transcript.raw_transcript, "原始逐字稿已复制")}>
+                                  <Icon name="copy" /><span>复制原稿</span>
+                                </button>
+                              </div>
+                              <div className="mx-studio-raw-box">
+                                <pre>{transcript.raw_transcript}</pre>
+                              </div>
+                              {cleanOcr && (
+                                <details className="mx-tr-ocr-details">
+                                  <summary>补充画面识别文字</summary>
+                                  <div className="mx-tr-ocr-body">
+                                    <pre>{cleanOcr}</pre>
+                                  </div>
+                                </details>
+                              )}
+                            </>
                           ) : cleanOcr ? (
                             <div className="mx-tr-ocr-clean-card">
                               <div className="mx-tr-hint-row">
@@ -1719,10 +2111,6 @@ export function MediaHubGallery({ ctx }) {
                               <div className="mx-studio-raw-box">
                                 <pre>{cleanOcr}</pre>
                               </div>
-                            </div>
-                          ) : transcript.raw_transcript ? (
-                            <div className="mx-studio-raw-box">
-                              <pre>{transcript.raw_transcript}</pre>
                             </div>
                           ) : (
                             <div className="mx-studio-empty-cta">
@@ -1950,30 +2338,74 @@ export function MediaHubGallery({ ctx }) {
             </div>
             <div className="stack">
               <div className="form-field">
-                <label>选择本地视频、音频或多张图文图片</label>
-                <label className="mx-file-drop">
-                  <input
-                    type="file"
-                    multiple
-                    accept="video/*,audio/*,image/*"
-                    onChange={e => setUploadFiles(Array.from(e.target.files || []))}
-                  />
-                  <Icon name="download" />
-                  <span>{uploadFiles.length ? `已选择 ${uploadFiles.length} 个文件（${uploadFiles.map(f => f.name).join("、").slice(0, 46)}）` : "点击选择本地 MP4 / MOV / MP3 / M4A / JPG / PNG 等文件"}</span>
-                </label>
+                <label>选择本地视频、音频、图集，或直接导入整个子目录</label>
+                <div className="mx-upload-drop-row">
+                  <label className="mx-file-drop">
+                    <input
+                      type="file"
+                      multiple
+                      accept="video/*,audio/*,image/*"
+                      onChange={e => setUploadFiles(Array.from(e.target.files || []))}
+                    />
+                    <Icon name="upload" />
+                    <span>选择文件（可多选）</span>
+                  </label>
+                  <label className="mx-file-drop" title="选择本地文件夹，自动递归识别全部子视频并跳过 .cover.jpg 等附属文件">
+                    <input
+                      ref={folderInputRef}
+                      type="file"
+                      multiple
+                      webkitdirectory=""
+                      directory=""
+                      onChange={e => setUploadFiles(Array.from(e.target.files || []))}
+                    />
+                    <Icon name="folder" />
+                    <span>选择整个目录</span>
+                  </label>
+                </div>
+                {uploadFiles.length > 0 ? (
+                  <div className="mx-upload-summary">
+                    <div className="mx-upload-summary-top">
+                      <span>
+                        已选 <b>{uploadFiles.length}</b> 个文件：
+                        {uploadPlan.mode === "av"
+                          ? `识别到 ${uploadPlan.mediaFiles.length} 个音视频（将自动拆分为 ${uploadPlan.mediaFiles.length} 个独立提取任务）`
+                          : uploadPlan.mode === "images"
+                            ? `识别到 ${uploadPlan.imageFiles.length} 张图文图片（合并为 1 个图集任务）`
+                            : "未识别到可用视频、音频或正文图片"}
+                        {uploadPlan.skippedTotal > 0 ? `，已自动过滤 ${uploadPlan.skippedTotal} 个封面/非媒体文件` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="ghost sm"
+                        disabled={uploadBusy}
+                        onClick={() => {
+                          setUploadFiles([]);
+                          if (folderInputRef.current) folderInputRef.current.value = "";
+                        }}
+                      >
+                        清空
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mut" style={{ fontSize: "12px", marginTop: "4px" }}>
+                    支持批量多选 MP4 / MOV / MP3 / M4A / JPG / PNG；同目录下含多个子视频与 .cover.jpg 时，会自动按视频逐条拆解并过滤封面图。
+                  </div>
+                )}
               </div>
               <div className="form-grid">
                 <div className="form-field">
-                  <label>备注标题（可选）</label>
+                  <label>备注标题{uploadPlan.mode === "av" && uploadPlan.mediaFiles.length > 1 ? "前缀（可选）" : "（可选）"}</label>
                   <input
                     type="text"
                     value={uploadTitle}
                     onChange={e => setUploadTitle(e.target.value)}
-                    placeholder="留空默认使用文件名"
+                    placeholder="留空默认使用各文件名"
                   />
                 </div>
                 <div className="form-field">
-                  <label>AI 拆解预设</label>
+                  <label>提取与拆解模板</label>
                   <SelectBox
                     full
                     value={uploadPreset}
@@ -1986,11 +2418,70 @@ export function MediaHubGallery({ ctx }) {
             </div>
             <div className="mx-modal-foot">
               <button type="button" className="ghost" disabled={uploadBusy} onClick={() => setUploadModalOpen(false)}>取消</button>
-              <button type="submit" disabled={uploadBusy || !uploadFiles.length}>
-                <Icon name="captions" /><span>{uploadBusy ? "正在上传并提交…" : "上传并开始提取"}</span>
+              <button type="submit" disabled={uploadBusy || !uploadPlan.effectiveFiles.length}>
+                <Icon name="captions" />
+                <span>
+                  {uploadBusy
+                    ? "正在上传并提交…"
+                    : (uploadPlan.mode === "av" && uploadPlan.mediaFiles.length > 1
+                      ? `上传并批量提取 (${uploadPlan.mediaFiles.length} 个视频)`
+                      : "上传并开始提取")}
+                </span>
               </button>
             </div>
           </form>
+        </div>,
+        document.body
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteModal && createPortal(
+        <div className="mx-modal-backdrop" role="dialog" aria-modal="true" aria-label="确认删除素材" onClick={e => { if (e.target === e.currentTarget && !deleteBusy) setDeleteModal(null); }}>
+          <div className="mx-modal-card">
+            <div className="mx-modal-head">
+              <h3><Icon name="trash" /> 确认删除素材</h3>
+              <button type="button" className="ghost sm" disabled={deleteBusy} onClick={() => setDeleteModal(null)} aria-label="关闭">
+                <Icon name="x" />
+              </button>
+            </div>
+            <div className="stack" style={{ gap: "10px" }}>
+              <p style={{ margin: 0, fontSize: "13.5px", lineHeight: 1.6, color: "var(--fg)" }}>
+                确定从汇总预览库删除选中的 <b>{deleteModal.items.length}</b> 条素材吗？删除后对应的提取文案记录也会一并清除，不可恢复。
+              </p>
+              <div className="mx-del-preview-list">
+                {deleteModal.items.slice(0, 4).map(it => (
+                  <div key={it.uid} className="mx-del-preview-item" title={it.desc}>
+                    <span className="mx-src-pill">{SOURCE_TABS.find(t => t.key === it.source_kind)?.label || it.source_kind}</span>
+                    <span>{it.desc}</span>
+                  </div>
+                ))}
+                {deleteModal.items.length > 4 && (
+                  <div className="mut" style={{ fontSize: "12px" }}>…以及另外 {deleteModal.items.length - 4} 条素材</div>
+                )}
+              </div>
+              {deleteModal.items.some(it => it.source_kind === "own") && (
+                <div className="mx-del-confirm-note">
+                  <Icon name="info" />
+                  <span>所选记录包含「自有已发」作品：仅清理本地预览库记录，不会删除对应平台线上的原作品。</span>
+                </div>
+              )}
+              <label className="mx-inline-check" style={{ justifySelf: "start" }}>
+                <input
+                  type="checkbox"
+                  checked={deleteWithFiles}
+                  disabled={deleteBusy}
+                  onChange={e => setDeleteWithFiles(e.target.checked)}
+                />
+                <span>同时删除本地已下载的视频/图片、封面图（.cover.jpg）与旁路文案文件（.transcript.md / .srt）</span>
+              </label>
+            </div>
+            <div className="mx-modal-foot">
+              <button type="button" className="ghost" disabled={deleteBusy} onClick={() => setDeleteModal(null)}>取消</button>
+              <button type="button" className="danger" disabled={deleteBusy} onClick={executeDeleteItems}>
+                <Icon name="trash" /><span>{deleteBusy ? "正在删除…" : `确认删除 (${deleteModal.items.length})`}</span>
+              </button>
+            </div>
+          </div>
         </div>,
         document.body
       )}
@@ -2020,20 +2511,20 @@ export function MediaHubGallery({ ctx }) {
                   <label>1. 选择语音提取方式</label>
                   <div className="tr-scene-grid is-compact">
                     <button type="button" className={`tr-scene-card ${qsScene === "no_asr" ? "active" : ""}`} onClick={() => setQsScene("no_asr")}>
-                      <div className="tr-scene-top"><b>✨ 仅用现有 AI 渠道</b><span className="tr-scene-badge ok">免配 Key</span></div>
-                      <p>直读原生字幕 + 画面硬字幕/图文视觉提取，0 额外密钥立即可用</p>
+                      <div className="tr-scene-top"><b>✨ 仅用现有 AI 渠道</b><span className="tr-scene-badge warn">仅字幕 / 图文</span></div>
+                      <p>不转写视频音频，仅读平台自带字幕或 8 帧画面文字；口播视频需 100% 原文稿请选右侧语音接口</p>
                     </button>
                     <button type="button" className={`tr-scene-card ${qsScene === "siliconflow" ? "active" : ""}`} onClick={() => setQsScene("siliconflow")}>
-                      <div className="tr-scene-top"><b>🎙️ 硅基流动语音</b><span className="tr-scene-badge accent">国内口播</span></div>
-                      <p>内置 SenseVoice 高速中文转写，只需粘贴 1 个硅基流动 Key</p>
+                      <div className="tr-scene-top"><b>🎙️ 硅基流动语音</b><span className="tr-scene-badge accent">国内口播推荐</span></div>
+                      <p>内置 SenseVoice 高速中文逐字转写，只需粘贴 1 个硅基流动 Key</p>
                     </button>
                     <button type="button" className={`tr-scene-card ${qsScene === "local" ? "active" : ""}`} onClick={() => setQsScene("local")}>
                       <div className="tr-scene-top"><b>💻 本地离线服务</b><span className="tr-scene-badge">免费免 Key</span></div>
-                      <p>连接本机 OpenAI 兼容离线语音转写服务端口</p>
+                      <p>连接本机 OpenAI 兼容离线语音转写服务端口（完整语音逐字稿）</p>
                     </button>
                     <button type="button" className={`tr-scene-card ${qsScene === "groq" ? "active" : ""}`} onClick={() => setQsScene("groq")}>
                       <div className="tr-scene-top"><b>🌐 Groq Whisper</b><span className="tr-scene-badge">海外极速</span></div>
-                      <p>使用 Groq Whisper-Large-V3-Turbo 高速语音转写</p>
+                      <p>使用 Groq Whisper-Large-V3-Turbo 高速语音逐字转写</p>
                     </button>
                   </div>
                 </div>
@@ -2106,6 +2597,15 @@ export function MediaHubGallery({ ctx }) {
                   </div>
                 </div>
 
+                <label className="mx-inline-check" style={{ justifySelf: "start" }}>
+                  <input
+                    type="checkbox"
+                    checked={!qsLlmEnabled}
+                    onChange={e => setQsLlmEnabled(!e.target.checked)}
+                  />
+                  <span>仅保留纯原文稿（关闭 AI 精校改写与拆解，直接原样输出语音/字幕逐字稿）</span>
+                </label>
+
                 <div className="form-field" style={{ margin: 0 }}>
                   <label>3. 网络访问方式</label>
                   <SelectBox
@@ -2126,7 +2626,7 @@ export function MediaHubGallery({ ctx }) {
                 </div>
 
                 {qsTestMsg && (
-                  <div className="ai-test-result" data-tone={qsTestMsg.ok ? "ok" : "err"} style={{ margin: 0 }}>
+                  <div className="ai-test-result" data-tone={qsTestMsg.warn ? "warn" : (qsTestMsg.ok ? "ok" : "err")} style={{ margin: 0 }}>
                     {qsTestMsg.text}
                   </div>
                 )}

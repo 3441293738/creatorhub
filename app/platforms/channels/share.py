@@ -239,6 +239,7 @@ async def inspect_or_download_channels_share(
         proxy=proxy,
         user_agent=ua,
         referer="https://channels.weixin.qq.com/",
+        save_cover=bool(save_thumbnail),
     )
     if not ok:
         raise ShareDownloadError(dl_err or "视频号媒体下载或解密失败")

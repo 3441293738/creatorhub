@@ -172,6 +172,7 @@ class MediaDownloadMixin:
     def _rebuild_aweme(self, rec: ContentRecord, author_name: str) -> Aweme:
         aw = Aweme(aweme_id=rec.aweme_id, desc=rec.desc, create_time=rec.create_time,
                    author_name=author_name, media_type=rec.media_type,
+                   cover=rec.cover_url or None,
                    object_nonce_id=rec.xsec_token if rec.platform == "shipinhao" else "")
         aw.platform = rec.platform or "douyin"
         for m in _loads_list(rec.media_json) if rec.media_json else []:

@@ -40,7 +40,22 @@ class Aweme:
 
 
 def _first_http(urls) -> Optional[str]:
-    return next((u for u in (urls or []) if u.startswith("http")), None)
+    return next((u for u in (urls or []) if isinstance(u, str) and u.startswith("http")), None)
+
+
+def pick_douyin_cover(video: dict | None) -> Optional[str]:
+    """按原图优先顺序提取抖音视频封面（origin_cover > cover_original_scale > reset_cover > cover > dynamic_cover）。"""
+    if not isinstance(video, dict):
+        return None
+    for key in ("origin_cover", "cover_original_scale", "reset_cover", "cover", "dynamic_cover"):
+        obj = video.get(key)
+        if isinstance(obj, dict):
+            u = _first_http(obj.get("url_list"))
+            if u:
+                return u
+        elif isinstance(obj, str) and obj.startswith("http"):
+            return obj
+    return None
 
 
 def _fallback_video_url(video: dict) -> Optional[str]:
@@ -110,11 +125,8 @@ def parse_aweme(item: dict, quality: str = "highest") -> Optional[Aweme]:
     dur_ms = (item.get("video") or {}).get("duration") or 0
     aw.duration = int(dur_ms / 1000) if dur_ms else 0
 
-    # 封面
-    cover = (item.get("video") or {}).get("cover") or {}
-    cov_urls = cover.get("url_list") or []
-    if cov_urls:
-        aw.cover = cov_urls[0]
+    # 封面（优先原画/原始比例封面，避免默认拿到裁切或低清首帧缩略图）
+    aw.cover = pick_douyin_cover(item.get("video"))
 
     images = item.get("images")
     if images:  # 图集

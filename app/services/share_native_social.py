@@ -153,6 +153,7 @@ async def _instagram_native_share(
         proxy=acc_proxy,
         user_agent=dl_ua,
         referer="https://www.instagram.com/",
+        save_cover=bool(save_thumbnail),
     )
     if not ok:
         raise ShareDownloadError(f"Instagram 媒体下载失败: {dl_err}")
@@ -317,6 +318,7 @@ async def _twitter_native_share(
         proxy=acc_proxy,
         user_agent=dl_ua,
         referer="https://x.com/",
+        save_cover=bool(save_thumbnail),
     )
     if not ok:
         raise ShareDownloadError(f"X (Twitter) 媒体下载失败: {dl_err}")
@@ -480,6 +482,7 @@ async def _facebook_native_share(
         proxy=acc_proxy,
         user_agent=dl_ua,
         referer="https://www.facebook.com/",
+        save_cover=bool(save_thumbnail),
     )
     if not ok:
         raise ShareDownloadError(f"Facebook 媒体下载失败: {dl_err}")
@@ -722,7 +725,7 @@ async def _xhs_native_share(
         timeout=max(30.0, app_runtime.cfg.engine.download_timeout_seconds),
     )
     ok, _local_path, error = await downloader.download_aweme(
-        aweme, base_dir=str(output_root), proxy=dl_proxy)
+        aweme, base_dir=str(output_root), proxy=dl_proxy, save_cover=bool(save_thumbnail))
     if not ok:
         raise ShareDownloadError(error or "小红书媒体下载失败")
 
@@ -894,6 +897,7 @@ async def _rednote_native_share(
     ok, _local_path, error = await downloader.download_aweme(
         aweme, base_dir=str(output_root), proxy=acc_proxy or "",
         referer="https://www.rednote.com/",
+        save_cover=bool(save_thumbnail),
     )
     if not ok:
         raise ShareDownloadError(error or "海外小红书媒体下载失败")

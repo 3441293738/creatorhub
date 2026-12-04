@@ -723,7 +723,8 @@ class KeywordCollector(
                         author = raw.get("author") or {}
                         stats = raw.get("statistics") or {}
                         vid_obj = raw.get("video") or {}
-                        cov_list = (vid_obj.get("cover") or {}).get("url_list") or []
+                        from app.platforms.douyin.extract import pick_douyin_cover
+                        cov_url = pick_douyin_cover(vid_obj)
                         av_list = (author.get("avatar_thumb") or {}).get("url_list") or []
                         dur_ms = int(vid_obj.get("duration") or 0)
                         aweme = Aweme(
@@ -732,7 +733,7 @@ class KeywordCollector(
                             create_time=int(raw.get("create_time") or 0),
                             author_name=author.get("nickname") or "",
                             media_type=str(raw.get("_cli_media_type") or "video"),
-                            cover=cov_list[0] if cov_list else None,
+                            cover=cov_url,
                             like_count=int(stats.get("digg_count") or 0),
                             comment_count=int(stats.get("comment_count") or 0),
                             duration=int(dur_ms / 1000) if dur_ms else 0,

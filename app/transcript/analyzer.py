@@ -89,10 +89,18 @@ def _build_analysis_prompts(
         "text": "纯文本动态",
     }.get(media_type, "媒体作品")
 
+    if preset.output_kind == "cross_platform_rewrite":
+        polished_field_desc = "字符串。必填：可直接用于发布的二创改写完整正文（分段清晰）"
+    else:
+        polished_field_desc = (
+            "字符串。必填：忠实保留完整口播原话的逐字精校纯文案（仅做标点断句、分段与同音错别字修正；"
+            "严禁删减、概括、缩写或脑补原话之外的内容；若只有画面抽帧 OCR 碎片则严格按画面已有文字整理，禁止杜撰缺失台词）"
+        )
+
     schema_guide = (
         "请严格输出一个合法的 JSON 对象（不要包含 JSON 之外的寒暄或解释），字段结构如下：\n"
         "{\n"
-        '  "polished_text": "字符串。必填：精校后的完整通顺纯文案（若为二创改写预设，此处填可直接发布的二创完整正文，分段清晰）",\n'
+        f'  "polished_text": "{polished_field_desc}",\n'
         '  "summary": "字符串。1~3 句话概括该作品的核心内容与受众价值",\n'
         '  "keywords": ["关键词1", "关键词2", "关键词3"],\n'
         '  "hook": "字符串。开篇黄金前 3 秒钩子或首图吸睛点分析（适用时填写，否则留空字符串）",\n'
@@ -149,6 +157,11 @@ def _build_analysis_prompts(
 
     if visual_ocr_text.strip():
         context_parts.append(f"【画面 OCR 文字与视觉要点】\n{_escape_boundary(visual_ocr_text[:12000])}")
+        if media_type == "video" and not raw_transcript.strip():
+            context_parts.append(
+                "【重要保真约束】当前视频未进行语音转写，上方画面文字仅来自少量关键帧 OCR 采样，并非完整口播逐字稿。"
+                "请严格只基于实际提取到的画面文字与标题进行如实整理，严禁脑补、杜撰画面与标题中未出现的口播句子或案例。"
+            )
 
     if comments:
         cmt_lines = [

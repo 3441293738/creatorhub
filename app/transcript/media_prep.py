@@ -120,23 +120,33 @@ def resolve_record_local_files(source_kind: str, rec: Any) -> list[Path]:
         if p.is_file() and p.stat().st_size > 0:
             aweme_id = str(getattr(rec, "aweme_id", "") or "").strip()
             if getattr(rec, "media_type", "") == "images" and aweme_id and p.parent.is_dir():
-                siblings = sorted(
-                    f for f in p.parent.glob(f"{aweme_id}_*")
-                    if f.is_file()
-                    and ".cover." not in f.name.lower()
-                    and f.suffix.lower() in MEDIA_EXTENSIONS
-                    and f.stat().st_size > 0
-                )
+                prefix = f"{aweme_id}_"
+                try:
+                    siblings = sorted(
+                        f for f in p.parent.iterdir()
+                        if f.is_file()
+                        and f.name.startswith(prefix)
+                        and ".cover." not in f.name.lower()
+                        and f.suffix.lower() in MEDIA_EXTENSIONS
+                        and f.stat().st_size > 0
+                    )
+                except OSError:
+                    siblings = []
                 if siblings:
                     return siblings
             return [p]
         if p.is_dir():
             aweme_id = str(getattr(rec, "aweme_id", "") or "").strip()
-            pattern = f"{aweme_id}_*" if aweme_id else "*"
-            for f in sorted(p.glob(pattern)):
+            prefix = f"{aweme_id}_" if aweme_id else ""
+            try:
+                children = sorted(p.iterdir())
+            except OSError:
+                children = []
+            for f in children:
                 try:
                     if (
                         f.is_file()
+                        and (not prefix or f.name.startswith(prefix))
                         and ".cover." not in f.name.lower()
                         and f.suffix.lower() in MEDIA_EXTENSIONS
                         and f.stat().st_size > 0
