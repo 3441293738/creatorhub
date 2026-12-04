@@ -415,6 +415,8 @@ export function RemixReplicateModal({
   const [uploadingAssets, setUploadingAssets] = useState(false);
   const [assetDragOver, setAssetDragOver] = useState(false);
   const [audioPref, setAudioPref] = useState("auto");
+  const [visualTheme, setVisualTheme] = useState("clean_editorial");
+  const [qualityPreset, setQualityPreset] = useState("high");
   const [insertCards, setInsertCards] = useState(false);
   const [cleanCanvas, setCleanCanvas] = useState(false);
   const [creatingProj, setCreatingProj] = useState(false);
@@ -695,6 +697,8 @@ export function RemixReplicateModal({
           audio_mode_pref: audioPref,
           insert_quote_cards: insertCards,
           clean_canvas: cleanCanvas,
+          visual_theme: visualTheme,
+          quality_preset: qualityPreset,
         }),
       });
       if (res.project) {
@@ -864,7 +868,7 @@ export function RemixReplicateModal({
               </div>
 
               <div className="rx-rep-section">
-                <div className="rx-field-head">
+                <div className="rx-field-head" style={{ flexDirection: "column", alignItems: "flex-start", gap: "6px" }}>
                   <label>② 输入你要迁移复刻的「新赛道 / 产品 / 主题」*</label>
                   <div className="rx-rep-examples">
                     {TOPIC_EXAMPLES.map(ex => (
@@ -1268,42 +1272,69 @@ export function RemixReplicateModal({
                 </div>
               ) : (
                 <div className="rx-rep-zero-hint">
-                  <b>💡 手头暂时还没拍好视频素材？也可以直接点下方生成！</b>
+                  <b>💡 手头暂时还没拍好视频素材？也可以直接生成！</b>
                   <p>
-                    不传素材时，系统会自动把 {plan.beats?.length || 0} 段复刻脚本生成为一套 <strong>「2x 超清动态观点字卡视频工程」</strong>：
-                    既可直接搭配 AI 配音渲染出纯字卡高能短视频，也可拍完实拍镜头后在「分镜台本」里逐段拖入替换。
+                    不传素材时，系统会自动把 {plan.beats?.length || 0} 段复刻脚本渲染为 <strong>「2x 杂志级渐变金句海报视频」</strong>（自动隐藏多余顶底栏与重复字幕，带章节进度指示条），既可直接出片也可后续逐段拖入实拍镜头替换。
                   </p>
                 </div>
               )}
 
               <div className="form-grid">
                 <div className="form-field" style={{ margin: 0 }}>
-                  <label>成片声音配轨策略</label>
+                  <label>视觉风格（大众推荐）</label>
                   <SelectBox
                     full
-                    value={audioPref}
-                    onChange={setAudioPref}
+                    value={visualTheme}
+                    onChange={setVisualTheme}
                     options={[
-                      {
-                        value: "auto",
-                        label: ttsReady
-                          ? "智能优选（已就绪：使用 AI 配音合成新口播）"
-                          : "智能优选（保留自有实拍原声 / 无原声则静音）",
-                      },
-                      { value: "tts_replace", label: "使用 AI 配音朗读复刻脚本" },
-                      { value: "original_keep", label: "保留我上传的实拍视频原声" },
-                      { value: "mute", label: "静音（仅画面与字幕，可在工坊加 BGM）" },
+                      { value: "clean_editorial", label: "原片白金（推荐 · 极简电影感）" },
+                      { value: "gold_dark", label: "黑胶流金（商业 / 干货拆解）" },
+                      { value: "crimson_pop", label: "朱砂燃点（观点 / 测评热点）" },
+                      { value: "xhs_cream", label: "燕麦奶霜（小红书 / 杂志美学）" },
+                      { value: "cyber_cyan", label: "雾蓝深空（AI / 科技 / 出海）" },
+                      { value: "minimal_glass", label: "烟熏纯白（徕卡极简毛玻璃）" },
                     ]}
                   />
                 </div>
-                <div className="form-field" style={{ margin: 0, justifyContent: "flex-end", gap: "6px" }}>
+                <div className="form-field" style={{ margin: 0 }}>
+                  <label>成片声音配轨 & 清晰度</label>
+                  <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: "8px" }}>
+                    <SelectBox
+                      full
+                      value={audioPref}
+                      onChange={setAudioPref}
+                      options={[
+                        {
+                          value: "auto",
+                          label: ttsReady ? "智能优选（AI 配音）" : "智能优选（实拍原声 / 静音）",
+                        },
+                        { value: "tts_replace", label: "AI 配音朗读" },
+                        { value: "original_keep", label: "保留实拍原声" },
+                        { value: "mute", label: "静音（后期加 BGM）" },
+                      ]}
+                    />
+                    <SelectBox
+                      full
+                      value={qualityPreset}
+                      onChange={setQualityPreset}
+                      options={[
+                        { value: "high", label: "超清 1080P" },
+                        { value: "balanced", label: "极速 720P" },
+                      ]}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="form-grid">
+                <div className="form-field" style={{ margin: 0, gridColumn: "1 / -1", gap: "6px" }}>
                   <label className="rx-inline-switch">
                     <input
                       type="checkbox"
                       checked={cleanCanvas}
                       onChange={e => setCleanCanvas(e.target.checked)}
                     />
-                    <span>纯净全屏成片（不挂上下标题框与贴纸，入场后可在画布自由开关/拖拽）</span>
+                    <span>纯净全屏成片（隐藏顶部标题与贴纸，仅保留高清画面与精致字幕）</span>
                   </label>
                   <label className="rx-inline-switch">
                     <input
@@ -1311,7 +1342,7 @@ export function RemixReplicateModal({
                       checked={insertCards}
                       onChange={e => setInsertCards(e.target.checked)}
                     />
-                    <span>允许将标记为「观点字卡」的分镜生成为动态大字过场卡</span>
+                    <span>允许将标记为「观点字卡」的分镜生成为杂志级大字过场海报</span>
                   </label>
                 </div>
               </div>

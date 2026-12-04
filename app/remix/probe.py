@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -21,10 +22,13 @@ _FPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*fps")
 _AUDIO_LINE_RE = re.compile(r"Stream\s+#0:\d+[^\r\n]*Audio:\s*([a-zA-Z0-9_]+)")
 _ROTATE_RE = re.compile(r"(?:rotate\s*:\s*|rotation of\s*)(-?\d+(?:\.\d+)?)")
 _SCDET_TIME_RE = re.compile(r"lavfi\.scd\.time:\s*(\d+(?:\.\d+)?)")
+_FILTER_LINE_RE = re.compile(r"^\s*[T.][S.][C.]\s+([a-zA-Z0-9_]+)\s+")
 
 _hw_lock = threading.Lock()
 _hw_encoders_cache: list[str] | None = None
 _bad_hw_encoders: set[str] = set()
+_filters_cache: dict[str, frozenset[str]] = {}
+_remix_ffmpeg_cache: str | None = None
 
 
 class MediaProbeError(RuntimeError):
@@ -36,8 +40,107 @@ def ffmpeg_creation_kwargs() -> dict[str, Any]:
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
+def detect_ffmpeg_filters(exe: str | None = None) -> frozenset[str]:
+    """探测并缓存指定 FFmpeg 可执行文件内置支持的全部滤镜名（用于自动适配无 libass / cas 的精简构建）。"""
+    target = (exe or find_ffmpeg() or "").strip()
+    if not target:
+        return frozenset()
+    with _hw_lock:
+        cached = _filters_cache.get(target)
+        if cached is not None:
+            return cached
+
+    found: set[str] = set()
+    try:
+        res = subprocess.run(
+            [target, "-nostdin", "-hide_banner", "-filters"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=6.0,
+            **ffmpeg_creation_kwargs(),
+        )
+        out_txt = (res.stdout or b"").decode("utf-8", errors="ignore")
+        for line in out_txt.splitlines():
+            m = _FILTER_LINE_RE.match(line)
+            if m:
+                found.add(m.group(1).lower())
+    except Exception:
+        pass
+
+    result = frozenset(found)
+    with _hw_lock:
+        _filters_cache[target] = result
+    return result
+
+
+def ffmpeg_supports_filter(filter_name: str, exe: str | None = None) -> bool:
+    """判断指定 FFmpeg 是否支持某滤镜（例如 ass / cas / unsharp）。"""
+    name = (filter_name or "").strip().lower()
+    if not name:
+        return False
+    return name in detect_ffmpeg_filters(exe)
+
+
+def resolve_remix_ffmpeg() -> str:
+    """优先返回支持 libass（ass 字幕滤镜）的 FFmpeg，兼容 macOS 打包版及精简 PATH 构建。"""
+    global _remix_ffmpeg_cache
+    with _hw_lock:
+        if _remix_ffmpeg_cache and Path(_remix_ffmpeg_cache).is_file():
+            return _remix_ffmpeg_cache
+
+    primary = (find_ffmpeg() or "").strip()
+    if primary and Path(primary).is_file() and ffmpeg_supports_filter("ass", primary):
+        with _hw_lock:
+            _remix_ffmpeg_cache = primary
+        return primary
+
+    # 若默认 FFmpeg 不含 libass（如 macOS imageio-ffmpeg 或精简 Conda FFmpeg），尝试探测本机完整版 FFmpeg
+    candidates: list[str] = []
+    for raw_c in (
+        shutil.which("ffmpeg"),
+        shutil.which("ffmpeg.exe"),
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/usr/bin/ffmpeg",
+    ):
+        if raw_c:
+            candidates.append(str(raw_c))
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        img_ff = get_ffmpeg_exe()
+        if img_ff:
+            candidates.append(str(img_ff))
+    except Exception:
+        pass
+
+    seen: set[str] = {primary} if primary else set()
+    chosen = primary
+    for cand in candidates:
+        c_str = str(cand).strip()
+        if not c_str or c_str in seen:
+            continue
+        seen.add(c_str)
+        try:
+            if not Path(c_str).is_file():
+                continue
+        except OSError:
+            continue
+        if ffmpeg_supports_filter("ass", c_str):
+            chosen = c_str
+            break
+        if not chosen:
+            chosen = c_str
+
+    if chosen:
+        with _hw_lock:
+            _remix_ffmpeg_cache = chosen
+    return chosen
+
+
 def require_ffmpeg() -> str:
-    exe = find_ffmpeg()
+    exe = resolve_remix_ffmpeg()
     if not exe:
         raise MediaProbeError("未检测到内置 FFmpeg 运行时，请确认 imageio-ffmpeg 已正常安装")
     return exe
@@ -189,39 +292,93 @@ def select_video_encoder(hw_accel_pref: str = "auto", *, available: list[str] | 
 
 
 def build_video_encoder_args(encoder: str, *, mode: str = "final") -> list[str]:
-    """构建兼容全平台移动端播放的 H.264 编码参数（强制 yuv420p + faststart）。"""
+    """构建兼容全平台移动端播放的高清晰 H.264 编码参数（强制 bt709 + yuv420p + faststart）。
+
+    mode 支持：
+    - intermediate：单分镜缓存/转场中间轨，近无损高码率，杜绝多代压缩糊化
+    - final：超清成片输出（默认），高清晰度 + 自适应量化 + High Profile
+    - final_balanced：标准极速成片输出，兼顾速度与体积
+    - preview：5 秒高清快速预演样片
+    """
     is_preview = mode == "preview"
+    is_inter = mode == "intermediate"
+    is_bal = mode == "final_balanced"
+    color_tags = [
+        "-colorspace", "bt709",
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+    ]
     if encoder == "h264_nvenc":
-        cq = "26" if is_preview else "21"
-        preset = "p2" if is_preview else "p4"
-        return [
+        if is_inter:
+            return [
+                "-c:v", "h264_nvenc",
+                "-preset", "p4",
+                "-tune", "hq",
+                "-rc", "vbr",
+                "-cq", "14",
+                "-b:v", "0",
+                "-profile:v", "high",
+                *color_tags,
+                "-pix_fmt", "yuv420p",
+            ]
+        cq = "21" if is_preview else ("20" if is_bal else "18")
+        preset = "p3" if is_preview else ("p4" if is_bal else "p5")
+        args = [
             "-c:v", "h264_nvenc",
             "-preset", preset,
+            "-tune", "hq",
             "-rc", "vbr",
             "-cq", cq,
             "-b:v", "0",
+            "-spatial-aq", "1",
+            "-profile:v", "high",
+            *color_tags,
             "-pix_fmt", "yuv420p",
             "-movflags", "+faststart",
         ]
+        if not is_preview:
+            args.extend(["-temporal-aq", "1"])
+        return args
     if encoder == "h264_qsv":
-        q = "26" if is_preview else "21"
-        return [
+        q = "15" if is_inter else ("21" if is_preview else ("20" if is_bal else "18"))
+        args = [
             "-c:v", "h264_qsv",
             "-global_quality", q,
+            *color_tags,
             "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
         ]
+        if not is_inter:
+            args.extend(["-movflags", "+faststart"])
+        return args
     if encoder == "h264_amf":
-        return [
+        args = [
             "-c:v", "h264_amf",
-            "-quality", "speed" if is_preview else "balanced",
+            "-quality", "speed" if is_preview else ("balanced" if (is_inter or is_bal) else "quality"),
+            *color_tags,
             "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
         ]
+        if is_inter:
+            args.extend(["-rc", "cqp", "-qp_i", "15", "-qp_p", "15"])
+        else:
+            args.extend(["-movflags", "+faststart"])
+        return args
+    if is_inter:
+        return [
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "14",
+            "-profile:v", "high",
+            *color_tags,
+            "-pix_fmt", "yuv420p",
+        ]
+    preset = "veryfast" if is_preview else ("fast" if is_bal else "medium")
+    crf = "20" if is_preview else ("19" if is_bal else "17")
     return [
         "-c:v", "libx264",
-        "-preset", "ultrafast" if is_preview else "veryfast",
-        "-crf", "25" if is_preview else "20",
+        "-preset", preset,
+        "-crf", crf,
+        "-profile:v", "high",
+        *color_tags,
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
     ]
@@ -349,8 +506,8 @@ def extract_video_frame_jpg(
     cmd.extend([
         "-i", str(source),
         "-frames:v", "1",
-        "-vf", f"scale='min({max_side},iw)':-2",
-        "-q:v", "3",
+        "-vf", f"scale='min({max_side},iw)':-2:flags=lanczos",
+        "-q:v", "2",
         "-y", str(out_jpg),
     ])
     res = subprocess.run(
@@ -369,8 +526,8 @@ def extract_video_frame_jpg(
                 "-protocol_whitelist", "file,pipe",
                 "-i", str(source),
                 "-frames:v", "1",
-                "-vf", f"scale='min({max_side},iw)':-2",
-                "-q:v", "3",
+                "-vf", f"scale='min({max_side},iw)':-2:flags=lanczos",
+                "-q:v", "2",
                 "-y", str(out_jpg),
             ],
             stdin=subprocess.DEVNULL,

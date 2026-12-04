@@ -442,6 +442,37 @@ _HOOK_KEYWORDS = (
 )
 
 
+def _project_asr_cues_for_span(
+    segments: list[dict[str, Any]] | None,
+    start_sec: float,
+    end_sec: float,
+    *,
+    speed: float = 1.0,
+) -> list[dict[str, Any]]:
+    """将覆盖 [start_sec, end_sec] 的细粒度 ASR 逐句时间戳投影为分镜内相对 cues，实现字幕帧级同步。"""
+    if not segments or end_sec <= start_sec + 0.1:
+        return []
+    spd = max(0.5, float(speed or 1.0))
+    cues: list[dict[str, Any]] = []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        txt = str(seg.get("text") or "").strip()
+        if not txt:
+            continue
+        s0 = float(seg.get("start") or 0.0)
+        s1 = float(seg.get("end") or (s0 + 0.8))
+        ov_st = max(start_sec, s0)
+        ov_ed = min(end_sec, s1)
+        if ov_ed - ov_st >= 0.18:
+            cues.append({
+                "start": round((ov_st - start_sec) / spd, 3),
+                "end": round((ov_ed - start_sec) / spd, 3),
+                "text": txt,
+            })
+    return cues[:60]
+
+
 def _score_segment_hook_power(st: float, ed: float, text: str, total_dur: float) -> float:
     """评估单段台词/镜头的冲突感与黄金前 3 秒钩子潜力（纯本地零延迟启发式）。"""
     span = max(0.5, ed - st)
@@ -502,9 +533,7 @@ def _apply_editing_style_postprocess(
         elif sc_copy.visual.kind == "video_clip":
             vid_counter += 1
             if alt_zoom and sc_copy.visual.zoom_ratio <= 1.01:
-                sc_copy.visual.zoom_ratio = 1.15 if (vid_counter % 2 == 0) else 1.0
-            if editing_style == "deep_mashup" and vid_counter == 1 and sc_copy.visual.ken_burns == "none":
-                sc_copy.visual.ken_burns = "zoom_in"
+                sc_copy.visual.zoom_ratio = 1.07 if (vid_counter % 2 == 0) else 1.0
             if sc_copy.visual.color_preset == "none" and editing_style in {"highlight_cut", "deep_mashup"}:
                 sc_copy.visual.color_preset = eff_color  # type: ignore[assignment]
         out.append(sc_copy)
@@ -662,6 +691,12 @@ def build_smart_local_remix_spec(
         is_hk = bool(win.get("is_hook"))
         lbl = "黄金高光钩子" if is_hk else f"核心片段 {idx:02d}"
         co_txt = "高光看点" if is_hk else ""
+        sc_speed = 1.05 if (eff_style != "full_polish" and not is_hk) else 1.0
+        sc_cues = (
+            _project_asr_cues_for_span(segments, float(win["start"]), float(win["end"]), speed=sc_speed)
+            if desired_audio == "original_keep"
+            else []
+        )
         built_scenes.append(
             RemixScene(
                 id=f"sc_{idx:02d}",
@@ -672,7 +707,7 @@ def build_smart_local_remix_spec(
                     source_path=verified_sources[(idx - 1) % len(verified_sources)],
                     start_sec=win["start"],
                     end_sec=win["end"],
-                    speed=1.05 if (eff_style != "full_polish" and not is_hk) else 1.0,
+                    speed=sc_speed,
                     color_preset=eff_recipe.color_preset,
                 ),
                 audio_mode=desired_audio,  # type: ignore[arg-type]
@@ -683,6 +718,7 @@ def build_smart_local_remix_spec(
                     language=base_spec.scenes[0].narration.language if base_spec.scenes else "zh",
                     voice=cfg.tts_default_voice if cfg.tts_enabled else "",
                     speed=cfg.tts_speed,
+                    cues=sc_cues,
                 ),
                 callout=SceneCalloutSpec(
                     enabled=bool(co_txt),
@@ -809,6 +845,9 @@ async def generate_spec_with_director(
             parts.append(f"原片关键词：{', '.join(str(x) for x in kws_ref[:8])}")
         struct_hint = "\n".join(parts)
 
+    tts_ready = is_tts_ready(cfg)
+    will_use_tts = bool(tts_ready and (eff_recipe.audio_mode == "tts_replace" or cfg.tts_enabled))
+
     if is_foreign_dub:
         lang_name, pace_rule = _LANG_SPEECH_GUIDE.get(
             lang_code,
@@ -821,9 +860,16 @@ async def generate_spec_with_director(
             "3. 每个分镜同时提供 `narration_text`（目标外语配音与主字幕）与 `bilingual_text`（精炼中文对照副字幕）；\n"
             f"4. `header_title`（建议 6~10 词内）、`header_subtitle`、`footer_text` 与 `highlight_keywords` 均使用地道 {lang_name}。"
         )
+    elif not will_use_tts:
+        mode_instruction = (
+            f"【任务模式：{pf_label} 原声精剪与高光包装（原声保留模式）】\n"
+            "1. 黄金前 3 秒重构：通过筛选与重排分镜 `start_sec` / `end_sec`，把原片最具悬念、反常识或结论冲击力的 3~5 秒片段前置为第 1 镜钩子，并剔除冗余水词段落；\n"
+            "2. 原声字幕严苛保真（最高优先级红线）：当前工程直接播放原视频真实人声、不生成 AI 新配音，因此每个 `video_clip` 分镜的 `narration_text` 必须严格忠实于原片该 `[start_sec, end_sec]` 时间段内说话人实际说出的原话（仅可清理明显口癖、补全标点或修正语音识别同音错字），严禁脱离原话另写旁白点评或改写成不同台词，否则会出现「嘴里说 A、字幕显示 B」的严重穿帮！\n"
+            "3. 提炼高点击率但不标题党的 `header_title`（严格 <= 16 个汉字）、简洁副标题 `header_subtitle`（<= 20 字，可留空）以及 3~6 个真正出现在原话里的 `highlight_keywords` 重点高亮词。"
+        )
     else:
         mode_instruction = (
-            f"【任务模式：{pf_label} 爆款口播去重二创编排】\n"
+            f"【任务模式：{pf_label} 爆款口播去重二创编排（AI 重新配音模式）】\n"
             "1. 黄金前 3 秒重构：你可以通过调整分镜 `start_sec` / `end_sec` 的先后顺序，将原片最具视觉冲击力或反常识的片段提炼为第 1 个钩子分镜；\n"
             "2. 口播去重重写：在不改变原片核心事实的前提下，用自然真诚、节奏紧凑的口语重写每段 `narration_text`（彻底去除原片口癖与洗稿痕迹，每段长度与镜头时长自然匹配，中文语速约每秒 4.0~4.5 字）；\n"
             "3. 提炼高点击率但不标题党的 `header_title`（严格 <= 16 个汉字）、补充价值点 `header_subtitle`（<= 22 字）、底部互动引导 `footer_text`，以及 3~6 个 `highlight_keywords` 重点高亮词。"
@@ -870,7 +916,7 @@ async def generate_spec_with_director(
         '      "end_sec": 3.5,\n'
         '      "narration_text": "该分镜口播配音与主字幕文本",\n'
         '      "bilingual_text": "双语副字幕（非双语模式留空字符串）",\n'
-        '      "callout_text": "可选左上角胶囊重点词（8字内，不需角标时留空字符串）",\n'
+        '      "callout_text": "可选左上角短标签（6字内；保持画面克制，仅在全片最核心的 1~2 处填写，其余留空字符串）",\n'
         '      "card_title": "仅当 visual_kind 为 title_card 时填写的章节卡大标题（否则留空）",\n'
         '      "card_body": "仅当 visual_kind 为 title_card 时填写的一句话金句（否则留空）"\n'
         "    }\n"
@@ -967,7 +1013,7 @@ async def generate_spec_with_director(
         next_spec.header_bar.subtitle = str(parsed.get("header_subtitle") or "").strip()[:80]
     if parsed.get("footer_text"):
         next_spec.footer_bar.text = str(parsed["footer_text"]).strip()[:80]
-        next_spec.footer_bar.enabled = True
+        next_spec.footer_bar.enabled = bool(eff_recipe.footer_enabled)
     if parsed.get("cover_headline"):
         next_spec.cover.headline = str(parsed["cover_headline"]).strip()[:60]
     elif next_spec.header_bar.title:
@@ -979,7 +1025,6 @@ async def generate_spec_with_director(
     if isinstance(raw_kws, list) and raw_kws:
         next_spec.subtitles.highlight_keywords = [str(k).strip() for k in raw_kws if str(k).strip()][:12]
 
-    tts_ready = is_tts_ready(cfg)
     if is_foreign_dub:
         next_spec.subtitles.bilingual = True
         next_spec.subtitles.style_preset = "bilingual_cinema"
@@ -1022,10 +1067,15 @@ async def generate_spec_with_director(
                 else (primary_kind if primary_kind in {"video_clip", "image_slide"} else "video_clip")
             )
             shot_scale = str(item.get("shot_scale") or "").strip().lower()
-            zoom_val = 1.15 if (eff_v_kind == "video_clip" and shot_scale == "closeup") else 1.0
+            zoom_val = 1.07 if (eff_v_kind == "video_clip" and shot_scale == "closeup") else 1.0
             c_title = str(item.get("card_title") or "").strip()[:80]
             c_body = str(item.get("card_body") or "").strip()[:220]
 
+            sc_cues = (
+                _project_asr_cues_for_span(segments, round(st, 2), round(ed, 2), speed=1.0)
+                if (desired_audio_mode == "original_keep" and eff_v_kind == "video_clip")
+                else []
+            )
             rebuilt_scenes.append(
                 RemixScene(
                     id=f"sc_{idx:02d}",
@@ -1052,6 +1102,7 @@ async def generate_spec_with_director(
                         language=lang_code or "zh",
                         voice=cfg.tts_default_voice if cfg.tts_enabled else "",
                         speed=cfg.tts_speed,
+                        cues=sc_cues,
                     ),
                     callout=SceneCalloutSpec(
                         enabled=bool(callout_txt),
@@ -1282,7 +1333,7 @@ async def generate_patch_with_director(
         "   常用合法 path：\n"
         "   - `project_title` / `target_platform` / `output_mode` (\"video\"|\"carousel\") / `timing_strategy` (\"original_keep\"|\"match_narration\"|\"match_visual\")\n"
         "   - `canvas.aspect` (\"9:16\"|\"3:4\"|\"4:5\"|\"1:1\"|\"16:9\") / `canvas.fit_mode` (\"blur_bg_card\"|\"center_crop\"|\"contain_pad\")\n"
-        "   - `header_bar.enabled` / `header_bar.title` / `header_bar.subtitle` / `header_bar.theme` (\"gold_dark\"|\"crimson_pop\"|\"xhs_cream\"|\"cyber_cyan\"|\"minimal_glass\")\n"
+        "   - `header_bar.enabled` / `header_bar.title` / `header_bar.subtitle` / `header_bar.theme` (\"clean_editorial\"|\"gold_dark\"|\"crimson_pop\"|\"xhs_cream\"|\"cyber_cyan\"|\"minimal_glass\")\n"
         "   - `footer_bar.enabled` / `footer_bar.text`\n"
         "   - `subtitles.enabled` / `subtitles.bilingual` / `subtitles.style_preset` (\"douyin_bold_yellow\"|\"clean_white_outline\"|\"xhs_soft_box\"|\"bilingual_cinema\"|\"neon_cyan\") / `subtitles.highlight_keywords` (字符串数组) / `subtitles.y_pct` (0.45~0.88)\n"
         "   - `audio_global.bgm_volume` (0.0~0.6) / `audio_global.bgm_ducking` (true|false)\n"

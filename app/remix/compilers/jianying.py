@@ -166,6 +166,8 @@ class JianyingDraftCompiler(TargetCompiler):
                     theme=spec.header_bar.theme,
                     font_name=spec.subtitles.font_name,
                     cache_dir=ctx.cache_dir,
+                    scene_index=idx,
+                    total_scenes=len(enabled_scenes),
                 )
                 mat_id, _, _ = _stage_video_or_photo(card_png, is_photo=True)
                 src_start_us = 0

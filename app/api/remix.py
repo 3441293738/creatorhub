@@ -1624,6 +1624,8 @@ class ReplicateCreateIn(BaseModel):
     audio_mode_pref: str = "auto"
     insert_quote_cards: bool = True
     clean_canvas: bool = False
+    visual_theme: str = ""
+    quality_preset: str = "high"
 
 
 @router.post("/api/remix/replicate/create-project")
@@ -1640,6 +1642,8 @@ async def create_replicate_project_endpoint(body: ReplicateCreateIn):
             audio_mode_pref=body.audio_mode_pref,
             insert_quote_cards=body.insert_quote_cards,
             clean_canvas=body.clean_canvas,
+            visual_theme=body.visual_theme,
+            quality_preset=body.quality_preset,
         )
         return {"ok": True, **result}
     except ValidationError as exc:

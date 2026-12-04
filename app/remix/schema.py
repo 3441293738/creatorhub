@@ -120,6 +120,14 @@ PLATFORM_SAFE_ZONES: dict[str, dict[str, Any]] = {
 }
 
 EditingStyleLiteral = Literal["full_polish", "highlight_cut", "deep_mashup"]
+ThemeLiteral = Literal[
+    "clean_editorial",
+    "gold_dark",
+    "crimson_pop",
+    "xhs_cream",
+    "cyber_cyan",
+    "minimal_glass",
+]
 
 # 模块化二创剪辑深度策略注册表（可扩展新剪辑流派而无需改动底层编译器）
 EDITING_STYLE_SPECS: dict[str, dict[str, Any]] = {
@@ -139,7 +147,7 @@ EDITING_STYLE_SPECS: dict[str, dict[str, Any]] = {
         "id": "highlight_cut",
         "label": "高光重剪",
         "badge": "3秒钩子+双机位",
-        "description": "自动提炼高潮镜头前置为前 3 秒钩子，删减冗余水词浓缩节奏，并交替 1.0x/1.15x 远近景切镜。",
+        "description": "自动提炼高潮镜头前置为前 3 秒钩子，删减冗余水词浓缩节奏，并交替微推镜景别切换。",
         "hook_first": True,
         "condense": True,
         "target_dur_range": (32, 75),
@@ -150,19 +158,19 @@ EDITING_STYLE_SPECS: dict[str, dict[str, Any]] = {
     "deep_mashup": {
         "id": "deep_mashup",
         "label": "深度混剪",
-        "badge": "章节卡+动效去重",
-        "description": "高光浓缩 + 黄金钩子前置 + 自动穿插 2x 超清观点章节卡 + 双机位推镜 + 丝滑转场与电影感调色。",
+        "badge": "海报卡+干净硬切",
+        "description": "高光浓缩 + 黄金钩子前置 + 自动穿插杂志级观点海报卡 + 干净硬切与清晰调色。",
         "hook_first": True,
         "condense": True,
         "target_dur_range": (35, 80),
         "alternating_zoom": True,
         "insert_chapter_cards": True,
-        "default_transition": "smoothleft",
+        "default_transition": "none",
     },
 }
 
 
-def _clean_hex_color(value: str, fallback: str = "#0F172A") -> str:
+def _clean_hex_color(value: str, fallback: str = "#141413") -> str:
     val = (value or "").strip()
     if not val:
         return fallback
@@ -191,14 +199,16 @@ class CanvasSpec(BaseModel):
     height: int = Field(default=1920, ge=360, le=3840)
     fps: int = Field(default=30, ge=15, le=60)
     fit_mode: Literal["blur_bg_card", "contain_pad", "center_crop"] = "blur_bg_card"
-    bg_color: str = Field(default="#0F172A", max_length=12)
+    quality_preset: Literal["balanced", "high"] = "high"
+    show_progress_bar: bool = True
+    bg_color: str = Field(default="#141413", max_length=12)
     bg_blur_sigma: float = Field(default=28.0, ge=0.0, le=80.0)
     safe_zone: str = Field(default="douyin", max_length=32)
 
     @field_validator("bg_color")
     @classmethod
     def validate_bg(cls, v: str) -> str:
-        return _clean_hex_color(v, "#0F172A")
+        return _clean_hex_color(v, "#141413")
 
     @model_validator(mode="after")
     def normalize_even_dims(self):
@@ -215,7 +225,10 @@ class HeaderBarSpec(BaseModel):
     enabled: bool = True
     title: str = Field(default="", max_length=120)
     subtitle: str = Field(default="", max_length=160)
-    theme: Literal["gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"] = "gold_dark"
+    theme: ThemeLiteral = "clean_editorial"
+    display_mode: Literal["always", "hook_only"] = "always"
+    hook_duration_sec: float = Field(default=4.0, ge=1.5, le=15.0)
+    animate_in: bool = True
     font_scale: float = Field(default=1.0, ge=0.55, le=1.8)
     x_pct: float = Field(default=0.50, ge=0.06, le=0.94)
     top_margin_pct: float = Field(default=0.09, ge=0.01, le=0.88)
@@ -294,6 +307,7 @@ class SceneNarrationSpec(BaseModel):
     voice: str = Field(default="", max_length=160)
     speed: float = Field(default=1.0, ge=0.6, le=1.8)
     pause_after_sec: float = Field(default=0.18, ge=0.0, le=3.0)
+    cues: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
 
     @field_validator("text", "bilingual_text", "language", "voice")
     @classmethod
@@ -381,10 +395,10 @@ class SubtitlesSpec(BaseModel):
         "neon_cyan",
     ] = "douyin_bold_yellow"
     font_name: str = Field(default="Microsoft YaHei", max_length=120)
-    font_size: int = Field(default=56, ge=24, le=120)
-    primary_color: str = Field(default="#FFFFFF", max_length=12)
-    highlight_color: str = Field(default="#FACC15", max_length=12)
-    outline_color: str = Field(default="#111827", max_length=12)
+    font_size: int = Field(default=54, ge=24, le=120)
+    primary_color: str = Field(default="#FAFAF8", max_length=12)
+    highlight_color: str = Field(default="#ECC268", max_length=12)
+    outline_color: str = Field(default="#141210", max_length=12)
     box_bg_alpha: float = Field(default=0.45, ge=0.0, le=1.0)
     x_pct: float = Field(default=0.50, ge=0.08, le=0.92)
     y_pct: float = Field(default=0.74, ge=0.05, le=0.95)
@@ -399,17 +413,17 @@ class SubtitlesSpec(BaseModel):
     @field_validator("primary_color")
     @classmethod
     def val_primary(cls, v: str) -> str:
-        return _clean_hex_color(v, "#FFFFFF")
+        return _clean_hex_color(v, "#FAFAF8")
 
     @field_validator("highlight_color")
     @classmethod
     def val_highlight(cls, v: str) -> str:
-        return _clean_hex_color(v, "#FACC15")
+        return _clean_hex_color(v, "#ECC268")
 
     @field_validator("outline_color")
     @classmethod
     def val_outline(cls, v: str) -> str:
-        return _clean_hex_color(v, "#111827")
+        return _clean_hex_color(v, "#141210")
 
     @field_validator("highlight_keywords")
     @classmethod
@@ -447,7 +461,7 @@ class CoverSpec(BaseModel):
     custom_path: str = Field(default="", max_length=1024)
     headline: str = Field(default="", max_length=80)
     subheadline: str = Field(default="", max_length=100)
-    theme: Literal["gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"] = "gold_dark"
+    theme: ThemeLiteral = "clean_editorial"
 
     @field_validator("custom_path", "headline", "subheadline")
     @classmethod
@@ -460,7 +474,7 @@ class CarouselSpec(BaseModel):
 
     max_slides: int = Field(default=6, ge=1, le=18)
     aspect: Literal["3:4", "1:1", "9:16"] = "3:4"
-    theme: Literal["gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"] = "xhs_cream"
+    theme: ThemeLiteral = "xhs_cream"
 
 
 class VariantPolicySpec(BaseModel):
@@ -542,7 +556,7 @@ class BrandKit(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     description: str = Field(default="", max_length=200)
     matrix_group_name: str = Field(default="", max_length=80)
-    header_theme: Literal["gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"] = "gold_dark"
+    header_theme: ThemeLiteral = "clean_editorial"
     subtitle_preset: Literal[
         "douyin_bold_yellow",
         "clean_white_outline",
@@ -550,9 +564,9 @@ class BrandKit(BaseModel):
         "bilingual_cinema",
         "neon_cyan",
     ] = "douyin_bold_yellow"
-    bg_color: str = Field(default="#0F172A", max_length=12)
-    primary_color: str = Field(default="#FFFFFF", max_length=12)
-    highlight_color: str = Field(default="#FACC15", max_length=12)
+    bg_color: str = Field(default="#141413", max_length=12)
+    primary_color: str = Field(default="#FAFAF8", max_length=12)
+    highlight_color: str = Field(default="#ECC268", max_length=12)
     default_footer_text: str = Field(default="", max_length=120)
     logo_path: str = Field(default="", max_length=1024)
     logo_corner: Literal["top_right", "top_left", "bottom_right", "bottom_left"] = "top_right"
@@ -564,17 +578,17 @@ class BrandKit(BaseModel):
     @field_validator("bg_color")
     @classmethod
     def val_bg(cls, v: str) -> str:
-        return _clean_hex_color(v, "#0F172A")
+        return _clean_hex_color(v, "#141413")
 
     @field_validator("primary_color")
     @classmethod
     def val_pri(cls, v: str) -> str:
-        return _clean_hex_color(v, "#FFFFFF")
+        return _clean_hex_color(v, "#FAFAF8")
 
     @field_validator("highlight_color")
     @classmethod
     def val_hi(cls, v: str) -> str:
-        return _clean_hex_color(v, "#FACC15")
+        return _clean_hex_color(v, "#ECC268")
 
 
 class RemixRecipe(BaseModel):
@@ -592,7 +606,7 @@ class RemixRecipe(BaseModel):
     editing_style: EditingStyleLiteral = "full_polish"
     audio_mode: Literal["original_keep", "tts_replace", "mute"] = "original_keep"
     header_enabled: bool = True
-    header_theme: Literal["gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"] = "gold_dark"
+    header_theme: ThemeLiteral = "clean_editorial"
     footer_enabled: bool = False
     subtitle_preset: Literal[
         "douyin_bold_yellow",

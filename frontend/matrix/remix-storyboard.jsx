@@ -76,19 +76,19 @@ export function RemixStoryboard({
   };
 
   const toggleMultiCamFraming = () => {
-    const hasCloseup = list.some(s => s.visual?.kind === "video_clip" && Number(s.visual?.zoom_ratio || 1) > 1.05);
+    const hasCloseup = list.some(s => s.visual?.kind === "video_clip" && Number(s.visual?.zoom_ratio || 1) > 1.03);
     let vidSeq = 0;
     const next = list.map(sc => {
       const d = structuredClone(sc);
       if ((d.visual?.kind || "video_clip") === "video_clip") {
         vidSeq += 1;
-        d.visual.zoom_ratio = hasCloseup ? 1.0 : (vidSeq % 2 === 0 ? 1.15 : 1.0);
+        d.visual.zoom_ratio = hasCloseup ? 1.0 : (vidSeq % 2 === 0 ? 1.07 : 1.0);
       }
       return d;
     });
     onUpdateScenes(next);
     matrixToast(
-      hasCloseup ? "已恢复全部镜头为 1.0x 原景画幅" : "已自动为偶数镜头开启 1.15x 近景特写（双机位交替切镜）",
+      hasCloseup ? "已恢复全部镜头为 1.0x 原景画幅" : "已自动为偶数镜头开启 1.07x 轻推近景（清晰双机位切镜）",
       "ok",
       2600
     );
@@ -618,9 +618,11 @@ export function RemixStoryboard({
               ? "pull_out"
               : zoomVal >= 1.22
                 ? "zoom_126"
-                : zoomVal >= 1.08
+                : zoomVal >= 1.11
                   ? "zoom_115"
-                  : "wide_100";
+                  : zoomVal >= 1.04
+                    ? "zoom_107"
+                    : "wide_100";
 
           return (
             <article
@@ -914,17 +916,20 @@ export function RemixStoryboard({
                       <SelectBox
                         value={camSelectValue}
                         onChange={val => patchScene(idx, d => {
-                          if (val === "zoom_115") {
+                          if (val === "zoom_107") {
+                            d.visual.zoom_ratio = 1.07;
+                            d.visual.ken_burns = "none";
+                          } else if (val === "zoom_115") {
                             d.visual.zoom_ratio = 1.15;
                             d.visual.ken_burns = "none";
                           } else if (val === "zoom_126") {
                             d.visual.zoom_ratio = 1.26;
                             d.visual.ken_burns = "none";
                           } else if (val === "push_in") {
-                            d.visual.zoom_ratio = 1.14;
+                            d.visual.zoom_ratio = 1.10;
                             d.visual.ken_burns = "zoom_in";
                           } else if (val === "pull_out") {
-                            d.visual.zoom_ratio = 1.14;
+                            d.visual.zoom_ratio = 1.10;
                             d.visual.ken_burns = "zoom_out";
                           } else {
                             d.visual.zoom_ratio = 1.0;
@@ -935,6 +940,7 @@ export function RemixStoryboard({
                         ariaLabel="机位景别与推拉运镜"
                         options={[
                           { value: "wide_100", label: "1.0x 原景" },
+                          { value: "zoom_107", label: "1.07x 轻推近景" },
                           { value: "zoom_115", label: "1.15x 近景特写" },
                           { value: "zoom_126", label: "1.26x 细节放大" },
                           { value: "push_in", label: "缓慢推进运镜" },

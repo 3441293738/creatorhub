@@ -141,6 +141,7 @@ export function VideoRemixStudio({ ctx }) {
       setSpec(projRes.spec || null);
       setDirty(false);
       setPendingPatch(null);
+      setAiLiveStatus(null);
       setStageMode("source");
       const firstSc = projRes.spec?.scenes?.[0]?.id || "";
       setActiveSceneId(firstSc);
@@ -271,12 +272,16 @@ export function VideoRemixStudio({ ctx }) {
       const jk = task.extra?.job_kind || "";
       if (jk === "ai_direct" || jk === "ai_patch") {
         if (task.status === "running" || task.status === "queued") {
+          // 仅在前端确有进行中的 AI 请求时更新进度，防止接口已返回后迟到的 SSE 93% 帧把进度条重新拉起并永久卡死
+          if (!aiAbortRef.current) return;
           setAiLiveStatus(prev => ({
             kind: jk,
             startedAt: prev?.startedAt || Date.now(),
             pct: Math.max(prev?.pct || 6, Number(task.percent || 12)),
             label: task.phase_label || prev?.label || "AI 正在处理…",
           }));
+        } else {
+          setAiLiveStatus(null);
         }
         return;
       }
@@ -593,7 +598,7 @@ export function VideoRemixStudio({ ctx }) {
       d.subtitles.style_preset = recipe.subtitle_preset;
       d.subtitles.bilingual = Boolean(recipe.bilingual_subtitles);
       d.subtitles.erase_original = recipe.erase_original_subtitles || "none";
-      d.subtitles.font_size = recipe.target_aspect === "16:9" ? 46 : 56;
+      d.subtitles.font_size = recipe.target_aspect === "16:9" ? 46 : 54;
       d.subtitles.max_chars_per_line = recipe.target_aspect === "16:9" ? 24 : 14;
       d.scenes = (d.scenes || []).map(sc => ({
         ...sc,
@@ -781,14 +786,16 @@ export function VideoRemixStudio({ ctx }) {
   };
 
   const cancelActiveJob = async () => {
-    if (aiLiveStatus && aiAbortRef.current) {
-      aiAbortRef.current.abort();
-      aiAbortRef.current = null;
+    if (aiLiveStatus) {
+      if (aiAbortRef.current) {
+        aiAbortRef.current.abort();
+        aiAbortRef.current = null;
+        matrixToast("已取消当前 AI 编排请求", "info");
+      }
       setAiLiveStatus(null);
       setDirectBusy(false);
       setPatchBusy(false);
       setVlmBusy("");
-      matrixToast("已取消当前 AI 编排请求", "info");
       return;
     }
     if (!liveJob?.id) return;
@@ -1195,7 +1202,7 @@ export function VideoRemixStudio({ ctx }) {
     const hookMoved = firstStart >= 3.0;
     const closeupCnt = enabled.filter(
       s => (s.visual?.kind || "video_clip") === "video_clip"
-        && (Number(s.visual?.zoom_ratio || 1) >= 1.08 || (s.visual?.ken_burns && s.visual.ken_burns !== "none"))
+        && (Number(s.visual?.zoom_ratio || 1) >= 1.05 || (s.visual?.ken_burns && s.visual.ken_burns !== "none"))
     ).length;
     const cardCnt = enabled.filter(s => s.visual?.kind === "title_card").length;
     const brollCnt = enabled.filter(s => {
@@ -2029,25 +2036,61 @@ export function VideoRemixStudio({ ctx }) {
                           ))}
                         </div>
                       </div>
+
+                      <div className="rx-vis-group">
+                        <span className="rx-vis-lbl">导出清晰度</span>
+                        <div className="rx-pill-group">
+                          {[
+                            { id: "high", label: "超清 1080P" },
+                            { id: "balanced", label: "极速 720P" },
+                          ].map(q => (
+                            <button
+                              key={q.id}
+                              type="button"
+                              className={(spec.canvas?.quality_preset || "high") === q.id ? "active" : ""}
+                              onClick={() => updateSpec(d => { d.canvas.quality_preset = q.id; return d; })}
+                              title={q.id === "high" ? "单次 Lanczos 缩放 + 高清编码 + 智能轻锐化" : "720P 快速出片，文件更轻便"}
+                            >
+                              {q.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
 
-                    {/* Visual Theme Color Swatches */}
+                    {/* Visual Theme Color Swatches (Full Single Row) */}
                     <div className="rx-visual-bar-row" style={{ marginTop: "10px" }}>
-                      <div className="rx-vis-group" style={{ flex: 1 }}>
-                        <span className="rx-vis-lbl">标题配色</span>
+                      <div className="rx-vis-group" style={{ width: "100%" }}>
+                        <span className="rx-vis-lbl">电影级配色</span>
                         <div className="rx-swatch-row">
                           {[
-                            { id: "gold_dark", label: "曜金深邃", dot: "#facc15", bg: "#0f172a" },
-                            { id: "crimson_pop", label: "红黑爆款", dot: "#fe2c55", bg: "#18181b" },
-                            { id: "xhs_cream", label: "奶油杂志", dot: "#ff2442", bg: "#fef3c7" },
-                            { id: "cyber_cyan", label: "极客青蓝", dot: "#38bdf8", bg: "#090d16" },
-                            { id: "minimal_glass", label: "通透玻璃", dot: "#ffffff", bg: "#334155" },
+                            { id: "clean_editorial", label: "原片白金", dot: "#dfc192", bg: "#141413", pri: "#FAFAF8", hi: "#ECC268", out: "#141210" },
+                            { id: "gold_dark", label: "黑胶流金", dot: "#d6b270", bg: "#131210", pri: "#F8F5EE", hi: "#D6B270", out: "#141210" },
+                            { id: "crimson_pop", label: "朱砂燃点", dot: "#d6503e", bg: "#171314", pri: "#FAF7F2", hi: "#E57A66", out: "#171212" },
+                            { id: "xhs_cream", label: "燕麦奶霜", dot: "#c46d52", bg: "#f6f1e9", pri: "#FAF7F2", hi: "#DF9A6E", out: "#221C18" },
+                            { id: "cyber_cyan", label: "雾蓝深空", dot: "#7eb4d6", bg: "#11161f", pri: "#F3F6FA", hi: "#7EB4D6", out: "#11161F" },
+                            { id: "minimal_glass", label: "烟熏纯白", dot: "#e4e4e7", bg: "#161719", pri: "#FFFFFF", hi: "#DFC192", out: "#141416" },
                           ].map(th => (
                             <button
                               key={th.id}
                               type="button"
-                              className={`rx-swatch-pill ${(spec.header_bar?.theme || "gold_dark") === th.id ? "active" : ""}`}
-                              onClick={() => updateSpec(d => { d.header_bar.theme = th.id; d.cover.theme = th.id; return d; })}
+                              className={`rx-swatch-pill ${(spec.header_bar?.theme || "clean_editorial") === th.id ? "active" : ""}`}
+                              onClick={() => updateSpec(d => {
+                                d.header_bar.theme = th.id;
+                                d.cover.theme = th.id;
+                                d.canvas.bg_color = th.id === "xhs_cream" ? "#2A2420" : th.bg.toUpperCase();
+                                d.subtitles.primary_color = th.pri;
+                                d.subtitles.highlight_color = th.hi;
+                                d.subtitles.outline_color = th.out;
+                                if (th.id === "xhs_cream" && !d.subtitles.bilingual) {
+                                  d.subtitles.style_preset = "xhs_soft_box";
+                                } else if (th.id === "cyber_cyan" && !d.subtitles.bilingual) {
+                                  d.subtitles.style_preset = "neon_cyan";
+                                } else if (d.subtitles.style_preset === "xhs_soft_box" || d.subtitles.style_preset === "neon_cyan") {
+                                  d.subtitles.style_preset = "douyin_bold_yellow";
+                                }
+                                return d;
+                              })}
                             >
                               <i style={{ background: th.bg, borderColor: th.dot }}>
                                 <em style={{ background: th.dot }} />
@@ -2059,18 +2102,100 @@ export function VideoRemixStudio({ ctx }) {
                       </div>
                     </div>
 
+                    {/* One-Click Packaging Intensity + Progress Bar Motion */}
+                    <div className="rx-visual-bar-row" style={{ marginTop: "10px" }}>
+                      <div className="rx-vis-group">
+                        <span className="rx-vis-lbl">包装强度</span>
+                        <div className="rx-pill-group">
+                          {[
+                            { id: "pure", label: "纯净全屏" },
+                            { id: "light", label: "轻包装" },
+                            { id: "full", label: "完整包装" },
+                          ].map(lvl => {
+                            const hasHdr = Boolean(spec.header_bar?.enabled);
+                            const hasFootOrCo = Boolean(spec.footer_bar?.enabled || (spec.scenes || []).some(s => s.callout?.enabled));
+                            const curLvl = !hasHdr && !hasFootOrCo ? "pure" : (hasHdr && !hasFootOrCo ? "light" : "full");
+                            return (
+                              <button
+                                key={lvl.id}
+                                type="button"
+                                className={curLvl === lvl.id ? "active" : ""}
+                                onClick={() => updateSpec(d => {
+                                  if (lvl.id === "pure") {
+                                    d.header_bar.enabled = false;
+                                    d.footer_bar.enabled = false;
+                                    (d.scenes || []).forEach(s => { if (s.callout) s.callout.enabled = false; });
+                                  } else if (lvl.id === "light") {
+                                    d.header_bar.enabled = true;
+                                    if (!d.header_bar.title?.trim()) d.header_bar.title = (d.project_title || "核心看点").slice(0, 22);
+                                    d.footer_bar.enabled = false;
+                                    (d.scenes || []).forEach(s => { if (s.callout) s.callout.enabled = false; });
+                                  } else {
+                                    d.header_bar.enabled = true;
+                                    if (!d.header_bar.title?.trim()) d.header_bar.title = (d.project_title || "核心看点").slice(0, 22);
+                                    const firstSc = (d.scenes || [])[0];
+                                    if (firstSc?.callout) {
+                                      firstSc.callout.enabled = true;
+                                      if (!firstSc.callout.text?.trim()) firstSc.callout.text = "重点看点";
+                                    }
+                                  }
+                                  return d;
+                                })}
+                              >
+                                {lvl.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="rx-vis-group">
+                        <span className="rx-vis-lbl">完播动效</span>
+                        <label className="rx-inline-switch" title="在画面最顶端叠加一条 4px 主题色动态流光进度条，提升完播节奏感">
+                          <input
+                            type="checkbox"
+                            checked={spec.canvas?.show_progress_bar !== false}
+                            onChange={e => updateSpec(d => { d.canvas.show_progress_bar = e.target.checked; return d; })}
+                          />
+                          <span>顶部进度条</span>
+                        </label>
+                      </div>
+                    </div>
+
                     <div className="form-grid" style={{ marginTop: "12px" }}>
                       <div className="form-field">
                         <div className="rx-field-head">
                           <label>顶部主标题</label>
-                          <label className="rx-inline-switch">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(spec.header_bar?.enabled)}
-                              onChange={e => updateSpec(d => { d.header_bar.enabled = e.target.checked; return d; })}
-                            />
-                            <span>显示</span>
-                          </label>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
+                            {spec.header_bar?.enabled && (
+                              <div className="rx-hdr-mode-seg" role="group" aria-label="标题停留时长">
+                                <button
+                                  type="button"
+                                  className={(spec.header_bar?.display_mode || "always") === "always" ? "active" : ""}
+                                  onClick={() => updateSpec(d => { d.header_bar.display_mode = "always"; return d; })}
+                                  title="标题全程显示（开篇带平滑入场动效）"
+                                >
+                                  全程
+                                </button>
+                                <button
+                                  type="button"
+                                  className={spec.header_bar?.display_mode === "hook_only" ? "active" : ""}
+                                  onClick={() => updateSpec(d => { d.header_bar.display_mode = "hook_only"; return d; })}
+                                  title="前 4 秒抓眼吸睛后自动平滑淡出，把完整干净画面还给观众"
+                                >
+                                  仅前4秒
+                                </button>
+                              </div>
+                            )}
+                            <label className="rx-inline-switch">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(spec.header_bar?.enabled)}
+                                onChange={e => updateSpec(d => { d.header_bar.enabled = e.target.checked; return d; })}
+                              />
+                              <span>显示</span>
+                            </label>
+                          </div>
                         </div>
                         <input
                           value={spec.header_bar?.title || ""}
@@ -2215,11 +2340,11 @@ export function VideoRemixStudio({ ctx }) {
                         <div className="rx-sub-row-ctrl">
                           <div className="rx-pill-group">
                             {[
-                              { id: "douyin_bold_yellow", label: "抖音黄字高亮" },
-                              { id: "clean_white_outline", label: "极简纯白描边" },
-                              { id: "xhs_soft_box", label: "小红书柔框" },
+                              { id: "douyin_bold_yellow", label: "暖金高亮" },
+                              { id: "clean_white_outline", label: "极简柔影" },
+                              { id: "xhs_soft_box", label: "燕麦柔雾框" },
                               { id: "bilingual_cinema", label: "双语电影感" },
-                              { id: "neon_cyan", label: "霓虹青蓝" },
+                              { id: "neon_cyan", label: "冰雾科技蓝" },
                             ].map(st => (
                               <button
                                 key={st.id}
@@ -2268,8 +2393,8 @@ export function VideoRemixStudio({ ctx }) {
                               min="24"
                               max="110"
                               step="2"
-                              value={spec.subtitles?.font_size || 56}
-                              onChange={e => updateSpec(d => { d.subtitles.font_size = Math.max(24, Math.min(110, Number(e.target.value || 56))); return d; })}
+                              value={spec.subtitles?.font_size || 48}
+                              onChange={e => updateSpec(d => { d.subtitles.font_size = Math.max(24, Math.min(110, Number(e.target.value || 48))); return d; })}
                             />
                           </label>
                           <i className="rx-sub-seg-div" aria-hidden="true" />
@@ -2285,29 +2410,29 @@ export function VideoRemixStudio({ ctx }) {
                           </label>
                           <i className="rx-sub-seg-div" aria-hidden="true" />
                           <label className="rx-sub-seg-color" title="点击修改主字幕颜色">
-                            <i className="rx-swatch-box" style={{ background: (spec.subtitles?.primary_color || "#FFFFFF").slice(0, 7) }} />
+                            <i className="rx-swatch-box" style={{ background: (spec.subtitles?.primary_color || "#FAFAF8").slice(0, 7) }} />
                             <span>主色</span>
                             <input
                               type="color"
-                              value={(spec.subtitles?.primary_color || "#FFFFFF").slice(0, 7)}
+                              value={(spec.subtitles?.primary_color || "#FAFAF8").slice(0, 7)}
                               onChange={e => updateSpec(d => { d.subtitles.primary_color = e.target.value.toUpperCase(); return d; })}
                             />
                           </label>
                           <label className="rx-sub-seg-color" title="点击修改重点词高亮颜色">
-                            <i className="rx-swatch-box" style={{ background: (spec.subtitles?.highlight_color || "#FACC15").slice(0, 7) }} />
+                            <i className="rx-swatch-box" style={{ background: (spec.subtitles?.highlight_color || "#ECC268").slice(0, 7) }} />
                             <span>高亮</span>
                             <input
                               type="color"
-                              value={(spec.subtitles?.highlight_color || "#FACC15").slice(0, 7)}
+                              value={(spec.subtitles?.highlight_color || "#ECC268").slice(0, 7)}
                               onChange={e => updateSpec(d => { d.subtitles.highlight_color = e.target.value.toUpperCase(); return d; })}
                             />
                           </label>
                           <label className="rx-sub-seg-color" title="点击修改描边/底框颜色">
-                            <i className="rx-swatch-box" style={{ background: (spec.subtitles?.outline_color || "#111827").slice(0, 7) }} />
+                            <i className="rx-swatch-box" style={{ background: (spec.subtitles?.outline_color || "#141210").slice(0, 7) }} />
                             <span>描边</span>
                             <input
                               type="color"
-                              value={(spec.subtitles?.outline_color || "#111827").slice(0, 7)}
+                              value={(spec.subtitles?.outline_color || "#141210").slice(0, 7)}
                               onChange={e => updateSpec(d => { d.subtitles.outline_color = e.target.value.toUpperCase(); return d; })}
                             />
                           </label>

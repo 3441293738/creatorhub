@@ -582,6 +582,8 @@ async def create_replicated_project(
     audio_mode_pref: str = "auto",  # auto | tts_replace | original_keep | mute
     insert_quote_cards: bool = True,
     clean_canvas: bool = False,
+    visual_theme: str = "",
+    quality_preset: str = "high",
     cfg: RemixSettings | None = None,
 ) -> dict[str, Any]:
     """将复刻分镜脚本与用户自有素材池自动配轨组装为 100% 原创 RemixProject（零原爆款画面引用）。"""
@@ -598,6 +600,15 @@ async def create_replicated_project(
     kits = all_brand_kits(cfg)
     kit = next((k for k in kits if k.id == brand_kit_id), kits[0])
 
+    valid_themes = {"clean_editorial", "gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"}
+    if visual_theme in valid_themes:
+        eff_theme = visual_theme
+    elif eff_pf in {"xhs", "rednote"}:
+        eff_theme = "xhs_cream"
+    else:
+        eff_theme = eff_recipe.header_theme
+    eff_quality = "balanced" if quality_preset == "balanced" else "high"
+
     aspect = sz_info.get("recommended_aspect") or eff_recipe.target_aspect or "9:16"
     width, height = ASPECT_DIMENSIONS.get(aspect, (1080, 1920))
     canvas_spec = CanvasSpec(
@@ -606,6 +617,7 @@ async def create_replicated_project(
         height=height,
         fps=30,
         fit_mode="center_crop" if clean_canvas else eff_recipe.fit_mode,
+        quality_preset=eff_quality,  # type: ignore[arg-type]
         bg_color=kit.bg_color,
         bg_blur_sigma=28.0,
         safe_zone=eff_pf,
@@ -669,20 +681,23 @@ async def create_replicated_project(
             render_title_card_png,
             dummy_sc,
             canvas_spec,
-            theme=eff_recipe.header_theme,
+            theme=eff_theme,
             font_name="Microsoft YaHei",
             cache_dir=cache_root,
+            scene_index=1,
+            total_scenes=len(plan.beats),
         )
         persisted_seed = seed_dir / f"seed_{_uuid.uuid4().hex[:10]}.png"
         _shutil.copy2(cached_seed, persisted_seed)
         seed_card_path = persisted_seed
 
-    # 2) 按爆款节拍自动切分并铺设自有素材（交替远近景 + Ken Burns 运镜 + 观点过场卡）
+    # 2) 按爆款节拍自动切分并铺设自有素材（克制微推镜 + 干净硬切 + 杂志级观点海报卡，零花哨滑屏）
+    pure_card_mode = len(probed_assets) == 0
     asset_cursors: dict[int, float] = {i: 0.0 for i in range(len(probed_assets))}
     scenes: list[RemixScene] = []
     for idx, beat in enumerate(plan.beats, 1):
         dur = round(max(2.0, float(beat.duration_sec or 4.5)), 2)
-        want_card = (not probed_assets) or (insert_quote_cards and beat.shot_scale == "card" and len(plan.beats) >= 4)
+        want_card = pure_card_mode or (insert_quote_cards and beat.shot_scale == "card" and len(plan.beats) >= 4)
 
         if want_card:
             fallback_src = str(probed_assets[0]["path"]) if probed_assets else str(seed_card_path or "")
@@ -696,7 +711,7 @@ async def create_replicated_project(
                 ken_burns="zoom_in",
                 color_preset="none",
                 card_title=(beat.callout_text or beat.role or plan.my_topic)[:32],
-                card_body=(beat.narration_text or beat.shot_guide)[:90],
+                card_body=(beat.narration_text or beat.shot_guide)[:120],
                 shot_guide=beat.shot_guide,
             )
         else:
@@ -728,7 +743,8 @@ async def create_replicated_project(
                     ed_s = round(min(a_dur, dur), 2)
                 asset_cursors[asset_idx] = ed_s if ed_s + 1.5 < a_dur else 0.0
 
-                zoom_v = 1.15 if (beat.shot_scale == "closeup" or idx % 2 == 0) else 1.0
+                # 克制微推镜 1.07x（仅偶数近景轻微切景别，不再 1.15x 裁边放大发糊）
+                zoom_v = 1.07 if (beat.shot_scale == "closeup" and idx % 2 == 0) else 1.0
                 vis_spec = SceneVisualSpec(
                     kind="video_clip",
                     source_path=str(a_path),
@@ -736,12 +752,14 @@ async def create_replicated_project(
                     end_sec=max(st_s + 1.2, ed_s),
                     speed=1.0,
                     zoom_ratio=zoom_v,
-                    ken_burns="zoom_in" if idx == 1 else "none",
+                    ken_burns="none",
                     color_preset=eff_recipe.color_preset,
                     shot_guide=beat.shot_guide,
                 )
 
         co_txt = (beat.callout_text or "").strip()[:24]
+        # 现代短视频以干净硬切为主，仅在卡片/图片切换时给 0.18s 轻淡化，去掉老旧全片 smoothleft 滑屏
+        use_soft_fade = (want_card or (not pure_card_mode and probed_assets[(idx - 1) % len(probed_assets)]["kind"] == "image_slide"))
         scenes.append(
             RemixScene(
                 id=f"sc_{idx:02d}",
@@ -758,19 +776,21 @@ async def create_replicated_project(
                     speed=cfg.tts_speed,
                 ),
                 callout=SceneCalloutSpec(
-                    enabled=(not clean_canvas) and bool(co_txt),
+                    # 仅非纯净、非观点卡模式且在关键开篇/转折处克制显示小角标，避免满屏贴纸
+                    enabled=(not clean_canvas) and (not want_card) and bool(co_txt) and (idx == 1),
                     text=co_txt,
                     position="top_left",
                 ),
                 transition_out=SceneTransitionSpec(
-                    type="smoothleft" if (len(plan.beats) <= 10 and idx < len(plan.beats)) else "none",
-                    duration_sec=0.22,
+                    type="fade" if (use_soft_fade and len(plan.beats) <= 10 and idx < len(plan.beats)) else "none",
+                    duration_sec=0.18,
                 ),
             )
         )
 
     sub_y_pct = round(max(0.58, min(0.84, 1.0 - float(sz_info["bottom_pct"]) - 0.04)), 2)
     timing_mode = "match_narration" if eff_audio_mode == "tts_replace" else "original_keep"
+    sub_preset = "bilingual_cinema" if is_foreign else ("xhs_soft_box" if eff_theme == "xhs_cream" else eff_recipe.subtitle_preset)
 
     spec = RemixSpec(
         version=1,
@@ -782,15 +802,17 @@ async def create_replicated_project(
         editing_style="deep_mashup",
         canvas=canvas_spec,
         header_bar=HeaderBarSpec(
-            enabled=not clean_canvas and bool((plan.header_title or "").strip()),
+            # 0 素材纯海报卡模式默认关闭全局顶栏，杜绝与卡片大标题重复叠字
+            enabled=(not clean_canvas) and (not pure_card_mode) and bool((plan.header_title or "").strip()),
             title=(plan.header_title or plan.my_topic)[:70],
             subtitle=plan.header_subtitle[:90],
-            theme=eff_recipe.header_theme,
+            theme=eff_theme,  # type: ignore[arg-type]
             font_scale=1.0,
             top_margin_pct=round(max(0.06, float(sz_info["top_pct"])), 2),
         ),
         footer_bar=FooterBarSpec(
-            enabled=not clean_canvas and bool((plan.footer_text or kit.default_footer_text).strip()),
+            # 默认关闭底部互动广告条，保持画面干净通透
+            enabled=False,
             text=(plan.footer_text or kit.default_footer_text)[:90],
             bottom_margin_pct=round(max(0.10, float(sz_info["bottom_pct"]) * 0.65), 2),
         ),
@@ -799,15 +821,15 @@ async def create_replicated_project(
         scenes=scenes,
         audio_global=AudioGlobalSpec(),
         subtitles=SubtitlesSpec(
-            enabled=True,
-            mode="burn_ass",
+            enabled=not pure_card_mode,
+            mode="burn_ass" if not pure_card_mode else "none",
             bilingual=is_foreign,
-            style_preset="bilingual_cinema" if is_foreign else eff_recipe.subtitle_preset,
+            style_preset=sub_preset,  # type: ignore[arg-type]
             font_name="Microsoft YaHei",
-            font_size=56 if aspect != "16:9" else 46,
+            font_size=54 if aspect != "16:9" else 46,
             primary_color=kit.primary_color,
             highlight_color=kit.highlight_color,
-            outline_color="#111827",
+            outline_color="#141210",
             y_pct=sub_y_pct,
             max_chars_per_line=15 if is_foreign else (14 if aspect != "16:9" else 24),
             highlight_keywords=plan.highlight_keywords,
@@ -824,7 +846,7 @@ async def create_replicated_project(
             frame_sec=1.0,
             headline=(plan.cover_headline or plan.header_title or plan.my_topic)[:60],
             subheadline=plan.header_subtitle[:80],
-            theme=eff_recipe.header_theme,
+            theme=eff_theme,  # type: ignore[arg-type]
         ),
         variant_policy=VariantPolicySpec(enabled=False),
     )

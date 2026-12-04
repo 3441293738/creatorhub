@@ -1,11 +1,13 @@
 """ASS 动态字幕生成器（支持平台安全区自动避让、语义智能断行、关键词高亮/卡拉OK与中英双语字幕）。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 from typing import Any
 
+from .config import resolve_ass_font_family
 from .schema import (
     PLATFORM_SAFE_ZONES,
     RemixScene,
@@ -30,6 +32,7 @@ class TimedSubtitleInput:
     end_sec: float
     text: str
     bilingual_text: str = ""
+    cues: list[dict[str, Any]] = field(default_factory=list)
 
 
 def rgb_hex_to_ass_color(hex_rgb: str, *, opacity: float = 1.0) -> str:
@@ -45,9 +48,9 @@ def rgb_hex_to_ass_color(hex_rgb: str, *, opacity: float = 1.0) -> str:
 
 def rgb_hex_to_ass_inline_bgr(hex_rgb: str) -> str:
     """转换为 ASS 行内覆盖标签使用的 &HBBGGRR& 格式。"""
-    h = (hex_rgb or "#FACC15").strip().lstrip("#")
+    h = (hex_rgb or "#ECC268").strip().lstrip("#")
     if len(h) < 6:
-        h = "FACC15"
+        h = "ECC268"
     r, g, b = h[0:2].upper(), h[2:4].upper(), h[4:6].upper()
     return f"&H{b}{g}{r}&"
 
@@ -147,6 +150,74 @@ def split_text_for_subtitle_lines(text: str, max_chars: int = 14) -> list[str]:
     return [ln for ln in lines if ln]
 
 
+_ZH_DIGITS = "零一二三四五六七八九"
+
+
+def _int_to_zh_num(n: int) -> str:
+    """将 0~9999 的阿拉伯数字转为常见中文口语数字（用于兼容 71 ↔ 七十一 关键词高亮匹配）。"""
+    if n < 0 or n > 9999:
+        return str(n)
+    if n < 10:
+        return _ZH_DIGITS[n]
+    if n < 20:
+        return "十" + ("" if n == 10 else _ZH_DIGITS[n % 10])
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return _ZH_DIGITS[tens] + "十" + ("" if ones == 0 else _ZH_DIGITS[ones])
+    units = [(1000, "千"), (100, "百"), (10, "十"), (1, "")]
+    out = ""
+    rem = n
+    zero_pending = False
+    for val, u in units:
+        d, rem = divmod(rem, val)
+        if d > 0:
+            if zero_pending and out:
+                out += "零"
+            zero_pending = False
+            out += _ZH_DIGITS[d] + u
+        elif out:
+            zero_pending = True
+    return out
+
+
+def _expand_keyword_variants(kw: str) -> list[str]:
+    """为含阿拉伯数字的关键词补充中文数字变体（例如 '71个智能体' -> ['71个智能体', '七十一个智能体']）。"""
+    variants = [kw]
+    if re.search(r"\d", kw):
+        zh_kw = re.sub(r"\d{1,4}", lambda m: _int_to_zh_num(int(m.group(0))), kw)
+        if zh_kw and zh_kw != kw:
+            variants.append(zh_kw)
+    return variants
+
+
+def split_keyword_runs(text: str, keywords: list[str]) -> list[tuple[str, bool]]:
+    """将单行字幕拆分为 (文本片段, 是否高亮词) 序列，支持阿拉伯数字 ↔ 中文口语数字变体匹配。"""
+    raw = (text or "").strip()
+    if not raw or not keywords:
+        return [(raw, False)] if raw else []
+    expanded: set[str] = set()
+    for raw_k in keywords:
+        ek = re.sub(r"\s+", " ", str(raw_k or "")).strip()
+        if ek:
+            for v in _expand_keyword_variants(ek):
+                if len(v) >= 2:
+                    expanded.add(v)
+    if not expanded:
+        return [(raw, False)]
+    sorted_kws = sorted(expanded, key=len, reverse=True)
+    pattern = re.compile("(" + "|".join(re.escape(k) for k in sorted_kws) + ")", re.IGNORECASE)
+    runs: list[tuple[str, bool]] = []
+    pos = 0
+    for m in pattern.finditer(raw):
+        if m.start() > pos:
+            runs.append((raw[pos : m.start()], False))
+        runs.append((m.group(0), True))
+        pos = m.end()
+    if pos < len(raw):
+        runs.append((raw[pos:], False))
+    return runs or [(raw, False)]
+
+
 def _apply_keyword_highlights(
     escaped_text: str,
     *,
@@ -159,60 +230,83 @@ def _apply_keyword_highlights(
     hi_bgr = rgb_hex_to_ass_inline_bgr(highlight_hex)
     pri_bgr = rgb_hex_to_ass_inline_bgr(primary_hex)
     out = escaped_text
-    # 长词优先替换，避免子串重复包裹
-    sorted_kws = sorted(
-        {_escape_ass_text(k) for k in keywords if _escape_ass_text(k)},
-        key=len,
-        reverse=True,
-    )
+    expanded: set[str] = set()
+    for raw_k in keywords:
+        ek = _escape_ass_text(raw_k)
+        if ek:
+            for v in _expand_keyword_variants(ek):
+                if len(v) >= 2:
+                    expanded.add(v)
+    # 长词优先替换，避免子串重复包裹或嵌套进 ASS 标签内
+    sorted_kws = sorted(expanded, key=len, reverse=True)
     for kw in sorted_kws:
-        if len(kw) < 2:
-            continue
         pattern = re.compile(re.escape(kw), re.IGNORECASE)
-        out = pattern.sub(lambda m: f"{{\\c{hi_bgr}\\fscx108\\fscy108}}{m.group(0)}{{\\c{pri_bgr}\\fscx100\\fscy100}}", out)
+        # 仅替换 ASS 花括号标签外部的纯文本片段，避免破坏已有内联样式
+        segments = re.split(r"(\{\\[^}]*\})", out)
+        for i in range(0, len(segments), 2):
+            if segments[i]:
+                segments[i] = pattern.sub(
+                    lambda m: f"{{\\c{hi_bgr}\\fscx105\\fscy105}}{m.group(0)}{{\\c{pri_bgr}\\fscx100\\fscy100}}",
+                    segments[i],
+                )
+        out = "".join(segments)
     return out
 
 
 def _resolve_preset_style_params(sub: SubtitlesSpec) -> dict[str, Any]:
     preset = sub.style_preset
-    pri = sub.primary_color
-    hi = sub.highlight_color
-    out_c = sub.outline_color
+    pri = sub.primary_color or "#FAFAF8"
+    hi = sub.highlight_color or "#ECC268"
+    out_c = sub.outline_color or "#141210"
     border_style = 1
-    outline_w = 3.6
+    outline_w = 2.5
     shadow_w = 1.8
+    spacing = 1.4
     bold = -1
-    back_color = rgb_hex_to_ass_color("#000000", opacity=0.45)
+    back_color = rgb_hex_to_ass_color("#141210", opacity=0.56)
 
     if preset == "douyin_bold_yellow":
-        pri = sub.primary_color or "#FFFFFF"
-        hi = sub.highlight_color or "#FACC15"
-        outline_w = 4.2
-        shadow_w = 2.0
-    elif preset == "clean_white_outline":
-        pri = "#FFFFFF"
-        outline_w = 3.2
-        shadow_w = 1.2
-    elif preset == "xhs_soft_box":
-        border_style = 3
-        outline_w = 10.0
-        shadow_w = 0.0
-        back_color = rgb_hex_to_ass_color(out_c or "#1C1917", opacity=max(0.25, sub.box_bg_alpha))
-    elif preset == "bilingual_cinema":
-        pri = "#F8FAFC"
-        hi = sub.highlight_color or "#38BDF8"
+        pri = sub.primary_color or "#FAFAF8"
+        hi = sub.highlight_color or "#ECC268"
         outline_w = 3.0
+        shadow_w = 2.1
+        spacing = 1.4
+    elif preset == "clean_white_outline":
+        pri = "#FAFAF8"
+        hi = sub.highlight_color or "#DFC192"
+        out_c = "#141210"
+        outline_w = 2.4
+        shadow_w = 2.3
+        spacing = 1.5
+        back_color = rgb_hex_to_ass_color("#141210", opacity=0.60)
+    elif preset == "xhs_soft_box":
+        pri = "#FAF7F2"
+        hi = sub.highlight_color or "#E5A978"
+        border_style = 3
+        outline_w = 7.5
+        shadow_w = 0.0
+        spacing = 1.2
+        box_hex = out_c if out_c.upper() not in {"#111827", "#000000", "#0F172A"} else "#221C18"
+        back_color = rgb_hex_to_ass_color(box_hex, opacity=max(0.42, sub.box_bg_alpha))
+    elif preset == "bilingual_cinema":
+        pri = "#F4F6F9"
+        hi = sub.highlight_color or "#88BBD9"
+        out_c = "#12161E"
+        outline_w = 2.4
         shadow_w = 2.0
+        spacing = 1.3
     elif preset == "neon_cyan":
-        pri = "#FFFFFF"
-        hi = "#22D3EE"
-        out_c = "#083344"
-        outline_w = 4.0
-        shadow_w = 2.5
+        pri = "#F3F6FA"
+        hi = "#7EB4D6"
+        out_c = "#11161F"
+        outline_w = 2.6
+        shadow_w = 2.0
+        spacing = 1.4
 
     return {
         "primary_hex": pri,
         "highlight_hex": hi,
+        "outline_hex": out_c,
         "primary_ass": rgb_hex_to_ass_color(pri, opacity=1.0),
         "secondary_ass": rgb_hex_to_ass_color(hi, opacity=1.0),
         "outline_ass": rgb_hex_to_ass_color(out_c, opacity=1.0),
@@ -220,8 +314,138 @@ def _resolve_preset_style_params(sub: SubtitlesSpec) -> dict[str, Any]:
         "border_style": border_style,
         "outline_w": outline_w,
         "shadow_w": shadow_w,
+        "spacing": spacing,
         "bold": bold,
     }
+
+
+def _norm_compare_text(text: str) -> str:
+    return re.sub(r"[\s，,。\.！？!\?、；;：:\"'“”‘’（）\(\)\[\]\-—…·]", "", (text or "").lower())
+
+
+def _extract_exact_cue_spans(item: TimedSubtitleInput, *, max_chars: int) -> list[tuple[float, float, str]] | None:
+    """当分镜携带真实 ASR 逐句时间戳且文案与原台词高度一致时，优先沿用真实语速停顿时间点，消除字幕漂移。"""
+    raw_cues = item.cues or []
+    if not raw_cues:
+        return None
+
+    cleaned: list[tuple[float, float, str]] = []
+    scene_dur = max(0.2, item.end_sec - item.start_sec)
+    for c in raw_cues:
+        if not isinstance(c, dict):
+            continue
+        txt = str(c.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            r_st = max(0.0, float(c.get("start") or 0.0))
+            r_ed = float(c.get("end") or (r_st + 0.5))
+        except (TypeError, ValueError):
+            continue
+        if r_st >= scene_dur - 0.05:
+            continue
+        r_ed = min(scene_dur, max(r_st + 0.16, r_ed))
+        cleaned.append((r_st, r_ed, txt))
+
+    if not cleaned:
+        return None
+
+    # 校验用户是否大幅改写了分镜台词：仅当字符重叠度 >= 72% 时沿用 ASR 精确时间戳
+    norm_main = _norm_compare_text(item.text)
+    norm_cues = _norm_compare_text("".join(t for _, _, t in cleaned))
+    if norm_main and norm_cues:
+        c1, c2 = Counter(norm_main), Counter(norm_cues)
+        overlap = sum((c1 & c2).values()) / float(max(len(norm_main), len(norm_cues)))
+        if overlap < 0.72:
+            return None
+
+    spans: list[tuple[float, float, str]] = []
+    prev_end = item.start_sec
+    for r_st, r_ed, cue_txt in cleaned:
+        abs_st = max(prev_end, min(item.end_sec - 0.12, item.start_sec + r_st))
+        abs_ed = min(item.end_sec, max(abs_st + 0.16, item.start_sec + r_ed))
+        sub_lines = split_text_for_subtitle_lines(cue_txt, max_chars=max_chars)
+        if not sub_lines:
+            continue
+        if len(sub_lines) == 1:
+            spans.append((abs_st, abs_ed, sub_lines[0]))
+            prev_end = abs_ed
+        else:
+            ws = [_speech_weight(ln) for ln in sub_lines]
+            tw = sum(ws) or 1.0
+            cur = abs_st
+            span_dur = max(0.2, abs_ed - abs_st)
+            for idx, (ln, w) in enumerate(zip(sub_lines, ws)):
+                nxt = abs_ed if idx == len(sub_lines) - 1 else min(abs_ed, cur + max(0.22, span_dur * (w / tw)))
+                spans.append((cur, nxt, ln))
+                cur = nxt
+            prev_end = abs_ed
+    return spans or None
+
+
+def resolve_subtitle_style(sub: SubtitlesSpec) -> dict[str, Any]:
+    """解析当前字幕预设与用户颜色的统一视觉参数（供 ASS 与 Pillow 2x 兜底渲染共用）。"""
+    return _resolve_preset_style_params(sub)
+
+
+def build_subtitle_cue_items(
+    spec: RemixSpec,
+    timed_scenes: list[TimedSubtitleInput],
+) -> list[dict[str, Any]]:
+    """计算全片精确对齐且无重叠的字幕条目列表（优先沿用真实 ASR cues 时间戳）。"""
+    sub = spec.subtitles
+    if not sub.enabled or sub.mode == "none":
+        return []
+
+    cues_out: list[dict[str, Any]] = []
+    last_end = 0.0
+    for item in timed_scenes:
+        dur = item.end_sec - item.start_sec
+        if dur <= 0.12 or not (item.text or "").strip():
+            continue
+
+        bi_lines: list[str] = []
+        if sub.bilingual and (item.bilingual_text or "").strip():
+            bi_lines = split_text_for_subtitle_lines(
+                item.bilingual_text,
+                max_chars=max(sub.max_chars_per_line + 8, int(sub.max_chars_per_line * 1.6)),
+            )
+
+        exact_spans = _extract_exact_cue_spans(item, max_chars=sub.max_chars_per_line)
+        if exact_spans:
+            cue_spans = exact_spans
+        else:
+            lines = split_text_for_subtitle_lines(item.text, max_chars=sub.max_chars_per_line)
+            if not lines:
+                continue
+            weights = [_speech_weight(ln) for ln in lines]
+            total_w = sum(weights) or 1.0
+            cursor = item.start_sec
+            cue_spans = []
+            for idx, (ln, w) in enumerate(zip(lines, weights)):
+                span = dur * (w / total_w)
+                nxt = item.end_sec if idx == len(lines) - 1 else min(item.end_sec, cursor + max(0.32, span))
+                cue_spans.append((cursor, nxt, ln))
+                cursor = nxt
+
+        total_spans = len(cue_spans)
+        for idx, (st_t, ed_t, ln) in enumerate(cue_spans):
+            st_clamped = max(last_end, float(st_t))
+            ed_clamped = max(st_clamped + 0.12, float(ed_t))
+            bi_txt = ""
+            if bi_lines:
+                bi_idx = min(len(bi_lines) - 1, int(idx * len(bi_lines) / max(1, total_spans)))
+                cand_bi = bi_lines[bi_idx].strip()
+                if cand_bi and cand_bi.lower() != ln.strip().lower():
+                    bi_txt = cand_bi
+            cues_out.append({
+                "start": round(st_clamped, 3),
+                "end": round(ed_clamped, 3),
+                "text": ln.strip(),
+                "bilingual_text": bi_txt,
+            })
+            last_end = ed_clamped
+    return cues_out
 
 
 def generate_ass_subtitles(
@@ -236,6 +460,10 @@ def generate_ass_subtitles(
     if not sub.enabled or sub.mode == "none":
         return None
 
+    cue_items = build_subtitle_cue_items(spec, timed_scenes)
+    if not cue_items:
+        return None
+
     width = max(360, int(round(spec.canvas.width * scale_ratio)))
     height = max(360, int(round(spec.canvas.height * scale_ratio)))
     sz = PLATFORM_SAFE_ZONES.get(spec.canvas.safe_zone, PLATFORM_SAFE_ZONES["douyin"])
@@ -247,55 +475,33 @@ def generate_ass_subtitles(
     margin_l = max(20, int(round(width * 0.05)))
     margin_r = max(margin_l, int(round(width * max(0.05, float(sz["right_pct"]) * 0.55))))
 
-    base_fs = int(sub.font_size or 56)
+    base_fs = int(sub.font_size or 48)
     font_size = max(20, int(round(base_fs * scale_ratio)))
     bi_font_size = max(16, int(round(font_size * 0.66)))
     st = _resolve_preset_style_params(sub)
-    font_family = (sub.font_name or "Microsoft YaHei").replace(",", " ").strip()
+    font_family = resolve_ass_font_family(sub.font_name or "Microsoft YaHei")
 
     events: list[str] = []
-    for item in timed_scenes:
-        dur = item.end_sec - item.start_sec
-        if dur <= 0.12 or not (item.text or "").strip():
+    for cue in cue_items:
+        esc_ln = _escape_ass_text(cue["text"])
+        if not esc_ln:
             continue
+        styled_ln = _apply_keyword_highlights(
+            esc_ln,
+            keywords=sub.highlight_keywords,
+            primary_hex=st["primary_hex"],
+            highlight_hex=st["highlight_hex"],
+        )
+        if cue.get("bilingual_text"):
+            esc_bi = _escape_ass_text(cue["bilingual_text"])
+            if esc_bi and esc_bi.lower() != esc_ln.lower():
+                bi_bgr = rgb_hex_to_ass_inline_bgr("#DDD9D0")
+                styled_ln = f"{styled_ln}\\N{{\\fs{bi_font_size}\\b0\\c{bi_bgr}}}{esc_bi}"
 
-        lines = split_text_for_subtitle_lines(item.text, max_chars=sub.max_chars_per_line)
-        if not lines:
-            continue
-
-        bi_lines: list[str] = []
-        if sub.bilingual and (item.bilingual_text or "").strip():
-            bi_lines = split_text_for_subtitle_lines(
-                item.bilingual_text,
-                max_chars=max(sub.max_chars_per_line + 8, int(sub.max_chars_per_line * 1.6)),
-            )
-
-        weights = [_speech_weight(ln) for ln in lines]
-        total_w = sum(weights) or 1.0
-        cursor = item.start_sec
-
-        for idx, (ln, w) in enumerate(zip(lines, weights)):
-            span = dur * (w / total_w)
-            nxt = item.end_sec if idx == len(lines) - 1 else min(item.end_sec, cursor + max(0.32, span))
-            esc_ln = _escape_ass_text(ln)
-            styled_ln = _apply_keyword_highlights(
-                esc_ln,
-                keywords=sub.highlight_keywords,
-                primary_hex=st["primary_hex"],
-                highlight_hex=st["highlight_hex"],
-            )
-            if bi_lines:
-                # 双语副字幕按比例对应当前子句
-                bi_idx = min(len(bi_lines) - 1, int(idx * len(bi_lines) / max(1, len(lines))))
-                esc_bi = _escape_ass_text(bi_lines[bi_idx])
-                if esc_bi and esc_bi.lower() != esc_ln.lower():
-                    bi_bgr = rgb_hex_to_ass_inline_bgr("#E2E8F0")
-                    styled_ln = f"{styled_ln}\\N{{\\fs{bi_font_size}\\b0\\c{bi_bgr}}}{esc_bi}"
-
-            events.append(
-                f"Dialogue: 0,{_fmt_ass_ts(cursor)},{_fmt_ass_ts(nxt)},Default,,0,0,0,,{{\\an5\\pos({pos_x},{pos_y})\\fad(80,60)}}{styled_ln}"
-            )
-            cursor = nxt
+        events.append(
+            f"Dialogue: 0,{_fmt_ass_ts(cue['start'])},{_fmt_ass_ts(cue['end'])},Default,,0,0,0,,"
+            f"{{\\an5\\pos({pos_x},{pos_y})\\fscx96\\fscy96\\t(0,85,\\fscx100\\fscy100)\\fad(65,45)}}{styled_ln}"
+        )
 
     if not events:
         return None
@@ -315,7 +521,7 @@ def generate_ass_subtitles(
         (
             f"Style: Default,{font_family},{font_size},"
             f"{st['primary_ass']},{st['secondary_ass']},{st['outline_ass']},{st['back_ass']},"
-            f"{st['bold']},0,0,0,100,100,1.0,0,{st['border_style']},"
+            f"{st['bold']},0,0,0,100,100,{st['spacing']:.1f},0,{st['border_style']},"
             f"{st['outline_w']:.1f},{st['shadow_w']:.1f},2,{margin_l},{margin_r},{margin_v},1"
         ),
         "",

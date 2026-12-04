@@ -70,9 +70,9 @@ ALLOWED_MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS
 BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
     RemixRecipe(
         id="vertical_title_frame",
-        name="横转竖爆款标题框",
-        badge="0配置即用",
-        description="16:9/任意比例自动重构为 9:16 竖屏，高斯模糊沉浸背景 + 2x 超清上下标题卡 + 安全区防遮挡字幕。",
+        name="极简无框高质感",
+        badge="大众默认",
+        description="全屏通透画幅 + 无框渐变暗角大字标题 + 轻描边柔影字幕，去冗余贴纸与厚重方框，通吃全赛道。",
         requires_ai=False,
         requires_tts=False,
         target_aspect="9:16",
@@ -80,20 +80,20 @@ BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
         timing_strategy="original_keep",
         audio_mode="original_keep",
         header_enabled=True,
-        header_theme="gold_dark",
-        footer_enabled=True,
+        header_theme="clean_editorial",
+        footer_enabled=False,
         subtitle_preset="douyin_bold_yellow",
         bilingual_subtitles=False,
         target_language="zh",
         color_preset="clean_vivid",
-        director_prompt="提炼高点击率上下标题与黄金前 3 秒开篇画面，保留原声节奏并强化重点词字幕高亮。",
+        director_prompt="提炼高点击率顶部大标题与黄金前 3 秒开篇画面，保留原声节奏并强化重点词字幕高亮。",
         builtin=True,
     ),
     RemixRecipe(
         id="clean_caption_reframe",
-        name="原声精剪高光字幕",
+        name="纯净全屏高光字幕",
         badge="免API极速",
-        description="保留原片人声并自动标准化至 -14 LUFS 响度，裁切居中满屏画幅并烧录醒目动态字幕。",
+        description="保留原片人声并标准化至 -14 LUFS 响度，无顶底栏遮挡，仅烧录极简精致动态字幕。",
         requires_ai=False,
         requires_tts=False,
         target_aspect="9:16",
@@ -102,9 +102,9 @@ BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
         editing_style="highlight_cut",
         audio_mode="original_keep",
         header_enabled=False,
-        header_theme="minimal_glass",
+        header_theme="clean_editorial",
         footer_enabled=False,
-        subtitle_preset="douyin_bold_yellow",
+        subtitle_preset="clean_white_outline",
         bilingual_subtitles=False,
         target_language="zh",
         color_preset="clean_vivid",
@@ -115,7 +115,7 @@ BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
         id="ai_narration_remix",
         name="AI 解说口播重制",
         badge="深度二创",
-        description="AI 导演重写去重口播稿与黄金钩子，自动穿插观点卡与双机位切镜，多渠道 TTS 配音对轨与 BGM 闪避混音。",
+        description="AI 导演重写去重口播稿与黄金钩子，无框质感排版 + 杂志级观点海报卡 + TTS 配音对轨与 BGM 闪避混音。",
         requires_ai=True,
         requires_tts=True,
         target_aspect="9:16",
@@ -124,8 +124,8 @@ BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
         editing_style="deep_mashup",
         audio_mode="tts_replace",
         header_enabled=True,
-        header_theme="crimson_pop",
-        footer_enabled=True,
+        header_theme="clean_editorial",
+        footer_enabled=False,
         subtitle_preset="douyin_bold_yellow",
         bilingual_subtitles=False,
         erase_original_subtitles="none",
@@ -160,7 +160,7 @@ BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
         id="xhs_aesthetic_frame",
         name="小红书 3:4 种草卡",
         badge="小红书专属",
-        description="3:4 黄金笔记画幅 + 奶油暖调精致标题排版 + 柔和半透明字幕底框，天然契合种草干货调性。",
+        description="3:4 黄金笔记画幅 + 奶油暖调柔影杂志标题 + 柔和半透明字幕底框，天然契合种草干货调性。",
         requires_ai=False,
         requires_tts=False,
         target_aspect="3:4",
@@ -169,12 +169,12 @@ BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
         audio_mode="original_keep",
         header_enabled=True,
         header_theme="xhs_cream",
-        footer_enabled=True,
+        footer_enabled=False,
         subtitle_preset="xhs_soft_box",
         bilingual_subtitles=False,
         target_language="zh",
         color_preset="warm_film",
-        director_prompt="采用小红书真诚分享种草语气提炼标题与干货步骤角标，突出实用收藏价值。",
+        director_prompt="采用小红书真诚分享种草语气提炼标题与干货步骤，突出实用收藏价值。",
         builtin=True,
     ),
     RemixRecipe(
@@ -190,7 +190,7 @@ BUILTIN_RECIPES: tuple[RemixRecipe, ...] = (
         editing_style="highlight_cut",
         audio_mode="original_keep",
         header_enabled=True,
-        header_theme="gold_dark",
+        header_theme="clean_editorial",
         footer_enabled=False,
         subtitle_preset="clean_white_outline",
         bilingual_subtitles=False,
@@ -206,50 +206,50 @@ BUILTIN_RECIPE_IDS = frozenset(r.id for r in BUILTIN_RECIPES)
 BUILTIN_BRAND_KITS: tuple[BrandKit, ...] = (
     BrandKit(
         id="default",
-        name="曜金深邃（默认）",
-        description="深海蓝底 + 暖金重点字，稳重大气，适配干货/商业/效率类账号。",
-        header_theme="gold_dark",
+        name="原片白金（大众默认）",
+        description="电影感无框暖暗角 + 象牙白粗体 + 柔和香槟金重点词，耐看高级不抢画面，通吃全赛道。",
+        header_theme="clean_editorial",
         subtitle_preset="douyin_bold_yellow",
-        bg_color="#0F172A",
-        primary_color="#FFFFFF",
-        highlight_color="#FACC15",
-        default_footer_text="收藏慢慢看 · 主页更新更多干货",
+        bg_color="#141413",
+        primary_color="#FAFAF8",
+        highlight_color="#ECC268",
+        default_footer_text="",
         builtin=True,
     ),
     BrandKit(
         id="crimson_viral",
-        name="红黑爆款吸睛",
-        description="高对比红黑视觉冲击力，适合测评、避坑、热点拆解类内容。",
+        name="朱砂燃点（爆款观点）",
+        description="低饱和漆红小徽标 + 宣纸白无框大字，告别廉价荧光粉，适合测评、避坑与热点拆解。",
         header_theme="crimson_pop",
         subtitle_preset="douyin_bold_yellow",
-        bg_color="#18181B",
-        primary_color="#FFFFFF",
-        highlight_color="#FB7185",
-        default_footer_text="觉得有用点个赞 · 评论区聊聊你的看法",
+        bg_color="#171314",
+        primary_color="#FAF7F2",
+        highlight_color="#E57A66",
+        default_footer_text="",
         builtin=True,
     ),
     BrandKit(
         id="xhs_warm",
-        name="小红书奶油杂志",
-        description="柔和米白暖色系，适合生活方式、好物分享、美学与教程笔记。",
+        name="燕麦奶霜（杂志美学）",
+        description="温润燕麦纸卡 + 陶土红点缀与暖棕柔框，适合生活方式、好物分享、美学与教程笔记。",
         header_theme="xhs_cream",
         subtitle_preset="xhs_soft_box",
-        bg_color="#292524",
-        primary_color="#FFFBEB",
-        highlight_color="#F59E0B",
-        default_footer_text="建议先收藏 · 需要清单看置顶",
+        bg_color="#2A2420",
+        primary_color="#FAF7F2",
+        highlight_color="#DF9A6E",
+        default_footer_text="",
         builtin=True,
     ),
     BrandKit(
         id="tech_cyber",
-        name="极客青蓝出海",
-        description="科技感青蓝冷调，适合 AI 数码、SaaS 工具与 TikTok/YouTube 出海频道。",
+        name="雾蓝深空（科技财经）",
+        description="莫兰迪雾蓝微光 + 深灰通透毛玻璃，适合 AI 数码、商业资讯与海外频道。",
         header_theme="cyber_cyan",
         subtitle_preset="bilingual_cinema",
-        bg_color="#090D16",
-        primary_color="#F8FAFC",
-        highlight_color="#38BDF8",
-        default_footer_text="Follow for daily insights",
+        bg_color="#11161F",
+        primary_color="#F3F6FA",
+        highlight_color="#7EB4D6",
+        default_footer_text="",
         builtin=True,
     ),
 )
@@ -543,56 +543,100 @@ def detect_default_jianying_dir() -> str:
     return ""
 
 
-_FONT_CANDIDATES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
-    (
-        "Microsoft YaHei",
-        "微软雅黑（推荐）",
-        ("msyh.ttc", "msyh.ttf", "MicrosoftYaHei.ttf"),
-        ("msyhbd.ttc", "msyhbd.ttf", "msyh.ttc"),
-    ),
-    (
-        "SimHei",
-        "黑体（醒目粗体）",
-        ("simhei.ttf", "SimHei.ttf"),
-        ("simhei.ttf", "SimHei.ttf"),
-    ),
-    (
-        "DengXian",
-        "等线（现代清新）",
-        ("Deng.ttf", "deng.ttf"),
-        ("Dengb.ttf", "dengb.ttf", "Deng.ttf"),
-    ),
-    (
-        "KaiTi",
-        "楷体（人文书卷）",
-        ("simkai.ttf", "KaiTi.ttf"),
-        ("simkai.ttf", "KaiTi.ttf"),
-    ),
+_FONT_CANDIDATES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...], bool], ...] = (
     (
         "Source Han Sans SC",
-        "思源黑体",
-        ("SourceHanSansSC-Regular.otf", "SourceHanSansCN-Regular.otf", "NotoSansCJK-Regular.ttc"),
-        ("SourceHanSansSC-Bold.otf", "SourceHanSansCN-Bold.otf", "NotoSansCJK-Bold.ttc"),
+        "思源黑体（现代推荐）",
+        (
+            "SourceHanSansSC-Regular.otf",
+            "SourceHanSansCN-Regular.otf",
+            "NotoSansCJK-Regular.ttc",
+            "NotoSansSC-Regular.ttf",
+            "NotoSansSC-VF.ttf",
+        ),
+        (
+            "SourceHanSansSC-Bold.otf",
+            "SourceHanSansCN-Bold.otf",
+            "NotoSansCJK-Bold.ttc",
+            "NotoSansSC-Bold.ttf",
+            "NotoSansSC-VF.ttf",
+        ),
+        True,
+    ),
+    (
+        "Alibaba PuHuiTi",
+        "阿里普惠体（商用推荐）",
+        ("AlibabaPuHuiTi-3-55-Regular.ttf", "Alibaba-PuHuiTi-Regular.ttf"),
+        ("AlibabaPuHuiTi-3-85-Bold.ttf", "AlibabaPuHuiTi-3-75-SemiBold.ttf", "Alibaba-PuHuiTi-Bold.ttf"),
+        True,
+    ),
+    (
+        "Smiley Sans",
+        "得意黑（爆款标题体）",
+        ("SmileySans-Oblique.ttf", "SmileySans-Oblique.otf"),
+        ("SmileySans-Oblique.ttf", "SmileySans-Oblique.otf"),
+        True,
     ),
     (
         "PingFang SC",
         "苹方黑体",
         ("PingFang.ttc",),
         ("PingFang.ttc",),
+        True,
+    ),
+    (
+        "MiSans",
+        "MiSans（简洁现代）",
+        ("MiSans-Regular.ttf", "MiSans-Regular.otf"),
+        ("MiSans-Bold.ttf", "MiSans-Semibold.ttf", "MiSans-Bold.otf", "MiSans-Regular.otf"),
+        True,
+    ),
+    (
+        "DengXian",
+        "等线（清爽几何）",
+        ("Deng.ttf", "deng.ttf"),
+        ("Dengb.ttf", "dengb.ttf", "Deng.ttf"),
+        False,
+    ),
+    (
+        "Microsoft YaHei",
+        "微软雅黑（通用兼容）",
+        ("msyh.ttc", "msyh.ttf", "MicrosoftYaHei.ttf"),
+        ("msyhbd.ttc", "msyhbd.ttf", "msyh.ttc"),
+        False,
+    ),
+    (
+        "SimHei",
+        "黑体（醒目粗体）",
+        ("simhei.ttf", "SimHei.ttf"),
+        ("simhei.ttf", "SimHei.ttf"),
+        False,
+    ),
+    (
+        "KaiTi",
+        "楷体（人文书卷）",
+        ("simkai.ttf", "KaiTi.ttf"),
+        ("simkai.ttf", "KaiTi.ttf"),
+        False,
     ),
     (
         "Arial",
         "Arial（英文出海）",
         ("arial.ttf", "Arial.ttf"),
         ("arialbd.ttf", "Arial Bold.ttf", "arial.ttf"),
+        False,
     ),
 )
 
-_font_cache: list[dict[str, str]] | None = None
+_font_cache: list[dict[str, Any]] | None = None
 
 
 def _system_font_dirs() -> list[Path]:
     dirs: list[Path] = []
+    # 优先扫描项目内置/用户自定义商用免费字体目录 assets/fonts
+    bundled_dir = Path.cwd() / "assets" / "fonts"
+    if bundled_dir.is_dir():
+        dirs.append(bundled_dir)
     if os.name == "nt":
         win_dir = os.environ.get("WINDIR", r"C:\Windows")
         dirs.append(Path(win_dir) / "Fonts")
@@ -608,14 +652,21 @@ def _system_font_dirs() -> list[Path]:
             Path("/usr/local/share/fonts"),
             Path.home() / ".local" / "share" / "fonts",
         ])
-    return [d for d in dirs if d.is_dir()]
+    valid: list[Path] = []
+    for d in dirs:
+        try:
+            if d.is_dir():
+                valid.append(d)
+        except OSError:
+            continue
+    return valid
 
 
-def discover_system_fonts() -> list[dict[str, str]]:
-    """探测本机已安装的中英文排版字体，供 Pillow 2x 叠层与 ASS 字幕安全选用。"""
+def discover_system_fonts() -> list[dict[str, Any]]:
+    """探测项目内置与本机已安装的中英文排版字体，区分可变字体与静态字重，供 Pillow 与 libass 安全选用。"""
     global _font_cache
     if _font_cache is not None:
-        return list(_font_cache)
+        return [dict(item) for item in _font_cache]
 
     font_dirs = _system_font_dirs()
 
@@ -623,20 +674,28 @@ def discover_system_fonts() -> list[dict[str, str]]:
         for d in font_dirs:
             for fn in filenames:
                 cand = d / fn
-                if cand.is_file():
-                    return str(cand)
+                try:
+                    if cand.is_file():
+                        return str(cand)
+                except OSError:
+                    continue
         return ""
 
-    discovered: list[dict[str, str]] = []
-    for family, label, reg_files, bold_files in _FONT_CANDIDATES:
+    discovered: list[dict[str, Any]] = []
+    for family, label, reg_files, bold_files, is_display_pref in _FONT_CANDIDATES:
         reg = _find_first(reg_files)
         bold = _find_first(bold_files) or reg
         if reg or bold:
+            reg_path = reg or bold
+            bold_path = bold or reg
+            is_vf_only = ("-vf." in Path(bold_path).name.lower()) or ("variable" in Path(bold_path).name.lower())
             discovered.append({
                 "name": family,
                 "label": label,
-                "regular_path": reg or bold,
-                "bold_path": bold or reg,
+                "regular_path": reg_path,
+                "bold_path": bold_path,
+                "display_preferred": is_display_pref,
+                "vf_only": is_vf_only,
             })
 
     if not discovered:
@@ -645,20 +704,45 @@ def discover_system_fonts() -> list[dict[str, str]]:
             "label": "系统默认无衬线体",
             "regular_path": "",
             "bold_path": "",
+            "display_preferred": False,
+            "vf_only": False,
         })
     _font_cache = discovered
-    return list(discovered)
+    return [dict(item) for item in discovered]
 
 
-def resolve_font_paths(preferred_name: str = "Microsoft YaHei") -> tuple[str, str]:
-    """返回 (regular_font_path, bold_font_path)，自动兜底本机首个可用中文字体。"""
+def resolve_font_paths(preferred_name: str = "Microsoft YaHei", *, for_display: bool = False) -> tuple[str, str]:
+    """返回 (regular_font_path, bold_font_path)。标题/海报排版模式下若使用默认字体，自动优选更现代的思源/苹方等字体。"""
     fonts = discover_system_fonts()
     pref_low = (preferred_name or "").strip().lower()
+    if for_display and pref_low in {"", "auto", "microsoft yahei"}:
+        for item in fonts:
+            if item.get("display_preferred") and (item.get("bold_path") or item.get("regular_path")):
+                return str(item["regular_path"]), str(item["bold_path"])
     for item in fonts:
-        if item["name"].lower() == pref_low:
-            return item["regular_path"], item["bold_path"]
+        if str(item["name"]).lower() == pref_low:
+            return str(item["regular_path"]), str(item["bold_path"])
     first = fonts[0]
-    return first["regular_path"], first["bold_path"]
+    return str(first["regular_path"]), str(first["bold_path"])
+
+
+def resolve_ass_font_family(preferred_name: str = "Microsoft YaHei") -> str:
+    """解析 libass 安全字体族名：规避 Windows 上单文件可变字体（如 NotoSansSC-VF）默认退化为 Thin 100 极细字的问题。"""
+    fonts = discover_system_fonts()
+    pref_clean = (preferred_name or "Microsoft YaHei").replace(",", " ").strip()
+    pref_low = pref_clean.lower()
+    matched = next((it for it in fonts if str(it["name"]).lower() == pref_low), None)
+    if matched and not matched.get("vf_only"):
+        return str(matched["name"])
+    # 若指定字体是单文件 VF（libass 无法激活 Bold 轴），回退到最清爽的静态粗体中文字体
+    for fallback_name in ("PingFang SC", "DengXian", "Microsoft YaHei", "SimHei"):
+        cand = next((it for it in fonts if str(it["name"]).lower() == fallback_name.lower() and not it.get("vf_only")), None)
+        if cand:
+            return str(cand["name"])
+    static_first = next((it for it in fonts if not it.get("vf_only")), None)
+    if static_first:
+        return str(static_first["name"])
+    return pref_clean or "Microsoft YaHei"
 
 
 # ─────────────────── 运行时路由解析与脱敏公开配置 ───────────────────
@@ -1102,6 +1186,7 @@ def _group_transcript_segments_into_scenes(
     cur_start = max(0.0, float(valid_segs[0].get("start") or 0.0))
     cur_end = max(cur_start + 0.8, float(valid_segs[0].get("end") or (cur_start + 3.0)))
     cur_texts: list[str] = [str(valid_segs[0].get("text") or "").strip()]
+    cur_segs: list[tuple[float, float, str]] = [(cur_start, cur_end, cur_texts[0])]
 
     for seg in valid_segs[1:]:
         st = max(0.0, float(seg.get("start") or cur_end))
@@ -1111,18 +1196,20 @@ def _group_transcript_segments_into_scenes(
         joined_len = sum(len(t) for t in cur_texts)
         ends_major = bool(re.search(r"[。！？!?]$", cur_texts[-1]))
         if (cur_span >= 4.2 and ends_major) or cur_span >= 8.5 or joined_len >= 46 or (st - cur_end) > 1.5:
-            buckets.append({"start": cur_start, "end": cur_end, "text": "，".join(cur_texts)})
+            buckets.append({"start": cur_start, "end": cur_end, "text": "，".join(cur_texts), "segs": list(cur_segs)})
             cur_start = st
             cur_end = ed
             cur_texts = [txt]
+            cur_segs = [(st, ed, txt)]
         else:
             cur_end = max(cur_end, ed)
             cur_texts.append(txt)
+            cur_segs.append((st, ed, txt))
         if len(buckets) >= 24:
             break
 
     if cur_texts and len(buckets) < 25:
-        buckets.append({"start": cur_start, "end": cur_end, "text": "，".join(cur_texts)})
+        buckets.append({"start": cur_start, "end": cur_end, "text": "，".join(cur_texts), "segs": list(cur_segs)})
 
     scenes: list[RemixScene] = []
     for idx, b in enumerate(buckets, 1):
@@ -1133,6 +1220,15 @@ def _group_transcript_segments_into_scenes(
             if e_sec <= s_sec + 0.4:
                 s_sec = round(max(0.0, e_sec - 2.0), 2)
         raw_txt = re.sub(r"，([。！？!?，,、])", r"\1", str(b["text"])).strip()
+        rel_cues = [
+            {
+                "start": round(max(0.0, seg_st - s_sec), 3),
+                "end": round(max(0.16, min(e_sec - s_sec, seg_ed - s_sec)), 3),
+                "text": seg_t,
+            }
+            for (seg_st, seg_ed, seg_t) in (b.get("segs") or [])
+            if seg_t and seg_ed > s_sec + 0.05
+        ][:60]
         lbl = "黄金 3 秒钩子" if idx == 1 else ("结尾互动引导" if idx == len(buckets) and len(buckets) >= 3 else f"分镜 {idx:02d}")
         scenes.append(
             RemixScene(
@@ -1158,14 +1254,15 @@ def _group_transcript_segments_into_scenes(
                     language=recipe.target_language or "zh",
                     speed=1.0,
                     pause_after_sec=0.18,
+                    cues=rel_cues,
                 ),
                 callout=SceneCalloutSpec(
-                    enabled=(idx == 1),
+                    enabled=False,
                     text="核心看点" if idx == 1 else "",
                     position="top_left",
                 ),
                 transition_out=SceneTransitionSpec(
-                    type="fade" if len(buckets) <= 10 and idx < len(buckets) else "none",
+                    type="none",
                     duration_sec=0.22,
                 ),
             )
@@ -1285,7 +1382,7 @@ def build_initial_spec(
                             language=recipe.target_language or "zh",
                         ),
                         callout=SceneCalloutSpec(
-                            enabled=(idx == 1 and recipe.header_enabled),
+                            enabled=False,
                             text="重点关注" if idx == 1 else "",
                             position="top_left",
                         ),
@@ -1335,10 +1432,10 @@ def build_initial_spec(
             bilingual=recipe.bilingual_subtitles,
             style_preset=kit.subtitle_preset if brand_kit_id != "default" else recipe.subtitle_preset,
             font_name="Microsoft YaHei",
-            font_size=56 if aspect != "16:9" else 46,
+            font_size=54 if aspect != "16:9" else 46,
             primary_color=kit.primary_color,
             highlight_color=kit.highlight_color,
-            outline_color="#111827",
+            outline_color="#141210",
             box_bg_alpha=0.45,
             y_pct=sub_y_pct,
             max_chars_per_line=14 if aspect != "16:9" else 24,

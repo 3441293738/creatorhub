@@ -892,7 +892,7 @@ async def generate_multi_hook_variants(
         except Exception:
             pass
 
-    themes_cycle = ("crimson_pop", "gold_dark", "cyber_cyan", "xhs_cream", "minimal_glass")
+    themes_cycle = ("clean_editorial", "crimson_pop", "gold_dark", "cyber_cyan", "xhs_cream", "minimal_glass")
     if not variants_raw:
         core_topic = (cur_title or "这件事").strip()[:14]
         orig_line = (first_sc.narration.text or first_sc.label or core_topic).strip()
@@ -914,7 +914,7 @@ async def generate_multi_hook_variants(
                 "theme": themes_cycle[idx_f % len(themes_cycle)],
             })
 
-    valid_themes = {"gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"}
+    valid_themes = {"clean_editorial", "gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan", "minimal_glass"}
     results: list[dict[str, Any]] = []
     for idx_v, v in enumerate(variants_raw[:count], 1):
         v_spec = base_spec.model_copy(deep=True)

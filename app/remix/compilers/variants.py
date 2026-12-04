@@ -165,25 +165,25 @@ class MatrixVariantCompiler(TargetCompiler):
                 bw_q, bh_q = max(64, _even(dst_w / 4)), max(64, _even(dst_h / 4))
                 fg_parts.append(
                     f"[0:v]setpts={pts_factor:.5f}*(PTS-STARTPTS),split=2[bg0][fg0];"
-                    f"[bg0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,"
-                    f"crop={dst_w}:{dst_h}:{dx}:{dy},scale={bw_q}:{bh_q},gblur=sigma=7.0,"
-                    f"scale={dst_w}:{dst_h},eq=brightness=-0.06,setsar=1[vbg];"
-                    f"[fg0]scale={dst_w}:{_even(dst_h * 0.76)}:force_original_aspect_ratio=decrease,{eq_expr},setsar=1[vfg];"
+                    f"[bg0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:flags=bilinear,"
+                    f"crop={dst_w}:{dst_h}:{dx}:{dy},scale={bw_q}:{bh_q}:flags=bilinear,gblur=sigma=7.0,"
+                    f"scale={dst_w}:{dst_h}:flags=bilinear,eq=brightness=-0.10,setsar=1[vbg];"
+                    f"[fg0]scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease:flags=lanczos,{eq_expr},setsar=1[vfg];"
                     f"[vbg][vfg]overlay=(W-w)/2:(H-h)/2[vbase]"
                 )
             else:
                 fg_parts.append(
                     f"[0:v]setpts={pts_factor:.5f}*(PTS-STARTPTS),"
-                    f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,"
+                    f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:flags=lanczos,"
                     f"crop={dst_w}:{dst_h}:{dx}:{dy},{eq_expr},setsar=1[vbase]"
                 )
 
             cur_v = "vbase"
             if logo_overlay is not None and logo_overlay.is_file():
                 inputs.extend(["-i", str(logo_overlay)])
-                fg_parts.append(f"[{cur_v}][1:v]overlay=0:0:format=auto[vlg]")
+                fg_parts.append(f"[{cur_v}][1:v]overlay=0:0:format=rgb[vlg]")
                 cur_v = "vlg"
-            fg_parts.append(f"[{cur_v}]format=yuv420p[vout]")
+            fg_parts.append(f"[{cur_v}]scale=out_color_matrix=bt709,format=yuv420p[vout]")
 
             map_args = ["-map", "[vout]"]
             if has_audio:
@@ -253,7 +253,7 @@ class MatrixVariantCompiler(TargetCompiler):
                         max_side=max(dst_w, dst_h),
                         cache_dir=ctx.cache_dir,
                     )
-                    themes = ("gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan")
+                    themes = ("clean_editorial", "gold_dark", "crimson_pop", "xhs_cream", "cyber_cyan")
                     chosen_theme = (
                         kit.header_theme
                         if kit

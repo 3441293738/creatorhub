@@ -1061,7 +1061,7 @@ def clear_remix_cache(scope: str = "all") -> dict[str, Any]:
                         continue
 
     if scope in {"all", "previews"} and (out_root / "projects").is_dir():
-        for fp in list((out_root / "projects").glob("*/preview_480p.mp4")):
+        for fp in list((out_root / "projects").glob("*/preview_*.mp4")):
             if fp.is_file():
                 try:
                     sz = fp.stat().st_size

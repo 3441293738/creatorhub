@@ -8,50 +8,113 @@ import {
 } from "./remix-compare-modal";
 
 const STAGE_THEMES = {
+  clean_editorial: {
+    headerStyle: "frameless",
+    cardBg: "transparent",
+    border: "transparent",
+    accent: "#dfc192",
+    progressColor: "#dfc192",
+    titleFg: "#fafaf8",
+    subFg: "rgba(242, 239, 233, 0.9)",
+    pillBg: "rgba(20, 19, 18, 0.76)",
+    pillBorder: "rgba(255, 252, 245, 0.22)",
+    pillFg: "#fafaf8",
+    pillDot: "#dfc192",
+    posterBg: "radial-gradient(circle at 84% 22%, rgba(196, 154, 98, 0.24), transparent 52%), radial-gradient(circle at 14% 78%, rgba(196, 154, 98, 0.14), transparent 48%), linear-gradient(180deg, #141413 0%, #1f1e1c 100%)",
+    posterLight: false,
+    posterTitle: "#fafaf8",
+    posterBody: "rgba(228, 224, 217, 0.94)",
+    posterMuted: "rgba(186, 178, 166, 0.9)",
+  },
   gold_dark: {
-    cardBg: "rgba(15, 23, 42, 0.88)",
-    border: "rgba(250, 204, 21, 0.82)",
-    accent: "#facc15",
-    titleFg: "#ffffff",
-    subFg: "#fef08a",
-    pillBg: "#facc15",
-    pillFg: "#0f172a",
+    headerStyle: "editorial_gold",
+    cardBg: "transparent",
+    border: "rgba(214, 178, 112, 0.52)",
+    accent: "#d6b270",
+    progressColor: "#d6b270",
+    titleFg: "#f8f5ee",
+    subFg: "#e5cca0",
+    pillBg: "#d6b270",
+    pillBorder: "rgba(245, 230, 198, 0.42)",
+    pillFg: "#161412",
+    pillDot: "#161412",
+    posterBg: "radial-gradient(circle at 84% 22%, rgba(198, 160, 92, 0.24), transparent 52%), radial-gradient(circle at 14% 78%, rgba(198, 160, 92, 0.14), transparent 48%), linear-gradient(180deg, #131210 0%, #201c17 100%)",
+    posterLight: false,
+    posterTitle: "#f6eacc",
+    posterBody: "rgba(235, 231, 224, 0.94)",
+    posterMuted: "rgba(192, 174, 140, 0.9)",
   },
   crimson_pop: {
-    cardBg: "rgba(24, 24, 27, 0.9)",
-    border: "rgba(254, 44, 85, 0.85)",
-    accent: "#fe2c55",
-    titleFg: "#ffffff",
-    subFg: "#fda4af",
-    pillBg: "#fe2c55",
-    pillFg: "#ffffff",
+    headerStyle: "punch_badge",
+    cardBg: "transparent",
+    border: "rgba(214, 80, 62, 0.46)",
+    accent: "#d6503e",
+    progressColor: "#d6503e",
+    titleFg: "#faf7f2",
+    subFg: "#faf7f2",
+    pillBg: "#d6503e",
+    pillBorder: "rgba(250, 247, 242, 0.26)",
+    pillFg: "#faf7f2",
+    pillDot: "#faf7f2",
+    posterBg: "radial-gradient(circle at 84% 22%, rgba(198, 80, 64, 0.26), transparent 52%), radial-gradient(circle at 14% 78%, rgba(198, 80, 64, 0.15), transparent 48%), linear-gradient(180deg, #171314 0%, #261b1b 100%)",
+    posterLight: false,
+    posterTitle: "#faf7f2",
+    posterBody: "rgba(238, 229, 224, 0.94)",
+    posterMuted: "rgba(228, 168, 158, 0.9)",
   },
   xhs_cream: {
-    cardBg: "rgba(255, 251, 235, 0.94)",
-    border: "rgba(245, 158, 11, 0.75)",
-    accent: "#e11d48",
-    titleFg: "#1c1917",
-    subFg: "#78350f",
-    pillBg: "#ff2442",
-    pillFg: "#ffffff",
+    headerStyle: "soft_card",
+    cardBg: "rgba(248, 244, 237, 0.94)",
+    border: "rgba(176, 152, 128, 0.28)",
+    accent: "#c46d52",
+    progressColor: "#c46d52",
+    titleFg: "#2a2420",
+    subFg: "#7a6858",
+    pillBg: "rgba(248, 244, 237, 0.94)",
+    pillBorder: "rgba(176, 152, 128, 0.36)",
+    pillFg: "#2a2420",
+    pillDot: "#c46d52",
+    posterBg: "radial-gradient(circle at 84% 22%, rgba(216, 174, 142, 0.24), transparent 54%), radial-gradient(circle at 14% 78%, rgba(216, 174, 142, 0.16), transparent 48%), linear-gradient(180deg, #f6f1e9 0%, #ebe3d6 100%)",
+    posterLight: true,
+    posterTitle: "#2a2420",
+    posterBody: "#52473f",
+    posterMuted: "#8a7260",
   },
   cyber_cyan: {
-    cardBg: "rgba(9, 13, 22, 0.9)",
-    border: "rgba(56, 189, 248, 0.85)",
-    accent: "#38bdf8",
-    titleFg: "#f8fafc",
-    subFg: "#7dd3fc",
-    pillBg: "#0ea5e9",
-    pillFg: "#ffffff",
+    headerStyle: "frosted_bar",
+    cardBg: "rgba(17, 22, 31, 0.74)",
+    border: "rgba(165, 185, 206, 0.24)",
+    accent: "#7eb4d6",
+    progressColor: "#7eb4d6",
+    titleFg: "#f3f6fa",
+    subFg: "#a9c2d8",
+    pillBg: "rgba(19, 27, 39, 0.84)",
+    pillBorder: "rgba(126, 180, 214, 0.36)",
+    pillFg: "#eaf3fa",
+    pillDot: "#7eb4d6",
+    posterBg: "radial-gradient(circle at 84% 22%, rgba(108, 160, 198, 0.24), transparent 52%), radial-gradient(circle at 14% 78%, rgba(108, 160, 198, 0.14), transparent 48%), linear-gradient(180deg, #11161f 0%, #1b2433 100%)",
+    posterLight: false,
+    posterTitle: "#f3f6fa",
+    posterBody: "rgba(206, 217, 228, 0.94)",
+    posterMuted: "rgba(146, 184, 212, 0.9)",
   },
   minimal_glass: {
-    cardBg: "rgba(17, 24, 39, 0.72)",
-    border: "rgba(255, 255, 255, 0.35)",
-    accent: "#ffffff",
+    headerStyle: "frosted_bar",
+    cardBg: "rgba(22, 22, 24, 0.58)",
+    border: "rgba(255, 255, 255, 0.22)",
+    accent: "#e4e4e7",
+    progressColor: "#e4e4e7",
     titleFg: "#ffffff",
-    subFg: "#e2e8f0",
-    pillBg: "#ffffff",
-    pillFg: "#0f172a",
+    subFg: "rgba(228, 228, 231, 0.88)",
+    pillBg: "rgba(248, 248, 250, 0.9)",
+    pillBorder: "rgba(255, 255, 255, 0.62)",
+    pillFg: "#18181b",
+    pillDot: "#18181b",
+    posterBg: "radial-gradient(circle at 84% 22%, rgba(168, 174, 184, 0.2), transparent 52%), linear-gradient(180deg, #161719 0%, #242629 100%)",
+    posterLight: false,
+    posterTitle: "#fcfcfd",
+    posterBody: "rgba(224, 226, 230, 0.94)",
+    posterMuted: "rgba(168, 172, 180, 0.9)",
   },
 };
 
@@ -80,7 +143,7 @@ function renderHighlightedLine(text, keywords, highlightColor) {
   return parts.map((part, idx) => {
     const matched = kws.some(k => k.toLowerCase() === part.toLowerCase());
     return matched ? (
-      <mark key={idx} style={{ color: highlightColor || "#facc15", background: "transparent", fontWeight: 800 }}>
+      <mark key={idx} style={{ color: highlightColor || "#ecc268", background: "transparent", fontWeight: 800 }}>
         {part}
       </mark>
     ) : (
@@ -118,7 +181,7 @@ export function RemixStage({
   const canvasFrameRef = useRef(null);
   const dragSessionRef = useRef(null);
 
-  const canvas = spec?.canvas || { aspect: "9:16", fit_mode: "blur_bg_card", bg_color: "#0F172A", safe_zone: "douyin" };
+  const canvas = spec?.canvas || { aspect: "9:16", fit_mode: "blur_bg_card", bg_color: "#141413", safe_zone: "douyin" };
   const headerBar = spec?.header_bar || {};
   const footerBar = spec?.footer_bar || {};
   const subtitles = spec?.subtitles || {};
@@ -144,7 +207,8 @@ export function RemixStage({
     max_duration_hint: "建议 15~90s",
   };
 
-  const palette = STAGE_THEMES[headerBar.theme] || STAGE_THEMES.gold_dark;
+  const palette = STAGE_THEMES[headerBar.theme] || STAGE_THEMES.clean_editorial;
+  const headerStyle = palette.headerStyle || "frameless";
   const canCompare = Boolean(allowVideoCompare && (finalUrl || previewUrl || carouselUrls?.length));
   const isCompareMode = stageMode === "compare" && canCompare;
   const isSourceLive =
@@ -462,7 +526,7 @@ export function RemixStage({
       d.header_bar.font_scale = 1.0;
       d.subtitles.x_pct = 0.50;
       d.subtitles.y_pct = defSubY;
-      d.subtitles.font_size = d.canvas.aspect === "16:9" ? 46 : 56;
+      d.subtitles.font_size = d.canvas.aspect === "16:9" ? 46 : 54;
       d.footer_bar.x_pct = 0.50;
       d.footer_bar.bottom_margin_pct = 0.14;
       d.footer_bar.font_scale = 1.0;
@@ -499,13 +563,15 @@ export function RemixStage({
 
   const isLandscapeStage = canvas.aspect === "16:9";
   const activeVisKind = activeScene?.visual?.kind || "video_clip";
+  const isPosterCardScene = isSourceLive && activeVisKind === "title_card";
+  const activeSceneIdx = Math.max(0, scenes.findIndex(s => s.id === activeScene?.id));
   const liveZoom = isSourceLive ? Math.max(1, Math.min(1.6, Number(activeScene?.visual?.zoom_ratio || 1))) : 1;
   const liveMirror = Boolean(isSourceLive && activeScene?.visual?.mirror);
   const brollSlideUrl = isSourceLive && activeVisKind === "image_slide" && project?.id && activeScene?.id
     ? `/api/remix/projects/${project.id}/media-frame?sec=0&scene_id=${encodeURIComponent(activeScene.id)}&k=${encodeURIComponent(activeSrcSig)}`
     : "";
 
-  const subStagePx = Math.max(11, Math.min(27, Math.round(Number(subtitles.font_size || 56) * 0.27)));
+  const subStagePx = Math.max(10.5, Math.min(26, Math.round(Number(subtitles.font_size || 48) * 0.27)));
   const hdrScale = clamp(Number(headerBar.font_scale || 1), 0.55, 1.8);
   const selectedMaskIdx = selectedLayer.startsWith("mask:") ? Number(selectedLayer.split(":")[1]) : -1;
 
@@ -661,15 +727,15 @@ export function RemixStage({
                   <span className="rx-cq-tag">字幕</span>
                   <button
                     type="button"
-                    onClick={() => onUpdateSpec(d => { d.subtitles.font_size = clamp(Number(d.subtitles.font_size || 56) - 4, 26, 110); return d; })}
+                    onClick={() => onUpdateSpec(d => { d.subtitles.font_size = clamp(Number(d.subtitles.font_size || 48) - 4, 26, 110); return d; })}
                     title="缩小字幕字号"
                   >
                     A-
                   </button>
-                  <em>{subtitles.font_size || 56}</em>
+                  <em>{subtitles.font_size || 48}</em>
                   <button
                     type="button"
-                    onClick={() => onUpdateSpec(d => { d.subtitles.font_size = clamp(Number(d.subtitles.font_size || 56) + 4, 26, 110); return d; })}
+                    onClick={() => onUpdateSpec(d => { d.subtitles.font_size = clamp(Number(d.subtitles.font_size || 48) + 4, 26, 110); return d; })}
                     title="放大字幕字号"
                   >
                     A+
@@ -858,7 +924,7 @@ export function RemixStage({
           className={`rx-canvas-frame fit-${canvas.fit_mode || "blur_bg_card"}`}
           style={{
             aspectRatio: ASPECT_CSS_RATIO[canvas.aspect] || "9 / 16",
-            background: canvas.bg_color || "#0f172a",
+            background: canvas.bg_color || "#141413",
           }}
           onPointerDown={() => {
             if (selectedLayer || editingLayer) {
@@ -905,22 +971,40 @@ export function RemixStage({
                 />
               )}
               {isSourceLive && activeVisKind === "title_card" ? (
-                <div className="rx-stage-title-card" style={{ background: canvas.bg_color || "#0f172a" }}>
-                  <div
-                    className="rx-stage-tcard-box"
-                    style={{
-                      background: palette.cardBg,
-                      borderColor: palette.border,
-                    }}
-                  >
-                    <span className="rx-stage-tcard-kicker" style={{ color: palette.accent }}>✦ 章节观点卡</span>
-                    <h4 style={{ color: palette.accent }}>
-                      {activeScene?.visual?.card_title || activeScene?.label || "核心观点"}
+                <div
+                  className={`rx-stage-title-card ${palette.posterLight ? "is-light" : ""}`}
+                  style={{ background: palette.posterBg || canvas.bg_color || "#0b1120" }}
+                >
+                  <div className="rx-stage-poster-frame" aria-hidden="true" />
+                  <div className="rx-stage-poster-inner">
+                    <span className="rx-stage-poster-kicker" style={{ color: palette.posterMuted }}>
+                      <i style={{ background: palette.accent }} />
+                      {scenes.length > 1
+                        ? `${String(activeSceneIdx + 1).padStart(2, "0")} / ${String(scenes.length).padStart(2, "0")}${activeScene?.label ? ` · ${activeScene.label.slice(0, 12)}` : ""}`
+                        : (activeScene?.label || "KEY INSIGHT")}
+                    </span>
+                    <h4 style={{ color: palette.posterTitle }}>
+                      {activeScene?.visual?.card_title || activeScene?.callout?.text || activeScene?.label || "核心观点"}
                     </h4>
-                    <p style={{ color: palette.titleFg }}>
+                    <i className="rx-stage-poster-div" style={{ background: palette.accent }} />
+                    <p style={{ color: palette.posterBody }}>
                       {activeScene?.visual?.card_body || activeScene?.narration?.text || "提炼关键转折与核心结论"}
                     </p>
                   </div>
+                  {scenes.length >= 2 && (
+                    <div className="rx-stage-poster-prog" aria-hidden="true">
+                      {scenes.map((scItem, sIdx) => (
+                        <span
+                          key={scItem.id || sIdx}
+                          style={{
+                            background: sIdx === activeSceneIdx
+                              ? palette.accent
+                              : (sIdx < activeSceneIdx ? `${palette.accent}88` : undefined),
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : brollSlideUrl ? (
                 <img
@@ -962,6 +1046,18 @@ export function RemixStage({
           {isSourceLive && project && (
             <div className="rx-live-overlay">
               {snapCenterX && <i className="rx-snap-guide-v" aria-hidden="true" />}
+
+              {/* Top 4px Dynamic Sweeping Progress Bar Preview */}
+              {!isPosterCardScene && canvas.show_progress_bar !== false && (
+                <div className="rx-ov-progress-bar" aria-hidden="true">
+                  <i
+                    style={{
+                      width: `${clamp(videoTime > 0 && project?.source_duration_sec > 0 ? (videoTime / project.source_duration_sec) * 100 : 34, 6, 100).toFixed(1)}%`,
+                      background: palette.progressColor || palette.accent,
+                    }}
+                  />
+                </div>
+              )}
 
               {/* Draggable & Resizable Blur / Cover Masks */}
               {masks.map((m, idx) => {
@@ -1083,90 +1179,113 @@ export function RemixStage({
                 </div>
               )}
 
-              {/* Free-Draggable Top Header Card */}
-              {headerBar.enabled && (headerBar.title || headerBar.subtitle || editingLayer === "header") && (
-                <div
-                  className={`rx-ov-header ${canInteractiveEdit ? "is-draggable" : ""} ${selectedLayer === "header" ? "is-selected" : ""}`}
-                  style={{
-                    left: `${(Number(headerBar.x_pct ?? 0.50) * 100).toFixed(1)}%`,
-                    top: `${(Number(headerBar.top_margin_pct ?? 0.09) * 100).toFixed(1)}%`,
-                    width: `${(Number(headerBar.width_pct ?? 0.89) * 100).toFixed(1)}%`,
-                    background: palette.cardBg,
-                    borderColor: palette.border,
-                    transform: "translateX(-50%)",
-                  }}
-                  onPointerDown={e => startDrag(e, {
-                    layerKey: "header",
-                    kind: "header",
-                    origX: Number(headerBar.x_pct ?? 0.50),
-                    origY: Number(headerBar.top_margin_pct ?? 0.09),
-                  })}
-                  onDoubleClick={e => {
-                    if (!canInteractiveEdit) return;
-                    e.stopPropagation();
-                    setSelectedLayer("header");
-                    setEditingLayer("header");
-                  }}
-                  title="按住随意拖动位置 · 双击直接修改主副标题"
-                >
-                  <i className="rx-ov-accent-bar" style={{ background: palette.accent }} />
-                  {editingLayer === "header" ? (
-                    <div className="rx-ov-inline-editor" onPointerDown={e => e.stopPropagation()}>
-                      <input
-                        autoFocus
-                        value={headerBar.title || ""}
-                        placeholder="输入主标题…"
-                        onChange={e => onUpdateSpec?.(d => { d.header_bar.title = e.target.value; return d; })}
-                        onKeyDown={e => { if (e.key === "Enter" || e.key === "Escape") setEditingLayer(""); }}
-                      />
-                      <input
-                        value={headerBar.subtitle || ""}
-                        placeholder="副标题（选填）…"
-                        onChange={e => onUpdateSpec?.(d => { d.header_bar.subtitle = e.target.value; return d; })}
-                        onKeyDown={e => { if (e.key === "Enter" || e.key === "Escape") setEditingLayer(""); }}
-                        onBlur={() => setEditingLayer("")}
-                      />
-                    </div>
-                  ) : (
-                    <div className="rx-ov-header-copy">
-                      {headerBar.title && (
-                        <b style={{ color: palette.titleFg, fontSize: `${(13.5 * hdrScale).toFixed(1)}px` }}>
-                          {headerBar.title}
-                        </b>
-                      )}
-                      {headerBar.subtitle && (
-                        <small style={{ color: palette.subFg, fontSize: `${(10.5 * hdrScale).toFixed(1)}px` }}>
-                          {headerBar.subtitle}
-                        </small>
-                      )}
-                    </div>
+              {/* Free-Draggable Top Header (Frameless / Soft Card / Frosted Glass — hidden on poster cards to match render 1:1) */}
+              {!isPosterCardScene && headerBar.enabled && (headerBar.title || headerBar.subtitle || editingLayer === "header") && (
+                <>
+                  {(headerStyle === "frameless" || headerStyle === "editorial_gold" || headerStyle === "punch_badge") && (
+                    <div className="rx-ov-top-scrim" aria-hidden="true" />
                   )}
-                  {canInteractiveEdit && selectedLayer === "header" && editingLayer !== "header" && (
-                    <button
-                      type="button"
-                      className="rx-ov-del-dot"
-                      onPointerDown={e => e.stopPropagation()}
-                      onClick={e => {
-                        e.stopPropagation();
-                        onUpdateSpec?.(d => { d.header_bar.enabled = false; return d; });
-                        setSelectedLayer("");
-                      }}
-                      title="隐藏标题框"
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
+                  <div
+                    className={`rx-ov-header style-${headerStyle} ${headerBar.theme === "cyber_cyan" ? "is-cyber" : ""} ${canInteractiveEdit ? "is-draggable" : ""} ${selectedLayer === "header" ? "is-selected" : ""}`}
+                    style={{
+                      left: `${(Number(headerBar.x_pct ?? 0.50) * 100).toFixed(1)}%`,
+                      top: `${(Number(headerBar.top_margin_pct ?? 0.09) * 100).toFixed(1)}%`,
+                      width: `${(Number(headerBar.width_pct ?? 0.89) * 100).toFixed(1)}%`,
+                      background: palette.cardBg,
+                      borderColor: palette.border,
+                      transform: "translateX(-50%)",
+                    }}
+                    onPointerDown={e => startDrag(e, {
+                      layerKey: "header",
+                      kind: "header",
+                      origX: Number(headerBar.x_pct ?? 0.50),
+                      origY: Number(headerBar.top_margin_pct ?? 0.09),
+                    })}
+                    onDoubleClick={e => {
+                      if (!canInteractiveEdit) return;
+                      e.stopPropagation();
+                      setSelectedLayer("header");
+                      setEditingLayer("header");
+                    }}
+                    title="按住随意拖动位置 · 双击直接修改主副标题"
+                  >
+                    {headerBar.theme === "cyber_cyan" && (
+                      <i className="rx-ov-top-sheen" style={{ background: palette.accent }} aria-hidden="true" />
+                    )}
+                    {editingLayer === "header" ? (
+                      <div className="rx-ov-inline-editor" onPointerDown={e => e.stopPropagation()}>
+                        <input
+                          autoFocus
+                          value={headerBar.title || ""}
+                          placeholder="输入主标题…"
+                          onChange={e => onUpdateSpec?.(d => { d.header_bar.title = e.target.value; return d; })}
+                          onKeyDown={e => { if (e.key === "Enter" || e.key === "Escape") setEditingLayer(""); }}
+                        />
+                        <input
+                          value={headerBar.subtitle || ""}
+                          placeholder="副标题（选填）…"
+                          onChange={e => onUpdateSpec?.(d => { d.header_bar.subtitle = e.target.value; return d; })}
+                          onKeyDown={e => { if (e.key === "Enter" || e.key === "Escape") setEditingLayer(""); }}
+                          onBlur={() => setEditingLayer("")}
+                        />
+                      </div>
+                    ) : (
+                      <div className="rx-ov-header-copy">
+                        {headerBar.subtitle && (headerStyle === "punch_badge" || headerStyle === "editorial_gold") && (
+                          <span
+                            className={`rx-ov-kicker-pill is-${headerStyle}`}
+                            style={
+                              headerStyle === "punch_badge"
+                                ? { background: palette.accent, color: "#ffffff", fontSize: `${(9.5 * hdrScale).toFixed(1)}px` }
+                                : { borderColor: palette.border, color: palette.subFg, fontSize: `${(9.5 * hdrScale).toFixed(1)}px` }
+                            }
+                          >
+                            {headerBar.subtitle}
+                          </span>
+                        )}
+                        {headerBar.title && (
+                          <b style={{ color: palette.titleFg, fontSize: `${(14 * hdrScale).toFixed(1)}px` }}>
+                            {headerBar.title}
+                          </b>
+                        )}
+                        {headerStyle === "frameless" && (
+                          <i className="rx-ov-underline-bar" style={{ background: palette.accent }} aria-hidden="true" />
+                        )}
+                        {headerBar.subtitle && headerStyle !== "punch_badge" && headerStyle !== "editorial_gold" && (
+                          <small style={{ color: palette.subFg, fontSize: `${(10 * hdrScale).toFixed(1)}px` }}>
+                            {headerBar.subtitle}
+                          </small>
+                        )}
+                      </div>
+                    )}
+                    {canInteractiveEdit && selectedLayer === "header" && editingLayer !== "header" && (
+                      <button
+                        type="button"
+                        className="rx-ov-del-dot"
+                        onPointerDown={e => e.stopPropagation()}
+                        onClick={e => {
+                          e.stopPropagation();
+                          onUpdateSpec?.(d => { d.header_bar.enabled = false; return d; });
+                          setSelectedLayer("");
+                        }}
+                        title="隐藏标题"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                </>
               )}
 
               {/* Free-Draggable Scene Callout Pill */}
-              {activeScene?.callout?.enabled && (activeScene?.callout?.text || editingLayer === "callout") && (
+              {!isPosterCardScene && activeScene?.callout?.enabled && (activeScene?.callout?.text || editingLayer === "callout") && (
                 <div
                   className={`rx-ov-callout is-free ${canInteractiveEdit ? "is-draggable" : ""} ${selectedLayer === "callout" ? "is-selected" : ""}`}
                   style={{
                     left: `${(calloutCoords.x * 100).toFixed(1)}%`,
                     top: `${(calloutCoords.y * 100).toFixed(1)}%`,
                     background: palette.pillBg,
+                    borderColor: palette.pillBorder || palette.border,
                     color: palette.pillFg,
                     transform: `translate(-50%, -50%) scale(${clamp(Number(activeScene.callout.font_scale || 1), 0.65, 1.7)})`,
                   }}
@@ -1200,7 +1319,10 @@ export function RemixStage({
                       onKeyDown={e => { if (e.key === "Enter" || e.key === "Escape") setEditingLayer(""); }}
                     />
                   ) : (
-                    <span>✦ {activeScene.callout.text}</span>
+                    <span className="rx-ov-callout-inner">
+                      <i className="rx-ov-callout-dot" style={{ background: palette.pillDot || palette.pillFg }} />
+                      {activeScene.callout.text}
+                    </span>
                   )}
                   {canInteractiveEdit && selectedLayer === "callout" && editingLayer !== "callout" && (
                     <button
@@ -1225,14 +1347,14 @@ export function RemixStage({
               )}
 
               {/* Free-Draggable & Scalable Dynamic Subtitle */}
-              {subtitles.enabled && subtitles.mode !== "none" && (
+              {!isPosterCardScene && subtitles.enabled && subtitles.mode !== "none" && (
                 <div
                   className={`rx-ov-subtitle is-free preset-${subtitles.style_preset || "douyin_bold_yellow"} ${canInteractiveEdit ? "is-draggable" : ""} ${selectedLayer === "subtitle" ? "is-selected" : ""}`}
                   style={{
                     left: `${(Number(subtitles.x_pct ?? 0.50) * 100).toFixed(1)}%`,
                     top: `${(Number(subtitles.y_pct ?? 0.74) * 100).toFixed(1)}%`,
                     transform: "translate(-50%, -50%)",
-                    color: subtitles.primary_color || "#ffffff",
+                    color: subtitles.primary_color || "#fafaf8",
                   }}
                   onPointerDown={e => startDrag(e, {
                     layerKey: "subtitle",
@@ -1299,7 +1421,7 @@ export function RemixStage({
               )}
 
               {/* Free-Draggable Bottom Footer Pill */}
-              {footerBar.enabled && (footerBar.text || editingLayer === "footer") && (
+              {!isPosterCardScene && footerBar.enabled && (footerBar.text || editingLayer === "footer") && (
                 <div
                   className={`rx-ov-footer is-free ${canInteractiveEdit ? "is-draggable" : ""} ${selectedLayer === "footer" ? "is-selected" : ""}`}
                   style={{

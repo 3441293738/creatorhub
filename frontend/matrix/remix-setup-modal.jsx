@@ -1489,7 +1489,7 @@ export function RemixBrandKitModal({ open, onClose, brandKits, onSavedBrandKits,
   const [customKits, setCustomKits] = useState([]);
   const [name, setName] = useState("");
   const [groupName, setGroupName] = useState("");
-  const [theme, setTheme] = useState("gold_dark");
+  const [theme, setTheme] = useState("clean_editorial");
   const [footerTxt, setFooterTxt] = useState("");
   const [logoPath, setLogoPath] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1528,9 +1528,9 @@ export function RemixBrandKitModal({ open, onClose, brandKits, onSavedBrandKits,
       matrix_group_name: groupName.trim(),
       header_theme: theme,
       subtitle_preset: theme === "xhs_cream" ? "xhs_soft_box" : (theme === "cyber_cyan" ? "bilingual_cinema" : "douyin_bold_yellow"),
-      bg_color: theme === "xhs_cream" ? "#292524" : "#0F172A",
-      primary_color: "#FFFFFF",
-      highlight_color: theme === "crimson_pop" ? "#FB7185" : (theme === "cyber_cyan" ? "#38BDF8" : "#FACC15"),
+      bg_color: theme === "xhs_cream" ? "#2A2420" : (theme === "cyber_cyan" ? "#11161F" : (theme === "crimson_pop" ? "#171314" : "#141413")),
+      primary_color: "#FAFAF8",
+      highlight_color: theme === "crimson_pop" ? "#E57A66" : (theme === "cyber_cyan" ? "#7EB4D6" : (theme === "xhs_cream" ? "#DF9A6E" : "#ECC268")),
       default_footer_text: footerTxt.trim(),
       logo_path: logoPath.trim(),
       logo_corner: "top_right",
@@ -1625,10 +1625,12 @@ export function RemixBrandKitModal({ open, onClose, brandKits, onSavedBrandKits,
                 value={theme}
                 onChange={setTheme}
                 options={[
-                  { value: "gold_dark", label: "曜金深邃 (gold_dark)" },
-                  { value: "crimson_pop", label: "红黑爆款 (crimson_pop)" },
-                  { value: "xhs_cream", label: "小红书奶油 (xhs_cream)" },
-                  { value: "cyber_cyan", label: "极客青蓝 (cyber_cyan)" },
+                  { value: "clean_editorial", label: "原片白金（大众默认）" },
+                  { value: "gold_dark", label: "黑胶流金 (gold_dark)" },
+                  { value: "crimson_pop", label: "朱砂燃点 (crimson_pop)" },
+                  { value: "xhs_cream", label: "燕麦奶霜 (xhs_cream)" },
+                  { value: "cyber_cyan", label: "雾蓝深空 (cyber_cyan)" },
+                  { value: "minimal_glass", label: "烟熏纯白 (minimal_glass)" },
                 ]}
               />
             </div>
@@ -1692,8 +1694,8 @@ export function RemixRecipeModal({
   const [targetAspect, setTargetAspect] = useState("9:16");
   const [fitMode, setFitMode] = useState("blur_bg_card");
   const [headerEnabled, setHeaderEnabled] = useState(true);
-  const [headerTheme, setHeaderTheme] = useState("gold_dark");
-  const [footerEnabled, setFooterEnabled] = useState(true);
+  const [headerTheme, setHeaderTheme] = useState("clean_editorial");
+  const [footerEnabled, setFooterEnabled] = useState(false);
   const [subtitlePreset, setSubtitlePreset] = useState("douyin_bold_yellow");
   const [bilingualSubtitles, setBilingualSubtitles] = useState(false);
   const [eraseOriginalSubtitles, setEraseOriginalSubtitles] = useState("none");
@@ -1714,7 +1716,7 @@ export function RemixRecipeModal({
     setTargetAspect(rc.target_aspect || "9:16");
     setFitMode(rc.fit_mode || "blur_bg_card");
     setHeaderEnabled(rc.header_enabled !== false);
-    setHeaderTheme(rc.header_theme || "gold_dark");
+    setHeaderTheme(rc.header_theme || "clean_editorial");
     setFooterEnabled(Boolean(rc.footer_enabled));
     setSubtitlePreset(rc.subtitle_preset || "douyin_bold_yellow");
     setBilingualSubtitles(Boolean(rc.bilingual_subtitles));
@@ -1737,7 +1739,7 @@ export function RemixRecipeModal({
       setTargetAspect(sp.canvas?.aspect || "9:16");
       setFitMode(sp.canvas?.fit_mode || "blur_bg_card");
       setHeaderEnabled(Boolean(sp.header_bar?.enabled));
-      setHeaderTheme(sp.header_bar?.theme || "gold_dark");
+      setHeaderTheme(sp.header_bar?.theme || "clean_editorial");
       setFooterEnabled(Boolean(sp.footer_bar?.enabled));
       setSubtitlePreset(sp.subtitles?.style_preset || "douyin_bold_yellow");
       setBilingualSubtitles(Boolean(sp.subtitles?.bilingual));
@@ -1755,7 +1757,7 @@ export function RemixRecipeModal({
       setTargetAspect("9:16");
       setFitMode("blur_bg_card");
       setHeaderEnabled(true);
-      setHeaderTheme("gold_dark");
+      setHeaderTheme("clean_editorial");
       setFooterEnabled(false);
       setSubtitlePreset("douyin_bold_yellow");
       setBilingualSubtitles(false);
@@ -1995,11 +1997,12 @@ export function RemixRecipeModal({
                 value={headerTheme}
                 onChange={setHeaderTheme}
                 options={[
-                  { value: "gold_dark", label: "曜金深邃" },
-                  { value: "crimson_pop", label: "红黑高能爆款" },
-                  { value: "xhs_cream", label: "小红书奶油杂志" },
-                  { value: "cyber_cyan", label: "极客科技青蓝" },
-                  { value: "minimal_glass", label: "毛玻璃通透白字" },
+                  { value: "clean_editorial", label: "原片白金（极简电影）" },
+                  { value: "gold_dark", label: "黑胶流金（商业财经）" },
+                  { value: "crimson_pop", label: "朱砂燃点（观点爆款）" },
+                  { value: "xhs_cream", label: "燕麦奶霜（杂志美学）" },
+                  { value: "cyber_cyan", label: "雾蓝深空（科技资讯）" },
+                  { value: "minimal_glass", label: "烟熏纯白（徕卡极简）" },
                 ]}
               />
             </div>
@@ -2013,11 +2016,11 @@ export function RemixRecipeModal({
                   if (val === "bilingual_cinema") setBilingualSubtitles(true);
                 }}
                 options={[
-                  { value: "douyin_bold_yellow", label: "抖音白底黄字重点高亮" },
-                  { value: "clean_white_outline", label: "极简纯白高对比描边" },
-                  { value: "xhs_soft_box", label: "小红书柔和半透明底框" },
+                  { value: "douyin_bold_yellow", label: "暖金高亮（香槟暖金重点词）" },
+                  { value: "clean_white_outline", label: "极简柔影（象牙白柔和投影）" },
+                  { value: "xhs_soft_box", label: "燕麦柔雾框（暖棕半透明底框）" },
                   { value: "bilingual_cinema", label: "出海双语电影感双行字幕" },
-                  { value: "neon_cyan", label: "科技青蓝发光字幕" },
+                  { value: "neon_cyan", label: "冰雾科技蓝（莫兰迪雾蓝高亮）" },
                 ]}
               />
             </div>
