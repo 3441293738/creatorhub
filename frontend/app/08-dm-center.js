@@ -588,6 +588,7 @@ async function refreshBrowserRuntimes() {
           </div>
           <div class="mut" style="font-size:11px;margin-top:3px">版本 ${esc(runtime.version || "未知")} · ${esc(runtime.runtime_id)}</div>
           <div class="mut" style="font-size:11px;margin-top:3px;word-break:break-all"><code>${esc(runtime.executable_path)}</code></div>
+          ${runtime.compat_note ? `<div style="font-size:11px;margin-top:3px;color:var(--warn,#d97706)">${esc(runtime.compat_note)}</div>` : ""}
           ${runtime.last_error ? `<div style="font-size:11px;margin-top:3px;color:var(--danger)">${esc(runtime.last_error)}</div>` : ""}
         </td>
         <td class="acttd">
@@ -650,8 +651,12 @@ async function testBrowserRuntime(runtimeId) {
   await withBusy(button, "测试中", async () => {
     try {
       const result = await api(`/api/browser-runtimes/${encodeURIComponent(runtimeId)}/test`, { method: "POST" });
-      toast(`内核启动正常：${result.user_agent || runtimeId}`, "ok", 7000);
-    } catch (e) { toast("内核测试失败：" + e.message, "err", 7000); }
+      const readback = result.canvas_readback_ok
+        ? (result.webgl_readback_ok === false ? "Canvas 正常 / WebGL 受限" : "Canvas/WebGL 读回正常")
+        : "Canvas 读回异常";
+      const extras = [readback, result.compat_note || ""].filter(Boolean).join(" · ");
+      toast(`内核启动正常（${extras}）：${result.user_agent || runtimeId}`, "ok", 8000);
+    } catch (e) { toast("内核测试失败：" + e.message, "err", 8000); }
     await refreshBrowserRuntimes();
   });
 }
@@ -694,7 +699,10 @@ async function deleteBrowserRuntime(runtimeId) {
 function uiFingerprintEditor(account, fp, options = {}) {
   const preLogin = Boolean(options.preLogin);
   const disabled = new Set(fp.disable_spoofing || []);
-  const runtimeVersion = String((account.environment || {}).runtime_version || "");
+  const env = account.environment || {};
+  const compatDisabled = new Set(fp.compat_auto_disable_spoofing || env.compat_auto_disable_spoofing || []);
+  const compatNote = String(fp.compat_note || env.compat_note || "");
+  const runtimeVersion = String(env.runtime_version || fp.runtime_version || "");
   const runtimeMajor = Number(runtimeVersion.split(".")[0]) || 0;
   const gpuCustomSupported = runtimeMajor >= 139 && runtimeMajor < 144;
   const modeButtons = (name, options, current) => `<div class="fp-segment" data-fp-mode="${esc(name)}" role="group">` +
@@ -705,7 +713,10 @@ function uiFingerprintEditor(account, fp, options = {}) {
     const options = [{ value: "random", label: "随机" }];
     if (custom) options.push({ value: "custom", label: "自定义", disabled: !gpuCustomSupported });
     options.push({ value: "off", label: "关闭" });
-    return `<div class="fp-config-row"><div><b>${esc(label)}</b><span>每个账号使用稳定且不同的取值</span></div>${modeButtons(name, options, current)}</div>`;
+    const desc = (name === "canvas" && compatDisabled.has("canvas"))
+      ? "当前 150 内核已自动启用防崩保护（启动时自动附加 --disable-spoofing=canvas）"
+      : "每个账号使用稳定且不同的取值";
+    return `<div class="fp-config-row"><div><b>${esc(label)}</b><span>${esc(desc)}</span></div>${modeButtons(name, options, current)}</div>`;
   };
   const platformMode = fp.platform ? "custom" : "auto";
   const brandMode = fp.brand ? "custom" : "auto";
@@ -726,6 +737,7 @@ function uiFingerprintEditor(account, fp, options = {}) {
           <div><span>设备类型</span><b>桌面设备</b></div>
           <div><span>指纹编号</span><b>${esc(fp.fingerprint_id || "-")}</b></div>
         </div>
+        ${compatNote ? `<div class="hint" style="margin:0 0 12px">${esc(compatNote)}</div>` : ""}
         <div class="fp-settings">
           <div class="fp-config-row"><div><b>操作系统</b><span>影响 navigator.platform 与 Client Hints</span></div>${modeButtons("platform", [{value:"auto",label:"自动"},{value:"custom",label:"自定义"}], platformMode)}</div>
           <div class="form-grid fp-mode-fields" data-fp-custom="platform">
@@ -735,7 +747,7 @@ function uiFingerprintEditor(account, fp, options = {}) {
           <div class="fp-config-row"><div><b>浏览器品牌与版本</b><span>影响 User-Agent 与 UA Data</span></div>${modeButtons("brand", [{value:"auto",label:"自动"},{value:"custom",label:"自定义"}], brandMode)}</div>
           <div class="form-grid fp-mode-fields" data-fp-custom="brand">
             <div class="form-field"><label for="fp-edit-brand">浏览器品牌</label><input id="fp-edit-brand" value="${esc(fp.brand || "")}" placeholder="Chrome / Edge"></div>
-            <div class="form-field"><label for="fp-edit-brand-version">浏览器版本</label><input id="fp-edit-brand-version" value="${esc(fp.brand_version || "")}" placeholder="例如 148.0.0.0"></div>
+            <div class="form-field"><label for="fp-edit-brand-version">浏览器版本</label><input id="fp-edit-brand-version" value="${esc(fp.brand_version || "")}" placeholder="例如 150.0.0.0"></div>
           </div>
           ${fp.actual_ua ? `<div class="fp-readonly"><span>User Agent</span><code>${esc(fp.actual_ua)}</code></div>` : ""}
           <div class="fp-config-row"><div><b>语言</b><span>可跟随来源 IP 自动匹配</span></div>${modeButtons("language", [{value:"auto",label:"跟随 IP"},{value:"custom",label:"自定义"}], fp.language_mode || "auto")}</div>

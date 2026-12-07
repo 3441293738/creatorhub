@@ -682,6 +682,9 @@ function freshPreLoginFingerprint(browserBackend, platform = PLATFORM) {
     viewport_mode: "auto", location_mode: "auto",
     geolocation_permission: "allow", webrtc_mode: "conceal", extra_args: "",
     runtime_version: runtime.version || "",
+    compat_auto_disable_spoofing: Array.isArray(runtime.compat_auto_disable_spoofing)
+      ? runtime.compat_auto_disable_spoofing : [],
+    compat_note: runtime.compat_note || "",
   };
 }
 async function configurePreLoginFingerprint(browserBackend, platform = PLATFORM) {
@@ -693,7 +696,11 @@ async function configurePreLoginFingerprint(browserBackend, platform = PLATFORM)
   const draft = freshPreLoginFingerprint(browserBackend, platform);
   const account = {
     nickname: "新账号",
-    environment: { runtime_version: draft.runtime_version },
+    environment: {
+      runtime_version: draft.runtime_version,
+      compat_auto_disable_spoofing: draft.compat_auto_disable_spoofing,
+      compat_note: draft.compat_note,
+    },
   };
   const action = await uiFingerprintEditor(account, draft, { preLogin: true });
   if (!action) return null;
@@ -740,6 +747,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
         <p class="prelogin-env-hint">${isXhs
           ? "单号推荐使用系统 Chrome/CDP 原生环境；同机运营多个小红书号可选 Fingerprint Chromium 隔离底层硬件指纹。"
           : "扫码、Cookie 落地与后续任务共用同一独立 Profile，确保登录态与环境一致。"}</p>
+        <p class="prelogin-env-hint" id="pl-compat-note" hidden style="color:var(--warn,#d97706)"></p>
         <div class="prelogin-fp-row" id="pl-fp-row" hidden>
           <div>
             <b>硬件与环境指纹</b>
@@ -762,9 +770,23 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     const backendSel = $("pl-backend");
     enhanceSelect(backendSel);
     const fpRow = $("pl-fp-row");
+    const compatNoteEl = $("pl-compat-note");
+    const selectedRuntimeFor = val => {
+      const parts = browserChoiceParts(val);
+      const runtimes = (catalog || {}).runtimes || [];
+      if (effectiveFor(val) !== "fingerprint_chromium") return null;
+      return runtimes.find(item => item.runtime_id === parts.runtimeId)
+        || runtimes.find(item => item.is_default) || null;
+    };
     const syncOkLabel = () => {
       const isFp = effectiveFor(backendSel.value) === "fingerprint_chromium";
       if (fpRow) fpRow.hidden = !isFp;
+      if (compatNoteEl) {
+        const rt = selectedRuntimeFor(backendSel.value);
+        const note = rt && rt.compat_note ? String(rt.compat_note) : "";
+        compatNoteEl.textContent = note;
+        compatNoteEl.hidden = !note;
+      }
       const okBtn = $("ui-ok");
       if (okBtn && !_uiBusy) {
         const nextTxt = (isFp && fpMode === "custom") ? "下一步：配置指纹" : "开始扫码登录";

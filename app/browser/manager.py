@@ -213,6 +213,22 @@ def format_browser_launch_error(exc: Exception) -> str:
         )
     if "executable doesn't exist" in lower or "executable does not exist" in lower:
         return "未找到可用的浏览器内核文件，请前往「浏览器内核」下载独立内核，或安装系统 Chrome 后重试。"
+    if any(
+        marker in lower
+        for marker in (
+            "page crashed",
+            "target crashed",
+            "target.targetcrashed",
+            "sigsegv",
+            "segv_accerr",
+            "aw, snap",
+        )
+    ):
+        return (
+            "浏览器标签页渲染进程意外崩溃（常见于 Fingerprint Chromium 150.0.7871.186 开启 Canvas 噪点伪装后的像素读回缺陷）："
+            "请确认已在「浏览器内核」刷新内核版本以启用自动防崩保护，或在账号「设备指纹配置 → 高级设置」中将 Canvas 设为关闭，"
+            "也可切换至 148 内核或系统 Chrome。"
+        )
     if not is_browser_launch_closed_error(exc):
         return ""
 
@@ -517,14 +533,17 @@ class BrowserManager:
         runtime_id = str(runtime_id or "").strip()
         if not runtime_id:
             raise ValueError("runtime_id 不能为空")
-        self._fingerprint_backends[runtime_id] = FingerprintChromiumBackend(
+        backend = FingerprintChromiumBackend(
             executable_path,
             allow_headless=allow_headless,
             platform=platform,
             runtime_id=runtime_id,
             version=version,
-            label=(label or f"Fingerprint Chromium {version or runtime_id}"),
+            label=label,
         )
+        if not str(label or "").strip():
+            backend.label = f"Fingerprint Chromium {backend.version or runtime_id}"
+        self._fingerprint_backends[runtime_id] = backend
         self._fingerprint_runtime_enabled[runtime_id] = bool(enabled)
         if enabled and not self.default_fingerprint_runtime_id:
             self.default_fingerprint_runtime_id = runtime_id
@@ -628,6 +647,7 @@ class BrowserManager:
         return self._context_signature(
             identity, effective, runtime_id,
             self.proxy_signature(identity.proxy),
+            runtime_version=self._runtime_version_for(effective, runtime_id),
         )
 
     def _environment_check_marker_path(self, identity: Identity) -> Path:
@@ -844,8 +864,13 @@ class BrowserManager:
             "fallback_reason": fallback_reason,
         }
         if is_fingerprint:
+            compat = fingerprint_backend.compat_profile
             snapshot["runtime_id"] = runtime_id
             snapshot["runtime_version"] = runtime_version
+            snapshot["compat_auto_disable_spoofing"] = list(
+                compat["auto_disable_spoofing"])
+            snapshot["compat_note"] = str(compat["note"] or "")
+            snapshot["compat_warnings"] = list(compat["warnings"])
         return snapshot
 
     def _sec_ch_ua_headers(self, ua: str) -> Optional[Dict[str, str]]:
@@ -1024,6 +1049,7 @@ class BrowserManager:
         rows = []
         for runtime_id, backend in self._fingerprint_backends.items():
             enabled = self._fingerprint_runtime_enabled.get(runtime_id, False)
+            compat = backend.compat_profile
             rows.append({
                 "runtime_id": runtime_id,
                 "name": backend.label,
@@ -1035,6 +1061,10 @@ class BrowserManager:
                 "available": bool(enabled and backend.available),
                 "detail": ("内核运行时已停用" if not enabled
                            else backend.unavailable_reason),
+                "compat_auto_disable_spoofing": list(
+                    compat["auto_disable_spoofing"]),
+                "compat_note": str(compat["note"] or ""),
+                "compat_warnings": list(compat["warnings"]),
             })
         return rows
 
@@ -1115,10 +1145,19 @@ class BrowserManager:
         plan = try_proxy_plan(proxy)
         return plan.signature if plan else "direct"
 
+    def _runtime_version_for(self, effective_backend: str, runtime_id: str) -> str:
+        if effective_backend != FINGERPRINT_CHROMIUM_BACKEND:
+            return ""
+        backend = self._fingerprint_backends.get(runtime_id)
+        if backend is None:
+            return ""
+        return str(backend.version or "")
+
     @classmethod
     def _context_signature(
             cls, identity: Identity, effective_backend: str,
-            runtime_id: str, proxy_signature: str) -> str:
+            runtime_id: str, proxy_signature: str, *,
+            runtime_version: str = "") -> str:
         """Hash every setting that defines an account browser environment.
 
         The in-memory context cache is keyed by the database account id for
@@ -1136,6 +1175,7 @@ class BrowserManager:
                 profile_dir.expanduser().resolve())),
             "backend": effective_backend,
             "runtime_id": runtime_id,
+            "runtime_version": runtime_version,
             "proxy": proxy_signature,
             "identity_mode": identity.identity_mode,
             "ua": identity.ua,
@@ -1842,7 +1882,10 @@ class BrowserManager:
             plan = self._strict_proxy_plan(identity)
             proxy_signature = plan.signature if plan else "direct"
             signature = self._context_signature(
-                identity, effective_backend, runtime_id, proxy_signature)
+                identity, effective_backend, runtime_id, proxy_signature,
+                runtime_version=self._runtime_version_for(
+                    effective_backend, runtime_id),
+            )
             ctx = self._contexts.get(key)
             session = self._cdp_sessions.get(key)
             if ctx is not None and (
@@ -1916,7 +1959,10 @@ class BrowserManager:
                 # context_for() call misclassify the fresh context as stale and
                 # visibly close/reopen the browser once.
                 self._proxy_signature_by_key[key] = self._context_signature(
-                    identity, effective_backend, runtime_id, proxy_signature)
+                    identity, effective_backend, runtime_id, proxy_signature,
+                    runtime_version=self._runtime_version_for(
+                        effective_backend, runtime_id),
+                )
             self._last_used[key] = time.time()
             if key in self._cdp_sessions:
                 self._cdp_sessions[key].last_used = self._last_used[key]
@@ -1955,13 +2001,25 @@ class BrowserManager:
 
     async def probe_fingerprint_runtime(
             self, runtime_id: str, profile_root: str | Path) -> Dict[str, Any]:
-        """Launch one registered runtime with an isolated disposable profile."""
+        """Launch one registered runtime with an isolated disposable profile.
+
+        Besides basic navigator properties, exercises 2D Canvas (``getImageData`` /
+        ``toDataURL``) and WebGL (``readPixels``) pixel readbacks so upstream
+        renderer crash/freeze regressions (such as 150.0.7871.186 canvas noise
+        SIGSEGV) are caught directly during runtime verification.
+        """
         if self._pw is None:
             raise RuntimeError("浏览器管理器尚未启动")
         runtime_id = str(runtime_id or "").strip()
         status = self.backend_status(FINGERPRINT_CHROMIUM_BACKEND, runtime_id)
         if not status["available"]:
             raise BrowserBackendUnavailableError(str(status["detail"]))
+        backend = self._fingerprint_backends.get(runtime_id)
+        compat = (
+            backend.compat_profile
+            if backend is not None
+            else {"auto_disable_spoofing": (), "note": "", "warnings": ()}
+        )
         profile = Path(profile_root) / f"probe_{runtime_id}_{time.time_ns()}"
         identity = Identity(
             account_id=None,
@@ -1977,19 +2035,82 @@ class BrowserManager:
             context = await self._launch_persistent(identity, headless=False)
             pages = list(context.pages)
             page = pages[0] if pages else await context.new_page()
-            details = await page.evaluate("""() => ({
-                userAgent: navigator.userAgent,
-                platform: navigator.platform,
-                language: navigator.language,
-                webdriver: navigator.webdriver
-            })""")
+            try:
+                details = await asyncio.wait_for(
+                    page.evaluate("""() => {
+                        let canvasOk = false;
+                        let canvasLen = 0;
+                        try {
+                            const c = document.createElement('canvas');
+                            c.width = 120; c.height = 40;
+                            const ctx = c.getContext('2d');
+                            if (ctx) {
+                                ctx.fillStyle = '#f60';
+                                ctx.fillRect(4, 4, 64, 24);
+                                ctx.fillStyle = '#069';
+                                ctx.font = '14px Arial';
+                                ctx.fillText('CreatorHub-FP', 6, 22);
+                                const img = ctx.getImageData(0, 0, 120, 40);
+                                const url = c.toDataURL();
+                                canvasLen = url ? url.length : 0;
+                                canvasOk = Boolean(img && img.data && img.data.length === 120 * 40 * 4 && canvasLen > 64);
+                            }
+                        } catch (_) {
+                            canvasOk = false;
+                        }
+                        let webglOk = null;
+                        try {
+                            const gc = document.createElement('canvas');
+                            gc.width = 8; gc.height = 8;
+                            const gl = gc.getContext('webgl2') || gc.getContext('webgl');
+                            if (gl) {
+                                gl.clearColor(0.22, 0.51, 0.77, 1.0);
+                                gl.clear(gl.COLOR_BUFFER_BIT);
+                                const buf = new Uint8Array(8 * 8 * 4);
+                                gl.readPixels(0, 0, 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+                                webglOk = buf.length === 256;
+                            }
+                        } catch (_) {
+                            webglOk = false;
+                        }
+                        return {
+                            userAgent: navigator.userAgent,
+                            platform: navigator.platform,
+                            language: navigator.language,
+                            webdriver: navigator.webdriver,
+                            deviceMemory: navigator.deviceMemory ?? null,
+                            canvasOk,
+                            canvasLen,
+                            webglOk,
+                        };
+                    }"""),
+                    timeout=10.0,
+                )
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError(
+                    "内核启动后在 Canvas/WebGL 像素读回测试中无响应（渲染主线程卡死）；"
+                    "若为 150.0.7871.186 等受影响版本，请启用 --disable-spoofing=canvas 或回退至 148 内核。"
+                ) from exc
+            except Exception as exc:
+                hint = format_browser_launch_error(exc)
+                if hint:
+                    raise RuntimeError(hint) from exc
+                raise
             return {
                 "ok": True,
                 "runtime_id": runtime_id,
+                "version": str(backend.version or "") if backend is not None else "",
                 "user_agent": str((details or {}).get("userAgent") or ""),
                 "platform": str((details or {}).get("platform") or ""),
                 "language": str((details or {}).get("language") or ""),
                 "webdriver": (details or {}).get("webdriver"),
+                "device_memory": (details or {}).get("deviceMemory"),
+                "canvas_readback_ok": bool((details or {}).get("canvasOk")),
+                "webgl_readback_ok": (details or {}).get("webglOk"),
+                "compat_auto_disable_spoofing": list(
+                    compat["auto_disable_spoofing"]),
+                "compat_note": str(compat["note"] or ""),
+                "compat_warnings": list(compat["warnings"]),
             }
         finally:
             if context is not None:
@@ -2575,7 +2696,10 @@ class BrowserManager:
             if runtime_id:
                 self._runtime_by_key[identity.key] = runtime_id
             self._proxy_signature_by_key[identity.key] = self._context_signature(
-                identity, effective_backend, runtime_id, proxy_signature)
+                identity, effective_backend, runtime_id, proxy_signature,
+                runtime_version=self._runtime_version_for(
+                    effective_backend, runtime_id),
+            )
         with suppress(Exception):
             ctx.on("close", lambda *_: self._forget_closed_context(ctx))
         if minimized:

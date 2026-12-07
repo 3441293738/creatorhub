@@ -8,7 +8,12 @@ import os
 from sqlmodel import select
 
 from app import runtime as app_runtime
-from app.browser.runtime_catalog import discover_chromium_runtimes, runtime_metadata
+from app.browser.backends import fingerprint_runtime_compat
+from app.browser.runtime_catalog import (
+    detect_chromium_version,
+    discover_chromium_runtimes,
+    runtime_metadata,
+)
 from app.db import get_session
 from app.models import BrowserRuntime
 
@@ -24,14 +29,18 @@ def _browser_backend_status(requested: str, runtime_id: str = "") -> dict:
 
 def _browser_runtime_dict(runtime: BrowserRuntime) -> dict:
     path = Path(runtime.executable_path)
+    available = path.is_file()
+    version = str(runtime.version or "").strip()
+    if available and not version:
+        version = detect_chromium_version(path)
+    compat = fingerprint_runtime_compat(version)
     return {
         "id": runtime.id,
         "runtime_id": runtime.runtime_id,
         "name": runtime.name,
         "backend": runtime.backend,
-        "version": runtime.version,
-        "major": (runtime.version.split(".", 1)[0]
-                  if runtime.version else ""),
+        "version": version,
+        "major": (version.split(".", 1)[0] if version else ""),
         "executable_path": runtime.executable_path,
         "platform": runtime.platform,
         "allow_headless": runtime.allow_headless,
@@ -39,8 +48,11 @@ def _browser_runtime_dict(runtime: BrowserRuntime) -> dict:
         "is_default": runtime.is_default,
         "status": runtime.status,
         "last_error": runtime.last_error,
-        "available": path.is_file(),
+        "available": available,
         "file_sha256": runtime.file_sha256,
+        "compat_auto_disable_spoofing": list(compat["auto_disable_spoofing"]),
+        "compat_note": str(compat["note"] or ""),
+        "compat_warnings": list(compat["warnings"]),
         "last_checked_at": (runtime.last_checked_at.isoformat()
                             if runtime.last_checked_at else None),
         "created_at": (runtime.created_at.isoformat()
@@ -124,13 +136,29 @@ def _seed_browser_runtimes() -> list[dict]:
             logging.getLogger("creatorhub.startup").warning("指纹内核扫描失败 (%s): %s", root, exc)
 
     with get_session() as session:
-        existing = {
-            row.runtime_id: row
-            for row in session.exec(select(BrowserRuntime)).all()
-        }
+        existing_rows = session.exec(select(BrowserRuntime)).all()
+        existing = {row.runtime_id: row for row in existing_rows}
+        existing_by_path: dict[str, BrowserRuntime] = {}
+        for row in existing_rows:
+            norm_path = os.path.normcase(
+                str(Path(row.executable_path).expanduser().resolve()))
+            existing_by_path.setdefault(norm_path, row)
+            # 若磁盘上的内核被就地覆盖升级（例如 148 -> 150），实时刷新版本号，
+            # 避免已注册内核仍挂着旧版本号而漏掉对应版本兼容保护。
+            exe_path = Path(row.executable_path).expanduser()
+            if exe_path.is_file():
+                live_ver = detect_chromium_version(exe_path)
+                if live_ver and live_ver != row.version:
+                    old_ver = row.version
+                    row.version = live_ver
+                    if not row.name or row.name == f"Fingerprint Chromium {old_ver}":
+                        row.name = f"Fingerprint Chromium {live_ver}"
+                    session.add(row)
         configured_runtime_id = ""
         for runtime_id, item in discovered.items():
-            row = existing.get(runtime_id)
+            norm_item_path = os.path.normcase(
+                str(Path(item["executable_path"]).expanduser().resolve()))
+            row = existing.get(runtime_id) or existing_by_path.get(norm_item_path)
             if row is None:
                 row = BrowserRuntime(
                     runtime_id=runtime_id,
@@ -143,17 +171,19 @@ def _seed_browser_runtimes() -> list[dict]:
                 )
                 session.add(row)
                 existing[runtime_id] = row
+                existing_by_path[norm_item_path] = row
             else:
+                old_ver = row.version
                 row.version = item["version"]
                 row.executable_path = item["executable_path"]
                 row.file_sha256 = item["file_sha256"]
-                if not row.name:
+                if not row.name or row.name == f"Fingerprint Chromium {old_ver}":
                     row.name = item["name"]
                 session.add(row)
             if any(os.path.normcase(item["executable_path"])
                    == os.path.normcase(str(Path(path).expanduser().resolve()))
                    for path in configured_paths):
-                configured_runtime_id = runtime_id
+                configured_runtime_id = row.runtime_id
         session.commit()
 
         rows = session.exec(select(BrowserRuntime).order_by(BrowserRuntime.id)).all()

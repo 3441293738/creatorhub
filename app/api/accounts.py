@@ -323,13 +323,25 @@ async def account_browser_environment(account_id: int):
 def _account_fingerprint_payload(account: DouyinAccount) -> dict:
     effective_traits = {}
     effective_ua = account.ua or ""
+    compat_auto_disabled: list[str] = []
+    compat_note = ""
+    compat_warnings: list[str] = []
     if app_runtime.browser is not None:
         try:
             ident = app_runtime.browser.identity_for(account)
             effective_traits = resolve_effective_fingerprint_traits(ident)
             effective_ua = app_runtime.browser.direct_request_user_agent(ident)
+            snap = app_runtime.browser.environment_snapshot(ident, headless=False)
+            compat_auto_disabled = list(
+                snap.get("compat_auto_disable_spoofing") or [])
+            compat_note = str(snap.get("compat_note") or "")
+            compat_warnings = list(snap.get("compat_warnings") or [])
         except Exception:
             effective_traits = {}
+    user_disabled = [
+        value for value in account.fp_disable_spoofing.split(",") if value
+    ]
+    effective_disabled = list(dict.fromkeys([*user_disabled, *compat_auto_disabled]))
     return {
         "account_id": account.id,
         "fingerprint_id": (account.fp_seed or "")[:12],
@@ -363,8 +375,11 @@ def _account_fingerprint_payload(account: DouyinAccount) -> dict:
         "effective_ua": effective_ua,
         "gpu_vendor": account.fp_gpu_vendor,
         "gpu_renderer": account.fp_gpu_renderer,
-        "disable_spoofing": [
-            value for value in account.fp_disable_spoofing.split(",") if value],
+        "disable_spoofing": user_disabled,
+        "effective_disable_spoofing": effective_disabled,
+        "compat_auto_disable_spoofing": compat_auto_disabled,
+        "compat_note": compat_note,
+        "compat_warnings": compat_warnings,
         "language_mode": account.fp_language_mode,
         "timezone_mode": account.fp_timezone_mode,
         "viewport_mode": account.fp_viewport_mode,

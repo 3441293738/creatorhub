@@ -69,7 +69,8 @@ def detect_chromium_version(path: str | Path) -> str:
     if version and version != "0.0.0.0":
         return version
     # Portable archives normally keep the full build number in a parent or
-    # sibling directory (for example Application/148.0.7778.215/chrome.dll).
+    # sibling directory (for example Application/150.0.7871.186/chrome.dll or
+    # ungoogled-chromium_150.0.7871.186-1.1_windows_x64/chrome.exe).
     for parent in (executable.parent, *executable.parents[:3]):
         match = re.fullmatch(r"(\d{2,3}(?:\.\d+){1,3})", parent.name)
         if match:
@@ -83,6 +84,11 @@ def detect_chromium_version(path: str | Path) -> str:
             versions = []
         if versions:
             return sorted(versions, key=_version_tuple, reverse=True)[0]
+    for parent in (executable.parent, *executable.parents[:3]):
+        embedded = re.search(
+            r"(?<![0-9.])(\d{2,3}\.\d+\.\d+\.\d+)(?![0-9.])", parent.name)
+        if embedded:
+            return embedded.group(1)
     return ""
 
 

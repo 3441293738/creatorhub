@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -45,7 +46,17 @@ def _upsert_browser_runtime(
         enable_new: bool = True) -> tuple[BrowserRuntime, bool]:
     row = session.exec(select(BrowserRuntime).where(
         BrowserRuntime.runtime_id == item["runtime_id"])).first()
+    if row is None:
+        norm_target = os.path.normcase(
+            str(Path(item["executable_path"]).expanduser().resolve()))
+        for candidate in session.exec(select(BrowserRuntime)).all():
+            cand_path = os.path.normcase(
+                str(Path(candidate.executable_path).expanduser().resolve()))
+            if cand_path == norm_target:
+                row = candidate
+                break
     created = row is None
+    old_ver = "" if row is None else str(row.version or "")
     if row is None:
         row = BrowserRuntime(
             runtime_id=item["runtime_id"],
@@ -53,7 +64,11 @@ def _upsert_browser_runtime(
             platform=platform,
             allow_headless=allow_headless,
         )
-    row.name = str(name or row.name or item["name"]).strip()[:120]
+    auto_old_name = f"Fingerprint Chromium {old_ver}" if old_ver else ""
+    if str(name or "").strip():
+        row.name = str(name).strip()[:120]
+    elif not row.name or row.name == auto_old_name:
+        row.name = str(item["name"]).strip()[:120]
     row.version = item["version"]
     row.executable_path = item["executable_path"]
     row.file_sha256 = item["file_sha256"]
@@ -164,6 +179,7 @@ async def scan_browser_runtimes(body: BrowserRuntimeScanIn | None = None):
         raise HTTPException(400, errors[0])
     discovered = list(discovered_by_id.values())
     payloads = []
+    touched_ids: list[str] = []
     created_count = 0
     with get_session() as session:
         for item in discovered:
@@ -172,6 +188,7 @@ async def scan_browser_runtimes(body: BrowserRuntimeScanIn | None = None):
                 platform=app_runtime.cfg.engine.fingerprint_chromium_platform,
                 allow_headless=app_runtime.cfg.engine.fingerprint_chromium_allow_headless)
             payloads.append(browser_runtimes_service._browser_runtime_dict(row))
+            touched_ids.append(row.runtime_id)
             created_count += int(created)
         rows = session.exec(select(BrowserRuntime).order_by(BrowserRuntime.id)).all()
         if rows and not any(row.is_default and row.enabled for row in rows):
@@ -183,8 +200,7 @@ async def scan_browser_runtimes(body: BrowserRuntimeScanIn | None = None):
                 session.commit()
                 payloads = [browser_runtimes_service._browser_runtime_dict(row) for row in session.exec(
                     select(BrowserRuntime).where(
-                        BrowserRuntime.runtime_id.in_(
-                            [item["runtime_id"] for item in discovered]))).all()]
+                        BrowserRuntime.runtime_id.in_(touched_ids))).all()]
         default_id = next(
             (row.runtime_id for row in session.exec(select(BrowserRuntime)).all()
              if row.is_default and row.enabled), "")

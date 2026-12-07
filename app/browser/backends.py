@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .identity import Identity, resolve_effective_fingerprint_traits
+from .runtime_catalog import detect_chromium_version
 
 
 DEFAULT_BACKEND = "default"
@@ -60,6 +61,57 @@ class BrowserLaunchPlan:
     engine_controlled_identity: bool = False
     runtime_id: str = ""
     version: str = ""
+    compat_auto_disable_spoofing: tuple[str, ...] = ()
+    compat_warnings: tuple[str, ...] = ()
+
+
+def _parse_version_parts(version: str) -> tuple[int, int, int, int]:
+    parts: list[int] = []
+    for raw in str(version or "").strip().split(".")[:4]:
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    while len(parts) < 4:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], parts[3])
+
+
+def fingerprint_runtime_compat(version: str) -> dict[str, object]:
+    """Return known upstream compatibility guards for a Fingerprint Chromium build.
+
+    Upstream ``adryfish/fingerprint-chromium`` ``150.0.7871.186`` has an unfixed
+    canvas noise addressing regression that causes deterministic renderer
+    SIGSEGV / main-thread freezes on 2D ``getImageData`` / ``toDataURL`` and
+    WebGL ``readPixels`` whenever ``--fingerprint`` is active without
+    ``--disable-spoofing=canvas`` (upstream issues #94, #95, #104, #112, #114, #115).
+    """
+    ver = str(version or "").strip()
+    major, minor, build, patch = _parse_version_parts(ver)
+    affected_150_canvas_crash = (
+        major == 150
+        and (
+            build == 0
+            or (minor == 0 and build == 7871 and patch <= 186)
+        )
+    )
+    if affected_150_canvas_crash:
+        label_ver = ver or "150.0.7871.186"
+        return {
+            "auto_disable_spoofing": ("canvas",),
+            "note": "已自动启用 150 防崩保护（自动跳过 Canvas 噪点伪装）",
+            "warnings": (
+                f"已为 Fingerprint Chromium {label_ver} 自动启用 --disable-spoofing=canvas，"
+                "规避上游 Canvas/WebGL 像素读回（getImageData / readPixels / toDataURL）"
+                "导致的渲染进程崩溃或卡死；其余指纹隔离（UA/Client Hints、deviceMemory、"
+                "WebGL 硬件元数据、Audio、Font、ClientRects、时区、语言、WebRTC）保持启用。",
+            ),
+        }
+    return {
+        "auto_disable_spoofing": (),
+        "note": "",
+        "warnings": (),
+    }
 
 
 class BrowserRuntimeBackend(Protocol):
@@ -151,7 +203,14 @@ class FingerprintChromiumBackend:
         self._raw_path = str(executable_path or "").strip()
         self.allow_headless = bool(allow_headless)
         self.runtime_id = str(runtime_id or "").strip()
-        self.version = str(version or "").strip()
+        provided_version = str(version or "").strip()
+        detected_version = ""
+        path = self.executable_path
+        if path is not None and path.is_file():
+            detected_version = detect_chromium_version(path)
+        # 优先使用磁盘可执行文件的实时版本，避免就地覆盖升级内核（如 148 -> 150）后
+        # 仍沿用库里缓存的旧版本号而漏掉对应版本的防崩兼容保护。
+        self.version = detected_version or provided_version
         self.label = str(label or "").strip() or self.__class__.label
         requested_platform = str(platform or "auto").strip().lower()
         self.platform = (
@@ -161,6 +220,10 @@ class FingerprintChromiumBackend:
         )
         if self.platform not in {"windows", "linux", "macos"}:
             self.platform = _host_fingerprint_platform()
+
+    @property
+    def compat_profile(self) -> dict[str, object]:
+        return fingerprint_runtime_compat(self.version)
 
     @property
     def executable_path(self) -> Path | None:
@@ -235,12 +298,18 @@ class FingerprintChromiumBackend:
             if identity.fp_gpu_renderer:
                 args.append(
                     f"--fingerprint-gpu-renderer={identity.fp_gpu_renderer}")
+        compat = self.compat_profile
+        auto_disabled = tuple(compat["auto_disable_spoofing"])
+        compat_warnings = tuple(compat["warnings"])
         disabled = [
             value.strip().lower()
             for value in str(identity.fp_disable_spoofing or "").split(",")
             if value.strip().lower()
             in {"font", "audio", "canvas", "clientrects", "gpu"}
         ]
+        for module_name in auto_disabled:
+            if module_name not in disabled:
+                disabled.append(module_name)
         if disabled:
             args.append("--disable-spoofing=" + ",".join(dict.fromkeys(disabled)))
         args.extend(parse_extra_launch_args(identity.fp_extra_args))
@@ -255,4 +324,6 @@ class FingerprintChromiumBackend:
             engine_controlled_identity=True,
             runtime_id=self.runtime_id,
             version=self.version,
+            compat_auto_disable_spoofing=auto_disabled,
+            compat_warnings=compat_warnings,
         )
