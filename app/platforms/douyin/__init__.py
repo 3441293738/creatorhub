@@ -8,15 +8,12 @@ from .publish import publish_douyin
 from .open_cli import (
     DouyinOpenCliClient,
     cleanup_account_cli_auth,
-    cli_comment_to_parsed_record,
     find_douyin_open_cli,
     install_douyin_open_cli,
     is_account_cli_authorized,
     is_cli_meta_stale,
     list_authorized_account_ids,
-    normalize_cli_search_item,
     pick_authorized_cli_client,
-    publish_douyin_open_cli,
     read_account_cli_meta,
 )
 
@@ -27,9 +24,8 @@ __all__ = [
     "parse_self_user", "safe_title", "Aweme", "MediaItem",
     "resolve_sec_uid", "resolve_aweme_id", "looks_like_video", "QRLoginSession",
     "publish_douyin",
-    "DouyinOpenCliClient", "publish_douyin_open_cli", "find_douyin_open_cli",
+    "DouyinOpenCliClient", "find_douyin_open_cli",
     "cleanup_account_cli_auth", "read_account_cli_meta",
     "is_account_cli_authorized", "is_cli_meta_stale", "list_authorized_account_ids",
-    "pick_authorized_cli_client", "cli_comment_to_parsed_record",
-    "normalize_cli_search_item", "install_douyin_open_cli",
+    "pick_authorized_cli_client", "install_douyin_open_cli",
 ]

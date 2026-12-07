@@ -42,14 +42,6 @@ const CreatorHubDouyinCli = (() => {
     authPollingInFlight = false;
   }
 
-  function modeChipText(mode, enabled, flagOn) {
-    if (!enabled || !flagOn) return "未启用（浏览器）";
-    if (mode === "cli") return "仅官方 CLI";
-    if (mode === "hybrid") return "官方 CLI 优先";
-    if (mode === "api") return "网页 API";
-    return "仅浏览器（需切换）";
-  }
-
   function updateStep(stepIdx, statusClass, numText, descText) {
     const box = $(`dy-cli-step-${stepIdx}`);
     const num = $(`dy-cli-step-${stepIdx}-num`);
@@ -68,18 +60,11 @@ const CreatorHubDouyinCli = (() => {
     const installed = Boolean(data.installed);
     const enabled = Boolean(cfg.enabled);
     const authCount = Number(data.authorized_count || 0);
-    const pubMode = String(cfg.douyin_publish_mode || "browser");
-    const writeMode = String(cfg.douyin_write_mode || "browser");
-    const pubActive = enabled && cfg.use_for_publish !== false && (pubMode === "hybrid" || pubMode === "cli");
-    const cmtActive = enabled && cfg.use_for_comments_write !== false && (writeMode === "hybrid" || writeMode === "cli");
-    const anyReadActive = enabled && (
-      cfg.use_for_comments_read !== false
-      || cfg.use_for_account_works !== false
-      || cfg.use_for_search !== false
-      || cfg.use_for_health !== false
-      || cfg.use_for_transcript !== false
-    );
-    const needsPolicyUpgrade = installed && authCount > 0 && (!enabled || (!pubActive && !cmtActive));
+    const worksOn = cfg.use_for_account_works !== false;
+    const transcriptOn = cfg.use_for_transcript !== false;
+    const worksActive = enabled && worksOn;
+    const transcriptActive = enabled && transcriptOn;
+    const anyReadActive = worksActive || transcriptActive;
 
     // 1. 三步进度条
     updateStep(
@@ -94,17 +79,22 @@ const CreatorHubDouyinCli = (() => {
       authCount > 0 ? "✓" : "2",
       authCount > 0 ? `已有 ${authCount} 个抖音号授权` : "点击账号右侧「扫码授权」"
     );
+    const step3Desc = !enabled
+      ? "总开关未开启"
+      : (worksActive && transcriptActive)
+        ? "作品同步与文案直取已开启"
+        : worksActive
+          ? "已开启本账号作品同步"
+          : transcriptActive
+            ? "已开启视频文案直取"
+            : "未勾选任何加速场景";
     updateStep(
       3,
-      (enabled && (pubActive || cmtActive || anyReadActive) && !needsPolicyUpgrade)
+      (enabled && anyReadActive && authCount > 0)
         ? "is-done"
         : (installed && authCount > 0 ? "is-warn" : ""),
-      (enabled && !needsPolicyUpgrade && authCount > 0) ? "✓" : "3",
-      !enabled
-        ? "总开关未开启"
-        : (pubActive || cmtActive)
-          ? `${pubActive ? "投稿" : ""}${pubActive && cmtActive ? "与" : ""}${cmtActive ? "评论" : ""}已走官方 CLI`
-          : "发布与评论仍为仅浏览器"
+      (enabled && anyReadActive && authCount > 0) ? "✓" : "3",
+      step3Desc
     );
 
     // 2. 顶部环境状态条
@@ -114,12 +104,12 @@ const CreatorHubDouyinCli = (() => {
     const installBtn = $("dy-cli-install-btn");
 
     if (badge) {
-      if (installed && enabled && authCount > 0 && !needsPolicyUpgrade) {
+      if (installed && enabled && authCount > 0 && anyReadActive) {
         badge.className = "pill active";
         badge.textContent = `已生效 · ${authCount} 号已授权`;
-      } else if (installed && needsPolicyUpgrade) {
+      } else if (installed && authCount > 0 && (!enabled || !anyReadActive)) {
         badge.className = "pill pending";
-        badge.textContent = `待开启推荐策略`;
+        badge.textContent = "已授权 · 待开启场景";
       } else if (installed && enabled) {
         badge.className = "pill downloading";
         badge.textContent = "已启用 · 待扫码授权";
@@ -159,37 +149,14 @@ const CreatorHubDouyinCli = (() => {
       }
     }
 
-    // 3. 智能推荐横幅
-    const recBanner = $("dy-cli-recommend-banner");
-    if (recBanner) {
-      recBanner.hidden = !needsPolicyUpgrade;
-      if (needsPolicyUpgrade) {
-        const titleEl = $("dy-cli-recommend-title");
-        const descEl = $("dy-cli-recommend-desc");
-        if (titleEl) {
-          titleEl.textContent = !enabled
-            ? "账号已就绪，开启推荐配置即可生效"
-            : "就差最后一步：将发布与评论切换为官方 CLI 优先";
-        }
-        if (descEl) {
-          descEl.textContent = `已有 ${authCount} 个抖音号完成授权，但当前发布策略为「${pubMode === "browser" ? "仅浏览器" : pubMode}」、评论策略为「${writeMode === "browser" ? "仅浏览器" : writeMode}」。点击一键切换为「官方 CLI 优先（图文/草稿或失败自动回退浏览器）」。`;
-        }
-      }
-    }
-
-    // 4. 场景开关卡片
+    // 3. 场景开关卡片
     const setChecked = (id, val) => {
       const el = $(id);
       if (el) el.checked = Boolean(val);
     };
     setChecked("dy-cli-enabled", enabled);
-    setChecked("dy-cli-cap-publish", pubActive);
-    setChecked("dy-cli-cap-cmt-write", cmtActive);
-    setChecked("dy-cli-cap-cmt-read", cfg.use_for_comments_read !== false);
-    setChecked("dy-cli-cap-works", cfg.use_for_account_works !== false);
-    setChecked("dy-cli-cap-search", cfg.use_for_search !== false);
-    setChecked("dy-cli-cap-health", cfg.use_for_health !== false);
-    setChecked("dy-cli-cap-transcript", cfg.use_for_transcript !== false);
+    setChecked("dy-cli-cap-works", worksOn);
+    setChecked("dy-cli-cap-transcript", transcriptOn);
 
     const setCardState = (cardId, tagId, on, labelText) => {
       const c = $(cardId);
@@ -197,19 +164,12 @@ const CreatorHubDouyinCli = (() => {
       if (c) c.classList.toggle("is-on", Boolean(on));
       if (t) t.textContent = labelText;
     };
-    setCardState("dy-cli-card-publish", "dy-cli-tag-publish", pubActive, modeChipText(pubMode, enabled, cfg.use_for_publish !== false));
-    setCardState("dy-cli-card-cmt-write", "dy-cli-tag-cmt-write", cmtActive, modeChipText(writeMode, enabled, cfg.use_for_comments_write !== false));
-    setCardState("dy-cli-card-cmt-read", "dy-cli-tag-cmt-read", enabled && cfg.use_for_comments_read !== false, enabled && cfg.use_for_comments_read !== false ? "CLI 优先" : "未启用");
-    setCardState("dy-cli-card-works", "dy-cli-tag-works", enabled && cfg.use_for_account_works !== false, enabled && cfg.use_for_account_works !== false ? "CLI 优先" : "未启用");
-    setCardState("dy-cli-card-search", "dy-cli-tag-search", enabled && cfg.use_for_search !== false, enabled && cfg.use_for_search !== false ? "V3 搜索" : "未启用");
-    setCardState("dy-cli-card-health", "dy-cli-tag-health", enabled && cfg.use_for_health !== false, enabled && cfg.use_for_health !== false ? "免浏览器" : "未启用");
-    setCardState("dy-cli-card-transcript", "dy-cli-tag-transcript", enabled && cfg.use_for_transcript !== false, enabled && cfg.use_for_transcript !== false ? "免 ASR 加速" : "未启用");
+    setCardState("dy-cli-card-works", "dy-cli-tag-works", worksActive, worksActive ? "CLI 优先" : "未启用");
+    setCardState("dy-cli-card-transcript", "dy-cli-tag-transcript", transcriptActive, transcriptActive ? "免 ASR 加速" : "未启用");
 
-    // 5. 高级表单同步
+    // 4. 高级表单同步
     if ($("dy-cli-path")) $("dy-cli-path").value = cfg.binary_path || "";
     if ($("dy-cli-timeout")) $("dy-cli-timeout").value = String(cfg.timeout_seconds || 120);
-    if ($("dy-cli-pub-mode") && cfg.douyin_publish_mode) $("dy-cli-pub-mode").value = cfg.douyin_publish_mode;
-    if ($("dy-cli-write-mode") && cfg.douyin_write_mode) $("dy-cli-write-mode").value = cfg.douyin_write_mode;
     if (typeof csSyncAll === "function") csSyncAll();
 
     renderAccounts(Array.isArray(data.accounts) ? data.accounts : [], installed);
@@ -339,18 +299,14 @@ const CreatorHubDouyinCli = (() => {
       const oidText = acc.cli_open_id ? ` · OpenID ${acc.cli_open_id.slice(0, 12)}…` : "";
       const caps = acc.cli_capabilities || {};
       const capLabels = [
-        ["publish", "视频投稿"],
-        ["comment_write", "发评论"],
-        ["comment_read", "读评论"],
-        ["search", "关键词搜索"],
-        ["video_text", "文案直取"],
         ["video_list", "作品列表"],
+        ["video_text", "文案直取"],
       ];
       const capHtml = ok
         ? capLabels.map(([k, lb]) =>
           `<span class="dy-cli-cap-chip${caps[k] ? "" : " is-off"}">${caps[k] ? "✓" : "–"} ${esc(lb)}</span>`
         ).join("")
-        : `<span class="mut" style="font-size:12px">点击右侧「扫码授权」后自动解锁视频投稿、评论与文案直取</span>`;
+        : `<span class="mut" style="font-size:12px">点击右侧「扫码授权」后自动解锁本账号作品同步与视频文案直取</span>`;
 
       const disableAttr = installed ? "" : "disabled";
       const actionsHtml = ok
@@ -441,21 +397,9 @@ const CreatorHubDouyinCli = (() => {
   }
 
   async function onMasterToggle(checked) {
-    const cfg = state?.config || {};
-    const patch = { enabled: Boolean(checked) };
-    if (checked) {
-      if ((cfg.douyin_publish_mode || "browser") === "browser") {
-        patch.douyin_publish_mode = "hybrid";
-        patch.use_for_publish = true;
-      }
-      if ((cfg.douyin_write_mode || "browser") === "browser") {
-        patch.douyin_write_mode = "hybrid";
-        patch.use_for_comments_write = true;
-      }
-    }
     await patchConfig(
-      patch,
-      checked ? "已开启抖音官方 CLI（默认优先走 CLI，失败自动回退浏览器）" : "已关闭抖音官方 CLI 通道"
+      { enabled: Boolean(checked) },
+      checked ? "已开启抖音官方 CLI（作品同步与文案直取优先走官方 CLI，未命中自动回退）" : "已关闭抖音官方 CLI 通道"
     );
   }
 
@@ -465,51 +409,18 @@ const CreatorHubDouyinCli = (() => {
     if (on && !state?.config?.enabled) {
       patch.enabled = true;
     }
-    if (scene === "publish") {
-      patch.use_for_publish = on;
-      patch.douyin_publish_mode = on ? "hybrid" : "browser";
-    } else if (scene === "comment_write") {
-      patch.use_for_comments_write = on;
-      patch.douyin_write_mode = on ? "hybrid" : "browser";
-    } else if (scene === "comment_read") {
-      patch.use_for_comments_read = on;
-    } else if (scene === "works") {
+    if (scene === "works") {
       patch.use_for_account_works = on;
-    } else if (scene === "search") {
-      patch.use_for_search = on;
-    } else if (scene === "health") {
-      patch.use_for_health = on;
     } else if (scene === "transcript") {
       patch.use_for_transcript = on;
+    } else {
+      return;
     }
     const labels = {
-      publish: on ? "视频投稿已切换为官方 CLI 优先" : "视频投稿已切回创作中心浏览器",
-      comment_write: on ? "评论发表已切换为官方 CLI 优先" : "评论发表已切回浏览器模式",
-      comment_read: on ? "已开启作品与全网评论官方 CLI 抓取" : "已关闭作品与全网评论官方 CLI 抓取",
       works: on ? "已开启本账号作品官方 CLI 同步" : "已关闭本账号作品官方 CLI 同步",
-      search: on ? "已开启关键词爆款官方 V3 搜索采集" : "已关闭关键词爆款官方 V3 搜索采集",
-      health: on ? "已开启账号体检与粉丝快照官方 CLI 通道" : "已关闭账号体检官方 CLI 通道",
       transcript: on ? "已开启抖音视频文案快速通道" : "已关闭抖音视频文案快速通道",
     };
     await patchConfig(patch, labels[scene] || "已更新场景设置");
-  }
-
-  async function applyRecommended() {
-    const btn = $("dy-cli-recommend-btn");
-    await withBusy(btn, "应用中…", async () => {
-      await patchConfig({
-        enabled: true,
-        use_for_publish: true,
-        use_for_comments_write: true,
-        use_for_comments_read: true,
-        use_for_account_works: true,
-        use_for_search: true,
-        use_for_health: true,
-        use_for_transcript: true,
-        douyin_publish_mode: "hybrid",
-        douyin_write_mode: "hybrid",
-      }, "已应用推荐配置：官方 CLI 优先，图文/草稿与异常自动回退浏览器");
-    });
   }
 
   async function load({ refresh = false } = {}) {
@@ -530,15 +441,7 @@ const CreatorHubDouyinCli = (() => {
       enabled: Boolean($("dy-cli-enabled")?.checked),
       binary_path: String($("dy-cli-path")?.value || "").trim(),
       timeout_seconds: Math.max(15, Math.min(600, Number($("dy-cli-timeout")?.value || 120) || 120)),
-      douyin_publish_mode: String($("dy-cli-pub-mode")?.value || "hybrid"),
-      douyin_write_mode: String($("dy-cli-write-mode")?.value || "hybrid"),
     };
-    if (payload.douyin_publish_mode === "hybrid" || payload.douyin_publish_mode === "cli") {
-      payload.use_for_publish = true;
-    }
-    if (payload.douyin_write_mode === "hybrid" || payload.douyin_write_mode === "cli") {
-      payload.use_for_comments_write = true;
-    }
     const btn = $("dy-cli-save-btn");
     await withBusy(btn, "保存中", async () => {
       await patchConfig(payload, "抖音官方 CLI 高级配置已保存");
@@ -711,10 +614,9 @@ const CreatorHubDouyinCli = (() => {
         const res = await api(`/api/douyin/open-cli/accounts/${accountId}/probe`, { method: "POST" });
         probeResults.set(Number(accountId), res);
         if (res.ok) {
-          const nick = res.profile?.nickname ? `「${res.profile.nickname}」` : "";
-          toast(`官方 CLI 实测通过 ✓ ${nick}可正常读取资料、作品与评论`, "ok", 5000);
+          toast("官方 CLI 实测通过 ✓ 可正常读取本账号作品与视频文案", "ok", 5000);
         } else {
-          toast(`官方 CLI 探测未通过：${res.error || res.profile_error || "请查看下方明细"}`, "err", 6500);
+          toast(`官方 CLI 探测未通过：${res.error || res.own_works_error || res.video_text_error || "请查看下方明细"}`, "err", 6500);
         }
         await load();
       } catch (e) {
@@ -798,7 +700,6 @@ const CreatorHubDouyinCli = (() => {
     install,
     onMasterToggle,
     onSceneToggle,
-    applyRecommended,
     openAuthModal,
     closeAuthModal,
     copyVerificationUrl,

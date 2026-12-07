@@ -244,7 +244,6 @@ def update_health_check() -> int:
                 DouyinOpenCliClient,
                 is_cli_meta_stale,
                 pick_authorized_cli_client,
-                publish_douyin_open_cli,
             )
             from app.platforms.tiktok import TikTokNativeClient
             from app.platforms.bilibili import BilibiliClient, publish_bilibili, receive_bili_broadcast
@@ -312,7 +311,7 @@ def update_health_check() -> int:
             from imageio_ffmpeg import get_ffmpeg_exe
             import webview
             channels_js = Path(app_pkg.__file__).parent / "platforms" / "channels" / "js"
-            assert app and UploadProgressTracker and attach_upload_activity_monitor and DouyinClient and DouyinOpenCliClient and publish_douyin_open_cli and pick_authorized_cli_client and is_cli_meta_stale and TikTokNativeClient and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
+            assert app and UploadProgressTracker and attach_upload_activity_monitor and DouyinClient and DouyinOpenCliClient and pick_authorized_cli_client and is_cli_meta_stale and TikTokNativeClient and LocalCaManager and open_or_focus_wechat and BilibiliClient and receive_bili_broadcast and publish_bilibili and RednoteApiClient and publish_rednote_browser
             assert douyin_cli_settings.export_douyin_cli_settings and api_douyin_cli.router
             assert InstagramClient and publish_instagram
             assert TwitterClient and publish_twitter

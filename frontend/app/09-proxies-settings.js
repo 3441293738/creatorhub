@@ -719,14 +719,14 @@ async function delAccount(id) {
 // ─── API 兼容矩阵 / 多账号环境隔离 ───
 let TRANSPORT_MATRIX = null;
 function transportModeLabel(mode) {
-  return ({ api: "API 直连", browser: "浏览器", hybrid: "API / CLI → 浏览器回退",
-    cli: "官方 CLI", auto: "原生协议优先", protocol: "仅原生协议",
+  return ({ api: "API 直连", browser: "浏览器", hybrid: "API → 浏览器回退",
+    auto: "原生协议优先", protocol: "仅原生协议",
     manual: "人工草稿", unavailable: "当前不可用", deferred: "已暂缓" })[mode] || mode || "未知";
 }
 function transportModeTag(mode) {
   const safe = ["api", "browser", "hybrid", "manual", "unavailable", "deferred"].includes(mode)
     ? mode
-    : (mode === "cli" ? "api" : "manual");
+    : "manual";
   return `<span class="transport-mode ${safe}">${esc(transportModeLabel(mode))}</span>`;
 }
 function transportSupportTag(enabled, label) {

@@ -186,10 +186,6 @@ async def install_douyin_open_cli_api(body: DouyinCliInstallIn = Body(default_fa
     patch: dict[str, Any] = {"binary_path": result["binary_path"]}
     if body.enable_after_install:
         patch["enabled"] = True
-        if str(getattr(app_runtime.cfg.engine, "douyin_publish_mode", "browser") or "browser").lower() == "browser":
-            patch["douyin_publish_mode"] = "hybrid"
-        if str(getattr(app_runtime.cfg.engine, "douyin_write_mode", "browser") or "browser").lower() == "browser":
-            patch["douyin_write_mode"] = "hybrid"
     try:
         save_douyin_cli_settings(app_runtime.cfg, patch)
     except Exception:
@@ -237,7 +233,7 @@ async def douyin_open_cli_auth_logout(account_id: int):
 
 @router.post("/api/douyin/open-cli/accounts/{account_id}/probe")
 async def douyin_open_cli_account_probe(account_id: int):
-    """对该账号执行只读连通探测（资料 + 作品列表 + 评论读取），返回逐项实测结果。"""
+    """对该账号执行只读连通探测（本账号作品列表 + 视频文案直取 + 权限摘要），返回逐项实测结果。"""
     acc_info = _require_douyin_account(account_id)
     cli = _client_for(account_id)
     st = await cli.auth_status()
@@ -247,69 +243,70 @@ async def douyin_open_cli_account_probe(account_id: int):
         return {"ok": False, "account": acc_info, "auth": st, "checks": [], "error": "该账号尚未完成官方 CLI 扫码授权"}
 
     checks: list[dict[str, Any]] = []
-    profile, prof_err = await cli.fetch_self_profile()
-    if profile and not prof_err:
-        checks.append({
-            "key": "profile",
-            "label": "账号资料",
-            "ok": True,
-            "detail": f"{profile.get('nickname') or acc_info['nickname']} · {profile.get('follower_count', 0)} 粉丝 · {profile.get('aweme_count', 0)} 作品",
-        })
-    else:
-        checks.append({
-            "key": "profile",
-            "label": "账号资料",
-            "ok": False,
-            "detail": prof_err or "读取失败",
-        })
-
     works, works_err = await cli.fetch_own_videos(max_pages=1, count=5)
     if not works_err:
         checks.append({
             "key": "works",
-            "label": "作品列表",
+            "label": "本账号作品列表",
             "ok": True,
-            "detail": f"抽检获取到 {len(works)} 条作品",
+            "detail": f"抽检获取到 {len(works)} 条作品" if works else "接口连通正常（当前账号暂无已发布作品）",
         })
     else:
         checks.append({
             "key": "works",
-            "label": "作品列表",
+            "label": "本账号作品列表",
             "ok": False,
             "detail": works_err,
         })
 
-    sample_comment_err = ""
+    text_ok = True
+    text_err = ""
     if works:
         sample_vid = works[0]["item_id"]
-        cmts, sample_comment_err = await cli.fetch_comments(sample_vid, max_pages=1, page_size=5, with_replies=False)
-        checks.append({
-            "key": "comments",
-            "label": "作品评论",
-            "ok": not sample_comment_err,
-            "detail": f"可正常读取（抽检 {len(cmts)} 条）" if not sample_comment_err else sample_comment_err,
-        })
+        sample_text, text_err = await cli.fetch_video_text(sample_vid)
+        if sample_text and not text_err:
+            checks.append({
+                "key": "video_text",
+                "label": "视频文案直取",
+                "ok": True,
+                "detail": f"可正常直取（抽检 {len(sample_text)} 字）",
+            })
+        elif text_err == "empty_text" or "not available" in text_err.lower():
+            checks.append({
+                "key": "video_text",
+                "label": "视频文案直取",
+                "ok": True,
+                "detail": "接口连通正常（抽检作品暂未收录高质文案，提取时将自动回退本地转写）",
+            })
+            text_err = ""
+        else:
+            text_ok = False
+            checks.append({
+                "key": "video_text",
+                "label": "视频文案直取",
+                "ok": False,
+                "detail": text_err or "读取失败",
+            })
 
     caps = st.get("capabilities") or {}
-    has_write_and_search = bool(caps.get("publish") and caps.get("comment_write") and caps.get("search"))
+    has_read_scopes = bool(caps.get("video_list") and caps.get("video_text"))
     checks.append({
-        "key": "write_scopes",
-        "label": "投稿 / 评论 / 搜索授权",
-        "ok": has_write_and_search,
+        "key": "scopes",
+        "label": "作品列表 / 文案直取授权",
+        "ok": has_read_scopes,
         "detail": (
-            "已授予投稿、评论写入与 V3 搜索权限"
-            if has_write_and_search
-            else "部分增强权限缺失，可点击重新授权补全"
+            "已授予本账号作品同步与视频文案直取权限"
+            if has_read_scopes
+            else "部分开放权限缺失，可点击重新授权补全"
         ),
     })
 
     return {
-        "ok": bool(profile is not None and not prof_err and not works_err),
+        "ok": bool(not works_err and text_ok and has_read_scopes),
         "account": acc_info,
         "auth": st,
-        "profile": profile,
-        "profile_error": prof_err,
         "own_works_sample_count": len(works),
         "own_works_error": works_err,
+        "video_text_error": text_err,
         "checks": checks,
     }

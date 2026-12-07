@@ -102,21 +102,15 @@ class EngineConfig:
     douyin_followers_mode: str = "hybrid"    # hybrid | api | browser
     douyin_dm_sync_mode: str = "hybrid"      # hybrid | api | browser
     douyin_creator_danmaku_mode: str = "hybrid"  # hybrid | api | browser
-    douyin_publish_mode: str = "browser"     # browser | hybrid | cli | api
-    # browser=页面写入(默认推荐，真机拟人交互)；cli=官方 douyin-open-cli 优先(评论走官方开放接口)；
-    # api=仅网页 HTTP/imapi；hybrid=官方 CLI / API 优先、明确拒绝时页面回退。
+    douyin_publish_mode: str = "browser"     # browser (api reserved)
+    # browser=页面写入(默认推荐，真机拟人交互)；api=仅网页 HTTP/imapi；hybrid=API 优先、明确拒绝时页面回退。
     # 不确定的网络结果一律不回退，避免重复提交非幂等写请求。
     douyin_write_mode: str = "browser"       # 默认真机浏览器写入，避免无 DTrait 直连高频触发风控
-    # ── 抖音官方开放 CLI (douyin-open-cli) 可选增强通道 ──
+    # ── 抖音官方开放 CLI (douyin-open-cli) 可选只读增强通道（本账号作品列表 + 视频文案直取） ──
     douyin_open_cli_enabled: bool = False
     douyin_open_cli_path: str = ""
-    douyin_open_cli_use_for_publish: bool = True
-    douyin_open_cli_use_for_comments_write: bool = True
-    douyin_open_cli_use_for_comments_read: bool = True
     douyin_open_cli_use_for_transcript: bool = True
     douyin_open_cli_use_for_account_works: bool = True
-    douyin_open_cli_use_for_search: bool = True
-    douyin_open_cli_use_for_health: bool = True
     douyin_open_cli_timeout_seconds: int = 120
     xhs_keyword_gap_seconds: float = 10.0    # 同一任务相邻关键词的最小停顿
     xhs_item_gap_seconds: float = 2.5         # 相邻详情/评论读取的最小停顿
@@ -316,7 +310,7 @@ def load_config(path: str | None = None) -> Config:
                 ("douyin_publish_mode", "browser"),
                 ("douyin_write_mode", "browser")):
             mode = str(getattr(cfg.engine, name, default) or default).strip().lower()
-            setattr(cfg.engine, name, mode if mode in {"hybrid", "api", "browser", "cli"}
+            setattr(cfg.engine, name, mode if mode in {"hybrid", "api", "browser"}
                     else default)
         cfg.engine.douyin_open_cli_enabled = bool(cfg.engine.douyin_open_cli_enabled)
         cfg.engine.douyin_open_cli_path = str(cfg.engine.douyin_open_cli_path or "").strip()

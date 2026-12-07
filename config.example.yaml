@@ -32,13 +32,13 @@ engine:
   douyin_followers_mode: hybrid    # 粉丝同步:hybrid/API/browser
   douyin_dm_sync_mode: hybrid      # 私信会话同步:hybrid/API/browser
   douyin_creator_danmaku_mode: hybrid # 本账号作品弹幕:hybrid/API/browser
-  douyin_publish_mode: browser     # browser=创作中心浏览器(默认);hybrid=官方CLI优先(视频)/失败回退浏览器;cli=仅官方CLI
-  douyin_write_mode: browser       # browser=仅真机浏览器(默认推荐,防风控);cli=官方CLI优先(评论);hybrid=CLI/API优先失败回退;api=仅网页API
-  douyin_open_cli_enabled: false   # 是否启用抖音官方 douyin-open-cli 增强通道(也可在「设置 → 抖音官方 CLI」可视化开关)
+  douyin_publish_mode: browser     # 发布当前仅 browser
+  douyin_write_mode: browser       # browser=仅真机浏览器拟人操作(默认推荐,防风控);hybrid=API优先失败回退页面;api=仅API
+  douyin_open_cli_enabled: false   # 是否启用抖音官方 douyin-open-cli 只读增强通道(本账号作品列表同步与视频文案直取)
   douyin_open_cli_path: ""         # 可选:自定义 douyin-open-cli 可执行文件路径(留空自动探测)
-  douyin_open_cli_use_for_search: true  # 关键词爆款采集是否优先走官方 V3 搜索
-  douyin_open_cli_use_for_health: true  # 账号日常体检与每日粉丝快照是否优先走官方 user profile
-  douyin_open_cli_timeout_seconds: 120  # 官方 CLI 单次命令/上传超时(秒)
+  douyin_open_cli_use_for_account_works: true  # 本账号作品列表同步是否优先走官方 video list
+  douyin_open_cli_use_for_transcript: true     # 抖音视频文案提取是否优先走官方 video text
+  douyin_open_cli_timeout_seconds: 120  # 官方 CLI 单次命令超时(秒)
   xhs_keyword_gap_seconds: 10     # 同一任务相邻关键词的最小停顿
   xhs_item_gap_seconds: 2.5       # 相邻详情/评论读取的最小停顿
   xhs_request_jitter: 0.35        # 小红书读取停顿的正向随机抖动比例

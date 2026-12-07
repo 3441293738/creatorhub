@@ -12439,22 +12439,13 @@
                     </select>
                   </div>
                   <div class="form-field">
-                    <label for="engine-douyin_publish_mode">作品发布通道</label>
-                    <select id="engine-douyin_publish_mode" name="douyin_publish_mode" disabled title="视频投稿与自定义封面可走抖音官方 CLI；图文与存草稿箱固定走创作中心浏览器">
-                      <option value="browser">仅创作中心浏览器（默认）</option>
-                      <option value="hybrid">官方 CLI 优先（视频），图文/草稿/失败回退浏览器</option>
-                      <option value="cli">仅官方 CLI（免开浏览器，仅支持普通视频投稿）</option>
-                    </select>
-                  </div>
-                  <div class="form-field">
                     <label for="engine-douyin_write_mode">评论、关注与私信写入</label>
-                    <select id="engine-douyin_write_mode" name="douyin_write_mode" disabled title="推荐走真实浏览器或官方 CLI；选择官方 CLI 时评论发表与回复直接走抖音开放接口，免开浏览器">
+                    <select id="engine-douyin_write_mode" name="douyin_write_mode" disabled title="推荐走真实浏览器模拟操作以对齐原生签名栈、降低风控概率；作品发布固定走创作中心浏览器">
                       <option value="browser">仅浏览器模拟操作（推荐 · 防风控）</option>
-                      <option value="hybrid">CLI / API 优先，明确失败回退浏览器</option>
-                      <option value="cli">官方 CLI 优先（评论走官方接口，免开浏览器）</option>
-                      <option value="api">仅网页 API 直连（不打开浏览器）</option>
+                      <option value="hybrid">API 优先，明确失败回退浏览器</option>
+                      <option value="api">仅 API 直连（不打开浏览器）</option>
                     </select>
-                    <p class="field-help">开启官方 CLI 并扫码授权后，视频投稿、评论与文案提取可走抖音官方开放接口。<a class="channels-inline-jump" href="#douyin-cli-card" onclick="event.preventDefault();openDouyinCliSettings()">前往抖音官方 CLI 配置 →</a></p>
+                    <p class="field-help">开启官方 CLI 并扫码授权后，本账号作品同步与视频文案提取可走抖音官方开放接口。<a class="channels-inline-jump" href="#douyin-cli-card" onclick="event.preventDefault();openDouyinCliSettings()">前往抖音官方 CLI 配置 →</a></p>
                   </div>
                   <details class="eng-sub-details">
                     <summary>细分：本账号资料、粉丝、私信与弹幕读取通道</summary>
@@ -12722,7 +12713,7 @@
   <div class="card" id="douyin-cli-card" data-section="douyin-cli">
     <div class="card-head">
       <span class="card-ic"><svg aria-hidden="true"><use href="#i-bolt"/></svg></span>
-      <h2>抖音官方 CLI <span class="sub">douyin-open-cli · 三步开启官方稳定投稿、评论与文案直取</span></h2>
+      <h2>抖音官方 CLI <span class="sub">douyin-open-cli · 三步开启官方本账号作品同步与视频文案直取</span></h2>
     </div>
     <div class="stack">
       <!-- 1. 三步上手进度条 -->
@@ -12757,7 +12748,7 @@
           <div class="dy-cli-hero-meta">
             <div class="dy-cli-hero-title">
               <span id="dy-cli-hero-label">抖音官方开放 CLI</span>
-              <span class="dy-cli-ver-tag" id="dy-cli-ver-tag" hidden>v1.0.0</span>
+              <span class="dy-cli-ver-tag" id="dy-cli-ver-tag" hidden>v1.0.12</span>
             </div>
             <div class="dy-cli-path-line" id="dy-cli-summary-text" title="">正在检测本机 douyin-open-cli 安装与账号授权状态…</div>
           </div>
@@ -12766,15 +12757,6 @@
           <button type="button" class="ghost sm" onclick="CreatorHubDouyinCli.load({ refresh: true })"><svg aria-hidden="true"><use href="#i-refresh"/></svg>刷新状态</button>
           <button type="button" class="sm" id="dy-cli-install-btn" onclick="CreatorHubDouyinCli.install()"><svg aria-hidden="true"><use href="#i-download"/></svg>一键安装官方 CLI</button>
         </div>
-      </div>
-
-      <!-- 智能引导提示条（例如：已安装已授权但发布/评论仍停留在仅浏览器时一键应用推荐策略） -->
-      <div class="dy-cli-callout" id="dy-cli-recommend-banner" hidden>
-        <div class="dy-cli-callout-copy">
-          <b id="dy-cli-recommend-title">就差最后一步：切换为官方 CLI 优先模式</b>
-          <span id="dy-cli-recommend-desc">你已完成安装和账号授权，但当前发布与评论策略仍为「仅浏览器」。点击右侧按钮一键切换为推荐配置（官方 CLI 优先，图文/草稿或异常时自动回退浏览器）。</span>
-        </div>
-        <button type="button" class="sm" id="dy-cli-recommend-btn" onclick="CreatorHubDouyinCli.applyRecommended()"><svg aria-hidden="true"><use href="#i-check"/></svg>一键开启推荐配置</button>
       </div>
 
       <!-- 3. 账号授权管理（置前，直观可测；多号自动启用筛选、搜索与限高滚动） -->
@@ -12811,45 +12793,12 @@
         <label class="switch-row" for="dy-cli-enabled">
           <input type="checkbox" id="dy-cli-enabled" onchange="CreatorHubDouyinCli.onMasterToggle(this.checked)">
           <span class="switch-copy">
-            <b>启用抖音官方 CLI 增强通道（总开关）</b>
-            <span>开启后，下方勾选的场景对已扫码授权的抖音账号优先走官方 OpenAPI（不依赖网页签名与页面改版），不支持的场景自动回退浏览器。</span>
+            <b>启用抖音官方 CLI 只读增强通道（总开关）</b>
+            <span>开启后，下方勾选的场景对已扫码授权的抖音账号优先走官方 OpenAPI（不依赖网页签名与页面改版），未命中或异常时自动回退原生通道。</span>
           </span>
         </label>
 
         <div class="dy-cli-scene-grid" id="dy-cli-scene-grid">
-          <label class="dy-cli-scene-card" id="dy-cli-card-publish" for="dy-cli-cap-publish">
-            <input type="checkbox" id="dy-cli-cap-publish" checked onchange="CreatorHubDouyinCli.onSceneToggle('publish', this.checked)">
-            <div class="dy-cli-scene-body">
-              <div class="dy-cli-scene-top">
-                <b>视频投稿与自定义封面</b>
-                <span class="dy-cli-scene-tag" id="dy-cli-tag-publish">浏览器</span>
-              </div>
-              <span class="dy-cli-scene-desc">纯视频与封面免开浏览器直发；图文作品与存草稿箱自动回退创作中心浏览器。</span>
-            </div>
-          </label>
-
-          <label class="dy-cli-scene-card" id="dy-cli-card-cmt-write" for="dy-cli-cap-cmt-write">
-            <input type="checkbox" id="dy-cli-cap-cmt-write" checked onchange="CreatorHubDouyinCli.onSceneToggle('comment_write', this.checked)">
-            <div class="dy-cli-scene-body">
-              <div class="dy-cli-scene-top">
-                <b>评论发表与回复</b>
-                <span class="dy-cli-scene-tag" id="dy-cli-tag-cmt-write">浏览器</span>
-              </div>
-              <span class="dy-cli-scene-desc">一级评论与二级回复优先走官方接口，免弹浏览器窗口，明确拒绝时按策略回退。</span>
-            </div>
-          </label>
-
-          <label class="dy-cli-scene-card" id="dy-cli-card-cmt-read" for="dy-cli-cap-cmt-read">
-            <input type="checkbox" id="dy-cli-cap-cmt-read" checked onchange="CreatorHubDouyinCli.onSceneToggle('comment_read', this.checked)">
-            <div class="dy-cli-scene-body">
-              <div class="dy-cli-scene-top">
-                <b>作品与全网评论抓取 / 监控</b>
-                <span class="dy-cli-scene-tag" id="dy-cli-tag-cmt-read">已开启</span>
-              </div>
-              <span class="dy-cli-scene-desc">本账号作品评论、关键词爆款评论采集与评论截流监控优先走官方稳定分页，免吃验证码。</span>
-            </div>
-          </label>
-
           <label class="dy-cli-scene-card" id="dy-cli-card-works" for="dy-cli-cap-works">
             <input type="checkbox" id="dy-cli-cap-works" checked onchange="CreatorHubDouyinCli.onSceneToggle('works', this.checked)">
             <div class="dy-cli-scene-body">
@@ -12857,33 +12806,11 @@
                 <b>本账号作品列表同步</b>
                 <span class="dy-cli-scene-tag" id="dy-cli-tag-works">已开启</span>
               </div>
-              <span class="dy-cli-scene-desc">同步已发布作品标题、封面与互动数据，稳定不吃网页版风控。</span>
+              <span class="dy-cli-scene-desc">调用官方 <code>video list</code> 同步已发布作品标题、封面与互动数据，稳定不吃网页版风控。</span>
             </div>
           </label>
 
-          <label class="dy-cli-scene-card" id="dy-cli-card-search" for="dy-cli-cap-search">
-            <input type="checkbox" id="dy-cli-cap-search" checked onchange="CreatorHubDouyinCli.onSceneToggle('search', this.checked)">
-            <div class="dy-cli-scene-body">
-              <div class="dy-cli-scene-top">
-                <b>关键词爆款搜索采集</b>
-                <span class="dy-cli-scene-tag" id="dy-cli-tag-search">已开启</span>
-              </div>
-              <span class="dy-cli-scene-desc">关键词采集优先走官方 V3 搜索（按点赞/时间筛选、零验证码），下载无水印原片时按需补全。</span>
-            </div>
-          </label>
-
-          <label class="dy-cli-scene-card" id="dy-cli-card-health" for="dy-cli-cap-health">
-            <input type="checkbox" id="dy-cli-cap-health" checked onchange="CreatorHubDouyinCli.onSceneToggle('health', this.checked)">
-            <div class="dy-cli-scene-body">
-              <div class="dy-cli-scene-top">
-                <b>账号体检与粉丝数据快照</b>
-                <span class="dy-cli-scene-tag" id="dy-cli-tag-health">已开启</span>
-              </div>
-              <span class="dy-cli-scene-desc">日常体检与每日粉丝/作品/获赞趋势快照直连官方 <code>user profile</code>，免开浏览器、零风控。</span>
-            </div>
-          </label>
-
-          <label class="dy-cli-scene-card is-wide" id="dy-cli-card-transcript" for="dy-cli-cap-transcript">
+          <label class="dy-cli-scene-card" id="dy-cli-card-transcript" for="dy-cli-cap-transcript">
             <input type="checkbox" id="dy-cli-cap-transcript" checked onchange="CreatorHubDouyinCli.onSceneToggle('transcript', this.checked)">
             <div class="dy-cli-scene-body">
               <div class="dy-cli-scene-top">
@@ -12896,37 +12823,20 @@
         </div>
       </div>
 
-      <!-- 5. 高级设置（默认折叠：精细策略、自定义路径与超时） -->
+      <!-- 5. 高级设置（默认折叠：自定义路径与超时） -->
       <details class="collection-advanced" id="dy-cli-advanced">
-        <summary>高级选项：精细路由模式（混合 / 仅 CLI）、自定义路径与超时</summary>
+        <summary>高级选项：自定义路径与命令超时</summary>
         <div class="collection-advanced-body stack">
           <div class="form-grid cols-2">
-            <div class="form-field">
-              <label for="dy-cli-pub-mode">抖音作品发布精细策略</label>
-              <select id="dy-cli-pub-mode">
-                <option value="hybrid">官方 CLI 优先（视频），图文/草稿/失败回退浏览器（推荐）</option>
-                <option value="cli">仅官方 CLI（绝不开浏览器，仅支持普通视频）</option>
-                <option value="browser">仅创作中心浏览器</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label for="dy-cli-write-mode">抖音评论写入精细策略</label>
-              <select id="dy-cli-write-mode">
-                <option value="hybrid">CLI / API 优先，明确失败回退浏览器（推荐）</option>
-                <option value="cli">仅官方 CLI（评论免开浏览器）</option>
-                <option value="browser">仅浏览器模拟操作</option>
-                <option value="api">仅网页 API 直连</option>
-              </select>
-            </div>
             <div class="form-field">
               <label for="dy-cli-path">自定义 CLI 可执行文件路径（可选）</label>
               <input id="dy-cli-path" placeholder="留空自动探测默认安装目录或系统 PATH">
               <div class="field-help">参考 <a href="https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md" target="_blank" rel="noopener noreferrer">官方安装指南</a>。</div>
             </div>
             <div class="form-field">
-              <label for="dy-cli-timeout">单次命令 / 上传超时（秒）</label>
+              <label for="dy-cli-timeout">单次命令超时（秒）</label>
               <input id="dy-cli-timeout" type="number" min="15" max="600" step="5" value="120">
-              <div class="field-help">大视频上传建议 120–300 秒；写操作超时后绝不自动重发。</div>
+              <div class="field-help">默认 120 秒；网络波动较大时可适当调高。</div>
             </div>
           </div>
           <div class="form-actions">
@@ -12937,7 +12847,7 @@
       </details>
 
       <div class="dy-cli-note">
-        <b>说明与边界</b>：他人主页监控、无水印下载、私信与弹幕仍由 CreatorHub 原生引擎提供。CLI 登录会通过字节 PC 设备 SDK 采集本机硬件指纹，推荐用于<b>个人/自营核心号</b>，不建议用于高频多号营销矩阵。详见 <a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener noreferrer">抖音 CLI 开放接口使用说明</a>。
+        <b>说明与边界</b>：抖音官方 <code>douyin-open-cli</code> 当前仅开放<b>本账号作品列表同步</b>与<b>视频文案直取</b>两项只读能力；作品发布、评论读写、关键词搜索、账号体检、他人主页监控、无水印下载、私信与弹幕均由 CreatorHub 原生引擎提供。CLI 登录会通过字节 PC 设备 SDK 采集本机硬件指纹，推荐用于<b>个人/自营核心号</b>，不建议用于高频多号营销矩阵。详见 <a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noopener noreferrer">抖音 CLI 开放接口使用说明</a>。
       </div>
     </div>
   </div>

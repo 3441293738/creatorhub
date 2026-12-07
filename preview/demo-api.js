@@ -320,19 +320,12 @@
 
   const demoDouyinCli = {
     installed: true,
-    version: "1.0.0",
+    version: "1.0.12",
     binary_path: "C:\\Users\\Demo\\AppData\\Local\\douyin-open-cli\\bin\\douyin-open-cli.exe",
     enabled: true,
-    use_for_publish: true,
-    use_for_comments_write: true,
-    use_for_comments_read: true,
     use_for_account_works: true,
-    use_for_search: true,
-    use_for_health: true,
     use_for_transcript: true,
     timeout_seconds: 120,
-    douyin_publish_mode: "hybrid",
-    douyin_write_mode: "hybrid",
     authorized_ids: new Set([1]),
   };
 
@@ -354,7 +347,7 @@
         cli_expires_at: authed ? iso(-3600 * 5) : "",
         cli_token_expired: false,
         cli_capabilities: authed
-          ? { publish: true, comment_write: true, comment_read: true, video_list: true, video_text: true, search: true }
+          ? { video_list: true, video_text: true }
           : {},
         cli_checked_at: iso(120) + "Z",
       };
@@ -373,16 +366,9 @@
         binary_path: "",
         resolved_binary_path: demoDouyinCli.binary_path,
         installed: demoDouyinCli.installed,
-        use_for_publish: demoDouyinCli.use_for_publish,
-        use_for_comments_write: demoDouyinCli.use_for_comments_write,
-        use_for_comments_read: demoDouyinCli.use_for_comments_read,
         use_for_account_works: demoDouyinCli.use_for_account_works,
-        use_for_search: demoDouyinCli.use_for_search,
-        use_for_health: demoDouyinCli.use_for_health,
         use_for_transcript: demoDouyinCli.use_for_transcript,
         timeout_seconds: demoDouyinCli.timeout_seconds,
-        douyin_publish_mode: demoDouyinCli.douyin_publish_mode,
-        douyin_write_mode: demoDouyinCli.douyin_write_mode,
         saved_fields: ["douyin_open_cli_enabled"],
       },
       authorized_count: dyAccounts.filter(a => a.cli_logged_in).length,
@@ -1052,12 +1038,10 @@
       return {
         ok: true,
         account: { id: acc.id, nickname: acc.nickname, douyin_id: acc.douyin_id },
-        profile: { nickname: acc.nickname, follower_count: acc.follower_count, aweme_count: acc.aweme_count },
         checks: [
-          { key: "profile", label: "账号资料", ok: true, detail: `${acc.nickname} · ${acc.follower_count} 粉丝 · ${acc.aweme_count} 作品` },
-          { key: "works", label: "作品列表", ok: true, detail: "抽检获取到 5 条公开作品" },
-          { key: "comments", label: "作品评论", ok: true, detail: "可正常读取（抽检 3 条）" },
-          { key: "write_scopes", label: "投稿 / 评论 / 搜索授权", ok: true, detail: "已授予投稿、评论写入与 V3 搜索权限" },
+          { key: "works", label: "本账号作品列表", ok: true, detail: "抽检获取到 5 条作品" },
+          { key: "video_text", label: "视频文案直取", ok: true, detail: "可正常直取（抽检 186 字）" },
+          { key: "scopes", label: "作品列表 / 文案直取授权", ok: true, detail: "已授予本账号作品同步与视频文案直取权限" },
         ],
       };
     }
@@ -1379,20 +1363,13 @@
       if (method === "PUT") {
         const body = JSON.parse(init.body || "{}");
         for (const k of [
-          "enabled", "use_for_publish", "use_for_comments_write", "use_for_comments_read",
-          "use_for_account_works", "use_for_search", "use_for_health", "use_for_transcript",
-          "timeout_seconds", "douyin_publish_mode", "douyin_write_mode",
+          "enabled", "use_for_account_works", "use_for_transcript", "timeout_seconds",
         ]) {
           if (k in body) demoDouyinCli[k] = body[k];
         }
       } else if (method === "DELETE") {
         demoDouyinCli.enabled = false;
-        demoDouyinCli.use_for_publish = true;
-        demoDouyinCli.use_for_comments_write = true;
-        demoDouyinCli.use_for_comments_read = true;
         demoDouyinCli.use_for_account_works = true;
-        demoDouyinCli.use_for_search = true;
-        demoDouyinCli.use_for_health = true;
         demoDouyinCli.use_for_transcript = true;
       }
       return new Response(JSON.stringify(douyinCliPayload()), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });

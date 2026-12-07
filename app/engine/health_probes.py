@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from pathlib import Path
 import asyncio
 import json
 import time
@@ -22,9 +21,7 @@ from app.platforms.channels import parse_self_user as parse_channels_self_user
 from app.platforms.douyin import (
     DouyinClient,
     cookie_from_state as dy_cookie_from_state,
-    is_account_cli_authorized,
     parse_self_user,
-    pick_authorized_cli_client,
 )
 from app.platforms.facebook import FacebookClient, build_facebook_storage_state
 from app.platforms.youtube import YouTubeClient
@@ -358,44 +355,7 @@ class HealthProbeMixin:
                     dy_base_state = state or creator_state
                     cookie = dy_cookie_from_state(dy_base_state)
                     used_browser = False
-                    # 若本账号已授权抖音官方 CLI 且启用了 CLI 体检通道，优先零风控免开浏览器拉取资料与粉丝快照
-                    if (
-                        mode != "browser"
-                        and bool(getattr(self.cfg.engine, "douyin_open_cli_use_for_health", True))
-                    ):
-                        data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
-                        cli_client = pick_authorized_cli_client(
-                            self.cfg,
-                            data_dir,
-                            preferred_account_id=aid,
-                            allow_any_authorized=False,
-                        )
-                        if cli_client is not None:
-                            try:
-                                cli_prof, cli_err = await cli_client.fetch_self_profile()
-                                if cli_prof and not cli_err:
-                                    u = {
-                                        "_from_douyin_cli": True,
-                                        "nickname": cli_prof.get("nickname") or "",
-                                        "sec_uid": cli_prof.get("sec_uid") or "",
-                                        "unique_id": cli_prof.get("douyin_id") or "",
-                                        "uid": cli_prof.get("uid") or "",
-                                        "avatar_larger": (
-                                            {"url_list": [cli_prof["avatar"]]}
-                                            if cli_prof.get("avatar") else {}
-                                        ),
-                                        "follower_count": int(cli_prof.get("follower_count") or 0),
-                                        "following_count": int(cli_prof.get("following_count") or 0),
-                                        "aweme_count": int(cli_prof.get("aweme_count") or 0),
-                                        "total_favorited": int(cli_prof.get("total_favorited") or 0),
-                                    }
-                                    err = ""
-                                    keepalive_notes.append("抖音官方 CLI 体检与粉丝数据已同步")
-                                elif cli_err:
-                                    log.debug("账号 %s 抖音官方 CLI 体检失败(%s)，回退原通道", aid, cli_err[:120])
-                            except Exception as exc:
-                                log.debug("账号 %s 抖音官方 CLI 体检异常(%s)，回退原通道", aid, type(exc).__name__)
-                    if not u and mode in {"api", "hybrid"} and cookie:
+                    if mode in {"api", "hybrid"} and cookie:
                         client = DouyinClient(
                             cookie, self._direct_request_ua(identity),
                             timeout=self.cfg.engine.request_timeout_seconds,
@@ -424,10 +384,10 @@ class HealthProbeMixin:
                                 u, err = {}, client.last_error or "empty_response"
                         except Exception as exc:
                             u, err = {}, exc
-                    elif not u and mode in {"api", "hybrid"}:
+                    elif mode in {"api", "hybrid"}:
                         u, err = {}, "no_cookie"
                     auth_failed = classify_platform_error(err)[0] == RiskCategory.AUTH
-                    if not u and (mode == "browser" or (mode == "hybrid" and not auth_failed)):
+                    if mode == "browser" or (not u and mode == "hybrid" and not auth_failed):
                         u, err = await fetch_self_profile(self.browser, identity)
                         used_browser = True
                     if u and used_browser:
@@ -1014,11 +974,6 @@ class HealthProbeMixin:
                     parsed = dict(u)
                 else:
                     parsed = parse_self_user(u)
-                    if u.get("_from_douyin_cli"):
-                        parsed["following_count"] = int(u.get("following_count") or 0)
-                        parsed["total_favorited"] = int(u.get("total_favorited") or 0)
-                        parsed["uid"] = str(u.get("uid") or "")
-                        parsed["from_douyin_cli"] = True
                 account.status = "active"
                 account.last_active_at = now_utc
                 account.last_keepalive_at = now_utc
@@ -1127,14 +1082,8 @@ class HealthProbeMixin:
                     )
                     account.total_favorited = int(parsed.get("total_favorited") or 0) or account.total_favorited
                 else:
-                    if parsed.get("from_douyin_cli"):
-                        account.follower_count = int(parsed.get("follower_count") or 0)
-                        account.following_count = int(parsed.get("following_count") or 0)
-                        account.aweme_count = int(parsed.get("aweme_count") or 0)
-                        account.total_favorited = int(parsed.get("total_favorited") or 0)
-                    else:
-                        account.follower_count = parsed.get("follower_count") or account.follower_count
-                        account.aweme_count = parsed.get("aweme_count") or account.aweme_count
+                    account.follower_count = parsed.get("follower_count") or account.follower_count
+                    account.aweme_count = parsed.get("aweme_count") or account.aweme_count
                 got_profile = True
             elif classify_platform_error(err)[0] == RiskCategory.AUTH:
                 account.status = "invalid"
@@ -1183,21 +1132,11 @@ class HealthProbeMixin:
         pf = str(platform or "").strip().lower()
         target_ids = {int(i) for i in (account_ids or []) if i}
         added = 0
-        data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
-        cli_health_on = bool(
-            getattr(self.cfg.engine, "douyin_open_cli_enabled", False)
-            and getattr(self.cfg.engine, "douyin_open_cli_use_for_health", True)
-        )
         with get_session() as session:
             for account in session.exec(select(DouyinAccount)).all():
                 if not account.id or account.status == "invalid":
                     continue
-                has_cli_auth = (
-                    cli_health_on
-                    and str(account.platform or "").lower() == "douyin"
-                    and is_account_cli_authorized(data_dir, account.id)
-                )
-                if not (account.storage_state or account.creator_storage_state or has_cli_auth):
+                if not (account.storage_state or account.creator_storage_state):
                     continue
                 if pf and pf != "all" and str(account.platform or "").lower() != pf:
                     continue
@@ -1210,21 +1149,11 @@ class HealthProbeMixin:
 
     async def keepalive_account_now(self, account_id: int) -> dict:
         """立即对单个账号执行一次完整保活与 Cookie/Token 续期检查（遵守硬风控门禁）。"""
-        data_dir = Path(self.cfg.db_path).expanduser().resolve().parent
-        cli_health_on = bool(
-            getattr(self.cfg.engine, "douyin_open_cli_enabled", False)
-            and getattr(self.cfg.engine, "douyin_open_cli_use_for_health", True)
-        )
         with get_session() as session:
             account = session.get(DouyinAccount, account_id)
             if not account:
                 return {"ok": False, "error": "账号不存在"}
-            has_cli_auth = (
-                cli_health_on
-                and str(account.platform or "").lower() == "douyin"
-                and is_account_cli_authorized(data_dir, account.id)
-            )
-            if not (account.storage_state or account.creator_storage_state or has_cli_auth):
+            if not (account.storage_state or account.creator_storage_state):
                 return {"ok": False, "error": "该账号缺少持久化登录态，请先扫码登录"}
             probe = self._account_probe_tuple(account)
         result = await self._probe_account_health(

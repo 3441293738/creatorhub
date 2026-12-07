@@ -553,15 +553,14 @@ class MonitorEngine(
     def _douyin_write_mode(self) -> str:
         """Return the selected Douyin write transport.
 
-        ``cli`` uses the official ``douyin-open-cli`` for supported comment
-        writes without opening a browser.  ``hybrid`` prefers official CLI /
-        API only for positively rejected responses.  A timeout or
-        malformed/empty successful response is non-idempotent and therefore
-        becomes an uncertain task instead of being submitted again.
+        ``hybrid`` is API-first only for a positively rejected response.  A
+        timeout or malformed/empty successful response is non-idempotent and
+        therefore becomes an uncertain task instead of being submitted again
+        through the page.
         """
         mode = str(getattr(self.cfg.engine, "douyin_write_mode", "browser")
                    or "browser").strip().lower()
-        return mode if mode in {"browser", "api", "hybrid", "cli"} else "browser"
+        return mode if mode in {"browser", "api", "hybrid"} else "browser"
 
     def _write_pause_error(self, account_id) -> str:
         """Return a persisted account write pause, clearing an expired one."""

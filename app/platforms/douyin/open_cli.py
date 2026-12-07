@@ -5,9 +5,8 @@
    `DOUYIN_OPEN_CLI_AUTH_DIR` 与 `DOUYIN_OPEN_CLI_CONFIG_DIR`，删号时同步清理磁盘凭据目录。
 2. 所有子进程均使用参数列表调用（`asyncio.to_thread` + `subprocess.Popen`，无 shell，关闭 stdin），
    Windows 静默无弹窗且兼容 Proactor/Selector 事件循环；仅解析 stdout JSON，忽略 stderr 中的版本检测或升级提示。
-3. 写操作（投稿、发表/回复评论）严格遵循幂等边界：触发 `on_submit` 后若遇到超时、中断、
-   `WRITE_OUTCOME_UNKNOWN` 或请求已发出但响应不完整，一律返回 `write_uncertain:...`，
-   禁止自动重试或回退浏览器造成重复提交。
+3. 对齐官方 `douyin-open-cli` 当前开放能力，仅接入只读增强场景：本账号作品列表同步（`video list`）
+   与视频高质量文案直取（`video text`）。
 """
 from __future__ import annotations
 
@@ -27,12 +26,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import Any, Awaitable, Callable
+from typing import Any
 import zipfile
 
 import httpx
-
-from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
 
 log = logging.getLogger("creatorhub.douyin.open_cli")
 
@@ -46,14 +43,9 @@ OFFICIAL_NOTICE_URL = (
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 _VERSION_LINE_RE = re.compile(r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)")
 
-SCOPE_VIDEO_CREATE = "video.create"
-SCOPE_COMMENT_WRITE = "douyin_comment_write"
 SCOPE_VIDEO_LIST = "user.video.list.info"
 SCOPE_VIDEO_ENGAGEMENT = "user.video.engagement.records"
-SCOPE_SEARCH_VIDEO = "aweme.dy.video_search_v3"
-SCOPE_SEARCH_ALL = "aweme.dy.search_v3"
-SCOPE_FOLLOWING_LIST = "user.following.list"
-SCOPE_FOLLOWER_COUNT = "follower.count"
+_CAPABILITY_KEYS = ("video_list", "video_text")
 
 _ACCOUNT_AUTH_LOCKS: dict[str, asyncio.Lock] = {}
 
@@ -160,6 +152,12 @@ def _ensure_private_dir(path: Path) -> Path:
     return path
 
 
+def _filter_capabilities(raw: Any) -> dict[str, bool]:
+    if not isinstance(raw, dict):
+        return {k: False for k in _CAPABILITY_KEYS}
+    return {k: bool(raw.get(k)) for k in _CAPABILITY_KEYS}
+
+
 def read_account_cli_meta(data_dir: str | Path, account_id: int) -> dict[str, Any]:
     """零子进程读取账号 CLI 授权缓存摘要（供账号列表与矩阵快速渲染）。"""
     try:
@@ -167,7 +165,11 @@ def read_account_cli_meta(data_dir: str | Path, account_id: int) -> dict[str, An
         if not meta_file.is_file():
             return {}
         data = json.loads(meta_file.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        if "capabilities" in data:
+            data["capabilities"] = _filter_capabilities(data.get("capabilities"))
+        return data
     except Exception:
         return {}
 
@@ -186,7 +188,7 @@ def write_account_cli_meta(data_dir: str | Path, account_id: int, status_dict: d
             "reauthorization_required": bool(status_dict.get("reauthorization_required")),
             "reauthorization_reason": str(status_dict.get("reauthorization_reason") or ""),
             "missing_scopes": list(status_dict.get("missing_scopes") or []),
-            "capabilities": dict(status_dict.get("capabilities") or {}),
+            "capabilities": _filter_capabilities(status_dict.get("capabilities")),
             "checked_at": _utc_now_iso(),
         }
         meta_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -325,7 +327,6 @@ class CliExecResult:
     retryable: bool = False
     raw_stdout: str = ""
     raw_stderr: str = ""
-    uncertain: bool = False
 
 
 def _parse_json_stdout(stdout_text: str) -> dict[str, Any] | None:
@@ -347,26 +348,6 @@ def _parse_json_stdout(stdout_text: str) -> dict[str, Any] | None:
             except ValueError:
                 continue
     return None
-
-
-def _is_write_uncertain(error_code: str, details: dict[str, Any], message: str = "") -> bool:
-    code = str(error_code or "").upper()
-    if code in {"WRITE_OUTCOME_UNKNOWN", "REQUEST_TIMEOUT", "REQUEST_CANCELED"}:
-        if code == "WRITE_OUTCOME_UNKNOWN":
-            return True
-        if details.get("request_headers_sent") or details.get("response_received"):
-            return True
-        # 未明确标明未发送时保守判定为不确定
-        if "request_headers_sent" not in details:
-            return True
-    if details.get("timeout") or details.get("canceled"):
-        if details.get("request_headers_sent") is not False:
-            return True
-    if details.get("request_headers_sent") is True and details.get("response_complete") is False:
-        return True
-    if "WRITE_OUTCOME_UNKNOWN" in str(message or ""):
-        return True
-    return False
 
 
 def _extract_nested_business_error(payload: Any) -> tuple[int | None, str]:
@@ -445,21 +426,22 @@ def _summarize_capabilities(status_data: dict[str, Any]) -> dict[str, bool]:
     logged_in = bool(status_data.get("logged_in"))
     if not logged_in:
         return {
-            "publish": False,
-            "comment_write": False,
-            "comment_read": False,
             "video_list": False,
             "video_text": False,
-            "search": False,
         }
     missing = {str(s) for s in (status_data.get("missing_scopes") or [])}
+    required = {str(s).strip() for s in (status_data.get("required_scopes") or []) if str(s).strip()}
+
+    def _has_scope(scope: str) -> bool:
+        if scope in missing:
+            return False
+        if required and scope not in required:
+            return False
+        return True
+
     return {
-        "publish": SCOPE_VIDEO_CREATE not in missing,
-        "comment_write": SCOPE_COMMENT_WRITE not in missing,
-        "comment_read": SCOPE_VIDEO_LIST not in missing,
-        "video_list": SCOPE_VIDEO_LIST not in missing,
-        "video_text": SCOPE_VIDEO_ENGAGEMENT not in missing,
-        "search": (SCOPE_SEARCH_VIDEO not in missing or SCOPE_SEARCH_ALL not in missing),
+        "video_list": _has_scope(SCOPE_VIDEO_LIST),
+        "video_text": _has_scope(SCOPE_VIDEO_ENGAGEMENT),
     }
 
 
@@ -481,81 +463,6 @@ def _normalize_timestamp_sec(val: Any) -> int:
     return ts
 
 
-def normalize_cli_comment(raw: dict[str, Any], default_aweme_id: str = "", default_parent_id: str = "") -> dict[str, Any] | None:
-    """将 douyin-open-cli 返回的评论对象归一化为 CreatorHub 标准评论结构。"""
-    if not isinstance(raw, dict):
-        return None
-    cid = str(
-        _first_present(raw, "CommentId", "comment_id", "cid", "Cid", "id", "Id") or ""
-    ).strip()
-    if not cid:
-        return None
-    user = raw.get("User") or raw.get("user") or raw.get("Author") or raw.get("author") or {}
-    if not isinstance(user, dict):
-        user = {}
-    avatar = ""
-    av_obj = _first_present(user, "Avatar", "avatar", "avatar_thumb", "AvatarThumb", "avatar_url", "AvatarUrl")
-    if isinstance(av_obj, str):
-        avatar = av_obj
-    elif isinstance(av_obj, dict):
-        urls = av_obj.get("url_list") or av_obj.get("UrlList") or []
-        if isinstance(urls, list) and urls:
-            avatar = str(urls[0] or "")
-    aweme_id = str(
-        _first_present(raw, "ItemId", "item_id", "aweme_id", "AwemeId", "video_id", "VideoId")
-        or default_aweme_id
-    ).strip()
-    parent_id = str(
-        _first_present(raw, "ReplyId", "reply_id", "parent_comment_id", "ParentCommentId")
-        or default_parent_id
-    ).strip()
-    if parent_id == "0":
-        parent_id = default_parent_id
-    text = str(_first_present(raw, "Text", "text", "Content", "content") or "").strip()
-    nickname = str(
-        _first_present(user, "Nickname", "nickname", "NickName", "nick_name", "Name", "name")
-        or _first_present(raw, "UserNickname", "nickname", "author_name")
-        or ""
-    ).strip()
-    uid = str(
-        _first_present(user, "Uid", "uid", "UserId", "user_id", "OpenUid", "open_uid", "OpenId", "open_id")
-        or _first_present(raw, "UserId", "user_id", "OpenUid", "open_uid", "OpenId", "open_id")
-        or ""
-    ).strip()
-    sec_uid = str(
-        _first_present(user, "SecUid", "sec_uid", "SecUserId", "sec_user_id")
-        or _first_present(raw, "SecUid", "sec_uid")
-        or ""
-    ).strip()
-    ip_label = str(
-        _first_present(raw, "IpLabel", "ip_label", "ip_location", "IpLocation")
-        or _first_present(user, "IpLabel", "ip_label", "ip_location")
-        or ""
-    ).strip()
-    digg = _to_int(_first_present(raw, "DiggCount", "digg_count", "LikeCount", "like_count"), 0)
-    reply_cnt = _to_int(
-        _first_present(raw, "ReplyCommentTotal", "reply_comment_total", "ReplyCount", "reply_count"),
-        0,
-    )
-    create_ts = _normalize_timestamp_sec(
-        _first_present(raw, "CreateTime", "create_time", "CreatedAt", "created_at")
-    )
-    return {
-        "comment_id": cid,
-        "aweme_id": aweme_id,
-        "parent_comment_id": parent_id,
-        "user_id": uid,
-        "sec_uid": sec_uid,
-        "nickname": nickname,
-        "avatar": avatar,
-        "text": text,
-        "digg_count": digg,
-        "reply_count": reply_cnt,
-        "create_time": create_ts,
-        "ip_label": ip_label,
-    }
-
-
 def _strip_internal_byted_urls(raw_text: str) -> str:
     """移除官方文案文本中夹带的字节内网关键帧截图 URL。"""
     cleaned_lines = [
@@ -564,23 +471,6 @@ def _strip_internal_byted_urls(raw_text: str) -> str:
         if line.strip() and not re.match(r"^https?://[^\s]*\.byted\.org/", line.strip(), re.I)
     ]
     return "\n".join(cleaned_lines).strip()
-
-
-def cli_comment_to_parsed_record(item: dict[str, Any]) -> dict[str, Any]:
-    """将 normalize_cli_comment 输出转换为 CreatorHub parse_comment 标准结构（供采集评论与评论监控入库）。"""
-    parent_id = str(item.get("parent_comment_id") or "").strip()
-    if parent_id == "0":
-        parent_id = ""
-    return {
-        "comment_id": str(item.get("comment_id") or "").strip(),
-        "text": str(item.get("text") or "").strip(),
-        "user_nickname": str(item.get("nickname") or "").strip(),
-        "user_sec_uid": str(item.get("sec_uid") or item.get("user_id") or "").strip(),
-        "ip_label": str(item.get("ip_label") or "").strip(),
-        "like_count": _to_int(item.get("digg_count"), 0),
-        "create_time": _to_int(item.get("create_time"), 0),
-        "reply_to": parent_id,
-    }
 
 
 def _extract_url_from_media_obj(obj: Any) -> str:
@@ -698,106 +588,6 @@ def normalize_cli_own_work(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def normalize_cli_search_item(
-    raw: dict[str, Any],
-    *,
-    default_media_type: str = "video",
-) -> dict[str, Any] | None:
-    """将 douyin-open-cli V3 搜索结果（video / image-text / all）归一化为 CreatorHub 抖音采集兼容结构。"""
-    if not isinstance(raw, dict):
-        return None
-    node = raw.get("aweme_info") if isinstance(raw.get("aweme_info"), dict) else raw
-    item_id = str(
-        _first_present(node, "aweme_id", "item_id", "ItemId", "video_id", "VideoId", "id")
-        or ""
-    ).strip()
-    if not item_id or not item_id.isdigit():
-        return None
-
-    desc = str(
-        _first_present(node, "desc", "title", "Title", "Desc", "caption")
-        or ""
-    ).strip()
-    create_ts = _normalize_timestamp_sec(
-        _first_present(node, "create_time", "CreateTime", "publish_time", "PublishTime")
-    )
-    author = node.get("author") if isinstance(node.get("author"), dict) else {}
-    nickname = str(
-        _first_present(author, "nickname", "Nickname", "name")
-        or _first_present(node, "nickname", "Nickname", "author_name")
-        or ""
-    ).strip()
-    avatar = (
-        _extract_url_from_media_obj(
-            _first_present(author, "avatar_thumb", "avatar_medium", "avatar_larger", "avatar")
-        )
-        or _extract_url_from_media_obj(_first_present(node, "avatar", "avatar_url", "author_avatar"))
-    )
-    sec_uid = str(_first_present(author, "sec_uid", "SecUid") or _first_present(node, "sec_uid") or "").strip()
-    uid = str(_first_present(author, "uid", "Uid", "user_id") or _first_present(node, "uid", "user_id") or "").strip()
-
-    video_obj = node.get("video") if isinstance(node.get("video"), dict) else {}
-    cover = (
-        _extract_url_from_media_obj(_first_present(video_obj, "origin_cover", "OriginCover", "cover_original_scale", "cover", "Cover"))
-        or _extract_url_from_media_obj(_first_present(node, "origin_cover", "cover", "Cover", "cover_url"))
-    )
-    duration_ms = _to_int(
-        _first_present(video_obj, "duration", "Duration")
-        or _first_present(node, "duration", "Duration"),
-        0,
-    )
-    stats = node.get("statistics") if isinstance(node.get("statistics"), dict) else (
-        node.get("Statistics") if isinstance(node.get("Statistics"), dict) else {}
-    )
-    digg_count = _to_int(_first_present(stats, "digg_count", "DiggCount", "like_count"), 0)
-    raw_cmt = _first_present(stats, "comment_count", "CommentCount")
-    has_comment_count = raw_cmt is not None
-    comment_count = _to_int(raw_cmt, 0)
-    collect_count = _to_int(_first_present(stats, "collect_count", "CollectCount"), 0)
-    share_count = _to_int(_first_present(stats, "share_count", "ShareCount"), 0)
-
-    is_image_text = (
-        default_media_type == "images"
-        or _to_int(node.get("content_type"), 0) == 2
-        or bool(node.get("images"))
-    )
-    source_url = str(
-        _first_present(node, "link", "share_url", "ShareUrl")
-        or (video_obj.get("play_addr") if isinstance(video_obj.get("play_addr"), str) else "")
-        or ""
-    ).strip()
-    if not source_url.startswith("http"):
-        source_url = f"https://www.douyin.com/video/{item_id}"
-    hq_text = _strip_internal_byted_urls(str(node.get("high_quality_text") or ""))
-
-    return {
-        "aweme_id": item_id,
-        "desc": desc,
-        "create_time": create_ts,
-        "author": {
-            "nickname": nickname,
-            "avatar_thumb": {"url_list": [avatar]} if avatar else {},
-            "sec_uid": sec_uid,
-            "uid": uid,
-        },
-        "statistics": {
-            "digg_count": digg_count,
-            "comment_count": comment_count,
-            "collect_count": collect_count,
-            "share_count": share_count,
-        },
-        "video": {
-            "duration": duration_ms,
-            "cover": {"url_list": [cover]} if cover else {},
-        },
-        "_cli_source": "douyin_open_cli",
-        "_cli_media_type": "images" if is_image_text else "video",
-        "_cli_source_url": source_url,
-        "_cli_high_quality_text": hq_text,
-        "_cli_has_comment_count": has_comment_count,
-    }
-
-
 class DouyinOpenCliClient:
     """面向单个抖音账号（或全局检查）的 `douyin-open-cli` 异步封装。"""
 
@@ -842,7 +632,6 @@ class DouyinOpenCliClient:
         args: list[str],
         *,
         timeout: float | None = None,
-        write_op: bool = False,
         create_auth_dir: bool = False,
     ) -> CliExecResult:
         if not self.installed:
@@ -887,7 +676,6 @@ class DouyinOpenCliClient:
                 returncode=-1,
                 error_code="REQUEST_TIMEOUT",
                 error_message=f"douyin-open-cli 执行超时（>{int(eff_timeout)}s）",
-                uncertain=write_op,
             )
         except asyncio.CancelledError:
             p = proc_holder.get("proc")
@@ -917,7 +705,6 @@ class DouyinOpenCliClient:
                 error_message="" if returncode == 0 else (stderr_text[:300] or stdout_text[:300] or f"退出码 {returncode}"),
                 raw_stdout=stdout_text,
                 raw_stderr=stderr_text,
-                uncertain=(write_op and returncode != 0),
             )
 
         ok = bool(parsed.get("ok"))
@@ -926,10 +713,6 @@ class DouyinOpenCliClient:
         err_msg = str(err_obj.get("message") or "")
         err_details = err_obj.get("details") if isinstance(err_obj.get("details"), dict) else {}
         retryable = bool(err_obj.get("retryable"))
-        uncertain = write_op and (
-            _is_write_uncertain(err_code, err_details, err_msg)
-            or (not ok and not err_code and returncode != 0)
-        )
         return CliExecResult(
             ok=ok,
             returncode=returncode,
@@ -940,7 +723,6 @@ class DouyinOpenCliClient:
             retryable=retryable,
             raw_stdout=stdout_text,
             raw_stderr=stderr_text,
-            uncertain=uncertain,
         )
 
     async def get_version(self) -> tuple[bool, str, str]:
@@ -1134,372 +916,6 @@ class DouyinOpenCliClient:
             cleanup_account_cli_auth(self.data_dir, self.account_id)
         return {"ok": True, "logged_in": False}
 
-    # ── 视频上传与发布 ──
-
-    async def upload_video(self, video_path: str, *, retries: int = 2) -> tuple[bool, str, str]:
-        p = Path(video_path)
-        if not p.is_file():
-            return False, "", f"视频文件不存在：{video_path}"
-        res = await self._run(
-            ["video", "upload", "--file", str(p.resolve()), "--retries", str(max(0, min(3, retries))), "--yes"],
-            timeout=max(120.0, self.timeout_seconds),
-            write_op=True,
-        )
-        if not res.ok:
-            prefix = "write_uncertain:" if res.uncertain else ""
-            return False, "", f"{prefix}{res.error_code or 'upload_failed'}: {res.error_message or '视频上传失败'}"
-        b_code, b_msg = _extract_nested_business_error(res.data)
-        if b_code is not None:
-            return False, "", f"api_rejected: 视频上传被拒绝 ({b_msg})"
-        video_id = str(_walk_find(res.data, ("video_id", "VideoId")) or "").strip()
-        if not video_id:
-            return False, "", "api_rejected: 视频上传响应缺少 video_id"
-        return True, video_id, ""
-
-    async def upload_image(self, image_path: str) -> tuple[bool, str, str]:
-        p = Path(image_path)
-        if not p.is_file():
-            return False, "", f"封面图片不存在：{image_path}"
-        res = await self._run(
-            ["video", "upload-image", "--file", str(p.resolve()), "--yes"],
-            timeout=max(60.0, self.timeout_seconds),
-            write_op=True,
-        )
-        if not res.ok:
-            prefix = "write_uncertain:" if res.uncertain else ""
-            return False, "", f"{prefix}{res.error_code or 'cover_upload_failed'}: {res.error_message or '封面上传失败'}"
-        b_code, b_msg = _extract_nested_business_error(res.data)
-        if b_code is not None:
-            return False, "", f"api_rejected: 封面上传被拒绝 ({b_msg})"
-        image_id = str(_walk_find(res.data, ("image_id", "ImageId")) or "").strip()
-        if not image_id:
-            return False, "", "api_rejected: 封面上传响应缺少 image_id"
-        return True, image_id, ""
-
-    async def publish_video(
-        self,
-        *,
-        video_path: str,
-        title: str = "",
-        desc: str = "",
-        topics: str = "",
-        visibility: str = "public",
-        allow_save: bool = True,
-        cover_path: str = "",
-        on_submit: Callable[[], object | Awaitable[object]] | None = None,
-        on_stage: Callable[[str], object | Awaitable[object]] | None = None,
-    ) -> tuple[bool, str, str]:
-        """使用 douyin-open-cli 官方 OpenAPI 上传并发布单条视频作品。"""
-        if not self.installed:
-            return False, "", "cli_not_installed: 未检测到 douyin-open-cli"
-        st = await self.auth_status()
-        if not st.get("logged_in"):
-            return False, "", "cli_not_authorized: 该抖音账号尚未完成官方 CLI 扫码授权"
-        if not (st.get("capabilities") or {}).get("publish"):
-            return False, "", "cli_scope_missing: 官方 CLI 授权缺少 video.create 投稿权限，请重新扫码授权"
-
-        cover_image_id = ""
-        if cover_path and Path(cover_path).is_file():
-            await _notify_stage(on_stage, "正在通过抖音官方 CLI 上传自定义封面…")
-            cov_ok, cover_image_id, cov_err = await self.upload_image(cover_path)
-            if not cov_ok:
-                return False, "", cov_err
-
-        await _notify_stage(on_stage, "正在通过抖音官方 CLI 上传视频素材…")
-        up_ok, video_id, up_err = await self.upload_video(video_path)
-        if not up_ok:
-            return False, "", up_err
-
-        # 组合标题、正文与话题，遵循官方 text max_len=1000
-        tags = [t.strip().lstrip("#") for t in (topics or "").replace("，", ",").split(",") if t.strip()]
-        parts: list[str] = []
-        clean_title = (title or "").strip()
-        clean_desc = (desc or "").strip()
-        if clean_title and clean_title not in clean_desc:
-            parts.append(clean_title)
-        if clean_desc:
-            parts.append(clean_desc)
-        if tags:
-            tag_str = " ".join(f"#{t}" for t in tags if f"#{t}" not in clean_desc)
-            if tag_str:
-                parts.append(tag_str)
-        text = "\n".join(p for p in parts if p).strip()[:1000]
-
-        vis_map = {"public": 0, "private": 1, "friends": 2}
-        private_status = vis_map.get(str(visibility or "public").strip().lower(), 0)
-        payload: dict[str, Any] = {
-            "video_id": video_id,
-            "text": text,
-            "private_status": private_status,
-            "download_type": 0 if allow_save else 1,
-            "publish_way": 0,
-        }
-        if cover_image_id:
-            payload["custom_cover_image_url"] = cover_image_id
-
-        tmp_file: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                suffix=".json",
-                prefix="dy-cli-pub-",
-                delete=False,
-            ) as fh:
-                json.dump(payload, fh, ensure_ascii=False)
-                tmp_file = Path(fh.name)
-
-            await _notify_stage(on_stage, "正在提交抖音官方 CLI 投稿发布…")
-            await _notify_submit(on_submit)
-            res = await self._run(
-                ["video", "publish", "--data", f"@{tmp_file}", "--yes"],
-                timeout=max(90.0, self.timeout_seconds),
-                write_op=True,
-            )
-        finally:
-            if tmp_file is not None:
-                try:
-                    tmp_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-        if not res.ok:
-            if res.uncertain:
-                return (
-                    False,
-                    "",
-                    f"write_uncertain:抖音官方 CLI 发布结果待确认（{res.error_code or res.error_message}），"
-                    "请先到抖音创作中心核对，系统不会自动重发。",
-                )
-            return False, "", f"{res.error_code or 'cli_publish_failed'}: {res.error_message or '官方 CLI 发布失败'}"
-
-        b_code, b_msg = _extract_nested_business_error(res.data)
-        if b_code is not None:
-            return False, "", f"api_rejected: 抖音官方接口拒绝投稿 ({b_msg})"
-
-        item_id = str(_walk_find(res.data, ("item_id", "ItemId", "aweme_id", "AwemeId")) or "").strip()
-        share_url = str(_walk_find(res.data, ("share_url", "ShareUrl")) or "").strip()
-        if share_url.startswith("http"):
-            result_url = share_url
-        elif item_id.isdigit() and private_status == 0:
-            result_url = f"https://www.douyin.com/video/{item_id}"
-        else:
-            result_url = "https://creator.douyin.com/creator-micro/content/manage"
-        await _notify_stage(on_stage, "抖音官方 CLI 投稿已提交")
-        return True, result_url, ""
-
-    # ── 评论创建、回复与读取 ──
-
-    async def post_comment(
-        self,
-        aweme_id: str,
-        text: str,
-        *,
-        reply_comment_id: str = "",
-        reply_to_reply_id: str = "",
-        on_submit: Callable[[], object | Awaitable[object]] | None = None,
-    ) -> tuple[bool, str, str]:
-        """使用 douyin-open-cli 发表一级评论或回复评论。返回 (ok, comment_id, error)。"""
-        if not self.installed:
-            return False, "", "cli_not_installed: 未检测到 douyin-open-cli"
-        aid_str = str(aweme_id or "").strip()
-        content = str(text or "").strip()
-        if not aid_str.isdigit():
-            return False, "", "invalid_aweme_id: 官方 CLI 评论需要纯数字作品 ID"
-        if not content:
-            return False, "", "empty_comment: 评论文案为空"
-
-        st = await self.auth_status()
-        if not st.get("logged_in"):
-            return False, "", "cli_not_authorized: 该抖音账号尚未完成官方 CLI 扫码授权"
-        if not (st.get("capabilities") or {}).get("comment_write"):
-            return False, "", "cli_scope_missing: 官方 CLI 授权缺少 douyin_comment_write 权限"
-
-        payload: dict[str, Any] = {
-            "ItemId": int(aid_str),
-            "Text": content,
-        }
-        subcmd = "create"
-        rep_str = str(reply_comment_id or "").strip()
-        rep2_str = str(reply_to_reply_id or "").strip()
-        if rep_str.isdigit() and int(rep_str) > 0:
-            payload["ReplyId"] = int(rep_str)
-            subcmd = "reply"
-        if rep2_str.isdigit() and int(rep2_str) > 0:
-            payload["ReplyToReplyId"] = int(rep2_str)
-            subcmd = "reply"
-
-        tmp_file: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                suffix=".json",
-                prefix="dy-cli-cmt-",
-                delete=False,
-            ) as fh:
-                json.dump(payload, fh, ensure_ascii=False)
-                tmp_file = Path(fh.name)
-
-            await _notify_submit(on_submit)
-            res = await self._run(
-                ["comment", subcmd, "--data", f"@{tmp_file}", "--yes"],
-                timeout=35.0,
-                write_op=True,
-            )
-        finally:
-            if tmp_file is not None:
-                try:
-                    tmp_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-        if not res.ok:
-            if res.uncertain:
-                return (
-                    False,
-                    "",
-                    f"write_uncertain:抖音官方 CLI 评论结果待确认（{res.error_code or res.error_message}），"
-                    "系统不会自动重复发送。",
-                )
-            return False, "", f"{res.error_code or 'cli_comment_failed'}: {res.error_message or '官方 CLI 发评失败'}"
-
-        b_code, b_msg = _extract_nested_business_error(res.data)
-        if b_code is not None:
-            return False, "", f"api_rejected: 官方 CLI 评论接口返回错误 ({b_msg})"
-
-        comment_node = _walk_find(res.data, ("Comment", "comment"))
-        cid = ""
-        if isinstance(comment_node, dict):
-            cid = str(
-                _first_present(comment_node, "Id", "id", "CommentId", "comment_id", "cid", "Cid")
-                or ""
-            ).strip()
-        if not cid:
-            cid = str(
-                _walk_find(res.data, ("CommentId", "comment_id", "cid", "Cid")) or "ok"
-            ).strip()
-        return True, cid, ""
-
-    async def fetch_comments(
-        self,
-        aweme_id: str,
-        *,
-        max_pages: int = 10,
-        page_size: int = 50,
-        with_replies: bool = True,
-        max_reply_pages: int = 4,
-    ) -> tuple[list[dict[str, Any]], str]:
-        """读取作品一级评论及可选二级回复，返回 (normalized_comments, error)。"""
-        if not self.installed:
-            return [], "cli_not_installed"
-        aid_str = str(aweme_id or "").strip()
-        if not aid_str.isdigit():
-            return [], "invalid_aweme_id"
-        st = await self.auth_status()
-        if not st.get("logged_in"):
-            return [], "cli_not_authorized"
-        if not (st.get("capabilities") or {}).get("comment_read"):
-            return [], "cli_scope_missing"
-
-        size = max(1, min(50, int(page_size or 50)))
-        token = "0"
-        seen_ids: set[str] = set()
-        results: list[dict[str, Any]] = []
-
-        for _ in range(max(1, min(30, int(max_pages or 10)))):
-            res = await self._run(
-                [
-                    "comment", "list",
-                    "--video-id", aid_str,
-                    "--page-size", str(size),
-                    "--page-token", str(token),
-                ],
-                timeout=30.0,
-            )
-            if not res.ok:
-                return results, f"{res.error_code or 'cli_comment_list_failed'}: {res.error_message}"
-            b_code, b_msg = _extract_nested_business_error(res.data)
-            if b_code is not None:
-                return results, f"api_rejected:{b_msg}"
-
-            raw_list = _walk_find(res.data, ("Comments", "comments", "CommentList", "comment_list", "List", "list"))
-            if not isinstance(raw_list, list):
-                raw_list = []
-            page_top: list[tuple[dict[str, Any], int]] = []
-            for item in raw_list:
-                norm = normalize_cli_comment(item, default_aweme_id=aid_str)
-                if not norm or norm["comment_id"] in seen_ids:
-                    continue
-                seen_ids.add(norm["comment_id"])
-                inline_raw = (
-                    item.get("reply_comment")
-                    or item.get("ReplyComment")
-                    or item.get("replies")
-                    or []
-                ) if isinstance(item, dict) else []
-                inline_count = len(inline_raw) if isinstance(inline_raw, list) else 0
-                if inline_count > norm.get("reply_count", 0):
-                    norm["reply_count"] = inline_count
-                results.append(norm)
-                page_top.append((norm, inline_count))
-                if with_replies and isinstance(inline_raw, list):
-                    for ritem in inline_raw:
-                        rnorm = normalize_cli_comment(
-                            ritem,
-                            default_aweme_id=aid_str,
-                            default_parent_id=norm["comment_id"],
-                        )
-                        if rnorm and rnorm["comment_id"] not in seen_ids:
-                            seen_ids.add(rnorm["comment_id"])
-                            results.append(rnorm)
-
-            if with_replies:
-                for parent, inline_count in page_top:
-                    if parent.get("reply_count", 0) <= 0 and inline_count <= 0:
-                        continue
-                    rtoken = "0"
-                    for _ in range(max(1, min(10, int(max_reply_pages or 4)))):
-                        rres = await self._run(
-                            [
-                                "comment", "reply-list",
-                                "--video-id", aid_str,
-                                "--comment-id", parent["comment_id"],
-                                "--page-size", str(size),
-                                "--page-token", str(rtoken),
-                            ],
-                            timeout=25.0,
-                        )
-                        if not rres.ok:
-                            break
-                        rb_code, _ = _extract_nested_business_error(rres.data)
-                        if rb_code is not None:
-                            break
-                        rlist = _walk_find(rres.data, ("Comments", "comments", "ReplyList", "reply_list", "List", "list"))
-                        if not isinstance(rlist, list) or not rlist:
-                            break
-                        for ritem in rlist:
-                            rnorm = normalize_cli_comment(
-                                ritem,
-                                default_aweme_id=aid_str,
-                                default_parent_id=parent["comment_id"],
-                            )
-                            if rnorm and rnorm["comment_id"] not in seen_ids:
-                                seen_ids.add(rnorm["comment_id"])
-                                results.append(rnorm)
-                        r_has_more = bool(_walk_find(rres.data, ("HasMore", "has_more")))
-                        r_next = _walk_find(rres.data, ("Cursor", "cursor", "NextCursor", "next_cursor", "PageToken", "page_token"))
-                        if not r_has_more or r_next is None or str(r_next) == str(rtoken):
-                            break
-                        rtoken = str(r_next)
-
-            has_more = bool(_walk_find(res.data, ("HasMore", "has_more")))
-            next_token = _walk_find(res.data, ("Cursor", "cursor", "NextCursor", "next_cursor", "PageToken", "page_token"))
-            if not has_more or next_token is None or str(next_token) == str(token):
-                break
-            token = str(next_token)
-        return results, ""
-
     # ── 视频高质量文案直取（加速文案提取流水线） ──
 
     async def fetch_video_text(self, aweme_id: str) -> tuple[str, str]:
@@ -1531,177 +947,7 @@ class DouyinOpenCliClient:
             return "", "empty_text"
         return text, ""
 
-    # ── 官方 V3 搜索（视频 / 图文 / 综合）──
-
-    async def search_contents(
-        self,
-        keyword: str,
-        *,
-        max_results: int = 20,
-        max_pages: int = 3,
-        stagnant_pages: int = 2,
-        search_sort: str = "general",
-        publish_time: str = "all",
-        content_type: str = "all",
-        min_likes: int = 0,
-        min_comments: int = 0,
-    ) -> tuple[list[dict[str, Any]], str]:
-        """调用官方 `search video` / `search image-text` / `search all` 执行零验证码关键词搜索。"""
-        kw = str(keyword or "").strip()
-        if not kw:
-            return [], "empty_keyword"
-        if not self.installed:
-            return [], "cli_not_installed"
-        st = await self.auth_status()
-        if not st.get("logged_in"):
-            return [], "cli_not_authorized"
-        if not (st.get("capabilities") or {}).get("search"):
-            return [], "cli_scope_missing"
-
-        sort_map = {
-            "general": 0, "relevance": 0, "0": 0, "": 0,
-            "most_liked": 1, "likes": 1, "digg": 1, "1": 1,
-            "latest": 2, "newest": 2, "time": 2, "2": 2,
-        }
-        time_map = {
-            "all": 0, "0": 0, "": 0,
-            "day": 1, "1": 1, "1d": 1, "24h": 1,
-            "week": 7, "7": 7, "7d": 7,
-            "half_year": 180, "180": 180, "180d": 180,
-        }
-        sort_code = sort_map.get(str(search_sort or "").strip().lower(), 0)
-        time_code = time_map.get(str(publish_time or "").strip().lower(), 0)
-        ctype = str(content_type or "all").strip().lower()
-        target_count = max(1, min(100, int(max_results or 20)))
-        pages_cap = max(1, min(8, int(max_pages or 3)))
-        stagnant_cap = max(1, min(5, int(stagnant_pages or 2)))
-
-        async def _run_subcmd(subcmd: str, default_media: str) -> tuple[list[dict[str, Any]], str]:
-            cursor = 0
-            search_id = ""
-            seen: set[str] = set()
-            collected: list[dict[str, Any]] = []
-            stagnant = 0
-            page_size = max(5, min(15, target_count))
-            for page_idx in range(pages_cap):
-                args = ["search", subcmd, "--keyword", kw, "--count", str(page_size)]
-                if sort_code:
-                    args.extend(["--sort-type", str(sort_code)])
-                if time_code and subcmd in {"video", "all"}:
-                    args.extend(["--publish-time", str(time_code)])
-                if page_idx > 0:
-                    if cursor > 0:
-                        args.extend(["--cursor", str(cursor)])
-                    if search_id:
-                        args.extend(["--search-id", search_id])
-                res = await self._run(args, timeout=30.0)
-                if not res.ok:
-                    return collected, f"{res.error_code or 'cli_search_failed'}: {res.error_message}"
-                b_code, b_msg = _extract_nested_business_error(res.data)
-                if b_code is not None:
-                    return collected, f"api_rejected:{b_msg}"
-
-                data_node = res.data.get("result") if isinstance(res.data, dict) and isinstance(res.data.get("result"), dict) else res.data
-                payload = data_node.get("data") if isinstance(data_node, dict) and isinstance(data_node.get("data"), dict) else data_node
-                if not isinstance(payload, dict):
-                    break
-
-                raw_list = (
-                    payload.get("video_list")
-                    or payload.get("data")
-                    or payload.get("result")
-                    or payload.get("aweme_list")
-                    or []
-                )
-                if not isinstance(raw_list, list) or not raw_list:
-                    break
-
-                added_this_page = 0
-                for entry in raw_list:
-                    norm = normalize_cli_search_item(entry, default_media_type=default_media)
-                    if not norm:
-                        continue
-                    aid = norm["aweme_id"]
-                    if aid in seen:
-                        continue
-                    seen.add(aid)
-                    likes = _to_int((norm.get("statistics") or {}).get("digg_count"), 0)
-                    cmts = _to_int((norm.get("statistics") or {}).get("comment_count"), 0)
-                    if min_likes > 0 and likes < min_likes:
-                        continue
-                    if min_comments > 0 and norm.get("_cli_has_comment_count") and cmts < min_comments:
-                        continue
-                    collected.append(norm)
-                    added_this_page += 1
-                    if len(collected) >= target_count:
-                        break
-
-                if len(collected) >= target_count:
-                    break
-                stagnant = 0 if added_this_page > 0 else (stagnant + 1)
-                if stagnant >= stagnant_cap:
-                    break
-
-                has_more = bool(payload.get("has_more"))
-                next_cursor = _to_int(payload.get("cursor"), 0)
-                next_sid = str(payload.get("search_id") or search_id or "").strip()
-                if not has_more or (next_cursor <= 0 and not next_sid) or (next_cursor == cursor and next_sid == search_id):
-                    break
-                cursor = next_cursor
-                search_id = next_sid
-            return collected, ""
-
-        if ctype in {"images", "image", "image_text", "note"}:
-            return await _run_subcmd("image-text", "images")
-        # 综合与纯视频默认优先 `search video`（返回完整时长、头像、点赞数与高质量文案）；
-        # 若首轮为空且未限定仅视频，再尝试 `search all` 兜底。
-        items, err = await _run_subcmd("video", "video")
-        if items or ctype == "video":
-            return items, err
-        fallback_items, fallback_err = await _run_subcmd("all", "video")
-        if fallback_items:
-            return fallback_items, ""
-        return items, err or fallback_err
-
-    # ── 本账号资料与作品列表 ──
-
-    async def fetch_self_profile(self) -> tuple[dict[str, Any] | None, str]:
-        if not self.installed:
-            return None, "cli_not_installed"
-        st = await self.auth_status()
-        if not st.get("logged_in"):
-            return None, "cli_not_authorized"
-        res = await self._run(["user", "profile"], timeout=25.0)
-        if not res.ok:
-            return None, f"{res.error_code or 'cli_profile_failed'}: {res.error_message}"
-        b_code, b_msg = _extract_nested_business_error(res.data)
-        if b_code is not None:
-            return None, f"api_rejected:{b_msg}"
-        user_info = _walk_find(res.data, ("UserInfo", "user_info"))
-        node = user_info if isinstance(user_info, dict) else (res.data if isinstance(res.data, dict) else {})
-        avatar = (
-            _extract_url_from_media_obj(
-                _first_present(
-                    node,
-                    "AvatarLarger", "AvatarMedium", "AvatarThumb",
-                    "avatar_larger", "avatar_medium", "avatar_thumb",
-                    "Avatar", "avatar", "AvatarUrl", "avatar_url",
-                )
-            )
-        )
-        profile = {
-            "nickname": str(_first_present(node, "Nickname", "nickname", "NickName", "nick_name") or "").strip(),
-            "avatar": avatar,
-            "uid": str(_first_present(node, "Uid", "uid", "UserId", "user_id") or "").strip(),
-            "sec_uid": str(_first_present(node, "SecUid", "sec_uid") or "").strip(),
-            "douyin_id": str(_first_present(node, "UniqueId", "unique_id", "ShortId", "short_id", "DouyinId") or "").strip(),
-            "open_id": str(st.get("open_id") or _first_present(node, "OpenUid", "open_uid", "OpenId", "open_id") or "").strip(),
-            "follower_count": _to_int(_first_present(node, "FollowerCount", "follower_count", "MplatformFollowersCount", "FansCount"), 0),
-            "following_count": _to_int(_first_present(node, "FollowingCount", "following_count"), 0),
-            "aweme_count": _to_int(_first_present(node, "AwemeCount", "aweme_count", "VideoCount"), 0),
-            "total_favorited": _to_int(_first_present(node, "TotalFavorited", "total_favorited"), 0),
-        }
-        return profile, ""
+    # ── 本账号作品列表 ──
 
     async def fetch_own_videos(self, *, max_pages: int = 5, count: int = 30) -> tuple[list[dict[str, Any]], str]:
         if not self.installed:
@@ -1740,52 +986,6 @@ class DouyinOpenCliClient:
                 break
             max_time = cursor
         return works, ""
-
-
-async def publish_douyin_open_cli(
-    *,
-    account_id: int,
-    data_dir: str | Path,
-    binary_path: str = "",
-    media_type: str = "video",
-    title: str = "",
-    desc: str = "",
-    media_paths: list[str] | None = None,
-    topics: str = "",
-    visibility: str = "public",
-    allow_save: bool = True,
-    cover_path: str = "",
-    save_as_draft: bool = False,
-    timeout_seconds: float = 180.0,
-    on_submit: Callable[[], object | Awaitable[object]] | None = None,
-    on_stage: Callable[[str], object | Awaitable[object]] | None = None,
-) -> tuple[bool, str, str]:
-    """CreatorHub 发布器签名适配入口，供 `PublishJobMixin._run_browser_publish` 直接调度。"""
-    if save_as_draft:
-        return False, "", "cli_unsupported: 抖音官方 CLI 不支持存草稿箱，请使用浏览器模式"
-    if str(media_type or "video").lower() != "video":
-        return False, "", "cli_unsupported: 抖音官方 CLI 当前仅适配普通视频投稿，图文请使用浏览器模式"
-    files = [str(Path(p)) for p in (media_paths or []) if p and Path(p).is_file()]
-    if not files:
-        return False, "", "没有可用的本地视频文件（路径不存在）"
-
-    client = DouyinOpenCliClient(
-        binary_path=binary_path,
-        data_dir=data_dir,
-        account_id=account_id,
-        timeout_seconds=timeout_seconds,
-    )
-    return await client.publish_video(
-        video_path=files[0],
-        title=title,
-        desc=desc,
-        topics=topics,
-        visibility=visibility,
-        allow_save=allow_save,
-        cover_path=cover_path,
-        on_submit=on_submit,
-        on_stage=on_stage,
-    )
 
 
 def _detect_release_platform_arch() -> tuple[str, str, str]:
