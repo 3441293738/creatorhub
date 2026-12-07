@@ -304,7 +304,7 @@ class SceneNarrationSpec(BaseModel):
     text: str = Field(default="", max_length=1200)
     bilingual_text: str = Field(default="", max_length=1200)
     language: str = Field(default="zh", max_length=24)
-    voice: str = Field(default="", max_length=160)
+    voice: str = Field(default="", max_length=320)
     speed: float = Field(default=1.0, ge=0.6, le=1.8)
     pause_after_sec: float = Field(default=0.18, ge=0.0, le=3.0)
     cues: list[dict[str, Any]] = Field(default_factory=list, max_length=60)
@@ -572,7 +572,7 @@ class BrandKit(BaseModel):
     logo_corner: Literal["top_right", "top_left", "bottom_right", "bottom_left"] = "top_right"
     intro_path: str = Field(default="", max_length=1024)
     outro_path: str = Field(default="", max_length=1024)
-    default_voice: str = Field(default="", max_length=160)
+    default_voice: str = Field(default="", max_length=320)
     builtin: bool = False
 
     @field_validator("bg_color")

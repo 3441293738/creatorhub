@@ -297,7 +297,7 @@ class RemixSettings(BaseModel):
     tts_api_key: str = Field(default="", max_length=4096)
     tts_api_path_mode: Literal["auto", "exact"] = "auto"
     tts_model: str = Field(default="FunAudioLLM/CosyVoice2-0.5B", max_length=160)
-    tts_default_voice: str = Field(default="FunAudioLLM/CosyVoice2-0.5B:alex", max_length=160)
+    tts_default_voice: str = Field(default="FunAudioLLM/CosyVoice2-0.5B:alex", max_length=320)
     tts_speed: float = Field(default=1.0, ge=0.6, le=1.8)
     tts_app_id: str = Field(default="", max_length=128)     # 火山豆包 AppID 或 MiniMax GroupID
     tts_proxy_mode: Literal["direct", "system", "custom"] = "direct"

@@ -1729,7 +1729,7 @@ async def enroll_custom_voice_endpoint(
     upd["tts_default_voice"] = item.voice_uri
     if item.provider == "siliconflow":
         cur_model = str(upd.get("tts_model") or "").strip().lower()
-        if "cosyvoice" not in cur_model and "fish" not in cur_model:
+        if not any(k in cur_model for k in ("cosyvoice", "fish", "indextts")):
             upd["tts_model"] = "FunAudioLLM/CosyVoice2-0.5B"
     try:
         saved = save_remix_settings(RemixSettingsUpdate.model_validate(upd))
@@ -1752,8 +1752,13 @@ async def enroll_custom_voice_endpoint(
 
 @router.delete("/api/remix/voices/{voice_id}")
 async def delete_custom_voice_endpoint(voice_id: str):
+    from ..remix.tts import delete_cloud_custom_voice
+
     cfg = get_remix_settings()
     target = next((v for v in cfg.custom_voices if v.id == voice_id), None)
+    cloud_deleted = False
+    if target and target.provider == "siliconflow" and target.voice_uri:
+        cloud_deleted = await delete_cloud_custom_voice(target.voice_uri)
     if target and target.ref_audio_path:
         try:
             p = Path(target.ref_audio_path)
@@ -1764,8 +1769,21 @@ async def delete_custom_voice_endpoint(voice_id: str):
     remaining = [v for v in cfg.custom_voices if v.id != voice_id]
     upd = cfg.model_dump(mode="json")
     upd["custom_voices"] = [v.model_dump(mode="json") for v in remaining]
+    if target and cfg.tts_default_voice == target.voice_uri:
+        cur_model = (cfg.tts_model or "FunAudioLLM/CosyVoice2-0.5B").strip()
+        if target.provider == "local_sidecar":
+            upd["tts_default_voice"] = "default"
+        elif "cosyvoice" in cur_model.lower():
+            upd["tts_default_voice"] = f"{cur_model}:alex"
+        else:
+            upd["tts_default_voice"] = "FunAudioLLM/CosyVoice2-0.5B:alex"
     saved = save_remix_settings(RemixSettingsUpdate.model_validate(upd))
-    return {"ok": True, "deleted": voice_id, "settings": public_remix_settings(saved)}
+    return {
+        "ok": True,
+        "deleted": voice_id,
+        "cloud_deleted": cloud_deleted,
+        "settings": public_remix_settings(saved),
+    }
 
 
 @router.get("/api/remix/projects/{project_id:int}/subtitles.srt")
