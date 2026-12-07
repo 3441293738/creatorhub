@@ -803,13 +803,38 @@ class MonitorEngine(
             determinate = False
             pct = None
 
+        from app.services.collections import _collection_error_for_display, _collection_verify_url
+
+        raw_err = str(error or (job.error.splitlines()[-1] if job.error else "") or "")
+        needs_verify_action = bool(
+            job.account_id
+            and raw_status not in {"done", "canceled", "running"}
+            and (
+                manual_review
+                or (
+                    bool(raw_err)
+                    and self.risk._needs_manual_review(
+                        raw_err, job.blocked_signal or ""
+                    )
+                )
+            )
+        )
         action_req = None
-        if manual_review and job.account_id:
+        if needs_verify_action:
             action_req = {
                 "kind": "open_browser",
                 "label": "打开验证页",
                 "account_id": int(job.account_id),
+                "url": _collection_verify_url(job),
             }
+        display_err = (
+            _collection_error_for_display(
+                raw_err,
+                manual_review_required=manual_review,
+                has_account=bool(job.account_id),
+            )
+            if raw_err else ""
+        )
         eff_next = next_allowed_at or job.next_allowed_at
         detail = f"已采 {int(job.content_count or 0)} 作品 / {int(job.comment_count or 0)} 评论"
         if job.current_keyword:
@@ -826,7 +851,7 @@ class MonitorEngine(
             phase=hub_status,
             phase_label=str(step or job.current_step or "等待执行"),
             detail=detail,
-            error=str(error or (job.error.splitlines()[-1] if job.error else "") or "")[:400],
+            error=display_err[:400],
             determinate=determinate,
             percent=pct,
             current=it_idx if it_total else kw_done,
@@ -1040,7 +1065,7 @@ class MonitorEngine(
                 job = s.get(KeywordCollectionJob, job_id)
                 if job and job.status == "pending":
                     job.current_step = (
-                        "等待人工验证（请前往风控中心解除）"
+                        "等待人工验证（请点「打开验证页」处理，或在风控中心解除）"
                         if decision.signal == "manual_review_required"
                         else "等待账号读取冷却"
                     )
@@ -1071,7 +1096,7 @@ class MonitorEngine(
                         job = s.get(KeywordCollectionJob, job_id)
                         if job and job.status == "pending":
                             job.current_step = (
-                                "等待人工验证（请前往风控中心解除）"
+                                "等待人工验证（请点「打开验证页」处理，或在风控中心解除）"
                                 if decision.signal == "manual_review_required"
                                 else "等待账号读取冷却"
                             )

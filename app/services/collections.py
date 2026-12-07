@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 import json
 import re
 
@@ -140,7 +140,68 @@ def _collection_keywords(values: list[str]) -> list[str]:
     return out
 
 
-def _collection_error_for_display(value: str) -> str:
+def _collection_verification_keyword(
+    job: KeywordCollectionJob,
+    keywords: list[str],
+) -> str:
+    """Resolve the keyword that triggered verification so the verify page lands on it."""
+    current = str(job.current_keyword or "").strip()
+    if current:
+        return current
+    for raw_line in reversed(str(job.error or "").splitlines()):
+        line = " ".join(raw_line.split()).strip()
+        if not line:
+            continue
+        if ":" in line:
+            head = line.split(":", 1)[0].strip()
+        elif "：" in line:
+            head = line.split("：", 1)[0].strip()
+        else:
+            head = ""
+        if head and "/" in head:
+            head = head.split("/", 1)[0].strip()
+        if head and head in keywords:
+            return head
+    return str(keywords[0]).strip() if keywords else ""
+
+
+def _collection_verify_url(
+    job: KeywordCollectionJob,
+    keywords: list[str] | None = None,
+) -> str:
+    """Build the platform search URL used for manual verification."""
+    if str(job.source_type or "keyword").strip().lower() != "keyword":
+        return ""
+    if keywords is None:
+        try:
+            keywords = json.loads(job.keywords or "[]")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            keywords = []
+    kw = _collection_verification_keyword(job, keywords)
+    if not kw:
+        return ""
+    encoded = quote(kw, safe="")
+    platform = str(job.platform or "").strip().lower()
+    templates = {
+        "douyin": f"https://www.douyin.com/search/{encoded}",
+        "xhs": f"https://www.xiaohongshu.com/search_result?keyword={encoded}",
+        "rednote": f"https://www.rednote.com/zh/search_result?keyword={encoded}",
+        "kuaishou": f"https://www.kuaishou.com/search/video?searchKey={encoded}",
+        "tiktok": f"https://www.tiktok.com/search/video?q={encoded}",
+        "bilibili": f"https://search.bilibili.com/video?keyword={encoded}",
+        "twitter": f"https://x.com/search?q={encoded}&src=typed_query",
+        "facebook": f"https://www.facebook.com/search/top?q={encoded}",
+        "youtube": f"https://www.youtube.com/results?search_query={encoded}",
+    }
+    return templates.get(platform, "")
+
+
+def _collection_error_for_display(
+    value: str,
+    *,
+    manual_review_required: bool = False,
+    has_account: bool = True,
+) -> str:
     """把采集异常压缩成适合页面展示的短文案，原始值仍保留供诊断/导出。"""
     output = []
     for raw_line in str(value or "").splitlines():
@@ -162,7 +223,12 @@ def _collection_error_for_display(value: str) -> str:
                 else first_part
             )
             prefix = f"{keyword}：" if keyword else ""
-            line = f"{prefix}触发平台安全验证/搜索风控，请点「打开验证页」完成后点「解除风控继续」（建议适当降低深度页）"
+            if manual_review_required and has_account:
+                line = f"{prefix}触发平台安全验证/搜索风控，请点「打开验证页」完成验证后点「解除风控继续」（建议适当降低深度页）"
+            elif has_account:
+                line = f"{prefix}触发平台安全验证/搜索风控，请点「打开验证页」完成验证后点「续跑」（建议适当降低深度页）"
+            else:
+                line = f"{prefix}触发平台安全验证/搜索风控，请完成验证或更换网络后再点「续跑」（建议适当降低深度页）"
         elif len(line) > 220:
             line = line[:219].rstrip() + "…"
         output.append(line)
@@ -195,6 +261,30 @@ def _collection_job_dict(job: KeywordCollectionJob) -> dict:
                        * 100 / total_keywords))
     else:
         progress_percent = 0
+    manual_review_required = bool(
+        job.status == "pending"
+        and (
+            job.blocked_signal == "manual_review_required"
+            or "风控中心" in str(job.current_step or "")
+            or (
+                job.blocked_reason
+                and RiskController._needs_manual_review(
+                    job.blocked_reason, job.blocked_signal or ""
+                )
+            )
+        )
+    )
+    verification_required = bool(
+        manual_review_required
+        or (
+            job.status in {"pending", "partial", "failed"}
+            and bool(job.error or job.blocked_reason)
+            and RiskController._needs_manual_review(
+                job.error or job.blocked_reason or "",
+                job.blocked_signal or "",
+            )
+        )
+    )
     return {
         "id": job.id, "platform": job.platform, "account_id": job.account_id,
         "source_type": source_type, "source_ref": job.source_ref,
@@ -224,22 +314,17 @@ def _collection_job_dict(job: KeywordCollectionJob) -> dict:
         "progress_percent": progress_percent,
         "content_count": job.content_count, "comment_count": job.comment_count,
         "planned_content_count": planned, "error_count": job.error_count,
-        "error": _collection_error_for_display(job.error),
-        "error_detail": job.error,
-        "blocked_signal": job.blocked_signal or "",
-        "manual_review_required": bool(
-            job.status == "pending"
-            and (
-                job.blocked_signal == "manual_review_required"
-                or "风控中心" in str(job.current_step or "")
-                or (
-                    job.blocked_reason
-                    and RiskController._needs_manual_review(
-                        job.blocked_reason, job.blocked_signal or ""
-                    )
-                )
-            )
+        "error": _collection_error_for_display(
+            job.error,
+            manual_review_required=manual_review_required,
+            has_account=bool(job.account_id),
         ),
+        "error_detail": job.error,
+        "blocked_reason": job.blocked_reason or "",
+        "blocked_signal": job.blocked_signal or "",
+        "manual_review_required": manual_review_required,
+        "verification_required": verification_required,
+        "verify_url": _collection_verify_url(job, keywords),
         "cancel_requested": job.cancel_requested,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,

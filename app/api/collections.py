@@ -18,6 +18,7 @@ from app.operations import record_account_operation
 from app.progress_hub import progress_hub
 from app.services import collections as collections_service
 from app.services import contents as contents_service
+from app.services import login_sessions as login_sessions_service
 from app.services import metadata as metadata_service
 from app.services import share_downloads as share_downloads_service
 from app.services import thumb_cache
@@ -462,19 +463,47 @@ async def retry_keyword_collection(job_id: int):
             raise HTTPException(400, "历史非关键词采集任务已下线，无法续跑；请新建关键词采集任务或前往「主页作品监控」")
         if job.status in {"pending", "running"}:
             raise HTTPException(409, "任务仍在等待或执行中")
+        account_id = int(job.account_id or 0)
+
+    browser_synced = False
+    if account_id and await login_sessions_service.has_active_open_browser(account_id):
+        browser_synced = await login_sessions_service.close_open_browser_for_account(
+            account_id, nudge=False)
+
+    with get_session() as session:
+        job = session.get(KeywordCollectionJob, job_id)
+        if not job:
+            raise HTTPException(404, "采集任务不存在")
+        if job.status in {"pending", "running"}:
+            raise HTTPException(409, "任务仍在等待或执行中")
+        try:
+            total_keywords = len(json.loads(job.keywords or "[]"))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            total_keywords = 0
+        saved_done = max(0, int(job.processed_keyword_count or 0))
+        keep_progress = (
+            job.status in {"partial", "failed", "canceled"}
+            and 0 < saved_done < total_keywords
+        )
         job.status = "pending"
         job.current_keyword = ""
         job.current_step = "等待继续"
-        job.processed_keyword_count = 0
+        job.processed_keyword_count = saved_done if keep_progress else 0
         job.current_item_index = 0
         job.current_item_total = 0
         job.error_count = 0
         job.error = ""
+        job.blocked_reason = ""
+        job.blocked_signal = ""
+        job.blocked_operation = ""
+        job.blocked_at = None
+        job.next_allowed_at = None
         job.cancel_requested = False
         job.started_at = None
         job.finished_at = None
         session.add(job); session.commit(); session.refresh(job)
         payload = collections_service._collection_job_dict(job)
+    payload["browser_synced"] = browser_synced
     progress_hub.remove(f"collection:{job_id}")
     if app_runtime.engine:
         app_runtime.engine.enqueue_collection_job(job_id)

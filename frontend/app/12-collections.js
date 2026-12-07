@@ -192,15 +192,25 @@ function collectionProgress(job) {
   const currentFraction = itemTotal && processedKeywords < totalKeywords ? itemIndex / itemTotal : 0;
   return Math.min(100, Math.round((processedKeywords + currentFraction) * 100 / totalKeywords));
 }
+function collectionNeedsVerify(job) {
+  if (!job || !(Number(job.account_id) > 0)) return false;
+  if (job.manual_review_required || job.verification_required) return true;
+  if (!["pending", "partial", "failed"].includes(job.status)) return false;
+  const text = `${job.blocked_signal || ""} ${job.blocked_reason || ""} ${job.error_detail || ""} ${job.error || ""}`.toLowerCase();
+  return /verification_required|checkpoint_required|challenge_required|安全验证|人机验证|滑块|验证码|captcha|verifycenter/.test(text);
+}
 function openCollectionVerifyBrowser(jobId) {
   const job = COLLECTION_JOBS.find(item => item.id === Number(jobId));
-  if (!job || !job.account_id) return;
-  let targetUrl = "";
-  if (job.platform === "douyin" && job.source_type === "keyword") {
+  if (!job || !job.account_id) {
+    toast("该任务未绑定账号，无法打开验证页", "err");
+    return;
+  }
+  let targetUrl = String(job.verify_url || "").trim();
+  if (!targetUrl && job.platform === "douyin" && job.source_type === "keyword") {
     const kw = String(job.current_keyword || (job.keywords && job.keywords[0]) || "").trim();
     if (kw) targetUrl = "https://www.douyin.com/search/" + encodeURIComponent(kw);
   }
-  openAccountBrowser(job.account_id, targetUrl);
+  return openAccountBrowser(job.account_id, targetUrl);
 }
 let COLLECTION_RENDERED_JOB_ID = 0;
 let COLLECTION_RENDERED_SIG = "";
@@ -335,6 +345,7 @@ function renderCollectionJobs() {
     const isRunning = job.status === "running";
     const isSelected = !isRunning && selCollection.has(job.id);
     const needsManualClear = !!(job.manual_review_required && Number(job.account_id) > 0);
+    const needsVerify = collectionNeedsVerify(job);
     const errorText = collectionLastError(job);
     const sortLabel = { general: "综合", latest: "最新", most_liked: "最多点赞" }[job.search_sort] || "综合";
     const timeLabel = { all: "不限时间", day: "一天内", week: "一周内", half_year: "半年内" }[job.publish_time] || "不限时间";
@@ -367,7 +378,8 @@ function renderCollectionJobs() {
       ${job.error_count ? `<button type="button" class="collection-task-error" onclick="openCollectionResults(${job.id})" title="${esc(errorText)}">${ic("i-info")}<span class="collection-task-error-text">${job.error_count} 条异常 · ${esc(errorText)}</span><span class="collection-task-error-link">查看详情</span></button>` : ""}
       <div class="collection-task-actions" aria-label="任务 ${job.id} 操作">
         <button type="button" class="sm collection-task-primary" onclick="openCollectionResults(${job.id})">${ic("i-eye")}查看结果</button>
-        ${needsManualClear ? `<button type="button" class="ghost sm" onclick="openCollectionVerifyBrowser(${job.id})" title="直接打开对应搜索/站点页面检查并完成验证">打开验证页</button><button type="button" class="ghost sm" onclick="clearRiskAccount(${job.account_id})" title="确认验证已完成或无需验证后，解除风控并立即恢复任务">解除风控继续</button>` : ""}
+        ${needsVerify ? `<button type="button" class="ghost sm" onclick="openCollectionVerifyBrowser(${job.id})" title="直接打开对应搜索/站点页面检查并完成验证">${ic("i-external")}打开验证页</button>` : ""}
+        ${needsManualClear ? `<button type="button" class="ghost sm" onclick="clearRiskAccount(${job.account_id})" title="确认验证已完成或无需验证后，解除风控并立即恢复任务">解除风控继续</button>` : ""}
         ${canEdit ? `<button type="button" class="ghost sm" onclick="editCollection(${job.id})">${ic("i-settings")}编辑</button>` : ""}
         <button type="button" class="ghost sm" onclick="exportCollection(${job.id}, this)"${job.content_count ? "" : " disabled"}>${ic("i-download")}导出</button>
         ${canCancel ? `<button type="button" class="ghost sm" onclick="cancelCollection(${job.id})">${ic("i-x")}取消任务</button>` : ""}
@@ -608,8 +620,31 @@ function updateCollectionResultStats(job) {
   $("col-stat-errors").textContent = fmtNum(job.error_count);
   const errorBox = $("collection-results-error");
   const errorText = collectionLastError(job);
-  errorBox.style.display = errorText ? "" : "none";
-  errorBox.textContent = errorText ? `最近异常：${errorText}` : "";
+  const needsManualClear = !!(job.manual_review_required && Number(job.account_id) > 0);
+  const needsVerify = collectionNeedsVerify(job);
+  const isLegacySource = (job.source_type || "keyword") !== "keyword";
+  const canRetry = !isLegacySource && ["done", "partial", "failed", "canceled"].includes(job.status);
+  const bannerText = errorText
+    ? `最近异常：${errorText}`
+    : (needsManualClear ? `当前受阻：${job.blocked_reason || "平台要求人工验证，请先打开验证页完成验证后解除风控继续"}` : "");
+  errorBox.style.display = bannerText ? "" : "none";
+  if (bannerText) {
+    const actions = [];
+    if (needsVerify) {
+      actions.push(`<button type="button" class="sm" onclick="openCollectionVerifyBrowser(${job.id})" title="直接打开对应搜索/站点页面检查并完成验证">${ic("i-external")}打开验证页</button>`);
+    }
+    if (needsManualClear) {
+      actions.push(`<button type="button" class="ghost sm" onclick="clearRiskAccount(${job.account_id})" title="确认验证已完成或无需验证后，解除风控并立即恢复任务">解除风控继续</button>`);
+    } else if (needsVerify && canRetry) {
+      actions.push(`<button type="button" class="ghost sm" onclick="retryCollection(${job.id})" title="完成验证后点击继续采集剩余关键词（若验证窗口未关将自动同步登录态并关闭）">${ic("i-play")}续跑</button>`);
+    }
+    setHtmlIfChanged(
+      errorBox,
+      `<div class="collection-error-text">${esc(bannerText)}</div>${actions.length ? `<div class="collection-error-actions">${actions.join("")}</div>` : ""}`,
+    );
+  } else {
+    setHtmlIfChanged(errorBox, "");
+  }
   $("collection-results-title").childNodes[0].nodeValue = `任务 #${job.id} 采集结果 `;
   $("collection-results-sub").textContent = `${job.source_type === "keyword" ? (job.keywords || []).join("、") : (job.source_name || "收藏来源")} · ${collectionStatus(job.status).label}`;
 }
@@ -953,8 +988,16 @@ async function cancelCollection(jobId) {
 async function retryCollection(jobId) {
   const btn = evtBtn();
   await withBusy(btn, "提交中", async () => {
-    try { await api(`/api/collections/${jobId}/retry`, { method: "POST" }); toast("任务已重新进入队列，已有结果会自动去重", "ok"); await refreshCollections(); }
-    catch (e) { toast("续跑失败：" + e.message, "err"); }
+    try {
+      const r = await api(`/api/collections/${jobId}/retry`, { method: "POST" });
+      toast(
+        r && r.browser_synced
+          ? "已同步验证窗口登录态，任务已继续排队（已有结果会自动去重）"
+          : "任务已重新进入队列，已有结果会自动去重",
+        "ok",
+      );
+      await refreshCollections();
+    } catch (e) { toast("续跑失败：" + e.message, "err"); }
   });
 }
 async function deleteCollection(jobId) {
