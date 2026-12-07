@@ -2,6 +2,8 @@
   "use strict";
 
   let demoDiagLevel = "info";
+  const demoGeneralSettings = { download_dir: "data/media", video_quality: "highest", download_cover: true };
+  const demoDeletedMediaUids = new Set();
   const realFetch = window.fetch.bind(window);
   const now = Math.floor(Date.now() / 1000);
   const iso = (secondsAgo) => new Date(Date.now() - secondsAgo * 1000).toISOString().replace(/Z$/, "");
@@ -71,8 +73,9 @@
     resolved: { ready: false, source: "channel", label: "示例默认渠道 · 未选模型", provider: "openai_compatible", model: "", channel_id: "default", channel_name: "示例默认渠道", following_active: true, reason: "在线演示不连接模型，请在本地配置共享渠道后启用" },
   };
   const demoTranscriptPresets = [
-    { id: "clean_copy", name: "口播精校纯文案", description: "剔除口癖语气词、修复语音同音错别字、按语义自然分段标点，完整保留作者原意与核心信息。", output_kind: "clean_copy", system_prompt: "", builtin: true },
-    { id: "viral_breakdown", name: "爆款结构拆解", description: "深度拆解黄金前 3 秒钩子、核心痛点爽点、情绪节奏推进、转化话术及评论区观众关注点对照。", output_kind: "viral_breakdown", system_prompt: "", builtin: true },
+    { id: "raw_verbatim", name: "纯原文逐字稿（不改写）", description: "跳过 AI 改写与精简，100% 保留原始语音转写 / 原生字幕原话（0 大模型改写成本）。", output_kind: "raw_verbatim", system_prompt: "", builtin: true },
+    { id: "clean_copy", name: "口播精校纯文案", description: "严格保留完整原话与全部细节，仅补全标点、自然分段并修正语音同音错别字，不删减不缩写。", output_kind: "clean_copy", system_prompt: "", builtin: true },
+    { id: "viral_breakdown", name: "爆款结构拆解", description: "完整保留口播原稿，同时深度拆解黄金前 3 秒钩子、核心痛点爽点、情绪节奏推进、转化话术及评论区关注点。", output_kind: "viral_breakdown", system_prompt: "", builtin: true },
     { id: "storyboard_script", name: "分镜逐字脚本表", description: "结合时间轴分段与画面信息，还原可直接用于拍摄复刻的「时间段 / 画面要点 / 口播台词 / 剪辑建议」脚本表。", output_kind: "storyboard_script", system_prompt: "", builtin: true },
     { id: "cross_platform_rewrite", name: "跨平台二创改写", description: "提炼原作品核心观点与高光信息，去重重构为可直接用于矩阵发布的「吸睛标题 + 结构化正文 + 推荐话题标签」。", output_kind: "cross_platform_rewrite", system_prompt: "", builtin: true },
   ];
@@ -92,19 +95,19 @@
     presets: demoTranscriptPresets, ffmpeg_ready: true, system_proxy_detected: "",
     ai_channels: demoAiChannels, auto_asr_candidate: null,
     resolved: {
-      asr: { ready: false, mode: "smart_fallback", auto_reused: false, fallback_vision: true, label: "免额外配置（原生字幕 + 画面字幕视觉识别兜底）", model: "", reason: "在线演示模式不连接外部接口，请在本地配置后使用" },
+      asr: { ready: false, mode: "smart_fallback", auto_reused: false, fallback_vision: true, vision_likely: false, label: "免额外配置（原生字幕 + 画面字幕视觉识别兜底）", model: "", reason: "在线演示模式不连接外部接口，请在本地配置后使用" },
       llm: { ready: false, enabled: true, source: "channel", label: "示例默认渠道 · 未选模型", provider: "openai_compatible", model: "", channel_id: "default", channel_name: "示例默认渠道", reason: "在线演示不连接模型，请在本地配置共享渠道后启用" },
     },
   };
   const demoRemixRecipes = [
-    { id: "vertical_title_frame", name: "横转竖爆款标题框", badge: "0配置即用", description: "任意比例自动重构为 9:16 竖屏，高斯模糊沉浸背景 + 超清上下标题卡 + 安全区防遮挡字幕。", requires_ai: false, requires_tts: false, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "original_keep", editing_style: "full_polish", audio_mode: "original_keep", header_enabled: true, header_theme: "gold_dark", footer_enabled: true, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
-    { id: "clean_caption_reframe", name: "原声精剪高光字幕", badge: "免API极速", description: "保留原片人声并标准化响度，居中满屏画幅并烧录醒目动态字幕。", requires_ai: false, requires_tts: false, target_aspect: "9:16", fit_mode: "center_crop", timing_strategy: "original_keep", editing_style: "highlight_cut", audio_mode: "original_keep", header_enabled: false, header_theme: "minimal_glass", footer_enabled: false, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
-    { id: "ai_narration_remix", name: "AI 解说口播重制", badge: "深度二创", description: "重写去重口播稿与黄金钩子，穿插观点卡与双机位切镜，多渠道配音对轨与 BGM 闪避混音。", requires_ai: true, requires_tts: true, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "match_narration", editing_style: "deep_mashup", audio_mode: "tts_replace", header_enabled: true, header_theme: "crimson_pop", footer_enabled: true, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
+    { id: "vertical_title_frame", name: "极简无框高质感", badge: "大众默认", description: "全屏通透画幅 + 无框渐变暗角大字标题 + 轻描边柔影字幕，去冗余贴纸与厚重方框，通吃全赛道。", requires_ai: false, requires_tts: false, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "original_keep", editing_style: "full_polish", audio_mode: "original_keep", header_enabled: true, header_theme: "clean_editorial", footer_enabled: false, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
+    { id: "clean_caption_reframe", name: "纯净全屏高光字幕", badge: "免API极速", description: "保留原片人声并标准化至 -14 LUFS 响度，无顶底栏遮挡，仅烧录极简精致动态字幕。", requires_ai: false, requires_tts: false, target_aspect: "9:16", fit_mode: "center_crop", timing_strategy: "original_keep", editing_style: "highlight_cut", audio_mode: "original_keep", header_enabled: false, header_theme: "clean_editorial", footer_enabled: false, subtitle_preset: "clean_white_outline", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
+    { id: "ai_narration_remix", name: "AI 解说口播重制", badge: "深度二创", description: "AI 导演重写去重口播稿与黄金钩子，无框质感排版 + 杂志级观点海报卡 + TTS 配音对轨与 BGM 闪避混音。", requires_ai: true, requires_tts: true, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "match_narration", editing_style: "deep_mashup", audio_mode: "tts_replace", header_enabled: true, header_theme: "clean_editorial", footer_enabled: false, subtitle_preset: "douyin_bold_yellow", bilingual_subtitles: false, erase_original_subtitles: "none", target_language: "zh", color_preset: "clean_vivid", director_prompt: "", builtin: true },
     { id: "global_dubbing", name: "11平台出海译制", badge: "TikTok/Shorts", description: "按原镜头时长等长译制外语口播，外语配音对轨原画面并烧录双语电影感字幕。", requires_ai: true, requires_tts: true, target_aspect: "9:16", fit_mode: "blur_bg_card", timing_strategy: "match_visual", editing_style: "full_polish", audio_mode: "tts_replace", header_enabled: true, header_theme: "cyber_cyan", footer_enabled: false, subtitle_preset: "bilingual_cinema", bilingual_subtitles: true, erase_original_subtitles: "none", target_language: "en", color_preset: "clean_vivid", director_prompt: "", builtin: true },
   ];
   const demoBrandKits = [
-    { id: "default", name: "曜金深邃（默认）", description: "深海蓝底 + 暖金重点字，稳重大气。", header_theme: "gold_dark", subtitle_preset: "douyin_bold_yellow", bg_color: "#0F172A", primary_color: "#FFFFFF", highlight_color: "#FACC15", default_footer_text: "收藏慢慢看 · 主页更新更多干货", builtin: true },
-    { id: "crimson_viral", name: "红黑爆款吸睛", description: "高对比红黑视觉冲击力，适合测评与避坑拆解。", header_theme: "crimson_pop", subtitle_preset: "douyin_bold_yellow", bg_color: "#18181B", primary_color: "#FFFFFF", highlight_color: "#FB7185", default_footer_text: "觉得有用点个赞 · 评论区聊聊看法", builtin: true },
+    { id: "default", name: "原片白金（大众默认）", description: "纯净无框大字 + 柔和暗角 + 极简琥珀点缀，适合绝大多数干货、Vlog 与口播。", header_theme: "clean_editorial", subtitle_preset: "douyin_bold_yellow", bg_color: "#141413", primary_color: "#FAFAF8", highlight_color: "#ECC268", default_footer_text: "", builtin: true },
+    { id: "crimson_viral", name: "朱砂燃点（爆款观点）", description: "低饱和漆红小徽标 + 宣纸白无框大字，告别廉价荧光粉，适合测评、避坑与热点拆解。", header_theme: "crimson_pop", subtitle_preset: "douyin_bold_yellow", bg_color: "#171314", primary_color: "#FAF7F2", highlight_color: "#E57A66", default_footer_text: "", builtin: true },
   ];
   const demoRemixSettings = {
     tts_enabled: false, tts_provider: "siliconflow", tts_source: "custom", tts_channel_id: "",
@@ -148,9 +151,9 @@
     spec: {
       version: 1, project_title: "把普通的一天剪成电影感 Vlog（示例工程）", target_platform: "douyin",
       output_mode: "video", recipe_id: "vertical_title_frame", brand_kit_id: "default", editing_style: "highlight_cut",
-      canvas: { aspect: "9:16", width: 1080, height: 1920, fps: 30, fit_mode: "blur_bg_card", bg_color: "#0F172A", bg_blur_sigma: 28, safe_zone: "douyin" },
-      header_bar: { enabled: true, title: "手机拍出电影感 Vlog", subtitle: "3 个日常运镜与节奏留白技巧", theme: "gold_dark", font_scale: 1.0, x_pct: 0.5, top_margin_pct: 0.10, width_pct: 0.89 },
-      footer_bar: { enabled: true, text: "收藏慢慢看 · 主页更新更多创作干货", x_pct: 0.5, bottom_margin_pct: 0.14, font_scale: 1.0 },
+      canvas: { aspect: "9:16", width: 1080, height: 1920, fps: 30, fit_mode: "blur_bg_card", quality_preset: "high", bg_color: "#141413", bg_blur_sigma: 28, safe_zone: "douyin" },
+      header_bar: { enabled: true, title: "手机拍出电影感 Vlog", subtitle: "3 个日常运镜与节奏留白技巧", theme: "clean_editorial", display_mode: "always", font_scale: 1.0, x_pct: 0.5, top_margin_pct: 0.10, width_pct: 0.89 },
+      footer_bar: { enabled: false, text: "", x_pct: 0.5, bottom_margin_pct: 0.14, font_scale: 1.0 },
       watermark_masks: [], timing_strategy: "original_keep",
       subtitles: { enabled: true, mode: "burn_ass", bilingual: false, style_preset: "douyin_bold_yellow", font_name: "Microsoft YaHei", font_size: 56, primary_color: "#FFFFFF", highlight_color: "#FACC15", outline_color: "#111827", box_bg_alpha: 0.45, x_pct: 0.5, y_pct: 0.74, max_chars_per_line: 14, highlight_keywords: ["电影感", "前 3 秒", "情绪转场"], erase_original: "none", erase_x_pct: 0.04, erase_y_pct: 0.68, erase_w_pct: 0.92, erase_h_pct: 0.16 },
       audio_global: { bgm_path: "", bgm_volume: 0.18, bgm_ducking: true, normalize_lufs: true },
@@ -730,7 +733,8 @@
     if (/^\/api\/share-download\/history\/\d+\/preview$/.test(path)) return { media_type: "video", cover_url: "", medias: [] };
     if (path === "/api/notifications") return [{ id: 91, name: "演示通知渠道", type: "bark", enabled: true, config: {} }];
     if (path === "/api/settings") return {
-      download_dir: "data/media", video_quality: "highest",
+      download_dir: demoGeneralSettings.download_dir, video_quality: demoGeneralSettings.video_quality,
+      download_cover: demoGeneralSettings.download_cover,
       ai_enabled: demoAiConfig.enabled, ai_base_url: "", ai_model: demoAiConfig.resolved.model,
       ai_temperature: String(demoAiConfig.temperature), ai_prompt: demoAiConfig.custom_prompt,
       ai_api_key_set: false, ai_config: demoAiConfig, ai_channels: demoAiChannels,
@@ -853,6 +857,8 @@
             transcript_id: hasTr ? 901 : null,
             transcript_status: hasTr ? "done" : "",
             transcript_preset: hasTr ? "viral_breakdown" : "",
+            transcript_error: "",
+            transcript_source: hasTr ? "subtitle_native" : "",
           });
         });
       });
@@ -865,7 +871,7 @@
             media_type: s.media_type || "video", cover_url: "", duration: s.duration || 0,
             like_count: s.like_count || 0, comment_count: s.comment_count || 0, play_count: 0, download_status: s.status || "done",
             local_ready: s.status === "done", local_path: s.output_dir || "data/media/demo", create_time: s.create_time || now - 1800, captured_at: s.created_at + "Z",
-            transcript_id: null, transcript_status: "", transcript_preset: "",
+            transcript_id: null, transcript_status: "", transcript_preset: "", transcript_error: "", transcript_source: "",
           });
         });
       if (!validPf || validPf === demoRemixProject.target_platform) {
@@ -875,11 +881,12 @@
           media_type: "video", cover_url: "", duration: Math.round(demoRemixProject.source_duration_sec || 42),
           like_count: 0, comment_count: 0, play_count: 0, download_status: "done",
           local_ready: true, local_path: "media/remix/demo-output.mp4", create_time: now - 300, captured_at: demoRemixProject.updated_at,
-          transcript_id: null, transcript_status: "", transcript_preset: "",
+          transcript_id: null, transcript_status: "", transcript_preset: "", transcript_error: "", transcript_source: "",
         });
       }
+      const visibleItems = allItems.filter(it => !demoDeletedMediaUids.has(it.uid));
       const sourceCounts = { monitor: 0, collection: 0, own: 0, share: 0, local: 0, remix: 0 };
-      allItems.forEach(it => {
+      visibleItems.forEach(it => {
         if (Object.prototype.hasOwnProperty.call(sourceCounts, it.source_kind)) sourceCounts[it.source_kind] += 1;
       });
       const srcParam = (url.searchParams.get("source_kind") || "all").trim().toLowerCase();
@@ -889,7 +896,7 @@
       const minLikes = Math.max(0, Number(url.searchParams.get("min_likes") || 0));
       const q = (url.searchParams.get("q") || "").trim().toLowerCase();
       const sort = (url.searchParams.get("sort") || "latest").trim().toLowerCase();
-      let items = allItems.filter(it => {
+      let items = visibleItems.filter(it => {
         if (srcParam !== "all" && it.source_kind !== srcParam) return false;
         if ((mediaTypeParam === "video" || mediaTypeParam === "images") && it.media_type !== mediaTypeParam) return false;
         if (localOnly && !it.local_ready) return false;
@@ -912,7 +919,7 @@
         page,
         page_size: pageSize,
         pages,
-        source_counts: { all: allItems.length, ...sourceCounts },
+        source_counts: { all: visibleItems.length, ...sourceCounts },
       };
     }
     if (path === "/api/matrix/media-hub/detail") {
@@ -1179,6 +1186,23 @@
       const bid = Number(path.split("/")[4] || 1);
       return { ok: true, batch: { id: bid, status: "canceled", total_count: 1, done_count: 0, failed_count: 0, skipped_count: 0, cancel_requested: true } };
     }
+    if (path === "/api/matrix/media-hub/delete") {
+      const items = Array.isArray(body.items) ? body.items : [];
+      let deleted = 0;
+      for (const it of items) {
+        const sk = String(it && it.source_kind || "").trim().toLowerCase();
+        const sid = Number(it && it.id || 0);
+        if (sk && sid > 0) {
+          demoDeletedMediaUids.add(`${sk}:${sid}`);
+          deleted += 1;
+        }
+      }
+      return { ok: true, deleted, files_removed: body.with_files === false ? 0 : deleted };
+    }
+    if (/^\/api\/collections\/\d+\/retry$/.test(path)) {
+      const jid = Number(path.split("/")[3] || 1);
+      return { ok: true, id: jid, status: "pending", browser_synced: false };
+    }
     if (path === "/api/collections/batch-delete") {
       const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => n > 0) : [];
       return { ok: true, deleted: ids.length, deleted_ids: ids, skipped_running: [] };
@@ -1351,6 +1375,15 @@
     if (method === "POST" && url.pathname === "/api/youtube/warmup") {
       const body = JSON.parse(init.body || "{}");
       return new Response(JSON.stringify({ ok: true, keyword: body.keyword || "tech", summary: { watched_count: 2, liked_count: 1, videos: [{ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", watched_seconds: 22, liked: true }, { url: "https://www.youtube.com/watch?v=jNQXAC9IVRw", watched_seconds: 19, liked: false }] } }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "PUT" && url.pathname === "/api/settings") {
+      try {
+        const body = JSON.parse(init && init.body ? init.body : "{}");
+        if (typeof body.download_dir === "string" && body.download_dir.trim()) demoGeneralSettings.download_dir = body.download_dir.trim();
+        if (typeof body.video_quality === "string" && body.video_quality.trim()) demoGeneralSettings.video_quality = body.video_quality.trim();
+        if (typeof body.download_cover === "boolean") demoGeneralSettings.download_cover = body.download_cover;
+      } catch (_) {}
+      return new Response(JSON.stringify(getData(new URL("/api/settings", window.location.href))), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "PUT" && url.pathname === "/api/settings/engine") Object.assign(engineValues, JSON.parse(init.body));
     if (method === "PUT" && url.pathname === "/api/risk-control/config") {
