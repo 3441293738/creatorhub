@@ -371,8 +371,13 @@
         </div>
 
         <!-- 免配语音模式说明条 -->
-        <div id="tr-scene-no-asr-note" class="tr-scene-inline-box" hidden>
-          <span>⚠️ 当前模式不识别音频：仅适用于自带软字幕的视频或图文作品；抖音/快手等口播视频仅会抽取 8 帧画面文字，无法得到 100% 完整逐字原文稿。如需逐字原文稿，请切换到右侧「硅基流动 SenseVoice / 本地离线 / Groq」。</span>
+        <div id="tr-scene-no-asr-note" class="tr-scene-inline-box is-warn" hidden>
+          <div>⚠️ 当前模式不识别音频：仅适用于自带软字幕的视频或图文作品；抖音/快手等口播视频仅会抽取 8 帧画面文字（且要求下方模型支持视觉识图，纯文本模型如 DeepSeek 无法识图），无法得到 100% 完整逐字原文稿。</div>
+          <div class="tr-scene-note-actions">
+            <button type="button" class="sm" onclick="selectTrQuickScene('siliconflow');setTimeout(()=>$('tr-sf-key')?.focus(),40)">🎙️ 去填写硅基流动语音 API Key →</button>
+            <button type="button" class="ghost sm" onclick="selectTrQuickScene('custom_asr')">🌐 填写 Groq / OpenAI / 其他语音 API</button>
+          </div>
+          <div class="tr-scene-note-hint">说明：此处「第一步」配置的是听视频人声的语音转写 API；下方「第二步」与右上角「管理共享模型渠道」配置的是 AI 精校与爆款拆解大模型 API。</div>
         </div>
 
         <!-- 硅基流动极简单输入框 -->
@@ -557,7 +562,7 @@
             </div>
             <div class="form-field">
               <label for="tr-vision-model">图文/画面字幕 专用视觉模型覆盖（可选）</label>
-              <input id="tr-vision-model" placeholder="留空默认复用第二步所选模型">
+              <input id="tr-vision-model" placeholder="留空默认复用第二步所选模型" oninput="syncTrStatusBanner()">
             </div>
           </div>
 

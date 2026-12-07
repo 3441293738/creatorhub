@@ -536,6 +536,9 @@ def _enrich_channels_capabilities(channels_info: dict[str, Any]) -> tuple[dict[s
         ch_copy["excluded_models"] = excluded_models
         ch_copy["excluded_count"] = len(excluded_models)
         ch_copy["recommended_llm_model"] = recommended_llm
+        ch_copy["recommended_llm_vision_likely"] = bool(
+            classify_model_id(recommended_llm).get("vision_likely")
+        )
 
         if base_url and asr_models and (ch.get("api_key_set") or host in {"127.0.0.1", "localhost", "::1"}):
             priority = 0 if ch.get("id") == active_id else 1
@@ -562,14 +565,22 @@ def _describe_asr_route(
     auto_asr: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if cfg.asr_mode == "subtitle_only":
+        llm_desc = _describe_llm_route(cfg, channels_info)
+        eff_vision_model = (cfg.vision_model or llm_desc.get("model") or "").strip()
+        vision_likely = bool(classify_model_id(eff_vision_model).get("vision_likely")) if eff_vision_model else False
         return {
             "ready": True,
             "mode": "subtitle_only",
             "auto_reused": False,
             "fallback_vision": True,
+            "vision_likely": vision_likely,
             "label": "仅字幕/画面抽帧（不识别音频，口播原稿请配语音转写）",
             "model": "",
-            "reason": "",
+            "reason": (
+                ""
+                if vision_likely or not eff_vision_model
+                else f"当前模型（{eff_vision_model}）可能不支持画面识图，无字幕视频需配置语音转写 API"
+            ),
         }
     if cfg.asr_mode == "multimodal_audio":
         llm_desc = _describe_llm_route(cfg, channels_info)
@@ -624,14 +635,21 @@ def _describe_asr_route(
                 "reason": auto_asr["reason"],
             }
         llm_desc = _describe_llm_route(cfg, channels_info)
+        eff_vision_model = (cfg.vision_model or llm_desc.get("model") or "").strip()
+        vision_likely = bool(classify_model_id(eff_vision_model).get("vision_likely")) if eff_vision_model else False
         return {
             "ready": bool(llm_desc.get("ready")),
             "mode": "smart_fallback",
             "auto_reused": False,
             "fallback_vision": True,
+            "vision_likely": vision_likely,
             "label": "免额外配置（原生字幕 + 画面字幕视觉识别兜底）",
             "model": "",
-            "reason": "" if llm_desc.get("ready") else "可先用现有 AI 渠道提取带字幕/花字作品，或一键填入硅基流动语音 Key",
+            "reason": (
+                f"当前模型（{eff_vision_model}）可能不支持画面识图，无字幕口播视频请配置硅基流动/本地离线/Groq 语音 API"
+                if llm_desc.get("ready") and eff_vision_model and not vision_likely
+                else ("" if llm_desc.get("ready") else "可先用现有 AI 渠道提取带字幕/花字作品，或一键填入硅基流动语音 Key")
+            ),
         }
 
     ready = bool(cfg.asr_base_url and cfg.asr_model)

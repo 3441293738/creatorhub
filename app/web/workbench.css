@@ -1095,9 +1095,11 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color:var(--d
 .pv-overlay { z-index:180; }
 .pv-overlay .rp-box { border-radius:12px; border:1px solid var(--line); }
 [data-ui-closing] { pointer-events:none !important; }
-#toasts { position:fixed; top:20px; left:50%; right:auto; bottom:auto; transform:translateX(-50%); z-index:400; max-width:min(440px,calc(100vw - 32px)); display:flex; flex-direction:column; align-items:center; gap:8px; pointer-events:none; }
-.toast { pointer-events:auto; background:rgba(28,28,30,.9); backdrop-filter:blur(24px) saturate(180%); -webkit-backdrop-filter:blur(24px) saturate(180%); color:#fff; border:0.5px solid rgba(255,255,255,.18); border-radius:999px; padding:9px 18px; box-shadow:0 10px 36px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.14); display:inline-flex; align-items:center; gap:9px; font-size:13px; font-weight:550; animation:wb-toast-in 220ms var(--ease-out); }
-.toast > svg { width:17px; height:17px; margin-top:0; flex-shrink:0; }
+#toasts { position:fixed; top:20px; left:50%; right:auto; bottom:auto; transform:translateX(-50%); z-index:400; max-width:min(520px,calc(100vw - 32px)); display:flex; flex-direction:column; align-items:center; gap:8px; pointer-events:none; }
+.toast { pointer-events:auto; background:rgba(28,28,30,.92); backdrop-filter:blur(24px) saturate(180%); -webkit-backdrop-filter:blur(24px) saturate(180%); color:#fff; border:0.5px solid rgba(255,255,255,.18); border-radius:18px; padding:10px 16px; max-width:100%; box-shadow:0 10px 36px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.14); display:inline-flex; align-items:flex-start; gap:9px; font-size:13px; font-weight:550; line-height:1.5; animation:wb-toast-in 220ms var(--ease-out); }
+.toast.err { border-color:rgba(255,95,109,.42); }
+.toast > svg { width:17px; height:17px; margin-top:2px; flex-shrink:0; }
+.toast > span { flex:1; min-width:0; max-height:min(34vh,220px); overflow-y:auto; overflow-wrap:anywhere; word-break:break-word; white-space:pre-line; }
 .toast.hide { animation:wb-toast-out 160ms ease-in forwards; }
 .toast-close { border-radius:50%; width:22px; height:22px; min-width:22px; min-height:22px; padding:0; display:grid; place-items:center; background:rgba(255,255,255,.15); color:#fff; border:none; margin:0 -4px 0 6px; }
 .toast-close:hover { background:rgba(255,255,255,.25); }

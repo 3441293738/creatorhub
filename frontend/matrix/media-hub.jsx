@@ -2529,6 +2529,29 @@ export function MediaHubGallery({ ctx }) {
                   </div>
                 </div>
 
+                {qsScene === "no_asr" && (() => {
+                  const effModel = (qsModelOverride || recModel || "").trim();
+                  const hit = llmModels.find(m => m.id === effModel);
+                  const visionOk = hit
+                    ? Boolean(hit.vision_likely)
+                    : /(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|claude-3|claude-(?:sonnet|opus|haiku)-4|gemini|qwen.*vl|qvq|omni|vl\b|vision|pixtral|glm-4v|kimi|doubao.*(?:vision|pro|1\.5))/i.test(effModel);
+                  return (
+                    <div className="tr-scene-inline-box is-warn" style={{ marginTop: 0 }}>
+                      <div>
+                        ⚠️ 当前不识别音频，无法提取口播完整原文稿
+                        {qsLlmEnabled && effModel && !visionOk
+                          ? `；且所选模型「${effModel}」不支持画面识图，无软字幕视频将直接失败。`
+                          : "。"}
+                      </div>
+                      <div className="tr-scene-note-actions">
+                        <button type="button" className="sm" onClick={() => setQsScene("siliconflow")}>
+                          🎙️ 切到硅基流动填语音 Key →
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {qsScene === "siliconflow" && (
                   <div className="form-field" style={{ margin: 0 }}>
                     <label>粘贴硅基流动 API Key</label>

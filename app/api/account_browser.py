@@ -480,7 +480,10 @@ async def open_account_browser(
         await guard.__aexit__(type(e), e, e.__traceback__)
         if not isinstance(e, Exception):
             raise
-        raise HTTPException(500, f"打开浏览器失败: {e!r}")
+        log.exception("打开账号浏览器失败(account=%s, platform=%s)", account_id, platform)
+        from app.browser.manager import format_browser_launch_error
+        friendly = format_browser_launch_error(e)
+        raise HTTPException(500, friendly or f"打开浏览器失败: {e!r}")
     try:
         await startup_guard.__aexit__(None, None, None)
     except BaseException as e:

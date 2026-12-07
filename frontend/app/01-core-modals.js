@@ -235,14 +235,18 @@ async function withBusy(btn, label, fn) {
 // 从内联 onclick 处理器里拿到被点的按钮(event 在同步阶段有效)
 function evtBtn() { try { return event.target.closest("button"); } catch (e) { return null; } }
 function toast(msg, type = "info", ms = 3600) {
+  const rawText = String(msg ?? "");
+  const displayMsg = rawText.length > 360
+    ? rawText.slice(0, 340).trimEnd() + "…（详细报错请查看页面提示或日志）"
+    : rawText;
   // Composer errors belong beside its return action, not over the retry button.
-  if (globalThis.CreatorHubWorkbench?.feedback?.({ message: msg, type })) return;
+  if (globalThis.CreatorHubWorkbench?.feedback?.({ message: displayMsg, type })) return;
   const box = $("toasts");
   const el = document.createElement("div");
   el.className = `toast ${type}`;
   el.setAttribute("role", type === "err" ? "alert" : "status");
   const sym = type === "ok" ? "i-check" : type === "err" ? "i-x" : "i-info";
-  el.innerHTML = `${ic(sym)}<span>${esc(msg)}</span>` +
+  el.innerHTML = `${ic(sym)}<span>${esc(displayMsg)}</span>` +
     `<button class="toast-close" type="button" aria-label="关闭提示">${ic("i-x")}</button>`;
   box.appendChild(el);
   let timer = null;

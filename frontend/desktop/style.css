@@ -1544,20 +1544,30 @@ kbd, .key-button {
   transform: translateX(-50%);
   z-index: 90;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
-  padding: 9px 18px;
-  border-radius: 999px;
+  padding: 10px 16px;
+  border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, .18);
-  background: rgba(24, 26, 33, .90);
+  background: rgba(24, 26, 33, .92);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   box-shadow: 0 12px 36px rgba(0, 0, 0, .32), 0 2px 8px rgba(0, 0, 0, .14);
   color: #fff;
   font-size: 13px;
   font-weight: 550;
+  line-height: 1.5;
   max-width: min(550px, calc(100vw - 32px));
   animation: fade .15s ease-out;
+}
+.toast > span {
+  flex: 1;
+  min-width: 0;
+  max-height: min(32vh, 200px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-line;
 }
 .toast > button {
   margin-left: 6px;

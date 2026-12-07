@@ -18,6 +18,7 @@ from app.account_merge import (
 )
 from app.browser import interactive_bilibili_login, interactive_channels_login, interactive_creator_login, interactive_facebook_login, interactive_instagram_login, interactive_ks_creator_login, interactive_ks_login, interactive_login, interactive_rednote_creator_login, interactive_rednote_login, interactive_tiktok_login, interactive_twitter_login, interactive_xhs_creator_login, interactive_xhs_login, interactive_youtube_login
 from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND
+from app.browser.manager import format_browser_launch_error
 from app.browser.ip_fingerprint import derive_ip_fingerprint
 from app.db import get_session
 from app.models import DouyinAccount
@@ -618,6 +619,10 @@ def _friendly_login_error(exc: Exception, *, platform: str = "", has_proxy: bool
             )
         if overseas and not has_proxy:
             return "连接海外平台被重置：本机直连无法稳定访问该站点，建议绑定境外独立代理后重试。"
+
+    browser_hint = format_browser_launch_error(exc)
+    if browser_hint:
+        return browser_hint
 
     return f"{type(exc).__name__}: {raw}"
 

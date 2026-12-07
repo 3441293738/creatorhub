@@ -90,7 +90,7 @@ export function AgentAssistant({ page }) {
   const scroll = useRef(null), composing = useRef(false), stickToBottom = useRef(true), composer = useRef(null), chatOptions = useRef(null);
   const pendingContextTask = useRef(null);
   const savedSettings = useRef(null), addModelButton = useRef(null), modelIdInput = useRef(null);
-  const fetchModelsButton = useRef(null), tabsList = useRef(null);
+  const fetchModelsButton = useRef(null), tabsList = useRef(null), editingBanner = useRef(null);
   openRef.current = open;
   const updateTurn = next => {
     setRun(next); setTurns(previous => previous.some(item => item.id === next.id)
@@ -105,7 +105,10 @@ export function AgentAssistant({ page }) {
     savedSettings.current = item; setEditingChannelId(item.id || ""); setSettings(editableSettings(item)); setDirty(false);
     setCatalog(null); setCatalogError(""); setPickerOpen(false); setAddingModel(false); setEditingModel(null); setModelDraft({ id: "", name: "" }); setModelDraftError("");
     setError(""); setNotice("");
-    if (focus) requestAnimationFrame(() => document.getElementById("agent-display-name")?.focus());
+    if (focus) requestAnimationFrame(() => {
+      editingBanner.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById("agent-display-name")?.focus({ preventScroll: true });
+    });
   };
   const acceptChannels = data => {
     setChannels(data.channels); setActiveChannelId(data.active_channel_id);
@@ -426,13 +429,16 @@ export function AgentAssistant({ page }) {
           <Tabs.Content value="settings" forceMount hidden={view !== "settings"}>
             {!!channels.length && <ChannelList channels={channels} activeId={activeChannelId} editingId={editingChannelId} busy={busy} dirty={dirty || addingModel}
               onEdit={editChannel} onActivate={activateChannel} onDelete={removeChannel} onAdd={() => { editChannel(newChannel()); setDirty(true); }} />}
-            {settings && <p className="agent-channel-editing">{editingChannelId ? `正在编辑：${channelName({ ...settings, id: editingChannelId })}${editingChannelId === activeChannelId ? " · 当前渠道" : " · 非当前渠道"}` : "添加新渠道 · 保存后再选择使用"}</p>}
+            {settings && <p className="agent-channel-editing" ref={editingBanner}>{editingChannelId ? `正在编辑：${channelName({ ...settings, id: editingChannelId })}${editingChannelId === activeChannelId ? " · 当前渠道" : " · 非当前渠道"}` : "添加新渠道 · 保存后再选择使用"}</p>}
             {!settings ? <p role="status">{error ? "配置读取失败，请点击顶部刷新重试。" : "正在读取配置…"}</p> : <form id="agent-settings-form" className="agent-form agent-provider-form" onSubmit={save}>
               <label htmlFor="agent-display-name">显示名称<input id="agent-display-name" value={settings.display_name} maxLength={80} placeholder="例如：我的模型服务"
                 onChange={event => updateSetting("display_name", event.target.value)} disabled={busy} /></label>
               <label htmlFor="agent-base">API 地址<input id="agent-base" type="url" value={settings.base_url} maxLength={500} placeholder="https://HOST/v1" aria-describedby="agent-base-hint"
                 onChange={event => updateSetting("base_url", event.target.value)} disabled={busy} /></label>
               <p id="agent-base-hint" className="field-help agent-input-hint">可填域名或带 /v1 等前缀的基础地址，不带 /models 或查询参数。自动模式下，纯域名的推理接口使用 /v1 前缀；自定义根路径接口可在高级设置选「原样拼接」。</p>
+              {dirty && settings.api_key_set && !settings.api_key && !settings.clear_api_key && savedSettings.current
+                && (settings.base_url !== savedSettings.current.base_url || settings.provider !== savedSettings.current.provider)
+                && <p className="agent-notice agent-notice-warn agent-key-reenter-hint" role="status">已修改 API 地址或协议：请向下滚动重新输入对应的新 API 密钥（或勾选清除密钥），再点击右下角「保存配置」。</p>}
               <div className="agent-field-stack agent-protocol-field"><label htmlFor="agent-provider">API 协议</label>
                 <SelectBox id="agent-provider" full value={settings.provider} onChange={val => updateSetting("provider", val)} disabled={busy}
                   options={[
@@ -542,6 +548,7 @@ export function AgentAssistant({ page }) {
       </div>
       <div className="agent-settings-footer" hidden={view !== "settings" || !settings}>
         <button type="button" className="ghost agent-test-connection" disabled={busy || dirty || !editingChannelId || !settings?.base_url || !settings?.model}
+          title={dirty ? "有未保存更改，请先点击右侧「保存配置」后再测试连通性" : (!settings?.base_url || !settings?.model ? "请先填写 API 地址与模型 ID 并保存" : undefined)}
           onClick={() => perform(async current => { const data = await post(`/channels/${editingChannelId}/test`); if (current()) (data.ok ? setNotice : setError)(data.detail); })}>测试已保存配置</button>
         <button type="button" className="ghost" disabled={busy} onClick={cancelSettings}>取消</button>
         <button type="submit" form="agent-settings-form" disabled={busy || addingModel} aria-label="保存配置" title={addingModel ? "请先添加或取消当前模型" : undefined}>{busy ? "处理中…" : "保存配置"}</button>

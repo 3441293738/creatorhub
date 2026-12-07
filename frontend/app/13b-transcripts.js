@@ -440,6 +440,16 @@ function onTrClearKeyToggle(kind) {
   }
 }
 
+const TR_VISION_LIKELY_RE = /(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|claude-3|claude-(?:sonnet|opus|haiku)-4|gemini|qwen.*vl|qvq|omni|vl\b|vision|pixtral|glm-4v|kimi|doubao.*(?:vision|pro|1\.5))/i;
+
+function isTrVisionModelLikely(modelId, ch = null) {
+  const mid = String(modelId || "").trim();
+  if (!mid) return false;
+  const hit = Array.isArray(ch?.llm_models) ? ch.llm_models.find(m => m.id === mid) : null;
+  if (hit && typeof hit.vision_likely === "boolean") return hit.vision_likely;
+  return TR_VISION_LIKELY_RE.test(mid);
+}
+
 function syncTrStatusBanner() {
   const strip = $("tr-status-strip");
   const title = $("tr-status-title");
@@ -497,24 +507,42 @@ function syncTrStatusBanner() {
   const llmOn = $("tr-llm-enabled") ? Boolean($("tr-llm-enabled").checked) : true;
   let llmReady = !llmOn;
   let llmLabel = "AI 拆解已关闭";
+  let effectiveLlmModel = "";
+  let effectiveLlmCh = null;
   if (llmOn) {
     if (($("tr-llm-source")?.value || "channel") === "custom") {
       const lb = ($("tr-llm-base")?.value || "").trim();
       const lm = ($("tr-llm-model")?.value || "").trim();
+      effectiveLlmModel = lm;
       llmReady = Boolean(lb && lm);
       llmLabel = llmReady ? `独立解析 · ${lm}` : "独立解析接口未填完";
     } else {
       const lch = getSelectedTrLlmChannel();
+      effectiveLlmCh = lch;
       const pickerVal = $("tr-llm-model-select")?.value || "";
       const chosenModel = pickerVal === "__custom__"
         ? ($("tr-llm-model-override")?.value || "").trim()
         : (pickerVal || lch?.recommended_llm_model || lch?.model || "").trim();
+      effectiveLlmModel = chosenModel;
       llmReady = Boolean(lch?.base_url && chosenModel);
       llmLabel = llmReady ? `AI 拆解 · ${lch.display_name} (${chosenModel})` : "请先在共享渠道配好对话模型";
     }
   }
 
-  if (asrReady && llmReady) {
+  const isNoAsrMode = (TR_ACTIVE_SCENE === "no_asr" || $("tr-asr-mode")?.value === "subtitle_only") && !autoCand;
+  const visionOverride = ($("tr-vision-model")?.value || "").trim();
+  const effectiveVisionModel = visionOverride || effectiveLlmModel;
+  const visionLikely = effectiveVisionModel
+    ? isTrVisionModelLikely(effectiveVisionModel, visionOverride ? null : effectiveLlmCh)
+    : false;
+
+  if (asrReady && llmReady && isNoAsrMode && (!llmOn || (effectiveVisionModel && !visionLikely))) {
+    strip.dataset.state = "warn";
+    title.textContent = !llmOn
+      ? "未配语音转写且已关闭 AI 拆解 · 仅支持自带软字幕视频"
+      : `未配语音转写 · 当前模型（${effectiveVisionModel}）不支持画面识图，无字幕视频将提取失败`;
+    desc.textContent = "如需提取抖音/快手口播完整文案，请在第一步点选「硅基流动 SenseVoice / 本地离线 / Groq」填写语音 API；或更换支持视觉识图的多模态模型。";
+  } else if (asrReady && llmReady) {
     strip.dataset.state = "ready";
     title.textContent = `已就绪 · ${asrLabel} ＋ ${llmLabel}`;
     desc.textContent = "保存设置后，即可在「汇总预览库 / 链接下载 / 作品监控 / 关键词采集」中一键提文案与爆款拆解。";
@@ -523,7 +551,7 @@ function syncTrStatusBanner() {
     title.textContent = `待完成最后一步 · ${asrLabel} / ${llmLabel}`;
     desc.textContent = !llmReady
       ? "请先点击右上角「管理共享模型渠道」配置一个对话大模型，或在第二步点选可用模型。"
-      : "补全上方提示的密钥，或直接点击第一张卡片「✨ 仅用现有 AI 渠道（免语音 Key）」立即可用。";
+      : "请补全上方提示的语音 API 密钥或接口地址，再点击底部「一键检测当前配置」与「保存设置」。";
   }
 }
 

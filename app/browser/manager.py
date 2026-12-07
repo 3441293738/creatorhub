@@ -126,6 +126,129 @@ class BrowserProfileConflictError(RuntimeError):
     """账号 Profile 已被另一个 CreatorHub 进程占用。"""
 
 
+def is_browser_launch_closed_error(exc: Exception) -> bool:
+    """Return True when Playwright/Patchright reports an immediate browser launch crash/exit."""
+    name = type(exc).__name__
+    lower = str(exc or "").lower()
+    if name == "TargetClosedError":
+        return True
+    return any(
+        marker in lower
+        for marker in (
+            "target page, context or browser has been closed",
+            "browser has been closed",
+            "launch_persistent_context",
+        )
+    )
+
+
+def _extract_browser_log_tail(raw: str) -> str:
+    """Strip verbose <launching> CLI flags and keep only the concise stderr/exit tail."""
+    text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    marker = "browser logs:"
+    idx = text.lower().find(marker)
+    if idx < 0:
+        return ""
+    body = text[idx + len(marker):]
+    candidates: list[str] = []
+    priority: list[str] = []
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if (
+            low.startswith("<launching>")
+            or low.startswith("<launched>")
+            or low.startswith("call log:")
+            or low.startswith("- launching")
+        ):
+            continue
+        cleaned = re.sub(r"^\[pid=\d+\](?:\[(?:err|out)\])?\s*", "", line).strip()
+        cleaned = re.sub(r"(https?|socks5)://[^/@\s]+@", r"\1://***@", cleaned, flags=re.IGNORECASE)
+        if not cleaned:
+            continue
+        candidates.append(cleaned)
+        if any(
+            kw in cleaned.lower()
+            for kw in (
+                "error",
+                "fatal",
+                "failed",
+                "denied",
+                "sandbox",
+                "exitcode",
+                "exit code",
+                "existing browser session",
+                "processsingleton",
+                "cannot",
+                "unable",
+            )
+        ):
+            priority.append(cleaned)
+    chosen = priority[-2:] if priority else candidates[-2:]
+    if not chosen:
+        return ""
+    merged = " | ".join(chosen)
+    return merged[:180] + ("…" if len(merged) > 180 else "")
+
+
+def format_browser_launch_error(exc: Exception) -> str:
+    """Translate raw Patchright/Chromium launch exceptions into concise, actionable Chinese hints.
+
+    Returns an empty string when *exc* is not a recognized browser launch/profile error so callers
+    can keep their own domain-specific formatting.
+    """
+    if isinstance(exc, BrowserProfileConflictError):
+        return (
+            "账号浏览器目录正被占用，请先关闭该账号已打开的浏览器窗口"
+            "（或在任务管理器结束残留的 chrome.exe）后重试。"
+        )
+    raw = str(exc or "").strip()
+    lower = raw.lower()
+    if "chrome profile is already in use" in lower or "profile 已被其他进程占用" in raw:
+        return (
+            "账号浏览器目录正被占用，请先关闭该账号已打开的浏览器窗口"
+            "（或在任务管理器结束残留的 chrome.exe）后重试。"
+        )
+    if "executable doesn't exist" in lower or "executable does not exist" in lower:
+        return "未找到可用的浏览器内核文件，请前往「浏览器内核」下载独立内核，或安装系统 Chrome 后重试。"
+    if not is_browser_launch_closed_error(exc):
+        return ""
+
+    tail = _extract_browser_log_tail(raw)
+    tail_low = tail.lower()
+    # 仅基于去除 <launching> 命令行后的实际错误输出分类，避免被启动参数里的关键字误伤
+    header = raw.split("Browser logs:", 1)[0].lower()
+    diag_text = f"{header}\n{tail_low}"
+
+    if any(k in diag_text for k in ("existing browser session", "processsingleton", "正在现有的浏览器会话中打开")):
+        summary = (
+            "系统 Chrome 将启动请求转发给了已有会话并立即退出：请先在任务管理器彻底结束所有 chrome.exe 进程"
+            "（或检查本机是否被组策略固定了 UserDataDir），也可以直接切到顶部「浏览器内核」改用独立开源内核。"
+        )
+    elif any(k in diag_text for k in ("sandbox", "appcontainer", "0xc0000022", "access is denied", "permission denied")):
+        summary = (
+            "浏览器沙箱或目录权限初始化失败（常见于 Administrator 账号、用户目录 Chrome 或杀软拦截）："
+            "请将 CreatorHub 加入杀软白名单、避免以管理员兼容模式运行 Chrome，或在顶部「浏览器内核」改用独立开源内核。"
+        )
+    elif any(k in diag_text for k in ("gpu_process", "directcomposition", "vulkan", "d3d11")):
+        summary = (
+            "浏览器图形渲染初始化失败（常见于云服务器、远程桌面或显卡驱动异常）："
+            "建议切到顶部「浏览器内核」下载并使用独立开源内核。"
+        )
+    else:
+        summary = (
+            "浏览器刚启动就意外关闭（常见原因：杀毒软件拦截、系统 Chrome 残留进程或半更新状态、"
+            "或 Administrator/云服务器权限受限）。建议：① 结束任务管理器中残留的 chrome.exe 并将本软件加入杀软白名单；"
+            "② 切到顶部「浏览器内核」下载并使用独立开源内核。"
+        )
+
+    if tail:
+        return f"{summary}（底层日志：{tail}；完整日志可在「设置 → 日志与诊断」查看）"
+    return f"{summary}（完整日志可在「设置 → 日志与诊断」查看）"
+
+
 class _ProfileProcessLock:
     """Small cross-platform advisory lock kept for a browser context's lifetime."""
 
@@ -383,6 +506,9 @@ class BrowserManager:
         # 优先使用机器上安装的稳定版 Chrome；没有时回退到 Patchright
         # 附带的 Chrome for Testing。登录窗口因此更接近用户日常浏览器环境。
         self._browser_channel: Optional[str] = None
+        # Windows 某些 Administrator / 权限受限主机在开启沙箱时会瞬间闪退；
+        # 一旦触发降级重试并成功，本进程后续启动自动跳过沙箱避免反复崩溃。
+        self._win_sandbox_disabled: bool = False
 
     def register_fingerprint_runtime(
             self, runtime_id: str, executable_path: str, *,
@@ -1237,9 +1363,10 @@ class BrowserManager:
         kwargs: Dict[str, Any] = dict(
             user_data_dir=str(pdir), headless=headless,
         )
-        # Patchright 默认会添加 --no-sandbox。Windows 的 Chrome 可以正常
-        # 使用沙箱，新旧账号都显式开启，避免安全警告和不必要的启动差异。
-        if os.name == "nt":
+        # Patchright 默认会添加 --no-sandbox。Windows 的 Chrome 通常可以正常
+        # 使用沙箱，优先显式开启；若主机因权限/Administrator 环境导致沙箱闪退，
+        # 下方捕获异常后自动关闭沙箱回退重试并缓存该主机状态。
+        if os.name == "nt" and not self._win_sandbox_disabled:
             kwargs["chromium_sandbox"] = True
         ignore_default_args: List[str] = []
         if fingerprint_plan is not None:
@@ -1341,23 +1468,75 @@ class BrowserManager:
                     )
         if ignore_default_args:
             kwargs["ignore_default_args"] = ignore_default_args
+        ctx = None
+        launch_exc: Exception | None = None
         try:
             ctx = await self._pw.chromium.launch_persistent_context(**kwargs)
         except Exception as exc:
-            if relay is not None:
-                with suppress(Exception):
-                    await relay.close()
+            launch_exc = exc
             # 浏览器可能在预检查之后、真正启动之前抢先取得原生锁。此时 Chrome
             # 会把启动转发给现有会话，Patchright 抛出 TargetClosedError。将其
             # 转换为明确的 Profile 冲突，避免向上层暴露误导性的自动化错误。
             if profile_is_locked(pdir):
                 await asyncio.sleep(0.25)
                 if profile_is_locked(pdir):
+                    if relay is not None:
+                        with suppress(Exception):
+                            await relay.close()
                     self._release_profile_lock(identity.key)
                     raise BrowserProfileConflictError(
                         f"Chrome profile is already in use: {pdir}") from exc
-            self._release_profile_lock(identity.key)
-            raise
+
+            if is_browser_launch_closed_error(exc):
+                # 1) Windows 沙箱模式启动秒退兜底：关闭 chromium_sandbox（允许 --no-sandbox）重试一次
+                if os.name == "nt" and kwargs.get("chromium_sandbox") is True:
+                    _log.warning(
+                        "Windows 沙箱模式启动浏览器失败，尝试关闭沙箱回退重试 (channel=%s): %s",
+                        kwargs.get("channel") or "chromium",
+                        format_browser_launch_error(exc) or str(exc)[:220],
+                    )
+                    retry_kwargs = dict(kwargs)
+                    retry_kwargs["chromium_sandbox"] = False
+                    try:
+                        ctx = await self._pw.chromium.launch_persistent_context(**retry_kwargs)
+                    except Exception as retry_exc:
+                        launch_exc = retry_exc
+                    else:
+                        self._win_sandbox_disabled = True
+                        _log.info("Windows 关闭沙箱回退启动成功，本进程后续将自动跳过沙箱模式")
+
+                # 2) 系统 Chrome 仍启动失败时，若本机已备有内置 Patchright Chromium，则自动回退启动
+                if (
+                    ctx is None
+                    and fingerprint_plan is None
+                    and kwargs.get("channel") == "chrome"
+                    and is_browser_launch_closed_error(launch_exc or exc)
+                ):
+                    bundled_exe = getattr(self._pw.chromium, "executable_path", "")
+                    if bundled_exe and Path(bundled_exe).is_file():
+                        _log.warning(
+                            "系统 Chrome 启动失败，尝试回退到内置 Patchright Chromium: %s",
+                            format_browser_launch_error(launch_exc or exc) or str(launch_exc or exc)[:220],
+                        )
+                        fallback_kwargs = dict(kwargs)
+                        fallback_kwargs.pop("channel", None)
+                        if os.name == "nt":
+                            fallback_kwargs["chromium_sandbox"] = False
+                        try:
+                            ctx = await self._pw.chromium.launch_persistent_context(**fallback_kwargs)
+                        except Exception as fb_exc:
+                            launch_exc = fb_exc
+                        else:
+                            self._fallback_reason_by_key[identity.key] = (
+                                "系统 Chrome 启动异常，已自动回退到内置 Chromium 内核"
+                            )
+
+            if ctx is None:
+                if relay is not None:
+                    with suppress(Exception):
+                        await relay.close()
+                self._release_profile_lock(identity.key)
+                raise (launch_exc or exc)
         self._recent_storage_states.pop(identity.key, None)
         background_headed = (not headless) and (start_minimized or requested_headless)
         if background_headed:

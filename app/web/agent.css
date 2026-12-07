@@ -1138,15 +1138,16 @@
 .agent-history small { font-size:11.5px; font-weight:460; color:var(--mut); overflow-wrap:anywhere; }
 
 /* ── Settings: Multi-Channel List & Provider Form ── */
-.agent-channels { display:grid; gap:10px; margin-bottom:14px; }
+.agent-channels { display:grid; gap:7px; margin-bottom:10px; }
 .agent-channels p, .agent-channels h3 { margin:0; }
+.agent-channels > p.field-help { font-size:11.5px; line-height:1.45; }
 .agent-channel-list {
   list-style:none;
   display:grid;
-  gap:8px;
+  gap:6px;
   padding:1px;
   margin:0;
-  max-height:280px;
+  max-height:170px;
   overflow:auto;
   overscroll-behavior:contain;
 }
@@ -1154,10 +1155,10 @@
   display:flex;
   align-items:center;
   gap:10px;
-  padding:11px 13px;
+  padding:8px 12px;
   background:var(--surface-card);
   border:1px solid var(--border-card);
-  border-radius:14px;
+  border-radius:12px;
   box-shadow:var(--sh-card);
   min-width:0;
 }
@@ -1236,8 +1237,8 @@
   display:flex;
   align-items:center;
   gap:7px;
-  margin:0 0 12px!important;
-  padding:8px 12px;
+  margin:0 0 10px!important;
+  padding:7px 12px;
   border-radius:11px;
   background:var(--acc-soft);
   border:1px solid color-mix(in srgb,var(--acc) 20%,var(--glass-border));
@@ -1257,6 +1258,7 @@
 
 .agent-protocol-field { width:min(280px,100%); }
 .agent-provider-form .agent-input-hint { margin:-8px 0 0; }
+.agent-provider-form .agent-key-reenter-hint { margin:-4px 0 0; padding:8px 11px; font-size:12px; line-height:1.5; border-radius:10px; }
 .agent-key-options { display:grid; gap:6px; margin-top:-6px; }
 .agent-key-options p { margin:0; }
 
