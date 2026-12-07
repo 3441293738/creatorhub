@@ -745,8 +745,11 @@ export function VideoRemixStudio({ ctx }) {
     await triggerRender(resumeKind, nextSpec, settings);
   };
 
-  const handleSetupSaved = async savedSettings => {
+  const handleSetupSaved = async (savedSettings, meta = {}) => {
     setSettings(savedSettings);
+    if (meta?.keepOpen) {
+      return;
+    }
     const resumeKind = pendingRenderKind;
     setPendingRenderKind("");
     setSetupReason("");

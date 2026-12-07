@@ -92,6 +92,7 @@ export function RemixSettingsForm({
 
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [refreshingChannels, setRefreshingChannels] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -144,6 +145,7 @@ export function RemixSettingsForm({
     setJianyingDir(cfg.jianying_drafts_dir || cfg.jianying_detected_dir || "");
     setOutputDir(cfg.output_dir || "media/remix");
     dirtyRef.current = false;
+    setDirty(false);
   }, []);
 
   useEffect(() => {
@@ -175,6 +177,7 @@ export function RemixSettingsForm({
 
   const markDirty = () => {
     dirtyRef.current = true;
+    setDirty(true);
     setSaveNote("");
   };
 
@@ -192,9 +195,13 @@ export function RemixSettingsForm({
       setVoice(trReuse.recommended_voice || (nextProv === "siliconflow" ? "FunAudioLLM/CosyVoice2-0.5B:alex" : "nova"));
       if (trReuse.proxy_mode) setProxyMode(trReuse.proxy_mode);
     } else if (next === "shared_channel") {
-      setProvider("openai_compatible");
-      setModel("tts-1");
-      setVoice("nova");
+      const list = settings?.ai_channels?.channels || [];
+      const activeId = settings?.ai_channels?.active_channel_id || "default";
+      const matched = list.find(c => c.id === (ttsChannelId || activeId)) || list[0] || null;
+      const isSfCh = String(matched?.base_url || "").toLowerCase().includes("siliconflow");
+      setProvider(isSfCh ? "siliconflow" : "openai_compatible");
+      setModel(isSfCh ? "FunAudioLLM/CosyVoice2-0.5B" : "tts-1");
+      setVoice(isSfCh ? "FunAudioLLM/CosyVoice2-0.5B:alex" : "nova");
     } else if (next === "siliconflow") {
       setProvider("siliconflow");
       setBaseUrl("https://api.siliconflow.cn/v1");
@@ -326,6 +333,7 @@ export function RemixSettingsForm({
         body: JSON.stringify(buildPayload()),
       });
       dirtyRef.current = false;
+      setDirty(false);
       setApiKey("");
       setClearSavedKey(false);
       window.dispatchEvent(new CustomEvent("creatorhub:remix-settings:updated", { detail: saved }));
@@ -388,8 +396,39 @@ export function RemixSettingsForm({
     String(settings?.tts_base_url || "") === baseUrl.trim()
   );
 
+  const effectiveTtsBase = scene === "reuse_transcript"
+    ? String(trReuse.base_url || "")
+    : scene === "shared_channel"
+      ? String(curTtsCh?.base_url || "")
+      : String(baseUrl || "");
+  const effectiveTtsBaseLower = effectiveTtsBase.trim().toLowerCase();
+  const isEffectiveLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(effectiveTtsBase.trim());
+  const voiceCloneMode = (() => {
+    if (scene === "no_tts") return "none";
+    if (scene === "siliconflow") return "siliconflow";
+    if (scene === "local_sidecar") return "local";
+    if (scene === "reuse_transcript") {
+      if (!trReuse.available) return "needs_transcript";
+      if (trReuse.provider === "siliconflow" || effectiveTtsBaseLower.includes("siliconflow")) return "siliconflow";
+      if (isEffectiveLoopback) return "local";
+      return "unsupported";
+    }
+    if (scene === "shared_channel") {
+      if (effectiveTtsBaseLower.includes("siliconflow")) return "siliconflow";
+      if (isEffectiveLoopback) return "local";
+      return "unsupported";
+    }
+    if (scene === "openai_compatible") {
+      if (effectiveTtsBaseLower.includes("siliconflow")) return "siliconflow";
+      if (isEffectiveLoopback) return "local";
+      return "unsupported";
+    }
+    return "unsupported";
+  })();
+  const voiceCloneSupported = voiceCloneMode === "siliconflow" || voiceCloneMode === "local";
+
   const effectiveVoiceGroup = scene === "shared_channel"
-    ? "openai_compatible"
+    ? (effectiveTtsBaseLower.includes("siliconflow") ? "siliconflow" : "openai_compatible")
     : scene === "reuse_transcript"
       ? (trReuse.provider || "siliconflow")
       : provider;
@@ -408,10 +447,12 @@ export function RemixSettingsForm({
     if (!file) return;
     setVcBusy(true);
     try {
+      const draftPayload = buildPayload();
       const fd = new FormData();
       fd.append("file", file);
       fd.append("name", vcName.trim() || file.name.replace(/\.[^.]+$/, "").slice(0, 24) || "我的复刻音色");
       if (vcPrompt.trim()) fd.append("prompt_text", vcPrompt.trim());
+      fd.append("settings_json", JSON.stringify(draftPayload));
       const res = await matrixApi("/api/remix/voices/enroll", {
         method: "POST",
         body: fd,
@@ -422,10 +463,17 @@ export function RemixSettingsForm({
       setVcName("");
       setVcPrompt("");
       if (res.settings) {
+        dirtyRef.current = false;
+        setDirty(false);
+        setApiKey("");
+        setClearSavedKey(false);
+        if (!isModal) {
+          setSaveNote("✓ 复刻音色与当前配音设置已自动保存生效");
+        }
         window.dispatchEvent(new CustomEvent("creatorhub:remix-settings:updated", { detail: res.settings }));
         await onSaved?.(res.settings, { chosenScene: scene, keepOpen: true });
       }
-      matrixToast(`已成功注册复刻音色「${res.voice?.name || ""}」并设为默认音色！`, "ok", 4000);
+      matrixToast(`已成功注册复刻音色「${res.voice?.name || ""}」并同步保存配音配置！`, "ok", 4500);
     } catch (err) {
       matrixToast("音色样本注册失败：" + err.message, "err", 5500);
     } finally {
@@ -448,30 +496,38 @@ export function RemixSettingsForm({
     }
   };
 
+  const savedScene = inferRemixScene(settings);
+  const reuseTranscriptPersisted = Boolean(
+    settings?.tts_enabled && settings?.tts_source === "transcript"
+  );
+  const ttsConfigUnsaved = Boolean(dirty || (settings && savedScene !== scene));
+
   const ttsStatusReady = scene === "no_tts"
     || (scene === "reuse_transcript" && trReuse.available)
     || (scene === "shared_channel" && Boolean(curTtsCh))
     || scene === "local_sidecar"
     || Boolean(apiKey.trim() || keyAlreadySaved);
-  const statusBannerState = settings?.ffmpeg_ready === false ? "warn" : (ttsStatusReady ? "ready" : "warn");
+  const statusBannerState = settings?.ffmpeg_ready === false ? "warn" : (ttsStatusReady && !ttsConfigUnsaved ? "ready" : "warn");
 
   const statusHeadline = (() => {
     if (settings?.ffmpeg_ready === false) {
       return "未检测到本机 FFmpeg，视频渲染暂不可用（请检查运行环境）";
     }
+    const unsavedPrefix = ttsConfigUnsaved ? "待保存 · " : "已就绪 · ";
+    const unsavedSuffix = ttsConfigUnsaved ? "（请点击底部「保存设置」生效）" : "";
     if (scene === "no_tts") {
-      return `已就绪 · 免配音原声重制模式（编码器：${settings?.selected_encoder || "libx264"}）`;
+      return `${unsavedPrefix}免配音原声重制模式（编码器：${settings?.selected_encoder || "libx264"}）${unsavedSuffix}`;
     }
     if (scene === "reuse_transcript") {
       return trReuse.available
-        ? `已就绪 · 同源复用${trReuse.label || "【文案提取】语音密钥"} · ${model || "CosyVoice2"}`
+        ? `${unsavedPrefix}同源复用${trReuse.label || "【文案提取】语音密钥"} · ${model || "CosyVoice2"}${unsavedSuffix}`
         : "待完善 · 【文案提取】尚未保存可复用的硅基流动 / OpenAI 语音密钥";
     }
     if (scene === "shared_channel") {
-      return `已就绪 · 复用共享渠道「${curTtsCh?.display_name || "默认渠道"}」合成语音`;
+      return `${unsavedPrefix}复用共享渠道「${curTtsCh?.display_name || "默认渠道"}」合成语音${unsavedSuffix}`;
     }
     if (ttsStatusReady) {
-      return `已就绪 · AI 配音（${provider} · ${model}）+ 导演渠道「${curCh?.display_name || "默认"}」`;
+      return `${unsavedPrefix}AI 配音（${provider} · ${model}）+ 导演渠道「${curCh?.display_name || "默认"}」${unsavedSuffix}`;
     }
     return "待填写 TTS API Key · 也可直接点选「免配音原声重制」或「复用文案提取密钥」";
   })();
@@ -611,30 +667,47 @@ export function RemixSettingsForm({
               <div className="rx-reuse-tr-banner" data-ready={trReuse.available ? "true" : "false"}>
                 <div className="rx-reuse-tr-copy">
                   <b>
-                    {trReuse.available
-                      ? `✓ 已绑定同源凭证：${trReuse.label}`
-                      : "尚未检测到【文案提取】中的可复用语音密钥"}
+                    {!trReuse.available
+                      ? "尚未检测到【文案提取】中的可复用语音密钥"
+                      : reuseTranscriptPersisted && !dirty
+                        ? `✓ 已绑定同源凭证：${trReuse.label}`
+                        : `已选用同源凭证：${trReuse.label}（待保存生效）`}
                   </b>
                   <span>
-                    {trReuse.available
-                      ? `接口地址：${trReuse.base_url}（当您在「文案提取」更新密钥时，视频二创将自动同步使用新密钥）`
-                      : "请先前往【设置 → 文案提取】配置硅基流动或 OpenAI 兼容语音密钥（注：Groq 仅支持语音转写，不支持 TTS 合成），或切换为上方独立填写方案。"}
+                    {!trReuse.available
+                      ? "请先前往【设置 → 文案提取】配置硅基流动或 OpenAI 兼容语音密钥（注：Groq 仅支持语音转写，不支持 TTS 合成），或切换为上方独立填写方案。"
+                      : reuseTranscriptPersisted && !dirty
+                        ? `接口地址：${trReuse.base_url}（当您在「文案提取」更新密钥时，视频二创将自动同步使用新密钥）`
+                        : `接口地址：${trReuse.base_url}（请点击「保存设置」使视频二创工坊全局生效；直接上传下方复刻音色也会自动保存此方案）`}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="ghost sm"
-                  onClick={() => {
-                    if (isModal) onClose?.();
-                    window.CreatorHubBridge?.navigate?.("settings", true);
-                    requestAnimationFrame(() => {
-                      window.CreatorHubWorkbench?.showSection?.("settings", "transcript");
-                    });
-                  }}
-                >
-                  <Icon name="external" />
-                  <span>查看「文案提取」配置</span>
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  {trReuse.available && (!reuseTranscriptPersisted || dirty) && !isModal && (
+                    <button
+                      type="button"
+                      className="sm"
+                      disabled={saving}
+                      onClick={() => handleSave()}
+                    >
+                      <Icon name="check" />
+                      <span>{saving ? "保存中…" : "立即保存生效"}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ghost sm"
+                    onClick={() => {
+                      if (isModal) onClose?.();
+                      window.CreatorHubBridge?.navigate?.("settings", true);
+                      requestAnimationFrame(() => {
+                        window.CreatorHubWorkbench?.showSection?.("settings", "transcript");
+                      });
+                    }}
+                  >
+                    <Icon name="external" />
+                    <span>查看「文案提取」配置</span>
+                  </button>
+                </div>
               </div>
             ) : scene === "shared_channel" ? (
               <div className="form-grid" style={{ marginBottom: "8px" }}>
@@ -643,7 +716,19 @@ export function RemixSettingsForm({
                   <SelectBox
                     full
                     value={ttsChannelId}
-                    onChange={val => { markDirty(); setTtsChannelId(val); }}
+                    onChange={val => {
+                      markDirty();
+                      setTtsChannelId(val);
+                      const nextCh = chList.find(c => c.id === (val || activeChId)) || chList[0] || null;
+                      const isSf = String(nextCh?.base_url || "").toLowerCase().includes("siliconflow");
+                      if (isSf && (!model || model === "tts-1")) {
+                        setModel("FunAudioLLM/CosyVoice2-0.5B");
+                        if (!voice || voice === "nova") setVoice("FunAudioLLM/CosyVoice2-0.5B:alex");
+                      } else if (!isSf && model === "FunAudioLLM/CosyVoice2-0.5B") {
+                        setModel("tts-1");
+                        if (voice.startsWith("FunAudioLLM/CosyVoice2-0.5B:")) setVoice("nova");
+                      }
+                    }}
                     options={[
                       { value: "", label: `跟随当前激活渠道${curTtsCh ? `（${curTtsCh.display_name}）` : ""}` },
                       ...chList.map(c => ({ value: c.id, label: `${c.display_name}` })),
@@ -863,58 +948,68 @@ export function RemixSettingsForm({
               </div>
             )}
 
-            {scene !== "shared_channel" && (
+            {(voiceCloneSupported || customVoices.length > 0) && (
               <details className="rx-voice-clone-details" style={{ marginTop: "10px" }}>
                 <summary>
                   🎙️ 人声样本零样本音色复刻（上传 3~15 秒清晰人声干声，生成专属主播音色）
                   {customVoices.length > 0 ? ` · 已存 ${customVoices.length} 个` : ""}
                 </summary>
                 <div className="rx-voice-clone-body stack" style={{ gap: "8px", marginTop: "8px" }}>
-                  <div className="form-grid">
-                    <div className="form-field" style={{ margin: 0 }}>
-                      <label>专属音色名称</label>
-                      <input
-                        value={vcName}
-                        onChange={e => setVcName(e.target.value)}
-                        placeholder="例如：主理人沉稳口播本音"
-                      />
-                    </div>
-                    <div className="form-field" style={{ margin: 0 }}>
-                      <label>该段样本对应的朗读文字（填写更准，可选）</label>
-                      <input
-                        value={vcPrompt}
-                        onChange={e => setVcPrompt(e.target.value)}
-                        placeholder="输入这段 3~15 秒录音里实际说的话…"
-                      />
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                  {voiceCloneSupported ? (
+                    <>
+                      <div className="form-grid">
+                        <div className="form-field" style={{ margin: 0 }}>
+                          <label>专属音色名称</label>
+                          <input
+                            value={vcName}
+                            onChange={e => setVcName(e.target.value)}
+                            placeholder="例如：主理人沉稳口播本音"
+                          />
+                        </div>
+                        <div className="form-field" style={{ margin: 0 }}>
+                          <label>该段样本对应的朗读文字（建议如实填写，复刻更像）</label>
+                          <input
+                            value={vcPrompt}
+                            onChange={e => setVcPrompt(e.target.value)}
+                            placeholder="输入这段 3~15 秒录音里实际说的话…"
+                          />
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                        <span className="mut" style={{ fontSize: "11.5px" }}>
+                          {voiceCloneMode === "local"
+                            ? "当前为本机离线语音服务模式：将保存标准化声纹样本并在合成时透传（MP3 / WAV / M4A），注册时自动同步保存当前配音配置。"
+                            : "当前使用硅基流动 CosyVoice2 云端复刻：支持 MP3 / WAV / M4A 清晰单人干声，注册成功时将自动同步保存当前配音配置。"}
+                        </span>
+                        <div>
+                          <input
+                            ref={vcFileRef}
+                            type="file"
+                            accept="audio/*,.wav,.mp3,.m4a"
+                            style={{ display: "none" }}
+                            onChange={e => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (f) handleEnrollCustomVoice(f);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="ghost sm"
+                            disabled={vcBusy}
+                            onClick={() => vcFileRef.current?.click()}
+                          >
+                            <Icon name="plus" />
+                            <span>{vcBusy ? "正在提取声纹注册…" : "选择人声小样并复刻"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
                     <span className="mut" style={{ fontSize: "11.5px" }}>
-                      支持硅基流动 CosyVoice2 云端音色库自动注册，以及本机离线语音服务声纹样本直传（MP3 / WAV / M4A）。
+                      当前所选配音渠道暂不支持上传新的零样本复刻音色；如需复刻专属人声，请切换为「硅基流动 CosyVoice2」「复用『文案提取』硅基流动密钥」或「本机离线语音服务」。
                     </span>
-                    <div>
-                      <input
-                        ref={vcFileRef}
-                        type="file"
-                        accept="audio/*,.wav,.mp3,.m4a"
-                        style={{ display: "none" }}
-                        onChange={e => {
-                          const f = e.target.files?.[0];
-                          e.target.value = "";
-                          if (f) handleEnrollCustomVoice(f);
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="ghost sm"
-                        disabled={vcBusy}
-                        onClick={() => vcFileRef.current?.click()}
-                      >
-                        <Icon name="plus" />
-                        <span>{vcBusy ? "正在提取声纹注册…" : "选择人声小样并复刻"}</span>
-                      </button>
-                    </div>
-                  </div>
+                  )}
 
                   {customVoices.length > 0 && (
                     <div className="rx-kit-list">
@@ -1143,7 +1238,9 @@ export function RemixSettingsForm({
       <form className="stack rx-settings-page-form" onSubmit={handleSave}>
         {formBody}
         <div className="form-actions">
-          <span className="status-text" role="status" aria-live="polite">{saveNote}</span>
+          <span className="status-text" role="status" aria-live="polite">
+            {saveNote || (ttsConfigUnsaved ? "当前有未保存的配置修改，请点击「保存设置」使其全局生效" : "")}
+          </span>
           <button type="button" className="ghost" disabled={testing || saving} onClick={handleAudition}>
             <Icon name="bolt" />
             <span>{testing ? "正在合成试听…" : (scene === "no_tts" ? "一键检测当前配置" : "合成一句并当场试听")}</span>
