@@ -142,11 +142,13 @@ def classify_platform_error(
     # guesses, not evidence of an expired session.  Classifying them by a
     # substring such as "未登录" incorrectly invalidates a healthy account.
     if "未拦截到" in text and any(marker in text for marker in (
-            "可能未登录", "或未登录", "未登录/")):
+            "可能未登录", "或未登录", "未登录/", "可能登录态失效", "或登录态失效")):
         return RiskCategory.BUSINESS, "ambiguous_browser_result"
     auth_markers = (
-        "登录态已失效", "登录已失效", "未登录", "logged_out", "login expired",
+        "登录态已失效", "登录态失效", "登录状态已失效", "登录状态失效",
+        "登录已失效", "未登录", "logged_out", "login expired",
         "session expired", "cookie expired", "login_required",
+        "http_401", "http 401",
     )
     if any(marker in text for marker in auth_markers):
         return RiskCategory.AUTH, "auth_expired"
@@ -154,7 +156,10 @@ def classify_platform_error(
     network_markers = (
         "proxyerror", "proxy error", "proxy_auth", "connection timeout",
         "connecttimeout", "readtimeout", "timed out", "dns", "tls",
-        "connection reset", "connection refused", "networkerror", "network_error:",
+        "connection reset", "connection refused", "connection aborted",
+        "remotedisconnected", "connecterror", "could not resolve",
+        "failed to connect", "networkerror", "network_error:", "network:",
+        "nav_network_error", "网络请求失败",
         "err_http_response_code_failure", "err_socks_", "err_proxy_",
         "err_connection_", "err_empty_response", "err_timed_out",
         "err_http2_protocol_error", "net::err_",

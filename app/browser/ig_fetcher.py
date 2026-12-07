@@ -78,7 +78,17 @@ async def fetch_ig_self_profile(
                     const msg = edit && (edit.message || edit.error_type || edit.checkpoint_url)
                         ? String(edit.message || edit.error_type || edit.checkpoint_url)
                         : '';
-                    return { error: 'missing_username', url: (edit && edit.__url) || '', message: msg };
+                    const hasLoginForm = Boolean(
+                        document.querySelector('input[name="username"]')
+                        && document.querySelector('input[name="password"]')
+                    );
+                    return {
+                        error: 'missing_username',
+                        url: (edit && edit.__url) || '',
+                        status: (edit && edit.__status) || 0,
+                        message: msg,
+                        has_login_form: hasLoginForm
+                    };
                 }
                 const prof = await getJson('https://www.instagram.com/api/v1/users/web_profile_info/?username=' + encodeURIComponent(uname));
                 if (prof && prof.data && prof.data.user) {
@@ -97,10 +107,23 @@ async def fetch_ig_self_profile(
                 if url_err:
                     return {}, url_err
             msg = str(result.get("message") or "").strip().lower()
-            if any(k in msg for k in ("checkpoint_required", "challenge_required", "suspended", "ufac")):
+            if any(k in msg for k in ("checkpoint_required", "challenge_required", "suspended", "disabled", "ufac")):
                 return {}, f"verification_required:Instagram 触发安全挑战({result.get('message')})"
-            if result.get("error") == "logged_out" or "login_required" in msg:
-                return {}, "logged_out:Instagram 登录态失效，请重新登录"
+            if any(k in msg for k in ("feedback_required", "please wait a few minutes", "rate_limit", "sentry_block")) or result.get("status") == 429:
+                return {}, f"rate_limit:Instagram 触发频控或操作限制({result.get('message') or 'http_429'})"
+            if (
+                result.get("error") == "logged_out"
+                or any(k in msg for k in ("login_required", "user_has_logged_out", "session has been invalidated", "not_logged_in"))
+                or result.get("has_login_form") is True
+            ):
+                return {}, "logged_out:Instagram 登录态已失效，请重新登录"
+            try:
+                cookies = await page.context.cookies("https://www.instagram.com/")
+                has_sessionid = any(c.get("name") == "sessionid" and c.get("value") for c in cookies)
+                if not has_sessionid:
+                    return {}, "logged_out:Instagram 浏览器会话缺少 sessionid，请重新登录"
+            except Exception:
+                pass
             return {}, str(result["error"])
         return parse_ig_self_user(result.get("user") or {}), ""
     except Exception as exc:

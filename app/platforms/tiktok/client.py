@@ -42,6 +42,22 @@ SEARCH_ITEM_PATH = "/api/search/item/full/"
 USER_POST_LIST_PATH = "/api/post/item_list/"
 COMMENT_LIST_PATH = "/api/comment/list/"
 COMMENT_REPLY_PATH = "/api/comment/list/reply/"
+
+
+def _is_tiktok_region_blocked_url(url: str) -> bool:
+    """Detect TikTok geo-block redirect (e.g. ``https://www.tiktok.com/about?lang=en``)."""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host and not (host == "tiktok.com" or host.endswith(".tiktok.com")):
+        return False
+    path = (parsed.path or "").rstrip("/").lower()
+    return path == "/about"
 DEFAULT_TIKTOK_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -730,11 +746,11 @@ class TikTokNativeClient:
         location = str((response.headers or {}).get("location") or "").lower()
         if result.http_status in {301, 302, 303, 307, 308} and "login" in location:
             result.category = "auth_failure"
-            result.error = "TikTok 离线接口登录态失效"
+            result.error = "logged_out:TikTok 离线接口登录态已失效，请重新登录"
             return result, None
         if result.http_status == 401:
             result.category = "auth_failure"
-            result.error = "TikTok 离线接口鉴权失败: HTTP 401"
+            result.error = "logged_out:TikTok 离线接口鉴权失败(HTTP 401)"
             return result, None
         if result.http_status == 403:
             result.category = "waf_blocked"
@@ -808,7 +824,15 @@ class TikTokNativeClient:
             if "/login" in low_url or "login?" in low_url or status == 401:
                 return None, TikTokNativeResult(
                     category="auth_failure",
-                    error="TikTok 离线首页登录态失效",
+                    error="logged_out:TikTok 离线首页登录态已失效，请重新登录",
+                    http_status=status,
+                    body_length=len(html_text),
+                    endpoint="/",
+                )
+            if _is_tiktok_region_blocked_url(final_url):
+                return None, TikTokNativeResult(
+                    category="region_blocked",
+                    error="region_blocked:TikTok 当前出口地区不支持访问(已跳转 /about)，请更换支持地区的代理节点",
                     http_status=status,
                     body_length=len(html_text),
                     endpoint="/",
@@ -981,7 +1005,15 @@ class TikTokNativeClient:
                 if "/login" in final_url.lower() or status == 401:
                     return TikTokNativeResult(
                         category="auth_failure",
-                        error="TikTok 离线主页登录态失效",
+                        error="logged_out:TikTok 离线主页登录态已失效，请重新登录",
+                        http_status=status,
+                        body_length=html_len,
+                        endpoint=USER_POST_LIST_PATH,
+                    )
+                if _is_tiktok_region_blocked_url(final_url):
+                    return TikTokNativeResult(
+                        category="region_blocked",
+                        error="region_blocked:TikTok 当前出口地区不支持访问(已跳转 /about)，请更换支持地区的代理节点",
                         http_status=status,
                         body_length=html_len,
                         endpoint=USER_POST_LIST_PATH,

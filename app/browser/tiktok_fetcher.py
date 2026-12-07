@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from typing import Dict, List, Tuple
+from urllib.parse import urlsplit
 
 _log = logging.getLogger("creatorhub.browser.tiktok")
 
@@ -383,10 +384,26 @@ async def _page_signer_capabilities(page) -> dict:
         return {}
 
 
+def _is_tiktok_region_blocked_url(url: str) -> bool:
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host and not (host == "tiktok.com" or host.endswith(".tiktok.com")):
+        return False
+    return (parsed.path or "").rstrip("/").lower() == "/about"
+
+
 async def _page_failure(page) -> str:
     current = str(getattr(page, "url", "") or "").lower()
     if "/login" in current or "login?" in current:
         return "logged_out:登录态失效,请重新登录"
+    if _is_tiktok_region_blocked_url(current):
+        return "region_blocked:TikTok 当前出口地区不支持访问(已跳转 /about)，请更换支持地区的代理节点"
     try:
         body = (await page.locator("body").inner_text(timeout=1500)).lower()
     except Exception:
@@ -839,11 +856,49 @@ async def fetch_tiktok_self_profile(
                         )
                 await _capture_state(getattr(page, "context", None))
                 return profile, "", False
+            has_session_cookie = None
+            try:
+                ctx_obj = getattr(page, "context", None)
+                if ctx_obj is not None:
+                    cookies = await ctx_obj.cookies("https://www.tiktok.com/")
+                    has_session_cookie = any(
+                        c.get("name") in ("sessionid", "sessionid_ss", "sid_tt")
+                        and c.get("value")
+                        for c in cookies
+                    )
+            except Exception:
+                has_session_cookie = None
+            has_login_btn = None
+            try:
+                has_login_btn = bool(await page.evaluate("""() => {
+                  const btn = document.querySelector('#header-login-button, [data-e2e="top-login-button"]');
+                  if (!btn) return false;
+                  const r = btn.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0;
+                }"""))
+            except Exception:
+                has_login_btn = None
+
+            if has_session_cookie is False:
+                _log.warning(
+                    "TikTok 浏览器会话缺少登录 Cookie account=%s final_url=%s headed=%s",
+                    identity.account_id, final_url, is_headed,
+                )
+                return None, "logged_out:TikTok 登录态已失效(缺少会话 Cookie)，请重新登录", False
+            if bool(context) and (has_login_btn is True or is_headed):
+                _log.warning(
+                    "TikTok 首页已加载但呈未登录态 account=%s status=%d final_url=%s headed=%s login_btn=%s",
+                    identity.account_id, http_status, final_url, is_headed, has_login_btn,
+                )
+                return None, "logged_out:TikTok 首页呈未登录态，请重新登录", False
+
             _log.warning(
-                "TikTok 首页未读取到登录账号资料 account=%s status=%d final_url=%s headed=%s block_media=%s has_rehydration=%s has_ctx=%s",
+                "TikTok 首页未读取到登录账号资料 account=%s status=%d final_url=%s headed=%s block_media=%s has_rehydration=%s has_ctx=%s login_btn=%s session_cookie=%s",
                 identity.account_id, http_status, final_url, is_headed, block_media,
                 bool(isinstance(diag, dict) and diag.get("has_el")),
                 bool(context),
+                has_login_btn,
+                has_session_cookie,
             )
             return None, "TikTok 首页未读取到登录账号资料", (not is_headed)
         except Exception as exc:

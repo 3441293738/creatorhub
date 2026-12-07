@@ -443,7 +443,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     ):
                         cookie_refreshed = True
                         keepalive_note = "TikTok Cookie 已同步"
-            hard_stop = native_category in {"auth_failure", "verification_required"}
+            hard_stop = native_category in {"auth_failure", "verification_required", "region_blocked"}
             tk_browser_state: dict = {}
             if not u and not hard_stop:
                 if app_runtime.browser is None or identity is None:
@@ -542,8 +542,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                             ):
                                 cookie_refreshed = True
                                 keepalive_note = "B站响应 Cookie 已同步"
-            auth_failed = classify_platform_error(err)[0] == RiskCategory.AUTH
-            if not u and bmode == "hybrid" and not auth_failed and app_runtime.browser is not None:
+            err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+            hard_block = err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+            if not u and bmode == "hybrid" and not hard_block and app_runtime.browser is not None:
                 u, err = await fetch_bili_self_profile(app_runtime.browser, identity)
                 used_browser = True
             elif not u and bmode == "browser":
@@ -619,8 +620,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     return _done("ok")
                 if perr and not err:
                     err = perr
-            auth_failed = classify_platform_error(err)[0] == RiskCategory.AUTH
-            if not u and (rmode == "browser" or (rmode == "hybrid" and not auth_failed)):
+            err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+            hard_block = err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+            if not u and (rmode == "browser" or (rmode == "hybrid" and not hard_block)):
                 if app_runtime.browser is None:
                     return _done("error", "browser_unavailable")
                 u, err = await fetch_rednote_self_profile(app_runtime.browser, identity)
@@ -736,8 +738,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     u, err = await fcli.fetch_self_profile()
                 if u and fcli.cookie_changed and fcli.has_login_cookies:
                     fb_enriched_state = build_facebook_storage_state(fcli.cookies)
-            auth_failed = classify_platform_error(err)[0] == RiskCategory.AUTH
-            if not u and fmode == "hybrid" and not auth_failed and app_runtime.browser is not None:
+            err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+            hard_block = err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+            if not u and fmode == "hybrid" and not hard_block and app_runtime.browser is not None:
                 u, err = await fetch_facebook_self_profile(app_runtime.browser, identity)
                 used_browser = True
             elif not u and fmode == "browser":
@@ -791,7 +794,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
             if mode in {"api", "hybrid"}:
                 cookie = douyin_cookie_from_state(state)
                 if not cookie:
-                    err = "api_missing_cookie"
+                    err = "logged_out:缺少抖音登录 Cookie" if mode == "api" else "api_missing_cookie"
                 else:
                     try:
                         client = DouyinClient(
@@ -818,8 +821,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                                 keepalive_note = "抖音 API Cookie 已同步"
                     except Exception as exc:
                         err = exc
-            auth_failed = classify_platform_error(err)[0] == RiskCategory.AUTH
-            if not u and mode == "hybrid" and not auth_failed:
+            err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+            hard_block = err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+            if not u and mode == "hybrid" and not hard_block:
                 if app_runtime.browser is None:
                     return _done("error", err or "browser_unavailable")
                 u, browser_err = await fetch_self_profile(app_runtime.browser, identity)
@@ -1005,6 +1009,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
             acc.keepalive_note = "登录态已失效，请重新登录"
             s.add(acc); s.commit()
             return _done("invalid", err or "logged_out")
+        if err:
+            acc.keepalive_note = f"资料校验失败：{str(err).strip()}"[:200]
+            s.add(acc); s.commit()
     if err:
         logging.getLogger("creatorhub.profile").warning(
             "账号资料读取失败 account=%s platform=%s err=%s", account_id, platform, err,

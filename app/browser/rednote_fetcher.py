@@ -875,7 +875,8 @@ async def fetch_rednote_self_profile(
                 page,
                 lambda r: _is_rednote_api_url(r.url) and USER_ME_API in r.url and r.status == 200,
             )
-            await page.goto(FRONT_HOME_PAGE_URL, wait_until="domcontentloaded", timeout=30_000)
+            nav_resp = await page.goto(FRONT_HOME_PAGE_URL, wait_until="domcontentloaded", timeout=30_000)
+            nav_status = int(getattr(nav_resp, "status", 0) or 0) if nav_resp is not None else 0
             await inbox.wait(max(1500, min(6000, settle_ms)), on_response)
             if me_data.get("guest") is True:
                 return None, "logged_out"
@@ -902,16 +903,44 @@ async def fetch_rednote_self_profile(
                             other_data.update(ssr_author)
                     except Exception:
                         pass
-            if not me_data and not other_data:
+            merged_check = {**other_data, **me_data}
+            has_identity = bool(
+                merged_check.get("user_id")
+                or merged_check.get("red_id")
+                or merged_check.get("nickname")
+                or (merged_check.get("basic_info") or {}).get("nickname")
+            )
+            if not has_identity:
                 pf = await _rednote_page_failure(page)
                 if pf.startswith("logged_out"):
                     return None, "logged_out"
-                error = pf or "未能从海外小红书页面读取到账号资料"
+                if pf:
+                    error = pf
+                elif nav_status == 401:
+                    return None, "logged_out"
+                elif nav_status in (403, 429):
+                    error = f"海外小红书网页端访问受限(HTTP {nav_status})"
+                elif nav_status >= 500:
+                    error = f"network_error:海外小红书网页端服务异常(HTTP {nav_status})"
+                else:
+                    try:
+                        cookies = await page.context.cookies(FRONT_HOME_PAGE_URL)
+                        if not any(c.get("name") == "web_session" and c.get("value") for c in cookies):
+                            return None, "logged_out"
+                    except Exception:
+                        pass
+                    error = "未能从海外小红书页面读取到账号资料"
     except Exception as exc:
         return None, f"打开海外小红书首页失败: {exc!r}"
 
     merged = {**other_data, **me_data}
-    if not merged:
+    has_user = bool(
+        merged.get("user_id")
+        or merged.get("red_id")
+        or merged.get("nickname")
+        or (merged.get("basic_info") or {}).get("nickname")
+    )
+    if not has_user:
         return None, error or "empty"
     return merged, ""
 

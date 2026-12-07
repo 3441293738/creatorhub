@@ -24,6 +24,7 @@ from ..platforms.twitter.selectors import (
     ACCOUNT_SUSPENDED_URL_PARTS,
     AUTH_READY_SELECTORS,
     DM_PIN_PROMPT_SELECTORS,
+    LOGIN_PROMPT_SELECTORS,
     SUSPENDED_BANNER_SELECTORS,
     check_twitter_url_risk,
     detect_twitter_page_risk,
@@ -208,11 +209,16 @@ async def fetch_twitter_self_profile(
 
     page.on("response", on_response)
     try:
-        await page.goto(HOME_URL, wait_until="domcontentloaded", timeout=40000)
+        nav_resp = await page.goto(HOME_URL, wait_until="domcontentloaded", timeout=40000)
+        nav_status = int(getattr(nav_resp, "status", 0) or 0) if nav_resp is not None else 0
         await human_wait(page, 2200)
         risk_err = await detect_twitter_page_risk(page)
         if risk_err:
             return {}, risk_err
+        if nav_status == 401:
+            return {}, "logged_out:X 网页端返回未认证(HTTP 401)，请重新登录"
+        if nav_status >= 500:
+            return {}, f"network_error:X 网页端服务异常(HTTP {nav_status})"
 
         # 等待侧栏登录元素渲染
         authed_dom = False
@@ -226,9 +232,18 @@ async def fetch_twitter_self_profile(
                 continue
 
         if not authed_dom:
+            if nav_status in (403, 429):
+                return {}, f"X 网页端访问受限(HTTP {nav_status})"
             cookies = await page.context.cookies("https://x.com")
             if not any(c.get("name") == "auth_token" and c.get("value") for c in cookies):
                 return {}, "logged_out:X 浏览器会话缺少 auth_token，请重新登录"
+            for lsel in LOGIN_PROMPT_SELECTORS:
+                try:
+                    loc = page.locator(lsel).first
+                    if await loc.count() and await loc.is_visible():
+                        return {}, "logged_out:X 网页端显示未登录状态，请重新登录"
+                except Exception:
+                    continue
 
         handle, dom_name, dom_avatar = await _resolve_logged_in_handle(page)
         if handle:
@@ -257,6 +272,9 @@ async def fetch_twitter_self_profile(
                 "total_favorited": 0,
             }, ""
 
+        post_risk = await detect_twitter_page_risk(page)
+        if post_risk:
+            return {}, post_risk
         return {}, "未能从 X 网页端提取当前账号资料"
     except Exception as exc:
         return {}, f"browser:{type(exc).__name__}:{exc}"
