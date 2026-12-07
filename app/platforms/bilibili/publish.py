@@ -29,7 +29,7 @@ from ...browser.human_interaction import (
 )
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
-from ...media_tools import video_cover_and_meta
+from ...media_tools import cover_to_data_uri, prepared_cover_file, video_cover_and_meta
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
 from .._upload_wait import (
     DEFAULT_UPLOAD_TIMEOUT_SECONDS,
@@ -205,26 +205,36 @@ async def _ensure_dom_tags(page, tag_csv: str) -> None:
             continue
 
 
-async def _page_has_cover(page, cover_state: Mapping[str, str]) -> bool:
-    """检查页面是否已就绪稿件封面（捕获到 `/x/vu/web/cover/up` 或封面预览图已渲染）。"""
-    if cover_state.get("url"):
+async def _page_has_cover(page, cover_state: Mapping[str, str], *, ignore_state_url: bool = False) -> bool:
+    """检查主表单封面槽位是否已渲染有效封面（排除推荐帧列表与封面弹窗内预览图）。"""
+    if not ignore_state_url and (cover_state.get("custom_url") or cover_state.get("url")):
         return True
     try:
         return bool(
             await page.evaluate(
                 """() => {
+                    const isVis = (el) => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (!st || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 4 && r.height > 4;
+                    };
                     const empty = document.querySelector('.cover-main .cover-empty, .cover-empty');
-                    if (empty && empty.offsetParent !== null) return false;
+                    if (isVis(empty)) return false;
                     const selectors = [
+                        '.cover-main-img img',
                         '.cover-main .cover-img',
+                        '.cover-main img',
                         '.cover-preview img',
-                        '.cover-upload img',
                         '.bcc-upload-cover img',
-                        '[class*="cover"] img'
                     ];
                     for (const sel of selectors) {
                         for (const el of document.querySelectorAll(sel)) {
-                            if (!el || el.offsetParent === null) continue;
+                            if (!isVis(el)) continue;
+                            if (el.closest('.cover-recommend-list, .bcc-dialog, .cover-editor, .cover-select, .videoup-confirm-modal')) {
+                                continue;
+                            }
                             const src = el.currentSrc || el.getAttribute('src') || '';
                             const bg = (window.getComputedStyle(el).backgroundImage || '');
                             if (
@@ -244,8 +254,11 @@ async def _page_has_cover(page, cover_state: Mapping[str, str]) -> bool:
 
 
 async def _find_cover_file_input(page):
-    """定位非视频类的图片封面 `<input type="file">`。"""
+    """定位非视频类的图片封面 `<input type="file">`（优先新版 `div.bcc-upload-wrapper` 与弹窗内控件）。"""
     for sel in (
+        "div.bcc-upload-wrapper > input[type='file']",
+        "div.bcc-upload-wrapper input[type='file']",
+        ".cover-select input[type='file']",
         ".cover-editor .cover-editor-panel-select input[type='file']",
         ".cover-editor input[type='file']",
         ".bcc-dialog input[type='file']",
@@ -258,7 +271,8 @@ async def _find_cover_file_input(page):
     ):
         try:
             loc = page.locator(sel)
-            for idx in range(await loc.count()):
+            cnt = min(await loc.count(), 8)
+            for idx in range(cnt - 1, -1, -1):
                 cand = loc.nth(idx)
                 accept = str(await cand.get_attribute("accept") or "").lower()
                 if "mp4" in accept or "flv" in accept or "video" in accept:
@@ -269,12 +283,21 @@ async def _find_cover_file_input(page):
     return None
 
 
-async def _upload_cover_via_api_and_bind_vue(page, cover_bytes: bytes) -> str:
-    """回退方案：同源直传 `/x/vu/web/cover/up` 并尝试同步页面组件封面状态。"""
-    b64_data = "data:image/jpeg;base64," + base64.b64encode(cover_bytes).decode("ascii")
+async def _upload_cover_via_api_and_bind_vue(
+    page,
+    cover_file: str,
+    *,
+    force_overwrite: bool = True,
+) -> str:
+    """回退方案：同源直传 `/x/vu/web/cover/up`（使用真实 MIME 并自动转码 WEBP/超限图）并同步 Vue 封面状态。"""
+    try:
+        data_uri = await asyncio.to_thread(cover_to_data_uri, cover_file, max_bytes=4_800_000)
+    except Exception as exc:
+        _log(f"编码封面图片为 DataURI 失败: {exc!r}")
+        return ""
     try:
         res = await page.evaluate(
-            """async (dataUri) => {
+            """async ({ dataUri, forceOverwrite }) => {
                 const m = document.cookie.match(/(?:^|;\\s*)bili_jct=([^;]+)/);
                 const csrf = m ? decodeURIComponent(m[1]) : '';
                 if (!csrf) return { url: '', err: 'no_csrf' };
@@ -292,16 +315,17 @@ async def _upload_cover_via_api_and_bind_vue(page, cover_bytes: bytes) -> str:
                 const url = (json && json.code === 0 && json.data && json.data.url) ? String(json.data.url) : '';
                 if (!url) return { url: '', err: (json && json.message) || 'cover_up_failed' };
 
-                // 尝试同步写入 Vue 2 / Vue 3 组件实例中的 cover 字段，消除前端“请先上传封面”拦截
+                // 尝试同步写入 Vue 2 / Vue 3 / Store 组件实例中的 cover 字段，消除前端“请先上传封面”拦截
                 const visited = new Set();
                 const patchObj = (obj, depth = 0) => {
-                    if (!obj || typeof obj !== 'object' || depth > 5 || visited.has(obj)) return;
+                    if (!obj || typeof obj !== 'object' || depth > 6 || visited.has(obj)) return;
                     visited.add(obj);
                     try {
-                        if ('cover' in obj && ('title' in obj || 'tid' in obj || 'videos' in obj || 'copyright' in obj)) {
-                            if (!obj.cover) obj.cover = url;
+                        if ('cover' in obj && ('title' in obj || 'tid' in obj || 'videos' in obj || 'copyright' in obj || 'cover43' in obj)) {
+                            if (forceOverwrite || !obj.cover) obj.cover = url;
+                            if ('cover43' in obj && (forceOverwrite || !obj.cover43)) obj.cover43 = url;
                         }
-                        for (const k of ['archive', 'form', 'formData', 'videoInfo', 'submitData', 'modelValue']) {
+                        for (const k of ['archive', 'form', 'formData', 'videoInfo', 'submitData', 'modelValue', 'state', 'data']) {
                             if (obj[k] && typeof obj[k] === 'object') patchObj(obj[k], depth + 1);
                         }
                     } catch (_) {}
@@ -309,6 +333,9 @@ async def _upload_cover_via_api_and_bind_vue(page, cover_bytes: bytes) -> str:
                 for (const el of document.querySelectorAll('*')) {
                     if (el.__vue__) {
                         patchObj(el.__vue__.$data || el.__vue__);
+                        if (el.__vue__.$store && el.__vue__.$store.state) {
+                            patchObj(el.__vue__.$store.state);
+                        }
                     }
                     if (el.__vueParentComponent) {
                         const c = el.__vueParentComponent;
@@ -319,30 +346,77 @@ async def _upload_cover_via_api_and_bind_vue(page, cover_bytes: bytes) -> str:
                 }
                 return { url, err: '' };
             }""",
-            b64_data,
+            {"dataUri": data_uri, "forceOverwrite": bool(force_overwrite)},
         )
         if isinstance(res, Mapping) and res.get("url"):
             return str(res["url"])
+        if isinstance(res, Mapping) and res.get("err"):
+            _log(f"API 直传封面返回失败: {res['err']}")
     except Exception as exc:
         _log(f"API 直传封面回退异常: {exc!r}")
     return ""
 
 
+async def _bili_cover_modal_state(page) -> Dict[str, Any]:
+    """检测 B 站新版/旧版封面裁剪、选择与同步弹窗的真实可见状态与可用按钮文案。"""
+    try:
+        res = await page.evaluate(
+            """() => {
+                const isVis = (el) => {
+                    if (!el) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 8 && r.height > 8;
+                };
+                const syncModal = document.querySelector('.videoup-confirm-modal');
+                const editorModal = document.querySelector('.cover-editor, .cover-editor-button');
+                const selectModal = document.querySelector('.cover-select, .cover-select-header-tab, .cover-select-footer-pick');
+                let dialogVis = false;
+                for (const dlg of document.querySelectorAll('.bcc-dialog, .bcc-dialog__wrap')) {
+                    if (!isVis(dlg)) continue;
+                    const txt = (dlg.innerText || '');
+                    if (txt.includes('封面') || dlg.querySelector('.cover-select, .cover-editor, .bcc-upload-wrapper, canvas')) {
+                        dialogVis = true;
+                        break;
+                    }
+                }
+                const syncVis = isVis(syncModal);
+                const editorVis = isVis(editorModal) || isVis(selectModal) || dialogVis;
+                const modalRoots = Array.from(document.querySelectorAll(
+                    '.videoup-confirm-modal, .cover-editor, .cover-editor-button, .cover-select, .cover-select-footer-pick, .bcc-dialog'
+                )).filter(isVis);
+                const visTexts = [];
+                const targetSet = new Set(['确认同步', '不同步，手动编辑', '完成', '确定', '确认']);
+                for (const root of modalRoots) {
+                    for (const el of root.querySelectorAll('button, div.submit, div.button, span')) {
+                        if (!isVis(el)) continue;
+                        const t = (el.innerText || '').trim();
+                        if (targetSet.has(t) && !visTexts.includes(t)) {
+                            visTexts.push(t);
+                        }
+                    }
+                }
+                return { syncVis, editorVis, visTexts };
+            }"""
+        )
+        if isinstance(res, dict):
+            return res
+    except Exception:
+        pass
+    return {"syncVis": False, "editorVis": False, "visTexts": []}
+
+
 async def _close_residual_cover_modals(page) -> None:
-    """兜底关闭未退出的封面裁剪/同步弹窗，防止遮挡后续标题与声明输入。"""
+    """兜底关闭未退出的封面裁剪/选择/同步弹窗，防止遮挡后续标题与声明输入。"""
     for _ in range(3):
         try:
-            has_modal = await page.evaluate(
-                """() => {
-                    const m1 = document.querySelector('.videoup-confirm-modal');
-                    const m2 = document.querySelector('.cover-editor-button');
-                    return !!((m1 && m1.offsetParent !== null) || (m2 && m2.offsetParent !== null));
-                }"""
-            )
-            if not has_modal:
+            st = await _bili_cover_modal_state(page)
+            if not st.get("syncVis") and not st.get("editorVis"):
                 return
             cancel_loc = page.locator(
-                ".cover-editor-button :text-is('取消'), .videoup-confirm-modal :text-is('取消')"
+                ".cover-editor-button :text-is('取消'), .videoup-confirm-modal :text-is('取消'), "
+                ".cover-select :text-is('取消'), .bcc-dialog :text-is('取消'), .bcc-dialog__close"
             )
             for idx in range(await cancel_loc.count()):
                 btn = cancel_loc.nth(idx)
@@ -357,17 +431,43 @@ async def _close_residual_cover_modals(page) -> None:
             return
 
 
-async def _apply_custom_cover(page, cover_file: str, cover_state: Dict[str, str]) -> bool:
-    """上传封面并完成 B 站双比例确认流程（`完成` -> `确认同步` -> `完成`），全程拦截系统文件对话框。"""
+async def _apply_custom_cover(
+    page,
+    cover_file: str,
+    cover_state: Dict[str, str],
+    *,
+    is_custom: bool = True,
+) -> bool:
+    """上传封面并完成 B 站新版/旧版单双比例确认流程，DOM 失败时再走同源 API 直传兜底。"""
     if not cover_file or not Path(cover_file).exists():
         return False
 
-    # 全局拦截 filechooser 事件，彻底杜绝任何点击弹出 Windows 原生「打开」文件窗口
-    fc_handled = {"count": 0}
+    try:
+        cover_cm = prepared_cover_file(cover_file, max_bytes=4_800_000)
+        upload_path, _dims = cover_cm.__enter__()
+    except FileNotFoundError:
+        return False
 
-    def _on_unexpected_fc(fc):
-        fc_handled["count"] += 1
-        asyncio.create_task(fc.set_files(cover_file))
+    seq_before = int(cover_state.get("up_seq") or "0")
+    fc_handled = {"count": 0, "error": ""}
+    fc_tasks: List[asyncio.Task] = []
+
+    async def _handle_fc(fc) -> None:
+        try:
+            await fc.set_files(upload_path)
+            fc_handled["count"] += 1
+        except Exception as exc:
+            fc_handled["error"] = repr(exc)
+
+    def _on_unexpected_fc(fc) -> None:
+        fc_tasks.append(asyncio.ensure_future(_handle_fc(fc)))
+
+    async def _flush_fc() -> None:
+        if not fc_tasks:
+            return
+        pending = list(fc_tasks)
+        fc_tasks.clear()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     page.on("filechooser", _on_unexpected_fc)
     try:
@@ -379,37 +479,107 @@ async def _apply_custom_cover(page, cover_file: str, cover_state: Dict[str, str]
             pass
         await human_wait(page, 250)
 
-        opened = await human_click_first(
-            page,
-            (
+        # 1) 打开封面设置弹窗（兼容「+ 添加封面」空槽位、已有封面图 div.cover-main-img > div.img 及「更换/更改封面」）
+        modal_opened = False
+        for _round in range(2):
+            for trigger_sel in (
                 ".cover-main .cover-empty",
+                "div.cover-main-img > div.img",
                 ".cover-main .cover-img",
+                "div.cover-main :text-is('添加封面')",
+                "div.cover-main :text-is('更改封面')",
+                "div.cover-main :text-is('更换封面')",
+                "div.cover-main :text-is('封面设置')",
                 ".cover-slot",
-                ".cover-upload",
                 ".bcc-upload-cover",
                 ":text-is('添加封面')",
                 ":text-is('更改封面')",
+                ":text-is('更换封面')",
                 ":text-is('封面设置')",
-            ),
-            timeout=3000,
-        )
-        _ = opened
+            ):
+                try:
+                    loc = page.locator(trigger_sel)
+                    cnt = min(await loc.count(), 4)
+                    for idx in range(cnt):
+                        cand = loc.nth(idx)
+                        if not await cand.is_visible():
+                            continue
+                        await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=2500)
+                        await human_wait(page, 850)
+                        await _flush_fc()
+                        st = await _bili_cover_modal_state(page)
+                        if st.get("editorVis") or st.get("syncVis") or fc_handled["count"] > 0:
+                            modal_opened = True
+                            break
+                    if modal_opened:
+                        break
+                except Exception:
+                    continue
+            if modal_opened:
+                break
+            await human_wait(page, 600)
 
-        await human_wait(page, 700)
+        uploaded_to_cropper = fc_handled["count"] > 0 and not fc_handled["error"]
 
-        uploaded_to_cropper = fc_handled["count"] > 0
+        # 2) 先切换到弹窗顶部的「上传封面」Tab（新版在 div.cover-select-header-tab 第 2 项），再注入文件
+        if modal_opened and not uploaded_to_cropper:
+            tab_clicked = False
+            for tab_sel in (
+                "div.cover-select-header-tab :text-is('上传封面')",
+                ".cover-editor :text-is('上传封面')",
+                ".bcc-dialog :text-is('上传封面')",
+                ":text-is('上传封面')",
+                ":text-is('本地上传')",
+            ):
+                try:
+                    tloc = page.locator(tab_sel)
+                    for idx in range(min(await tloc.count(), 4)):
+                        cand = tloc.nth(idx)
+                        if await cand.is_visible():
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=2500)
+                            tab_clicked = True
+                            await human_wait(page, 700)
+                            await _flush_fc()
+                            break
+                    if tab_clicked:
+                        break
+                except Exception:
+                    continue
+            if not tab_clicked:
+                try:
+                    second_tab = page.locator("div.cover-select-header-tab > *").nth(1)
+                    if await second_tab.count() and await second_tab.is_visible():
+                        await DEFAULT_HUMAN_ENGINE.click_locator(second_tab, page=page, timeout=2500)
+                        await human_wait(page, 700)
+                        await _flush_fc()
+                except Exception:
+                    pass
+            uploaded_to_cropper = fc_handled["count"] > 0 and not fc_handled["error"]
+
+        # 3) 优先直接给 div.bcc-upload-wrapper > input[type="file"] 注入已转码的 PNG/JPG 封面图
         if not uploaded_to_cropper:
-            # 优先通过拦截「上传封面」触发的 FileChooser 注入图片（触发 B 站完整裁剪器状态且不弹系统框）
+            for _ in range(5):
+                file_inp = await _find_cover_file_input(page)
+                if file_inp is not None:
+                    await file_inp.set_input_files(upload_path, timeout=10000)
+                    uploaded_to_cropper = True
+                    break
+                await human_wait(page, 300)
+
+        # 4) 回退：点击弹窗内上传区域触发 FileChooser
+        if not uploaded_to_cropper:
             for up_sel in (
+                "div.bcc-upload-wrapper",
                 ".cover-editor-panel-select-item",
-                ".cover-upload",
+                ".bcc-dialog :text-is('上传图片')",
+                ".bcc-dialog :text-is('点击上传')",
                 ":text-is('上传封面')",
                 ":text-is('本地上传')",
             ):
                 try:
                     uloc = page.locator(up_sel)
                     target_btn = None
-                    for idx in range(await uloc.count()):
+                    for idx in range(min(await uloc.count(), 4)):
                         cand = uloc.nth(idx)
                         if await cand.is_visible():
                             target_btn = cand
@@ -417,82 +587,115 @@ async def _apply_custom_cover(page, cover_file: str, cover_state: Dict[str, str]
                     if target_btn is None:
                         continue
                     prev_count = fc_handled["count"]
-                    await DEFAULT_HUMAN_ENGINE.click_locator(
-                        target_btn, page=page, timeout=2500
-                    )
+                    await DEFAULT_HUMAN_ENGINE.click_locator(target_btn, page=page, timeout=2500)
                     for _ in range(10):
+                        await _flush_fc()
                         if fc_handled["count"] > prev_count:
-                            uploaded_to_cropper = True
+                            uploaded_to_cropper = not fc_handled["error"]
                             break
-                        await human_wait(page, 150)
+                        await human_wait(page, 180)
                     if uploaded_to_cropper:
                         break
                 except Exception:
                     continue
 
-        if not uploaded_to_cropper:
-            file_inp = await _find_cover_file_input(page)
-            if file_inp is not None:
-                await file_inp.set_input_files(cover_file, timeout=10000)
-                uploaded_to_cropper = True
-
         if uploaded_to_cropper:
-            await human_wait(page, 1200)
-            # 依次推进「完成（4:3） -> 确认同步 -> 完成（16:9）」，直到双比例封面上传完毕且弹窗关闭
-            for _ in range(16):
-                state = await page.evaluate(
-                    """() => {
-                        const syncModal = document.querySelector('.videoup-confirm-modal');
-                        const editor = document.querySelector('.cover-editor-button');
-                        const visTexts = Array.from(document.querySelectorAll('button, div.button, span'))
-                            .filter(e => e.offsetParent !== null && e.children.length === 0)
-                            .map(e => (e.innerText || '').trim())
-                            .filter(t => ['确认同步', '不同步，手动编辑', '完成', '确定'].includes(t));
-                        return {
-                            syncVis: !!(syncModal && syncModal.offsetParent !== null),
-                            editorVis: !!(editor && editor.offsetParent !== null),
-                            visTexts,
-                        };
-                    }"""
-                )
-                if not state["syncVis"] and not state["editorVis"] and await _page_has_cover(page, cover_state):
-                    return True
-                if "确认同步" in state["visTexts"]:
-                    sync_btn = page.get_by_text("确认同步", exact=True)
-                    for idx in range(await sync_btn.count()):
-                        if await sync_btn.nth(idx).is_visible():
-                            await DEFAULT_HUMAN_ENGINE.click_locator(
-                                sync_btn.nth(idx), page=page, timeout=2500
-                            )
-                            break
-                elif "完成" in state["visTexts"]:
-                    done_loc = page.locator(
-                        ".cover-editor-button .submit, div.submit:has-text('完成'), button:has-text('完成')"
-                    )
-                    for idx in range(await done_loc.count()):
-                        if await done_loc.nth(idx).is_visible():
-                            await DEFAULT_HUMAN_ENGINE.click_locator(
-                                done_loc.nth(idx), page=page, timeout=2500
-                            )
-                            break
-                await human_wait(page, 750)
+            await human_wait(page, 1600)
+            clicked_confirm = False
+            # 依次推进「完成 -> 确认同步 -> 完成 / 确定」，直到所有封面弹窗真正关闭且捕获新上传回包
+            for _ in range(24):
+                state = await _bili_cover_modal_state(page)
+                got_new_upload = int(cover_state.get("up_seq") or "0") > seq_before
+                if not state.get("syncVis") and not state.get("editorVis"):
+                    if got_new_upload or (clicked_confirm and await _page_has_cover(page, cover_state, ignore_state_url=True)):
+                        if is_custom and cover_state.get("url"):
+                            cover_state["custom_url"] = cover_state["url"]
+                            cover_state["api_fallback"] = ""
+                        return True
+                    if clicked_confirm:
+                        await human_wait(page, 500)
+                        continue
+                    break
 
-            if await _page_has_cover(page, cover_state):
+                vis_texts = state.get("visTexts") or []
+                clicked_step = False
+                if "确认同步" in vis_texts:
+                    sync_btn = page.locator(".videoup-confirm-modal :text-is('确认同步'), button:has-text('确认同步')")
+                    for idx in range(min(await sync_btn.count(), 4)):
+                        if await sync_btn.nth(idx).is_visible():
+                            await DEFAULT_HUMAN_ENGINE.click_locator(sync_btn.nth(idx), page=page, timeout=2500)
+                            clicked_confirm = True
+                            clicked_step = True
+                            break
+                elif "完成" in vis_texts:
+                    done_loc = page.locator(
+                        "div.cover-select-footer-pick button:has-text('完成'), "
+                        ".cover-editor-button .submit, div.submit:has-text('完成'), "
+                        ".bcc-dialog button:has-text('完成'), button:has-text('完成')"
+                    )
+                    for idx in range(min(await done_loc.count(), 6) - 1, -1, -1):
+                        cand = done_loc.nth(idx)
+                        if await cand.is_visible():
+                            cls = str(await cand.get_attribute("class") or "").lower()
+                            if "disabled" in cls:
+                                continue
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=2500)
+                            clicked_confirm = True
+                            clicked_step = True
+                            break
+                elif "确定" in vis_texts or "确认" in vis_texts:
+                    ok_loc = page.locator(
+                        "div.cover-select-footer-pick button:has-text('确定'), "
+                        ".bcc-dialog button:has-text('确定'), .bcc-dialog button:has-text('确认'), "
+                        ".cover-editor button:has-text('确定')"
+                    )
+                    for idx in range(min(await ok_loc.count(), 6) - 1, -1, -1):
+                        cand = ok_loc.nth(idx)
+                        if await cand.is_visible():
+                            cls = str(await cand.get_attribute("class") or "").lower()
+                            if "disabled" in cls:
+                                continue
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=2500)
+                            clicked_confirm = True
+                            clicked_step = True
+                            break
+                await human_wait(page, 900 if clicked_step else 650)
+
+            got_new_upload = int(cover_state.get("up_seq") or "0") > seq_before
+            st_end = await _bili_cover_modal_state(page)
+            if not st_end.get("syncVis") and not st_end.get("editorVis") and (
+                got_new_upload or (clicked_confirm and await _page_has_cover(page, cover_state, ignore_state_url=True))
+            ):
+                if is_custom and cover_state.get("url"):
+                    cover_state["custom_url"] = cover_state["url"]
+                    cover_state["api_fallback"] = ""
                 return True
     except Exception as exc:
-        _log(f"DOM 上传封面未完全命中，尝试兜底方案: {exc!r}")
+        _log(f"DOM 上传封面未完全命中，尝试同源 API 兜底: {exc!r}")
     finally:
+        try:
+            await _flush_fc()
+        except Exception:
+            pass
         try:
             page.remove_listener("filechooser", _on_unexpected_fc)
         except Exception:
             pass
         await _close_residual_cover_modals(page)
+        try:
+            cover_cm.__exit__(None, None, None)
+        except Exception:
+            pass
 
     try:
-        raw_bytes = Path(cover_file).read_bytes()
-        api_url = await _upload_cover_via_api_and_bind_vue(page, raw_bytes)
+        api_url = await _upload_cover_via_api_and_bind_vue(
+            page, cover_file, force_overwrite=is_custom
+        )
         if api_url:
             cover_state["url"] = api_url
+            if is_custom:
+                cover_state["custom_url"] = api_url
+                cover_state["api_fallback"] = "1"
             _log(f"已通过同源 API 上传封面: {api_url}")
             return True
     except Exception as exc:
@@ -511,7 +714,7 @@ async def _ensure_bili_cover(
     """确保视频稿件具备有效封面（支持自定义封面、内置 FFmpeg 自动抽帧封面及页面推荐封面兜底）。"""
     if cover_candidate and Path(cover_candidate).exists():
         await _notify_stage(on_stage, "正在上传自定义视频封面…")
-        applied = await _apply_custom_cover(page, cover_candidate, cover_state)
+        applied = await _apply_custom_cover(page, cover_candidate, cover_state, is_custom=True)
         if applied:
             cover_state["custom"] = "1"
             return True
@@ -533,7 +736,7 @@ async def _ensure_bili_cover(
         with tempfile.TemporaryDirectory(prefix="bili-cover-") as tmp_dir:
             auto_cover = Path(tmp_dir) / "cover.jpg"
             auto_cover.write_bytes(jpeg_bytes)
-            if await _apply_custom_cover(page, str(auto_cover), cover_state):
+            if await _apply_custom_cover(page, str(auto_cover), cover_state, is_custom=False):
                 return True
 
     # 兜底：若页面已生成系统推荐封面缩略图，直接点选第一张非 AI 推荐帧
@@ -635,6 +838,8 @@ def _merge_add_v3_payload(
     merged["desc_format_id"] = 9999
     if cover_url and (force_cover or not str(merged.get("cover") or "").strip()):
         merged["cover"] = cover_url
+        if force_cover and "cover43" in merged:
+            merged["cover43"] = cover_url
     if form_data.get("tag"):
         merged["tag"] = form_data["tag"]
 
@@ -1040,7 +1245,7 @@ async def publish_bilibili(
     ok, result_url, error = False, "", ""
     submitted = {"clicked": False, "sent": False}
     preupload_state: Dict[str, str] = {"error": ""}
-    cover_state: Dict[str, str] = {"url": ""}
+    cover_state: Dict[str, str] = {"url": "", "custom": "", "custom_url": "", "api_fallback": "", "up_seq": "0"}
     publish_response: Dict[str, Any] = {"seen": False, "ok": False, "message": "", "url": ""}
 
     async def handle_add_v3(route):
@@ -1049,12 +1254,15 @@ async def publish_bilibili(
             if not submitted["sent"]:
                 submitted["sent"] = True
                 await _notify_submit(on_submit)
+            eff_cover_url = cover_state.get("custom_url") or cover_state.get("url", "")
+            # API 直传兜底或前端未填入自定义封面时强行覆盖 cover；DOM 双比例裁剪已写入时尊重页面原生裁剪结果
+            force_cov = bool(cover_state.get("api_fallback") == "1" and cover_state.get("custom_url"))
             merged_body = _merge_add_v3_payload(
                 req.post_data,
                 form_data,
                 explicit_tid=explicit_tid,
-                cover_url=cover_state.get("url", ""),
-                force_cover=bool(cover_state.get("custom")),
+                cover_url=eff_cover_url,
+                force_cover=force_cov,
             )
             if merged_body is not None:
                 await route.continue_(post_data=merged_body)
@@ -1071,6 +1279,7 @@ async def publish_bilibili(
                     cdata = cov_json.get("data") if isinstance(cov_json.get("data"), Mapping) else {}
                     if cdata.get("url"):
                         cover_state["url"] = str(cdata["url"])
+                        cover_state["up_seq"] = str(int(cover_state.get("up_seq") or "0") + 1)
             except Exception:
                 pass
             return
@@ -1278,14 +1487,29 @@ async def publish_bilibili(
                 if form_err_kw:
                     if "封面" in form_err_kw and not retried_cover:
                         retried_cover = True
-                        _log("检测到「请先上传封面」提示，立即自动补传视频封面并重试点击")
-                        await _ensure_bili_cover(
-                            page,
-                            video_file=files[0],
-                            cover_candidate=cover_candidate,
-                            cover_state=cover_state,
-                            on_stage=on_stage,
-                        )
+                        if cover_state.get("custom_url") and cover_state.get("api_fallback") == "1":
+                            # 自定义封面已直传至 B 站图床，仅 Vue 前端未解除空校验：借用推荐帧解锁提交，
+                            # handle_add_v3 会在 POST /x/vu/web/add/v3 强行写入 custom_url。
+                            _log("检测到前端「请先上传封面」拦截，使用占位推荐帧解锁提交并保持自定义封面 URL")
+                            try:
+                                rec_cards = page.locator(".cover-recommend-list .img-item-cover")
+                                for idx in range(await rec_cards.count()):
+                                    card = rec_cards.nth(idx)
+                                    if await card.is_visible():
+                                        await DEFAULT_HUMAN_ENGINE.click_locator(card, page=page, timeout=2000)
+                                        await human_wait(page, 600)
+                                        break
+                            except Exception:
+                                pass
+                        else:
+                            _log("检测到「请先上传封面」提示，立即自动补传视频封面并重试点击")
+                            await _ensure_bili_cover(
+                                page,
+                                video_file=files[0],
+                                cover_candidate=cover_candidate,
+                                cover_state=cover_state,
+                                on_stage=on_stage,
+                            )
                         await human_wait(page, 800)
                         await _dismiss_guides(page)
                         btn_retry = await _find_submit_button(page, save_as_draft=save_as_draft)

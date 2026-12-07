@@ -25,7 +25,8 @@ from .rednote_fetcher import (fetch_rednote_notes, fetch_rednote_search,
                               fetch_rednote_self_profile, fetch_rednote_creator_published,
                               fetch_rednote_favorite_boards, fetch_rednote_favorites)
 from .ks_fetcher import (fetch_ks_search, fetch_ks_videos, fetch_ks_comments,
-                         fetch_ks_self_profile, post_ks_comment)
+                         fetch_ks_self_profile, fetch_ks_creator_profile,
+                         post_ks_comment)
 from .channels_fetcher import (fetch_channels_works, fetch_channels_comments,
                                fetch_channels_self_profile, post_channels_comment)
 from .bili_fetcher import (fetch_bili_videos, fetch_bili_search, fetch_bili_comments,
@@ -86,7 +87,7 @@ __all__ = ["BrowserManager", "cookie_string_to_state",
            "fetch_rednote_creator_published", "fetch_rednote_favorite_boards",
            "fetch_rednote_favorites",
            "fetch_ks_search", "fetch_ks_videos", "fetch_ks_comments", "fetch_ks_self_profile",
-           "post_ks_comment",
+           "fetch_ks_creator_profile", "post_ks_comment",
            "fetch_channels_works", "fetch_channels_comments",
            "fetch_channels_self_profile", "post_channels_comment",
            "fetch_bili_videos", "fetch_bili_search", "fetch_bili_comments",

@@ -728,7 +728,7 @@ async def refresh_account_profile(account_id: int):
         return {"ok": True, "nickname": acc.nickname, "platform": acc.platform,
                 "douyin_id": acc.douyin_id, "sec_uid": acc.sec_uid,
                 "status": acc.status,
-                "login_scope": ("creator" if platform in ("xhs", "rednote") and creator_state and not has_read_login
+                "login_scope": ("creator" if platform in ("xhs", "rednote", "kuaishou") and creator_state and not has_read_login
                                   else "read"),
                 "has_read_login": has_read_login,
                 "has_creator": has_creator_login,
@@ -814,10 +814,18 @@ async def relogin_start(account_id: int, scope: str = "auto"):
         requested_scope = str(scope or "auto").strip().lower()
         if requested_scope not in {"auto", "read", "creator"}:
             raise HTTPException(400, "登录范围取值无效")
-        if platform in ("xhs", "rednote") and requested_scope != "auto":
-            is_creator = requested_scope == "creator"
+        if platform in ("xhs", "rednote", "kuaishou", "douyin"):
+            if requested_scope != "auto":
+                is_creator = requested_scope == "creator"
+            elif platform in ("rednote", "kuaishou"):
+                # 快手与海外小红书主站扫码即可同时支持读取与发布，仅在账号完全没有主站态
+                # （纯创作者登录账号）时，auto 才回落到创作者中心登录。
+                is_creator = bool(acc.creator_storage_state) and not bool(acc.storage_state)
+            else:
+                is_creator = bool(acc.creator_storage_state)
         else:
-            is_creator = bool(acc.creator_storage_state) and not bool(acc.storage_state) if platform == "rednote" else bool(acc.creator_storage_state)
+            # 其余平台均为单一会话登录，统一走主登录流程以同步更新 storage_state 与 creator_storage_state。
+            is_creator = False
 
     reused = await login_sessions_service._reuse_or_reject_interactive_login(
         platform, is_creator, account_id)

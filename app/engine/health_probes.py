@@ -8,7 +8,7 @@ import time
 
 from sqlmodel import select
 
-from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_channels_self_profile, fetch_douyin_account_works_api, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
+from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_channels_self_profile, fetch_douyin_account_works_api, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
 from app.engine.monitor_helpers import _AccountCheckBusy, _TZ_COUNTRY, _loads, log
@@ -45,6 +45,7 @@ from app.services.login_sessions import has_active_open_browser
 from app.services.session_keepalive import (
     _cookies_meaningfully_changed,
     _parse_state_dict,
+    has_required_auth_cookies,
     inspect_session_expiry,
     merge_browser_state,
     persist_refreshed_session,
@@ -492,16 +493,52 @@ class HealthProbeMixin:
                         u, err = {}, "logged_out"
 
                 elif platform == "kuaishou":
-                    u, err = await fetch_ks_self_profile(self.browser, identity)
-                    if u:
-                        if await self._sync_browser_session_state(
-                            aid, "kuaishou", identity, state,
-                            expected_creator_state=creator_state,
-                            scope="read",
-                            note="快手浏览器登录态已保活同步",
-                        ):
-                            cookie_refreshed = True
-                            keepalive_notes.append("快手登录态已同步")
+                    ks_has_read_state = bool(state) and has_required_auth_cookies(
+                        "kuaishou", state, scope="read"
+                    )
+                    ks_has_creator_state = bool(creator_state) and has_required_auth_cookies(
+                        "kuaishou", creator_state, scope="creator"
+                    )
+                    if not ks_has_read_state and ks_has_creator_state:
+                        u, err = await fetch_ks_creator_profile(self.browser, identity)
+                        if u:
+                            if await self._sync_browser_session_state(
+                                aid, "kuaishou", identity, state,
+                                expected_creator_state=creator_state,
+                                scope="creator",
+                                note="快手创作者浏览器登录态已保活同步",
+                            ):
+                                cookie_refreshed = True
+                                keepalive_notes.append("快手创作者登录态已同步（仅发布可用）")
+                            else:
+                                keepalive_notes.append("快手创作者登录态有效（仅发布可用；主站读取需主站扫码）")
+                    else:
+                        u, err = await fetch_ks_self_profile(self.browser, identity)
+                        if u:
+                            if await self._sync_browser_session_state(
+                                aid, "kuaishou", identity, state,
+                                expected_creator_state=creator_state,
+                                scope="read",
+                                note="快手浏览器登录态已保活同步",
+                            ):
+                                cookie_refreshed = True
+                                keepalive_notes.append("快手登录态已同步")
+                        elif err == "logged_out" and creator_state:
+                            cu, cerr = await fetch_ks_creator_profile(self.browser, identity)
+                            if cu:
+                                u, err = cu, ""
+                                if await self._sync_browser_session_state(
+                                    aid, "kuaishou", identity, state,
+                                    expected_creator_state=creator_state,
+                                    scope="creator",
+                                    note="快手创作者浏览器登录态已保活同步",
+                                ):
+                                    cookie_refreshed = True
+                                    keepalive_notes.append("快手创作者登录态已同步（主站已过期）")
+                                else:
+                                    keepalive_notes.append("快手创作者登录态有效（主站已过期；仅发布可用）")
+                            elif cerr:
+                                err = cerr
 
                 elif platform == "shipinhao":
                     u, err = await fetch_channels_self_profile(self.browser, identity)
@@ -1008,7 +1045,14 @@ class HealthProbeMixin:
                     account.uid = str(parsed["uid"])
                 account.douyin_id = parsed.get("douyin_id") or account.douyin_id
                 account.avatar = parsed.get("avatar") or account.avatar
-                if platform in {"kuaishou", "bilibili", "instagram", "twitter"}:
+                if platform == "kuaishou" and u.get("_creator_only") and not u.get("_has_stats"):
+                    account.follower_count = int(parsed.get("follower_count") or 0) or account.follower_count
+                    account.following_count = int(parsed.get("following_count") or 0) or account.following_count
+                    account.aweme_count = int(parsed.get("aweme_count") or 0) or account.aweme_count
+                    account.total_favorited = int(parsed.get("total_favorited") or 0) or account.total_favorited
+                    if parsed.get("gender"):
+                        account.gender = str(parsed.get("gender") or "")
+                elif platform in {"kuaishou", "bilibili", "instagram", "twitter"}:
                     account.follower_count = int(parsed.get("follower_count") or 0)
                     account.following_count = int(parsed.get("following_count") or 0)
                     account.aweme_count = int(parsed.get("aweme_count") or 0)

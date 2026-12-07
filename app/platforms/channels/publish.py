@@ -21,6 +21,7 @@ from ...browser.human_interaction import (
 )
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
+from ...media_tools import prepared_cover_file
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
 from .._upload_wait import (
     DEFAULT_UPLOAD_TIMEOUT_SECONDS,
@@ -88,37 +89,72 @@ _DRAFT_BTN = [
     'button:has-text("存草稿")',
     'button:has-text("暂存草稿")',
 ]
+_COVER_PORTRAIT_SEL = [
+    'div.vertical-cover-wrap:has-text("个人主页卡片"):has-text("3:4")',
+    'div.vertical-cover-wrap:has-text("3:4")',
+    'div.vertical-cover-wrap',
+    'div.cover-preview-wrap > div',
+    'div.cover-preview-wrap',
+]
+_COVER_LANDSCAPE_SEL = [
+    'div.horizontal-cover-wrap:has-text("4:3")',
+    'div[class*="cover-wrap"]:has-text("4:3"):has-text("动态")',
+    'div.horizontal-cover-wrap',
+    'div.horizon-img-wrap div.edit-btn',
+]
 _COVER_TRIGGER_SEL = [
+    'div.vertical-cover-wrap',
+    'div.horizontal-cover-wrap',
+    '[class*="cover-wrap"]:not([class*="video-cover"])',
+    'div.cover-preview-wrap > div',
+    'div.cover-preview-wrap',
+    '[class*="cover-edit"]',
+    '[class*="cover-trigger"]',
+    '[class*="cover-area"]',
     '.post-view [class*="cover"] :text-is("更换封面")',
     '.post-view [class*="cover"] :text-is("编辑封面")',
     '.post-view [class*="cover"] :text-is("设置封面")',
-    'text=更换封面',
     'text=编辑封面',
+    'text=更换封面',
     'text=设置封面',
+    'text=上传封面',
+    '[class*="cover"] [class*="edit"]',
+    '[class*="cover"] [class*="change"]',
+    '[class*="cover"] [class*="upload"]',
     '.cover-edit',
     '.edit-cover',
+    '[class*="video-cover-container"]',
+    '[class*="video-cover"]',
+    '[class*="poster-container"]',
 ]
 _COVER_UPLOAD_SEL = [
-    '.weui-desktop-dialog :text-is("上传封面")',
-    '.weui-desktop-dialog :text-is("本地上传")',
-    '.weui-desktop-dialog :text-is("从本地上传")',
-    '[class*="cover-dialog"] :text-is("上传封面")',
-    'text=上传封面',
-    'text=从本地上传',
+    '.cover-slider-wrap:has-text("上传封面")',
+    '.single-cover-uploader-wrap',
+    ':text-is("上传封面")',
+    ':text-is("本地上传")',
+    ':text-is("从本地上传")',
+    ':text-is("上传图片")',
 ]
 _COVER_INPUT_SEL = [
-    '.weui-desktop-dialog input[type="file"][accept*="image"]',
+    '.single-cover-uploader-wrap input[type="file"]',
+    'div.cover-control-wrap input[type="file"]',
+    '.weui-desktop-dialog__wrp:not([style*="display: none"]) input[type="file"]',
+    'div.weui-desktop-dialog input[type="file"]',
     '[class*="cover"] input[type="file"][accept*="image"]',
-    '.weui-desktop-dialog input[type="file"]',
-    'input[type="file"][accept*="image"]',
 ]
 _COVER_CONFIRM_SEL = [
-    '.weui-desktop-dialog button:has-text("确认")',
-    '.weui-desktop-dialog button:has-text("确定")',
-    '.weui-desktop-dialog button:has-text("完成")',
+    '.cover-set-footer button.weui-desktop-btn_primary',
+    'div.finder-dialog-footer button:has-text("确认")',
+    'div.finder-dialog-footer button:has-text("确定")',
+    'div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("确认")',
+    'div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("确定")',
+    'div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("完成")',
     'button.weui-desktop-btn_primary:has-text("确认")',
     'button.weui-desktop-btn_primary:has-text("确定")',
+    'button.weui-desktop-btn_primary:has-text("完成")',
     'button:has-text("确认")',
+    'button:has-text("确定")',
+    'button:has-text("完成")',
 ]
 # 原创声明提示拦截窗、校验/扫码弹窗及预览区进度/报错控件
 _NO_TIP_SEL = ['.original-intercept-wrapper .intercept-original-dialog .no-tip-btn']
@@ -301,72 +337,441 @@ async def _find_enabled_publish_button(page, *, save_as_draft: bool = False):
     return None, None
 
 
-async def _apply_channels_cover(page, cover_path: str, on_stage=None) -> str:
-    """跨 frame 为视频号视频上传自定义封面并确认，成功返回空串。"""
-    resolved = str(Path(cover_path).resolve())
-    if not Path(resolved).is_file():
-        return f"自定义封面文件不存在: {cover_path}"
-    await _notify_stage(on_stage, "正在上传视频号自定义视频封面…")
-    fc_state = {"handled": 0}
+async def _channels_cover_is_generating(page) -> bool:
+    """检查视频号封面区域是否仍处于「生成中」或被竖封面蒙层遮挡（穿透 wujie shadowRoot 与子 frame）。"""
+    for frame in page.frames:
+        try:
+            mask = frame.locator("div.vertical-mask-layer").first
+            if await mask.count() and await mask.is_visible():
+                return True
+        except Exception:
+            pass
+        try:
+            busy = await frame.evaluate(
+                """() => {
+                    const checkRoot = (root) => {
+                        if (!root || !root.querySelectorAll) return false;
+                        for (const el of root.querySelectorAll('[class*="cover"]')) {
+                            const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                            if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+                            if ((el.innerText || '').includes('生成中')) return true;
+                        }
+                        for (const el of root.querySelectorAll('*')) {
+                            if (el.shadowRoot && checkRoot(el.shadowRoot)) return true;
+                        }
+                        return false;
+                    };
+                    return checkRoot(document);
+                }"""
+            )
+            if busy:
+                return True
+        except Exception:
+            pass
+    return False
 
-    def _on_fc(fc):
-        fc_state["handled"] += 1
-        asyncio.ensure_future(fc.set_files(resolved))
 
-    page.on("filechooser", _on_fc)
-    try:
-        if not await _click_in_frames(page, _COVER_TRIGGER_SEL, timeout=3500):
-            return "未找到视频号「更换封面 / 编辑封面」入口，已停止提交以防使用默认封面"
-        await human_wait(page, 1200)
+async def _wait_channels_cover_ready(page, *, timeout_seconds: float = 60.0) -> None:
+    """等待视频号封面区域「生成中」/蒙层消失，确保封面卡片可点击且已生成完毕。"""
+    deadline = asyncio.get_running_loop().time() + max(5.0, float(timeout_seconds))
+    while asyncio.get_running_loop().time() < deadline:
+        if not await _channels_cover_is_generating(page):
+            return
+        await human_wait(page, 1500)
 
-        uploaded = fc_state["handled"] > 0
-        if not uploaded:
-            await _click_in_frames(page, _COVER_UPLOAD_SEL, timeout=2500)
-            await human_wait(page, 900)
-            uploaded = fc_state["handled"] > 0
 
-        if not uploaded:
-            for frame in page.frames:
-                for sel in _COVER_INPUT_SEL:
+async def _dismiss_channels_switch_dialog(page) -> None:
+    """关闭偶发遮挡表单的「切换视频号」非强制提示框。"""
+    for frame in page.frames:
+        for sel in (
+            '.changeAccount-dialog button:has-text("取消")',
+            '.changeAccount-dialog .weui-desktop-dialog__close-btn',
+        ):
+            try:
+                loc = frame.locator(sel).first
+                if await loc.count() and await loc.is_visible():
+                    await DEFAULT_HUMAN_ENGINE.click_locator(loc, page=page, timeout=1800)
+                    await human_wait(page, 300)
+                    return
+            except Exception:
+                continue
+
+
+async def _find_channels_cover_dialog(page):
+    """跨 frame 查找当前真正可见的视频号封面编辑弹窗，跳过隐藏的 weui-desktop-dialog。"""
+    for frame in page.frames:
+        for sel in (
+            '.weui-desktop-dialog__wrp:not([style*="display: none"]) .weui-desktop-dialog',
+            'div.cover-control-wrap',
+            'div.weui-desktop-dialog',
+        ):
+            try:
+                loc = frame.locator(sel)
+                cnt = min(await loc.count(), 8)
+            except Exception:
+                continue
+            for idx in range(cnt - 1, -1, -1):
+                cand = loc.nth(idx)
+                try:
+                    if not await cand.is_visible():
+                        continue
+                    txt = str(await cand.inner_text() or "")
+                    has_uploader = (
+                        await cand.locator('.single-cover-uploader-wrap, div.cover-control-wrap, .cover-set-footer, div.finder-dialog-footer').count() > 0
+                    )
+                    has_clue = any(k in txt for k in ("封面", "上传封面", "裁剪", "个人主页卡片", "动态封面"))
+                    if has_uploader or has_clue:
+                        return cand, frame
+                except Exception:
+                    continue
+    return None, None
+
+
+async def _confirm_channels_crop_dialog(page) -> bool:
+    """处理视频号上传自定义封面后可能弹出的「裁剪封面图」二级弹窗。"""
+    for frame in page.frames:
+        try:
+            dialogs = frame.locator('div.weui-desktop-dialog')
+            cnt = min(await dialogs.count(), 8)
+            for idx in range(cnt - 1, -1, -1):
+                dlg = dialogs.nth(idx)
+                if not await dlg.is_visible():
+                    continue
+                txt = str(await dlg.inner_text() or "")
+                if "裁剪封面图" not in txt and "裁剪" not in txt:
+                    continue
+                for bsel in (
+                    'div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("确定")',
+                    'div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("确认")',
+                    'div.weui-desktop-dialog__ft button.weui-desktop-btn_primary:has-text("完成")',
+                    'button.weui-desktop-btn_primary',
+                ):
+                    btn = dlg.locator(bsel).first
+                    if await btn.count() and await btn.is_visible():
+                        await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=page, timeout=3000)
+                        await human_wait(page, 900)
+                        return True
+        except Exception:
+            continue
+    return False
+
+
+async def _try_set_channels_cover_input(dialog, frame, upload_path: str) -> bool:
+    """在已打开的封面弹窗/所属 frame 中定位非视频 `<input type="file">` 并注入图片。"""
+    for scope, sels in (
+        (dialog, ('.single-cover-uploader-wrap input[type="file"]', 'div.cover-control-wrap input[type="file"]', 'input[type="file"]')),
+        (frame, ('.single-cover-uploader-wrap input[type="file"]', 'div.cover-control-wrap input[type="file"]', '.weui-desktop-dialog__wrp:not([style*="display: none"]) input[type="file"]')),
+    ):
+        if scope is None:
+            continue
+        for sel in sels:
+            try:
+                loc = scope.locator(sel)
+                cnt = min(await loc.count(), 8)
+                for idx in range(cnt - 1, -1, -1):
+                    cand = loc.nth(idx)
+                    acc = str(await cand.get_attribute("accept") or "").lower()
+                    if any(k in acc for k in ("video", "mp4", "mov", "flv")):
+                        continue
+                    await cand.set_input_files(upload_path, timeout=10000)
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+async def _click_channels_dialog_confirm(page, dialog, frame) -> bool:
+    """点击视频号封面弹窗的「确认/确定/完成」主按钮。"""
+    for scope in (dialog, frame):
+        if scope is None:
+            continue
+        for sel in _COVER_CONFIRM_SEL:
+            try:
+                loc = scope.locator(sel)
+                cnt = min(await loc.count(), 6)
+                for idx in range(cnt - 1, -1, -1):
+                    cand = loc.nth(idx)
+                    if not await cand.is_visible():
+                        continue
+                    cls = str(await cand.get_attribute("class") or "").lower()
+                    aria_dis = str(await cand.get_attribute("aria-disabled") or "").lower()
+                    dis = await cand.get_attribute("disabled")
+                    if dis is not None or aria_dis == "true" or "disabled" in cls:
+                        continue
                     try:
-                        loc = frame.locator(sel)
-                        for idx in range(await loc.count()):
+                        if not await cand.is_enabled():
+                            continue
+                    except Exception:
+                        pass
+                    await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3500)
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+async def _apply_single_channels_cover_slot(
+    page,
+    upload_path: str,
+    trigger_selectors: list[str],
+    slot_label: str,
+    fc_state: dict,
+    flush_fc,
+) -> str:
+    """打开单个视频号封面槽位弹窗、注入封面图、处理裁剪确认并等待封面生成完毕。"""
+    dialog, frame = await _find_channels_cover_dialog(page)
+
+    if dialog is None:
+        for round_idx in range(2):
+            for fr in page.frames:
+                for sel in trigger_selectors:
+                    try:
+                        loc = fr.locator(sel)
+                        cnt = min(await loc.count(), 4)
+                        for idx in range(cnt):
                             cand = loc.nth(idx)
-                            acc = str(await cand.get_attribute("accept") or "").lower()
-                            if "video" in acc or "mp4" in acc:
+                            if not await cand.is_visible():
                                 continue
-                            await cand.set_input_files(resolved, timeout=10000)
-                            uploaded = True
-                            break
-                        if uploaded:
+                            try:
+                                await cand.scroll_into_view_if_needed(timeout=2000)
+                            except Exception:
+                                pass
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3500)
+                            await human_wait(page, 1000)
+                            await flush_fc()
+                            # 横封面入口点开后可能先出现「直接编辑」中间按钮
+                            try:
+                                direct_btn = fr.locator('div.btn-directly-edit > button, button:has-text("直接编辑")').first
+                                if await direct_btn.count() and await direct_btn.is_visible():
+                                    await DEFAULT_HUMAN_ENGINE.click_locator(direct_btn, page=page, timeout=2500)
+                                    await human_wait(page, 900)
+                                    await flush_fc()
+                            except Exception:
+                                pass
+                            dialog, frame = await _find_channels_cover_dialog(page)
+                            if dialog is not None or fc_state["handled"] > 0:
+                                break
+                        if dialog is not None or fc_state["handled"] > 0:
                             break
                     except Exception:
                         continue
+                if dialog is not None or fc_state["handled"] > 0:
+                    break
+            if dialog is not None or fc_state["handled"] > 0:
+                break
+            if round_idx == 0:
+                await _wait_channels_cover_ready(page, timeout_seconds=10.0)
+
+    if dialog is None and fc_state["handled"] == 0:
+        return f"未成功打开视频号{slot_label}封面弹窗，已停止提交以防使用默认封面"
+
+    uploaded = fc_state["handled"] > 0 and not fc_state["error"]
+    if not uploaded:
+        for _ in range(6):
+            if await _try_set_channels_cover_input(dialog, frame, upload_path):
+                uploaded = True
+                break
+            await human_wait(page, 350)
+            dialog, frame = await _find_channels_cover_dialog(page)
+
+    if not uploaded and dialog is not None:
+        for up_sel in _COVER_UPLOAD_SEL:
+            try:
+                uloc = dialog.locator(up_sel)
+                cnt = min(await uloc.count(), 4)
+                for idx in range(cnt):
+                    cand = uloc.nth(idx)
+                    if not await cand.is_visible():
+                        continue
+                    prev_fc = fc_state["handled"]
+                    await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=2500)
+                    for _ in range(8):
+                        await flush_fc()
+                        if fc_state["handled"] > prev_fc:
+                            uploaded = not fc_state["error"]
+                            break
+                        await human_wait(page, 200)
+                    if uploaded:
+                        break
                 if uploaded:
                     break
-
+            except Exception:
+                continue
         if not uploaded:
-            return "已打开视频号封面弹窗，但未找到封面图片上传控件"
+            uploaded = await _try_set_channels_cover_input(dialog, frame, upload_path)
 
-        await human_wait(page, 1500)
-        confirmed = False
-        for _ in range(5):
-            if await _click_in_frames(page, _COVER_CONFIRM_SEL, timeout=2500):
-                confirmed = True
-                await human_wait(page, 900)
-            elif confirmed:
+    await flush_fc()
+    if not uploaded:
+        if fc_state["error"]:
+            return f"视频号{slot_label}封面选择文件失败: {fc_state['error']}"
+        return f"已打开视频号{slot_label}封面弹窗，但未找到封面图片上传控件"
+
+    # 等待上传渲染，并处理可能弹出的「裁剪封面图」二级弹窗
+    await human_wait(page, 1800)
+    await _confirm_channels_crop_dialog(page)
+
+    # 等待预览图就绪（最多 ~12s）
+    if frame is not None:
+        for _ in range(20):
+            try:
+                err_txt = await _any_text_in_frames(page, ("上传失败", "格式不支持", "图片过大"))
+                if err_txt:
+                    return f"视频号{slot_label}封面上传失败({err_txt})"
+                preview_img = frame.locator('.single-cover-uploader-wrap .finish-wrap img').first
+                if await preview_img.count() and await preview_img.is_visible():
+                    break
+            except Exception:
+                pass
+            await human_wait(page, 500)
+    await human_wait(page, 600)
+
+    # 点击主封面弹窗「确认/确定」并等待弹窗真正关闭
+    confirmed = False
+    for _ in range(6):
+        dialog, frame = await _find_channels_cover_dialog(page)
+        if dialog is None:
+            break
+        if await _confirm_channels_crop_dialog(page):
+            confirmed = True
+            continue
+        if await _click_channels_dialog_confirm(page, dialog, frame):
+            confirmed = True
+            for _ in range(20):
+                await human_wait(page, 350)
+                cur_dlg, _ = await _find_channels_cover_dialog(page)
+                if cur_dlg is None:
+                    break
+            cur_dlg, _ = await _find_channels_cover_dialog(page)
+            if cur_dlg is None:
                 break
-            else:
-                await human_wait(page, 500)
-        if not confirmed:
-            return "已选择视频号自定义封面图，但未找到弹窗「确认/完成」按钮"
+        elif confirmed:
+            break
+        else:
+            await human_wait(page, 500)
+
+    if not confirmed:
+        return f"已选择视频号{slot_label}自定义封面图，但未找到弹窗「确认/完成」按钮"
+    still_open, _ = await _find_channels_cover_dialog(page)
+    if still_open is not None:
+        return f"已点击视频号{slot_label}封面弹窗「确认」，但封面弹窗未关闭"
+
+    # 等待视频号后台生成/应用新封面（避免直接点发表提交旧封面）
+    await _wait_channels_cover_ready(page, timeout_seconds=60.0)
+    await human_wait(page, 800)
+    return ""
+
+
+async def _apply_channels_cover(page, cover_path: str, on_stage=None) -> str:
+    """跨 frame / wujie shadowRoot 为视频号视频上传自定义封面并确认，成功返回空串。"""
+    try:
+        cover_cm = prepared_cover_file(cover_path, max_bytes=10_000_000)
+        upload_path, (cov_w, cov_h) = cover_cm.__enter__()
+    except FileNotFoundError:
+        return f"自定义封面文件不存在: {cover_path}"
+
+    await _notify_stage(on_stage, "正在等待视频号封面区域就绪并上传自定义封面…")
+    fc_state = {"handled": 0, "error": ""}
+    fc_tasks: list[asyncio.Task] = []
+
+    async def _handle_fc(fc) -> None:
+        try:
+            await fc.set_files(upload_path)
+            fc_state["handled"] += 1
+        except Exception as exc:
+            fc_state["error"] = repr(exc)
+
+    def _on_fc(fc) -> None:
+        fc_tasks.append(asyncio.ensure_future(_handle_fc(fc)))
+
+    async def _flush_fc() -> None:
+        if not fc_tasks:
+            return
+        pending = list(fc_tasks)
+        fc_tasks.clear()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    page.on("filechooser", _on_fc)
+    try:
+        await _dismiss_original_intercept(page)
+        await _dismiss_channels_switch_dialog(page)
+        # 关键：视频上传完成后封面槽位会显示「生成中」且带蒙层，必须等就绪再点
+        await _wait_channels_cover_ready(page, timeout_seconds=60.0)
+        await human_wait(page, 800)
+
+        # 检查是否同时存在竖版(3:4)与横版(4:3)两个独立封面槽位
+        has_portrait, _ = await _find_in_frames(page, ['div.vertical-cover-wrap'])
+        has_landscape, _ = await _find_in_frames(page, ['div.horizontal-cover-wrap'])
+        dual_slots = False
+        try:
+            dual_slots = bool(
+                has_portrait is not None
+                and has_landscape is not None
+                and await has_portrait.is_visible()
+                and await has_landscape.is_visible()
+            )
+        except Exception:
+            dual_slots = False
+
+        if dual_slots:
+            is_landscape_img = cov_w > cov_h > 0
+            slot_plan = (
+                [("横版(4:3)", _COVER_LANDSCAPE_SEL), ("竖版(3:4)", _COVER_PORTRAIT_SEL)]
+                if is_landscape_img
+                else [("竖版(3:4)", _COVER_PORTRAIT_SEL), ("横版(4:3)", _COVER_LANDSCAPE_SEL)]
+            )
+            applied_any = False
+            first_err = ""
+            for slot_label, sels in slot_plan:
+                fc_state["handled"] = 0
+                fc_state["error"] = ""
+                err = await _apply_single_channels_cover_slot(
+                    page, upload_path, sels, slot_label, fc_state, _flush_fc
+                )
+                if not err:
+                    applied_any = True
+                    log.info("[channels_publish] 已完成视频号%s自定义封面设置", slot_label)
+                else:
+                    if not first_err:
+                        first_err = err
+                    log.warning("[channels_publish] %s", err)
+                    # 关闭残留弹窗后再尝试另一槽位
+                    still_open, _ = await _find_channels_cover_dialog(page)
+                    if still_open is not None:
+                        try:
+                            await page.keyboard.press("Escape")
+                            await human_wait(page, 400)
+                        except Exception:
+                            pass
+            if not applied_any:
+                return first_err or "视频号自定义封面上传失败"
+            return ""
+
+        err = await _apply_single_channels_cover_slot(
+            page, upload_path, _COVER_TRIGGER_SEL, "", fc_state, _flush_fc
+        )
+        if err:
+            return err
         log.info("[channels_publish] 已完成视频号自定义封面设置")
         return ""
     except Exception as exc:
         return f"设置视频号自定义封面异常: {exc!r}"
     finally:
         try:
+            await _flush_fc()
+        except Exception:
+            pass
+        try:
             page.remove_listener("filechooser", _on_fc)
+        except Exception:
+            pass
+        try:
+            still_open, _ = await _find_channels_cover_dialog(page)
+            if still_open is not None:
+                await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        try:
+            cover_cm.__exit__(None, None, None)
         except Exception:
             pass
 

@@ -403,21 +403,21 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         geo_lat=new_fields.get("geo_lat", 0.0),
                         geo_lon=new_fields.get("geo_lon", 0.0))
                     s.add(acc); s.commit(); s.refresh(acc); acc_id = acc.id
-                if creator:
+                if platform == "shipinhao":
+                    # 视频号一套登录态即读取又发布,两处都写
+                    acc.storage_state = state_json
                     acc.creator_storage_state = state_json
-                    if not is_xhs and not acc.storage_state:
+                elif platform in {"bilibili", "instagram", "twitter", "facebook", "youtube"}:
+                    # B站 / Instagram / Twitter / Facebook / YouTube 顶域登录态同时支持读取、发布与私信
+                    acc.storage_state = state_json
+                    acc.creator_storage_state = state_json
+                elif creator:
+                    acc.creator_storage_state = state_json
+                    if platform not in {"xhs", "kuaishou"} and not acc.storage_state:
                         acc.storage_state = state_json
                 elif platform == "kuaishou":
                     # 当前快手 passToken 会在 cp.kuaishou.com 自动换取创作会话；
                     # 一次主站扫码同时可读取和发布，不再要求用户重复扫“创作者登录”。
-                    acc.storage_state = state_json
-                    acc.creator_storage_state = state_json
-                elif platform == "shipinhao":
-                    # 视频号一套登录态即读取又发布,两处都写
-                    acc.storage_state = state_json
-                    acc.creator_storage_state = state_json
-                elif platform in {"bilibili", "instagram", "twitter", "facebook"}:
-                    # B站 / Instagram / Twitter / Facebook 顶域登录态同时支持读取、发布与私信
                     acc.storage_state = state_json
                     acc.creator_storage_state = state_json
                 elif platform == "rednote":

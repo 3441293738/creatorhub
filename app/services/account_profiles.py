@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlmodel import select
 
 from app import runtime as app_runtime
-from app.browser import fetch_bili_self_profile, fetch_channels_self_profile, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
+from app.browser import fetch_bili_self_profile, fetch_channels_self_profile, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
 from app.models import AccountStatSnapshot, AccountWork, DouyinAccount, FollowEdge
@@ -30,6 +30,7 @@ from app.risk import OperationKind, RiskCategory, classify_platform_error
 from app.services.session_keepalive import (
     _cookies_meaningfully_changed,
     _parse_state_dict,
+    has_required_auth_cookies,
     merge_browser_state,
     persist_refreshed_session,
 )
@@ -396,13 +397,45 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     user_agent=_direct_request_ua(identity),
                     account_id=account_id)
         elif platform == "kuaishou":
-            u, err = await fetch_ks_self_profile(app_runtime.browser, identity)
-            if u and await _sync_browser_state(
-                "kuaishou", identity, state, creator_state,
-                scope="read", note="快手浏览器登录态已保活同步"
-            ):
-                cookie_refreshed = True
-                keepalive_note = "快手登录态已同步"
+            ks_has_read_state = bool(a0.storage_state) and has_required_auth_cookies(
+                "kuaishou", state, scope="read"
+            )
+            ks_has_creator_state = bool(creator_state) and has_required_auth_cookies(
+                "kuaishou", creator_state, scope="creator"
+            )
+            if not ks_has_read_state and ks_has_creator_state:
+                u, err = await fetch_ks_creator_profile(app_runtime.browser, identity)
+                if u:
+                    if await _sync_browser_state(
+                        "kuaishou", identity, state, creator_state,
+                        scope="creator", note="快手创作者浏览器登录态已同步"
+                    ):
+                        cookie_refreshed = True
+                        keepalive_note = "快手创作者登录态已同步（仅发布可用）"
+                    else:
+                        keepalive_note = "快手创作者登录态有效（仅发布可用；主站读取需主站扫码）"
+            else:
+                u, err = await fetch_ks_self_profile(app_runtime.browser, identity)
+                if u and await _sync_browser_state(
+                    "kuaishou", identity, state, creator_state,
+                    scope="read", note="快手浏览器登录态已保活同步"
+                ):
+                    cookie_refreshed = True
+                    keepalive_note = "快手登录态已同步"
+                elif not u and err == "logged_out" and creator_state:
+                    cu, cerr = await fetch_ks_creator_profile(app_runtime.browser, identity)
+                    if cu:
+                        u, err = cu, ""
+                        if await _sync_browser_state(
+                            "kuaishou", identity, state, creator_state,
+                            scope="creator", note="快手创作者浏览器登录态已同步"
+                        ):
+                            cookie_refreshed = True
+                            keepalive_note = "快手创作者登录态已同步（主站已过期）"
+                        else:
+                            keepalive_note = "快手创作者登录态有效（主站已过期；仅发布可用）"
+                    elif cerr:
+                        err = cerr
         elif platform == "shipinhao":
             # 视频号扫码授权后，服务端会话偶尔要数秒才在新页面中生效。
             # 单次打开被重定向到登录页不能立即把刚添加的账号判为失效。
@@ -895,7 +928,14 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 acc.uid = str(p["uid"])
             acc.douyin_id = p.get("douyin_id") or acc.douyin_id
             acc.avatar = p.get("avatar") or acc.avatar
-            if platform in {"kuaishou", "bilibili", "instagram", "twitter"}:
+            if platform == "kuaishou" and u.get("_creator_only") and not u.get("_has_stats"):
+                acc.follower_count = int(p.get("follower_count") or 0) or acc.follower_count
+                acc.following_count = int(p.get("following_count") or 0) or acc.following_count
+                acc.aweme_count = int(p.get("aweme_count") or 0) or acc.aweme_count
+                acc.total_favorited = int(p.get("total_favorited") or 0) or acc.total_favorited
+                if p.get("gender"):
+                    acc.gender = str(p.get("gender") or "")
+            elif platform in {"kuaishou", "bilibili", "instagram", "twitter"}:
                 # 上述平台资料接口会明确返回 0；不能用 ``or`` 保留旧值，否则
                 # 取消关注、删光作品等场景会让账号卡片一直显示过期数据。
                 acc.follower_count = int(p.get("follower_count") or 0)

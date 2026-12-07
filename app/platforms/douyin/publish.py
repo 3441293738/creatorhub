@@ -30,6 +30,7 @@ from ...browser.human_interaction import (
 )
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
+from ...media_tools import prepared_cover_file
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
 from .._upload_wait import (
     DEFAULT_UPLOAD_TIMEOUT_SECONDS,
@@ -74,44 +75,61 @@ _DEBUG_DIR = Path("./data/debug")
 # 仅匹配明确提交完成文案(剔除"已发布/审核中/发布完成"等易与静态提示「等待上传发布完成」冲突的词)
 _SUCCESS_KW = ("发布成功", "作品发布成功", "投稿成功")
 _DRAFT_SUCCESS_KW = ("草稿保存成功", "已保存至草稿箱", "已暂存至草稿箱", "暂存成功", "保存草稿成功", "已存入草稿箱")
+_COVER_MODAL_SEL = (
+    'div.dy-creator-content-modal',
+    '.semi-modal-content',
+    '.semi-modal',
+    '[role="dialog"]',
+)
 _COVER_TRIGGER_SEL = (
+    'div[class*="cover"] :text-is("编辑封面")',
     'div[class*="cover"] :text-is("选择封面")',
     'div[class*="cover"] :text-is("设置封面")',
     'div[class*="cover"] :text-is("修改封面")',
     'div[class*="cover"] :text-is("更换封面")',
-    'div[class*="cover"] :text-is("编辑封面")',
+    'button:has-text("编辑封面")',
     'button:has-text("选择封面")',
     'button:has-text("设置封面")',
     'button:has-text("修改封面")',
     'button:has-text("更换封面")',
+    'div.content-upload-new',
     'div[class*="coverControl"] :text-is("选择封面")',
     'div[class*="cover-container"] :text-is("选择封面")',
-    'text=选择封面',
-    'text=设置封面',
-    'text=修改封面',
-    'text=更换封面',
+    ':text-is("编辑封面")',
+    ':text-is("选择封面")',
+    ':text-is("设置封面")',
+    ':text-is("修改封面")',
+    ':text-is("更换封面")',
 )
 _COVER_UPLOAD_TAB_SEL = (
+    'div.dy-creator-content-modal :text-is("上传封面")',
     '.semi-modal :text-is("上传封面")',
     '[role="dialog"] :text-is("上传封面")',
+    'div.dy-creator-content-modal :text-is("本地上传")',
     '.semi-modal :text-is("本地上传")',
     '[role="dialog"] :text-is("本地上传")',
-    '.semi-modal [class*="upload"]:has-text("上传")',
-    '[role="dialog"] [class*="upload"]:has-text("上传")',
-    'text=上传封面',
 )
 _COVER_INPUT_SEL = (
+    # 抖音封面弹窗含 2 个 input.semi-upload-hidden-input：① AI 参考图槽(drag-area-custom)、② 真上传封面(drag-area-main-text)
+    'div.dy-creator-content-modal .semi-upload:has(.semi-upload-drag-area-main-text) input.semi-upload-hidden-input',
+    '.semi-modal .semi-upload:has(.semi-upload-drag-area-main-text) input.semi-upload-hidden-input',
+    'div.dy-creator-content-modal input.semi-upload-hidden-input',
+    '.semi-modal input.semi-upload-hidden-input',
+    'div.dy-creator-content-modal input[type="file"][accept*="image"]',
     '.semi-modal input[type="file"][accept*="image"]',
     '[role="dialog"] input[type="file"][accept*="image"]',
+    'div.dy-creator-content-modal input[type="file"]',
     '.semi-modal input[type="file"]',
     '[role="dialog"] input[type="file"]',
-    'input[type="file"][accept*="image"]',
 )
 _COVER_CONFIRM_SEL = (
+    'div.dy-creator-content-modal button:has-text("完成")',
     '.semi-modal button:has-text("完成")',
     '[role="dialog"] button:has-text("完成")',
+    'div.dy-creator-content-modal button:has-text("确定")',
     '.semi-modal button:has-text("确定")',
     '[role="dialog"] button:has-text("确定")',
+    'div.dy-creator-content-modal button:has-text("确认")',
     '.semi-modal button:has-text("确认")',
     '[role="dialog"] button:has-text("确认")',
     '.semi-modal button:has-text("保存")',
@@ -316,52 +334,150 @@ async def _primary_publish_button(page, *, save_as_draft: bool = False):
     return None
 
 
+async def _find_douyin_cover_modal(page):
+    """返回当前可见的抖音封面编辑弹窗（兼容 dy-creator-content-modal 与 semi-modal）。"""
+    for sel in _COVER_MODAL_SEL:
+        try:
+            loc = page.locator(sel)
+            cnt = min(await loc.count(), 6)
+        except Exception:
+            continue
+        for idx in range(cnt - 1, -1, -1):
+            cand = loc.nth(idx)
+            try:
+                if not await cand.is_visible():
+                    continue
+                txt = str(await cand.inner_text() or "")
+                if any(k in txt for k in ("封面", "上传封面", "设置竖封面", "设置横封面", "点击上传", "完成")):
+                    return cand
+                if await cand.locator('input.semi-upload-hidden-input, input[type="file"]').count():
+                    return cand
+            except Exception:
+                continue
+    return None
+
+
 async def _apply_douyin_cover(page, cover_path: str, fc_state: dict, on_stage=None) -> str:
-    """上传抖音视频自定义封面并确认保存，成功返回空串，失败返回原因。"""
-    resolved = str(Path(cover_path).resolve())
-    if not Path(resolved).is_file():
-        return f"自定义封面文件不存在: {cover_path}"
-    await _notify_stage(on_stage, "正在上传抖音自定义视频封面…")
-    fc_state["cover_file"] = resolved
-    fc_state["handled"] = 0
+    """上传抖音视频自定义封面并确认保存，精准避开 AI 参考图槽位并等待「完成」解禁。"""
     try:
-        opened = await _click_first(page, _COVER_TRIGGER_SEL, timeout=3500)
-        if not opened:
-            return "未找到抖音「选择封面 / 设置封面」入口，已停止提交以防使用默认封面"
-        await human_wait(page, 1200)
+        cover_cm = prepared_cover_file(cover_path, max_bytes=10_000_000)
+        upload_path, (cov_w, cov_h) = cover_cm.__enter__()
+    except FileNotFoundError:
+        return f"自定义封面文件不存在: {cover_path}"
+
+    await _notify_stage(on_stage, "正在上传抖音自定义视频封面…")
+    fc_state["cover_file"] = upload_path
+    fc_state["handled"] = 0
+
+    async def _inject_douyin_cover_in_modal() -> bool:
+        for sel in _COVER_INPUT_SEL:
+            try:
+                loc = page.locator(sel)
+                cnt = min(await loc.count(), 8)
+                for idx in range(cnt - 1, -1, -1):
+                    cand = loc.nth(idx)
+                    acc = str(await cand.get_attribute("accept") or "").lower()
+                    if "video" in acc or "mp4" in acc:
+                        continue
+                    is_ai_ref = False
+                    try:
+                        is_ai_ref = bool(await cand.evaluate(
+                            "el => Boolean(el.closest && el.closest('.semi-upload-drag-area-custom'))"
+                        ))
+                    except Exception:
+                        is_ai_ref = False
+                    if is_ai_ref:
+                        continue
+                    await cand.set_input_files(upload_path, timeout=10000)
+                    return True
+            except Exception:
+                continue
+        return False
+
+    async def _apply_one_orientation(orient_tab: str) -> str:
+        fc_state["handled"] = 0
+        modal = await _find_douyin_cover_modal(page)
+        if modal is None:
+            for _attempt in range(3):
+                for area_sel in (
+                    'div[class*="cover-"]:has(img)',
+                    'div.content-upload-new',
+                    'div[class*="cover-container"]',
+                    'div[class*="cover"]',
+                ):
+                    try:
+                        area = page.locator(area_sel).first
+                        if await area.count() and await area.is_visible():
+                            await area.scroll_into_view_if_needed(timeout=2000)
+                            await area.hover(timeout=2000)
+                            await human_wait(page, 400)
+                            break
+                    except Exception:
+                        continue
+
+                for sel in _COVER_TRIGGER_SEL:
+                    try:
+                        loc = page.locator(sel)
+                        cnt = min(await loc.count(), 4)
+                        for idx in range(cnt):
+                            cand = loc.nth(idx)
+                            if not await cand.is_visible():
+                                continue
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3000)
+                            await human_wait(page, 1000)
+                            modal = await _find_douyin_cover_modal(page)
+                            if modal is not None or fc_state["handled"] > 0:
+                                break
+                        if modal is not None or fc_state["handled"] > 0:
+                            break
+                    except Exception:
+                        continue
+                if modal is not None or fc_state["handled"] > 0:
+                    break
+                try:
+                    fallback_area = page.locator('div[class*="cover-"]:has(img), div.content-upload-new').first
+                    if await fallback_area.count() and await fallback_area.is_visible():
+                        await DEFAULT_HUMAN_ENGINE.click_locator(fallback_area, page=page, timeout=3000)
+                        await human_wait(page, 1000)
+                        modal = await _find_douyin_cover_modal(page)
+                        if modal is not None or fc_state["handled"] > 0:
+                            break
+                except Exception:
+                    pass
+
+        if modal is None and fc_state["handled"] == 0:
+            return "未成功打开抖音「选择封面 / 编辑封面」弹窗，已停止提交以防使用默认封面"
+
+        await human_wait(page, 600)
+        # 每次弹窗仅切一次目标方向 Tab，避免在未保存前跨 Tab 切换导致上传被重置
+        if modal is not None and orient_tab:
+            try:
+                otab = modal.get_by_text(orient_tab, exact=True).first
+                if await otab.count() and await otab.is_visible():
+                    await DEFAULT_HUMAN_ENGINE.click_locator(otab, page=page, timeout=2500)
+                    await human_wait(page, 700)
+            except Exception:
+                pass
 
         uploaded = fc_state["handled"] > 0
         if not uploaded:
-            # 优先点开「上传封面」tab/按钮（可能直接触发 filechooser 或挂载图片 file input）
+            uploaded = await _inject_douyin_cover_in_modal()
+
+        if not uploaded:
             await _click_first(page, _COVER_UPLOAD_TAB_SEL, timeout=2500)
             await human_wait(page, 900)
             uploaded = fc_state["handled"] > 0
 
         if not uploaded:
-            for sel in _COVER_INPUT_SEL:
-                try:
-                    loc = page.locator(sel)
-                    for idx in range(await loc.count()):
-                        cand = loc.nth(idx)
-                        acc = str(await cand.get_attribute("accept") or "").lower()
-                        if "video" in acc or "mp4" in acc:
-                            continue
-                        await cand.set_input_files(resolved, timeout=10000)
-                        uploaded = True
-                        break
-                    if uploaded:
-                        break
-                except Exception:
-                    continue
+            uploaded = await _inject_douyin_cover_in_modal()
 
         if not uploaded:
-            # 再试一次触发弹窗内上传区域以激活 filechooser
             prev = fc_state["handled"]
             await _click_first(
                 page,
                 (
-                    '.semi-modal [class*="upload-drag"]',
-                    '[role="dialog"] [class*="upload-drag"]',
+                    'div.dy-creator-content-modal .semi-upload-drag-area-main-text',
+                    '.semi-modal .semi-upload-drag-area-main-text',
                     '.semi-modal :text-is("点击上传")',
                     '[role="dialog"] :text-is("点击上传")',
                 ),
@@ -371,33 +487,90 @@ async def _apply_douyin_cover(page, cover_path: str, fc_state: dict, on_stage=No
                 if fc_state["handled"] > prev:
                     uploaded = True
                     break
-                await human_wait(page, 200)
+                await human_wait(page, 250)
 
         if not uploaded:
             return "已打开抖音封面编辑弹窗，但未找到封面图片上传控件"
 
-        await human_wait(page, 1500)
-        confirmed = False
-        for _ in range(6):
-            modal_vis = False
+        # 等待图片加载且「完成」按钮解除禁用态（semi-button-disabled）
+        await human_wait(page, 1800)
+        for _ in range(25):
+            modal = await _find_douyin_cover_modal(page)
+            if modal is None:
+                break
             try:
-                modal_vis = bool(await page.evaluate(
-                    "() => !!document.querySelector('.semi-modal, [role=\"dialog\"]')"
-                ))
+                fin = modal.locator('button:has-text("完成"), button:has-text("确定"), button:has-text("确认")').first
+                if await fin.count() and await fin.is_visible():
+                    cls = str(await fin.get_attribute("class") or "").lower()
+                    dis = await fin.get_attribute("disabled")
+                    if dis is None and "disabled" not in cls:
+                        break
             except Exception:
-                modal_vis = False
-            if not modal_vis and confirmed:
+                pass
+            await human_wait(page, 500)
+
+        confirmed = False
+        closed = False
+        for _ in range(6):
+            modal = await _find_douyin_cover_modal(page)
+            if modal is None and confirmed:
+                closed = True
                 break
             clicked = await _click_first(page, _COVER_CONFIRM_SEL, timeout=2500)
             if clicked:
                 confirmed = True
-                await human_wait(page, 1000)
-            else:
-                if confirmed:
+                await human_wait(page, 1200)
+                if await _find_douyin_cover_modal(page) is None:
+                    closed = True
                     break
-                await human_wait(page, 600)
+            for cname in ("确定", "确认", "仍然完成", "仍要完成", "继续"):
+                try:
+                    cbtn = page.locator(".semi-modal-content").get_by_role("button", name=cname, exact=True).first
+                    if await cbtn.count() and await cbtn.is_visible():
+                        await DEFAULT_HUMAN_ENGINE.click_locator(cbtn, page=page, timeout=2500)
+                        confirmed = True
+                        await human_wait(page, 1000)
+                        break
+                except Exception:
+                    continue
+            if await _find_douyin_cover_modal(page) is None and confirmed:
+                closed = True
+                break
+            await human_wait(page, 500)
+
         if not confirmed:
             return "已选择抖音自定义封面图，但未找到弹窗「完成/确定」按钮"
+        if not closed and await _find_douyin_cover_modal(page) is not None:
+            return "已点击抖音封面弹窗「完成」，但封面弹窗未关闭，已停止提交以防遮挡发布"
+        return ""
+
+    try:
+        try:
+            await page.evaluate(
+                "() => document.querySelectorAll('.shepherd-element, .shepherd-modal-overlay-container').forEach(e => e.remove())"
+            )
+        except Exception:
+            pass
+        await _dismiss_guides(page)
+        await human_wait(page, 600)
+
+        # 优先设置与主信息流匹配的方向（默认竖封面 3:4；横版图片优先横封面 4:3，若页面有竖封面槽位再独立开窗补齐）
+        primary_tab = "设置横封面" if (cov_w > cov_h > 0) else "设置竖封面"
+        err = await _apply_one_orientation(primary_tab)
+        if err:
+            return err
+        # 若优先设置了横封面，再独立开窗补齐主信息流展示的「设置竖封面」（best-effort，不影响主封面成功）
+        if primary_tab == "设置横封面":
+            await human_wait(page, 800)
+            sec_err = await _apply_one_orientation("设置竖封面")
+            if sec_err:
+                _log(f"补设抖音竖封面未完全命中(已保留横封面): {sec_err}")
+                try:
+                    if await _find_douyin_cover_modal(page) is not None:
+                        await page.keyboard.press("Escape")
+                        await human_wait(page, 300)
+                except Exception:
+                    pass
         _log("已完成抖音自定义视频封面设置")
         return ""
     except Exception as exc:
@@ -405,9 +578,13 @@ async def _apply_douyin_cover(page, cover_path: str, fc_state: dict, on_stage=No
     finally:
         fc_state["cover_file"] = ""
         try:
-            if await page.locator('.semi-modal, [role="dialog"]').count():
+            if await _find_douyin_cover_modal(page) is not None:
                 await page.keyboard.press("Escape")
                 await human_wait(page, 300)
+        except Exception:
+            pass
+        try:
+            cover_cm.__exit__(None, None, None)
         except Exception:
             pass
 

@@ -1006,6 +1006,20 @@ class ChannelsProxyManager:
             if registered_id and self._pages.get(registered_id, None) and self._pages[registered_id].websocket is ws:
                 self._pages.pop(registered_id, None)
 
+    def _on_client_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._client_tasks.discard(task)
+        if task.cancelled():
+            return
+        try:
+            exc = task.exception()
+        except Exception:
+            return
+        if exc is None or isinstance(
+            exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, EOFError)
+        ):
+            return
+        logger.debug("Channels proxy client handler ended with error: %s", sanitize_bridge_error(exc))
+
     def _spawn_client_handler(
         self,
         reader: asyncio.StreamReader,
@@ -1013,7 +1027,7 @@ class ChannelsProxyManager:
     ) -> None:
         task = asyncio.create_task(self._handle_proxy_connection(reader, writer))
         self._client_tasks.add(task)
-        task.add_done_callback(self._client_tasks.discard)
+        task.add_done_callback(self._on_client_task_done)
 
     async def _handle_proxy_connection(
         self,
@@ -1044,12 +1058,15 @@ class ChannelsProxyManager:
             k, _, v = line.partition(":")
             headers_raw.append((k.strip().encode("latin-1"), v.strip().encode("latin-1")))
 
-        if method == "CONNECT":
-            await self._handle_connect(target, reader, writer, headers_raw=headers_raw)
-            return
+        try:
+            if method == "CONNECT":
+                await self._handle_connect(target, reader, writer, headers_raw=headers_raw)
+                return
 
-        # Plain HTTP request through proxy (e.g. non-HTTPS resources) — forward without JS injection.
-        await self._handle_plain_http(method, target, headers_raw, reader, writer, version=version)
+            # Plain HTTP request through proxy (e.g. non-HTTPS resources) — forward without JS injection.
+            await self._handle_plain_http(method, target, headers_raw, reader, writer, version=version)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, EOFError):
+            await self._close_writer(writer)
 
     async def _open_passthrough_connection(
         self,
@@ -1160,6 +1177,8 @@ class ChannelsProxyManager:
                 _relay_streams(reader, up_writer),
                 _relay_streams(up_reader, writer),
             )
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, EOFError):
+            pass
         finally:
             await self._close_writer(up_writer)
             await self._close_writer(writer)
@@ -1195,6 +1214,8 @@ class ChannelsProxyManager:
 
         try:
             await self._serve_h11_over_tls(hostname, tls_reader, tls_writer)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, EOFError):
+            pass
         finally:
             await self._close_writer(tls_writer)
 

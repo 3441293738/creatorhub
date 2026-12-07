@@ -4,11 +4,17 @@ from __future__ import annotations
 import json
 import os
 import socket
+import ssl
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+
+from cryptography import x509
+from cryptography.x509.oid import NameOID
+
+from app.platforms.channels.local_ca import CA_COMMON_NAME
 
 INTERNET_SETTINGS_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 DEFAULT_PROXY_BYPASS_ITEMS = ("127.0.0.1", "localhost", "[::1]", "<local>")
@@ -277,6 +283,78 @@ def _probe_tcp_endpoint(host: str, port: int, *, timeout: float = 0.8) -> bool:
         return False
 
 
+def _probe_is_creatorhub_channels_proxy(host: str, port: int, *, timeout: float = 0.6) -> bool:
+    """Detect whether a loopback HTTP proxy is another CreatorHub Channels MITM proxy.
+
+    When two CreatorHub instances run concurrently (e.g. a second instance fell back to an
+    ephemeral port), chaining one Channels MITM proxy into another causes double-MITM:
+    the inner proxy signs `channels.weixin.qq.com` with CreatorHub's local CA, which
+    `curl_cffi` rejects with `curl: (60) unable to get local issuer certificate`.
+    """
+    sock: socket.socket | None = None
+    wrapped: ssl.SSLSocket | None = None
+    try:
+        sock = socket.create_connection((host, int(port)), timeout=timeout)
+        sock.settimeout(timeout)
+        sock.sendall(
+            b"CONNECT channels.weixin.qq.com:443 HTTP/1.1\r\n"
+            b"Host: channels.weixin.qq.com:443\r\n\r\n"
+        )
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 4096:
+            chunk = sock.recv(1024)
+            if not chunk:
+                break
+            buf += chunk
+        first_line = buf.split(b"\r\n", 1)[0].decode("latin-1", errors="ignore")
+        if " 200 " not in first_line and not first_line.endswith(" 200"):
+            return False
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        wrapped = ctx.wrap_socket(sock, server_hostname="channels.weixin.qq.com")
+        der = wrapped.getpeercert(binary_form=True)
+        if not der:
+            return False
+        cert = x509.load_der_x509_certificate(der)
+        issuer_cns = [
+            str(attr.value or "")
+            for attr in cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
+        ]
+        return CA_COMMON_NAME in issuer_cns
+    except Exception:
+        return False
+    finally:
+        for handle in (wrapped, sock):
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+
+
+def _sanitize_previous_for_self_chain(
+    previous: dict[str, Any],
+    *,
+    current_port: int,
+    probe: bool = True,
+) -> dict[str, Any]:
+    """Strip another CreatorHub Channels proxy from backed-up WinINet baseline."""
+    if not probe or int(previous.get("proxy_enable") or 0) != 1:
+        return previous
+    parsed = parse_loopback_proxy_server(previous.get("proxy_server"))
+    if parsed is None:
+        return previous
+    up_host, up_port = parsed
+    if up_port == int(current_port) or _probe_is_creatorhub_channels_proxy(up_host, up_port):
+        return {
+            "proxy_enable": 0,
+            "proxy_server": None,
+            "proxy_override": previous.get("proxy_override"),
+        }
+    return previous
+
+
 def resolve_upstream_proxy(
     *,
     data_dir: Path | None = None,
@@ -337,6 +415,15 @@ def resolve_upstream_proxy(
             "port": 0,
             "server": "",
             "note": f"原代理 {server_text} 当前未监听，自动回退直连",
+        }
+
+    if probe_tcp and _probe_is_creatorhub_channels_proxy(up_host, up_port, timeout=timeout):
+        return {
+            "enabled": False,
+            "host": "",
+            "port": 0,
+            "server": "",
+            "note": f"原代理 {server_text} 同为 CreatorHub 视频号本地代理，已跳过套娃转发并改为直连",
         }
 
     return {
@@ -489,19 +576,40 @@ def enable_system_proxy(
     existing_backup = _read_backup(backup_path)
     # If a backup from CreatorHub is already present and the live proxy still matches it,
     # preserve the pre-CreatorHub snapshot so repeated starts never overwrite the real baseline.
+    is_real_backend = isinstance(ops, WindowsWinInetBackend)
     if existing_backup and _matches_creatorhub_server(
         snap.proxy_server, existing_backup.get("applied_proxy_server")
     ):
-        previous = existing_backup.get("previous") or {}
+        previous = _sanitize_previous_for_self_chain(
+            dict(existing_backup.get("previous") or {}),
+            current_port=proxy_port,
+            probe=is_real_backend,
+        )
         base_override = previous.get("proxy_override")
         backup_payload = {
             **existing_backup,
             "applied_proxy_server": target_server,
             "applied_proxy_port": proxy_port,
+            "previous": previous,
         }
     else:
-        base_override = snap.proxy_override
-        backup_payload = snap.to_backup_dict(applied_server=target_server, proxy_port=proxy_port)
+        raw_previous = {
+            "proxy_enable": snap.proxy_enable,
+            "proxy_server": snap.proxy_server,
+            "proxy_override": snap.proxy_override,
+        }
+        clean_previous = _sanitize_previous_for_self_chain(
+            raw_previous,
+            current_port=proxy_port,
+            probe=is_real_backend,
+        )
+        base_override = clean_previous.get("proxy_override")
+        backup_payload = {
+            "version": 1,
+            "applied_proxy_server": target_server,
+            "applied_proxy_port": proxy_port,
+            "previous": clean_previous,
+        }
 
     written_backup = _write_backup(backup_path, backup_payload)
     new_override = merge_proxy_override(base_override)

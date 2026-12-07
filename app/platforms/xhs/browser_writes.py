@@ -18,6 +18,7 @@ from ...browser.human_interaction import (
 )
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
+from ...media_tools import prepared_cover_file
 from .._submit import notify_stage as _notify_stage
 from .._upload_wait import (
     DEFAULT_UPLOAD_TIMEOUT_SECONDS,
@@ -498,74 +499,518 @@ def _publish_response_handler(evidence: dict, submitted: dict, *, save_as_draft:
     return on_response
 
 
+_XHS_COVER_MODAL_SELECTORS = (
+    "div.main-cover-editor-modal",
+    "div.d-modal.cover-modal",
+    "div.d-modal",
+    ".d-modal-content",
+    '[role="dialog"]',
+    ".d-drawer",
+    '[class*="cover-modal"]',
+    '[class*="cover-dialog"]',
+    '[class*="crop-modal"]',
+)
+_XHS_COVER_MODAL_CLUES = (
+    "截取封面",
+    "上传封面",
+    "封面设置",
+    "编辑封面",
+    "选择封面",
+    "设置封面",
+    "获取封面建议",
+    "AI修改",
+    "本地上传",
+    "点击上传",
+    "Upload cover",
+    "Select cover",
+    "Edit cover",
+)
+_XHS_COVER_TRIGGER_FALLBACKS = (
+    "div.cover-edit-entry",
+    "div.cover-plugin-preview div.default",
+    "div.upload-cover",
+    "div.noCover.uploadCover",
+    "div.cover-plugin-preview div.default.pointer",
+    '.cover-container :text-is("编辑封面")',
+    '.cover-container :text-is("修改封面")',
+    '.cover-container :text-is("更换封面")',
+    '.cover-container :text-is("上传封面")',
+    '.cover-container [class*="upload"]',
+    '.cover-container [class*="edit"]',
+    '[class*="upload-cover"]',
+    '[class*="uploadCover"]',
+    'button:has-text("编辑封面")',
+    'button:has-text("修改封面")',
+    'button:has-text("更换封面")',
+    ':text-is("编辑封面")',
+    ':text-is("修改封面")',
+    ':text-is("更换封面")',
+)
+_XHS_COVER_UPLOAD_AREA_SELECTORS = (
+    "div.d-modal .upload-slot .upload-btn",
+    "div.d-modal .upload-slot",
+    "div.d-modal .upload-label",
+    ".d-modal .upload-wrapper",
+    '[role="dialog"] .upload-wrapper',
+    '.d-modal :text-is("上传")',
+    '.d-modal :text-is("上传图片")',
+    '.d-modal :text-is("点击上传")',
+    '.d-modal :text-is("本地上传")',
+    '.d-modal :text-is("选择图片")',
+    '[role="dialog"] :text-is("上传")',
+    '[role="dialog"] :text-is("上传图片")',
+    '[role="dialog"] :text-is("点击上传")',
+    '[role="dialog"] :text-is("本地上传")',
+    '.d-modal [class*="upload-drag"]',
+    '.d-modal [class*="upload-area"]',
+    '.d-modal [class*="upload-btn"]',
+    '[role="dialog"] [class*="upload-drag"]',
+    '[role="dialog"] [class*="upload-area"]',
+)
+
+
+async def _xhs_is_video_file_input(locator: Any) -> bool:
+    try:
+        acc = str(await locator.get_attribute("accept") or "").lower()
+        if any(k in acc for k in ("video", ".mp4", "mp4", ".mov", "mov", ".avi", ".mkv", ".flv")):
+            return True
+    except Exception:
+        pass
+    try:
+        in_video_zone = await locator.evaluate(
+            "el => Boolean(el.closest && el.closest('[class^=\"upload-content\"]') && !el.closest('.d-modal, [role=\"dialog\"], .upload-wrapper'))"
+        )
+        if in_video_zone:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _xhs_count_file_inputs(page: Any) -> int:
+    try:
+        return int(await page.locator('input[type="file"]').count())
+    except Exception:
+        return 0
+
+
+async def _find_xhs_cover_modal(page: Any) -> Any | None:
+    """Return the currently visible Xiaohongshu cover editor modal/dialog, if open."""
+    for sel in _XHS_COVER_MODAL_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            cnt = min(int(await loc.count()), 8)
+        except Exception:
+            continue
+        for idx in range(cnt - 1, -1, -1):
+            cand = loc.nth(idx)
+            try:
+                if not await cand.is_visible():
+                    continue
+                txt = str(await cand.inner_text() or "")
+                has_clue = any(clue in txt for clue in _XHS_COVER_MODAL_CLUES)
+                has_img_input = int(await cand.locator('input[type="file"]').count()) > 0
+                has_upload_wrap = int(await cand.locator(".upload-wrapper, canvas").count()) > 0
+                if has_clue or has_img_input or has_upload_wrap:
+                    return cand
+            except Exception:
+                continue
+    return None
+
+
+async def _try_set_xhs_cover_file_input(
+    page: Any,
+    upload_path: str,
+    *,
+    modal: Any | None = None,
+    initial_file_inputs: int = 0,
+) -> bool:
+    """Locate the cover image ``<input type="file">`` and inject ``upload_path``."""
+    # 1) Prefer inputs mounted directly inside the open cover modal (reverse order)
+    if modal is not None:
+        try:
+            mloc = modal.locator('input[type="file"]')
+            mcnt = min(int(await mloc.count()), 8)
+            for idx in range(mcnt - 1, -1, -1):
+                cand = mloc.nth(idx)
+                if await _xhs_is_video_file_input(cand):
+                    continue
+                await cand.set_input_files(upload_path, timeout=10_000)
+                return True
+        except Exception:
+            pass
+
+    # 2) Known Xiaohongshu cover upload input selectors (reverse order so newly mounted wins)
+    for sel in (
+        'div.upload-slot div.upload-btn input.upload-input',
+        'div.upload-slot input[type="file"]',
+        'div.upload-btn input[type="file"][accept*="image"]',
+        'div.upload-wrapper input[type="file"][accept*="image"]',
+        'div.upload-wrapper input[type="file"]',
+        'input[accept="image/png, image/jpeg, image/*"]',
+        'div.main-cover-editor-modal input[type="file"]',
+        'div.d-modal input[type="file"]',
+        '[role="dialog"] input[type="file"]',
+        '.d-drawer input[type="file"]',
+        '[class*="cover"] input[type="file"][accept*="image"]',
+        '[class*="crop"] input[type="file"]',
+        'input[type="file"][accept*="image"]',
+        'input[type="file"][accept*="png"]',
+        'input[type="file"][accept*="jpg"]',
+        'input[type="file"][accept*="jpeg"]',
+    ):
+        try:
+            loc = page.locator(sel)
+            cnt = min(int(await loc.count()), 10)
+            for idx in range(cnt - 1, -1, -1):
+                cand = loc.nth(idx)
+                if await _xhs_is_video_file_input(cand):
+                    continue
+                await cand.set_input_files(upload_path, timeout=10_000)
+                return True
+        except Exception:
+            continue
+
+    # 3) Fallback: if opening the modal mounted a new non-video file input (even with blank accept)
+    cur_total = await _xhs_count_file_inputs(page)
+    if cur_total > max(1, initial_file_inputs):
+        try:
+            all_inputs = page.locator('input[type="file"]')
+            for idx in range(cur_total - 1, 0, -1):
+                cand = all_inputs.nth(idx)
+                if await _xhs_is_video_file_input(cand):
+                    continue
+                await cand.set_input_files(upload_path, timeout=10_000)
+                return True
+        except Exception:
+            pass
+    return False
+
+
+async def _find_xhs_cover_confirm(page: Any, modal: Any | None = None) -> Any | None:
+    scopes = [s for s in (modal, page) if s is not None]
+    for scope in scopes:
+        for sel in (
+            'span.circle-button-content:text-is("完成")',
+            'button:has(span.circle-button-content:text-is("完成"))',
+            'div.d-modal-footer button:has-text("确定")',
+            'div.d-modal-footer button:has-text("完成")',
+            'div.d-modal-footer button:has-text("确认")',
+            'div.d-modal-footer :text-is("确定")',
+            'div.d-modal-footer :text-is("完成")',
+            'div.d-modal-footer :text-is("确认")',
+            'button:has-text("完成")',
+            'button:has-text("确定")',
+            'button:has-text("确认")',
+            ':text-is("完成")',
+            ':text-is("确定")',
+        ):
+            try:
+                loc = scope.locator(sel)
+                cnt = min(int(await loc.count()), 6)
+                for idx in range(cnt - 1, -1, -1):
+                    cand = loc.nth(idx)
+                    if not await cand.is_visible():
+                        continue
+                    cls = str(await cand.get_attribute("class") or "").lower()
+                    aria_dis = str(await cand.get_attribute("aria-disabled") or "").lower()
+                    if "disabled" in cls or aria_dis == "true":
+                        continue
+                    try:
+                        if not await cand.is_enabled():
+                            continue
+                    except Exception:
+                        pass
+                    return cand
+            except Exception:
+                continue
+    btn, _ = await find_visible(page, "publish.cover_confirm", require_enabled=True)
+    return btn
+
+
 async def _apply_xhs_cover(page: Any, cover_path: str, interaction: Any, *, on_stage: Any = None) -> str:
     """在小红书视频发布页上传自定义封面并确认，成功返回空串。"""
     import asyncio
-    resolved = str(Path(cover_path).resolve())
-    if not Path(resolved).is_file():
-        return f"自定义封面文件不存在: {cover_path}"
-    await _notify_stage(on_stage, "正在上传小红书自定义视频封面…")
-    fc_state = {"handled": 0}
 
-    def _on_fc(fc):
-        fc_state["handled"] += 1
-        asyncio.ensure_future(fc.set_files(resolved))
+    try:
+        cover_cm = prepared_cover_file(cover_path, max_bytes=10_000_000)
+        upload_path, _dims = cover_cm.__enter__()
+    except FileNotFoundError:
+        return f"自定义封面文件不存在: {cover_path}"
+
+    await _notify_stage(on_stage, "正在上传小红书自定义视频封面…")
+    fc_state: dict[str, Any] = {"handled": 0, "error": ""}
+    fc_tasks: list[asyncio.Task] = []
+
+    async def _handle_fc(fc) -> None:
+        try:
+            await fc.set_files(upload_path)
+            fc_state["handled"] += 1
+        except Exception as exc:
+            fc_state["error"] = repr(exc)
+
+    def _on_fc(fc) -> None:
+        fc_tasks.append(asyncio.ensure_future(_handle_fc(fc)))
+
+    async def _flush_fc() -> None:
+        if not fc_tasks:
+            return
+        pending = list(fc_tasks)
+        fc_tasks.clear()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     with suppress(Exception):
         page.on("filechooser", _on_fc)
     try:
-        trigger, _ = await _wait_for_visible(page, "publish.cover_trigger", interaction, attempts=16)
-        if trigger is None:
-            return "未找到小红书「修改封面 / 设置封面」入口，已停止提交以防使用默认封面"
-        await interaction.click_visible(trigger)
-        await interaction.pause(0.6, 1.0)
+        initial_file_inputs = await _xhs_count_file_inputs(page)
 
-        uploaded = fc_state["handled"] > 0
-        if not uploaded:
-            up_tab, _ = await _wait_for_visible(page, "publish.cover_upload", interaction, attempts=8)
-            if up_tab is not None:
-                await interaction.click_visible(up_tab)
-                await interaction.pause(0.5, 0.9)
-                uploaded = fc_state["handled"] > 0
+        # 先滚动到封面设置区块，并悬停新版封面卡片以唤出 hover 态「编辑封面」入口
+        for anchor_sel in (
+            "div.cover-plugin-preview div.default",
+            "div.upload-cover",
+            "div.noCover.uploadCover",
+            "text=设置封面",
+        ):
+            try:
+                anchor = page.locator(anchor_sel).first
+                if int(await anchor.count()) > 0:
+                    with suppress(Exception):
+                        await anchor.scroll_into_view_if_needed(timeout=3000)
+                    if anchor_sel == "div.cover-plugin-preview div.default":
+                        with suppress(Exception):
+                            await anchor.hover(timeout=2500)
+                    break
+            except Exception:
+                continue
+        await interaction.pause(0.45, 0.75)
 
-        if not uploaded:
-            for sel in (
-                '[role="dialog"] input[type="file"][accept*="image"]',
-                '.d-modal input[type="file"][accept*="image"]',
-                '[class*="cover"] input[type="file"][accept*="image"]',
-                '[role="dialog"] input[type="file"]',
-                '.d-modal input[type="file"]',
-            ):
+        # 按优先级尝试真实可点击的封面入口，并且每次点击后校验封面弹窗是否真正打开
+        modal = await _find_xhs_cover_modal(page)
+        modal_opened = modal is not None
+
+        if not modal_opened:
+            for round_idx in range(3):
+                # 每次尝试前重新悬停封面卡，确保 hover 态 div.cover-edit-entry 保持可见
                 try:
-                    loc = page.locator(sel)
-                    for idx in range(await loc.count()):
-                        cand = loc.nth(idx)
-                        acc = str(await cand.get_attribute("accept") or "").lower()
-                        if "video" in acc or "mp4" in acc:
+                    cover_card = page.locator("div.cover-plugin-preview div.default").first
+                    if int(await cover_card.count()) > 0 and await cover_card.is_visible():
+                        await cover_card.hover(timeout=2000)
+                        await interaction.pause(0.25, 0.45)
+                except Exception:
+                    pass
+                # 先尝试主目录候选，再尝试显式结构兜底（跳过不触发弹窗的纯标题文案）
+                tried_any = False
+                for cand_item in selector_candidates("publish.cover_trigger"):
+                    try:
+                        loc = candidate_locator(page, cand_item)
+                        if int(await loc.count()) <= 0 or not await loc.is_visible():
                             continue
-                        await cand.set_input_files(resolved, timeout=10_000)
-                        uploaded = True
-                        break
+                        tried_any = True
+                        await interaction.click_visible(loc)
+                        await interaction.pause(0.6, 1.0)
+                        await _flush_fc()
+                        modal = await _find_xhs_cover_modal(page)
+                        if (
+                            modal is not None
+                            or fc_state["handled"] > 0
+                            or await _xhs_count_file_inputs(page) > initial_file_inputs
+                        ):
+                            modal_opened = True
+                            break
+                    except Exception:
+                        continue
+                if modal_opened:
+                    break
+
+                for sel in _XHS_COVER_TRIGGER_FALLBACKS:
+                    try:
+                        loc = page.locator(sel)
+                        cnt = min(int(await loc.count()), 4)
+                        for idx in range(cnt):
+                            cand = loc.nth(idx)
+                            if not await cand.is_visible():
+                                continue
+                            tried_any = True
+                            await interaction.click_visible(cand)
+                            await interaction.pause(0.6, 1.0)
+                            await _flush_fc()
+                            modal = await _find_xhs_cover_modal(page)
+                            if (
+                                modal is not None
+                                or fc_state["handled"] > 0
+                                or await _xhs_count_file_inputs(page) > initial_file_inputs
+                            ):
+                                modal_opened = True
+                                break
+                        if modal_opened:
+                            break
+                    except Exception:
+                        continue
+                if modal_opened:
+                    break
+                # 兜底：若封面按钮在「设置封面」标签旁边的容器里，尝试点击其紧邻预览块
+                try:
+                    near_card = page.locator(
+                        'xpath=//*[normalize-space(text())="设置封面"]/following-sibling::div[1]//div[contains(@class,"cover") or contains(@class,"upload") or contains(@class,"preview") or self::div][1]'
+                    ).first
+                    if int(await near_card.count()) > 0 and await near_card.is_visible():
+                        tried_any = True
+                        await interaction.click_visible(near_card)
+                        await interaction.pause(0.6, 1.0)
+                        await _flush_fc()
+                        modal = await _find_xhs_cover_modal(page)
+                        if modal is not None or fc_state["handled"] > 0:
+                            modal_opened = True
+                            break
+                except Exception:
+                    pass
+                if round_idx < 2:
+                    await interaction.pause(0.9 if not tried_any else 0.6, 1.4)
+
+        if not modal_opened and fc_state["handled"] == 0:
+            diag = await selector_diagnostic(page, "publish.cover_trigger")
+            return f"未成功打开小红书封面设置弹窗，已停止提交以防使用默认封面（{diag[:260]}）"
+
+        # 2026 新版弹窗（main-cover-editor-modal）打开后即直接挂载 .upload-slot input.upload-input，
+        # 优先直接注入；旧版弹窗若尚未挂载图片 input，再切「上传封面」Tab 后注入。
+        uploaded = fc_state["handled"] > 0 and not fc_state["error"]
+        if not uploaded:
+            modal = await _find_xhs_cover_modal(page) or modal
+            uploaded = await _try_set_xhs_cover_file_input(
+                page, upload_path, modal=modal, initial_file_inputs=initial_file_inputs
+            )
+
+        if not uploaded:
+            tab_clicked = False
+            tab_scopes = [s for s in (modal, page) if s is not None]
+            for scope in tab_scopes:
+                for tab_txt in ("上传封面", "自定义封面", "本地上传"):
+                    try:
+                        tloc = scope.get_by_text(tab_txt, exact=True)
+                        cnt = min(int(await tloc.count()), 4)
+                        for idx in range(cnt - 1, -1, -1):
+                            cand = tloc.nth(idx)
+                            if await cand.is_visible():
+                                await interaction.click_visible(cand)
+                                tab_clicked = True
+                                await interaction.pause(0.6, 1.0)
+                                await _flush_fc()
+                                break
+                        if tab_clicked:
+                            break
+                    except Exception:
+                        continue
+                if tab_clicked:
+                    break
+            if not tab_clicked:
+                up_tab, _ = await _wait_for_visible(page, "publish.cover_upload", interaction, attempts=4)
+                if up_tab is not None:
+                    await interaction.click_visible(up_tab)
+                    await interaction.pause(0.6, 1.0)
+                    await _flush_fc()
+            uploaded = fc_state["handled"] > 0 and not fc_state["error"]
+            modal = await _find_xhs_cover_modal(page) or modal
+
+        # 再次尝试注入封面文件（适配切 Tab 后延迟挂载的 div.upload-wrapper input）
+        if not uploaded:
+            for _ in range(8):
+                modal = await _find_xhs_cover_modal(page) or modal
+                if await _try_set_xhs_cover_file_input(
+                    page, upload_path, modal=modal, initial_file_inputs=initial_file_inputs
+                ):
+                    uploaded = True
+                    break
+                await interaction.pause(0.25, 0.45)
+
+        # 若仍未找到直接挂载的 input，点击弹窗内上传区域激活 filechooser
+        if not uploaded:
+            for up_sel in _XHS_COVER_UPLOAD_AREA_SELECTORS:
+                try:
+                    loc = page.locator(up_sel)
+                    cnt = min(int(await loc.count()), 4)
+                    for idx in range(cnt):
+                        cand = loc.nth(idx)
+                        if not await cand.is_visible():
+                            continue
+                        prev_fc = fc_state["handled"]
+                        await interaction.click_visible(cand)
+                        for _ in range(8):
+                            await _flush_fc()
+                            if fc_state["handled"] > prev_fc:
+                                uploaded = not fc_state["error"]
+                                break
+                            await interaction.pause(0.18, 0.3)
+                        if uploaded:
+                            break
                     if uploaded:
                         break
                 except Exception:
                     continue
+            if not uploaded:
+                modal = await _find_xhs_cover_modal(page) or modal
+                uploaded = await _try_set_xhs_cover_file_input(
+                    page, upload_path, modal=modal, initial_file_inputs=initial_file_inputs
+                )
 
+        await _flush_fc()
         if not uploaded:
+            if fc_state["error"]:
+                return f"小红书自定义封面选择文件失败: {fc_state['error']}"
             return "已打开小红书封面弹窗，但未找到封面图片上传控件"
 
-        await interaction.pause(1.0, 1.5)
-        confirm_btn, _ = await _wait_for_visible(page, "publish.cover_confirm", interaction, attempts=16)
-        if confirm_btn is None:
-            return "已上传小红书自定义封面图，但未找到弹窗「确定/完成」按钮"
-        await interaction.click_visible(confirm_btn)
-        await interaction.pause(0.8, 1.2)
+        # 等待封面图预览与裁剪组件完成加载
+        await interaction.pause(1.8, 2.5)
+        modal = await _find_xhs_cover_modal(page) or modal
+
+        # 点击弹窗确认按钮并验证弹窗真正关闭
+        confirmed = False
+        closed = False
+        for step in range(4):
+            modal = await _find_xhs_cover_modal(page)
+            if modal is None and confirmed:
+                closed = True
+                break
+            confirm_btn = None
+            for _ in range(16 if step == 0 else 6):
+                confirm_btn = await _find_xhs_cover_confirm(page, modal=modal)
+                if confirm_btn is not None:
+                    break
+                if confirmed and await _find_xhs_cover_modal(page) is None:
+                    closed = True
+                    break
+                await interaction.pause(0.25, 0.45)
+            if closed:
+                break
+            if confirm_btn is None:
+                if not confirmed:
+                    return "已上传小红书自定义封面图，但未找到弹窗「确定/完成」按钮"
+                break
+            await interaction.click_visible(confirm_btn)
+            confirmed = True
+            for _ in range(20):
+                await interaction.pause(0.25, 0.4)
+                if await _find_xhs_cover_modal(page) is None:
+                    closed = True
+                    break
+            if closed:
+                break
+
+        if not closed and await _find_xhs_cover_modal(page) is not None:
+            return "已点击小红书封面弹窗「确定」，但封面弹窗未关闭，已停止提交以防遮挡发布"
+        await interaction.pause(0.6, 1.0)
         return ""
     except Exception as exc:
         return f"设置小红书自定义封面异常: {exc!r}"
     finally:
         with suppress(Exception):
+            await _flush_fc()
+        with suppress(Exception):
             page.remove_listener("filechooser", _on_fc)
+        with suppress(Exception):
+            if await _find_xhs_cover_modal(page) is not None:
+                await page.keyboard.press("Escape")
+        with suppress(Exception):
+            cover_cm.__exit__(None, None, None)
 
 
 def _publish_payload_accepted(payload: Any) -> bool:
@@ -775,11 +1220,6 @@ async def publish_xhs_browser(
                     error=upload_err.get("error") or "媒体上传在限定时间内未完成",
                 )
 
-            if cover_path and media_type == "video":
-                cover_err = await _apply_xhs_cover(page, cover_path, interaction, on_stage=on_stage)
-                if cover_err:
-                    return XhsWriteOutcome("failed", error=cover_err)
-
             await _notify_stage(on_stage, "正在填写小红书标题、正文与可见范围…")
             if title:
                 title_input, _ = await _wait_for_visible(
@@ -799,6 +1239,11 @@ async def publish_xhs_browser(
                     return XhsWriteOutcome(
                         "failed", error=f"未找到正文输入框(发布页可能改版)；{diagnostic}")
                 await interaction.insert_long(body_input, body, page=page)
+
+            if cover_path and media_type == "video":
+                cover_err = await _apply_xhs_cover(page, cover_path, interaction, on_stage=on_stage)
+                if cover_err:
+                    return XhsWriteOutcome("failed", error=cover_err)
 
             try:
                 await _set_publish_visibility(page, interaction, visibility)

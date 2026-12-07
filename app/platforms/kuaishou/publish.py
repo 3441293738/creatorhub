@@ -23,6 +23,7 @@ from ...browser.human_interaction import (
 )
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
+from ...media_tools import prepared_cover_file
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
 from .._upload_wait import (
     DEFAULT_UPLOAD_TIMEOUT_SECONDS,
@@ -60,6 +61,10 @@ _IMAGE_INPUTS = (
     'input[type="file"]',
 )
 _JOYRIDE_SKIP = (
+    'div[data-action="skip"][aria-label="Skip"]',
+    '[role="alertdialog"] [aria-label="Skip"]',
+    'div[aria-label="Skip"][role="button"]',
+    '[data-action="skip"]',
     '#react-joyride-step-0 div[aria-label="Skip"]',
     'button:has-text("跳过")',
     'button:has-text("我知道了")',
@@ -77,43 +82,48 @@ _SUCCESS_KW = ("发布成功", "作品发布成功", "投稿成功", "提交成�
 _DRAFT_SUCCESS_KW = ("草稿保存成功", "已存入草稿箱", "已保存至草稿箱", "暂存成功", "保存草稿成功", "保存成功")
 _VERIFY_KW = ("安全验证", "扫码验证", "短信验证", "验证码", "拖动滑块", "身份验证")
 _COVER_TRIGGER_SEL = (
-    'button:has-text("封面设置")',
-    'button:has-text("更换封面")',
+    'div[class*="_cover-full-editor_"]',
+    'div[class*="_default-cover_"]',
+    'div[class*="_high-cover-editor-main_"] > div:first-child',
     'button:has-text("编辑封面")',
-    'button:has-text("设置封面")',
-    'div[class*="cover"] :text-is("封面设置")',
+    'button:has-text("更换封面")',
     'div[class*="cover"] :text-is("编辑封面")',
     'div[class*="cover"] :text-is("更换封面")',
     'div[class*="cover"] :text-is("上传封面")',
-    'text=封面设置',
-    'text=编辑封面',
-    'text=更换封面',
+    'button:has-text("设置封面")',
+    'div[class*="cover-setting"] [class*="cover"]',
+    'div[class*="cover-wrap"]',
+    'div[class*="cover-preview"]',
+    ':text-is("编辑封面")',
+    ':text-is("更换封面")',
 )
-_COVER_UPLOAD_SEL = (
-    '.ant-modal :text-is("上传封面")',
-    '[role="dialog"] :text-is("上传封面")',
-    '.ant-modal :text-is("本地上传")',
-    '[role="dialog"] :text-is("本地上传")',
-    '.ant-modal button:has-text("上传")',
-    '[role="dialog"] button:has-text("上传")',
-    'text=上传封面',
+_COVER_MODAL_SEL = (
+    'div[role="document"].ant-modal',
+    '.ant-modal-content',
+    '.ant-modal',
+    '.el-dialog:not(.download-center-task-dialog)',
+    '[role="dialog"]',
 )
-_COVER_INPUT_SEL = (
-    '.ant-modal input[type="file"][accept*="image"]',
-    '[role="dialog"] input[type="file"][accept*="image"]',
-    '.ant-modal input[type="file"]',
-    '[role="dialog"] input[type="file"]',
-    'input[type="file"][accept*="image"]',
+_COVER_UPLOAD_TAB_SEL = (
+    ':text-is("上传封面")',
+    ':text-is("本地上传")',
+    ':text-is("自定义封面")',
+)
+_COVER_UPLOAD_ACTION_SEL = (
+    ':text-is("上传图片")',
+    ':text-is("拖拽图片到此或点击上传")',
+    ':text-is("点击上传")',
+    ':text-is("选择图片")',
+    'button:has-text("上传图片")',
+    'button:has-text("上传")',
 )
 _COVER_CONFIRM_SEL = (
-    '.ant-modal button:has-text("确认")',
-    '[role="dialog"] button:has-text("确认")',
-    '.ant-modal button:has-text("确定")',
-    '[role="dialog"] button:has-text("确定")',
-    '.ant-modal button:has-text("完成")',
-    '[role="dialog"] button:has-text("完成")',
-    '.ant-modal button:has-text("保存")',
-    '[role="dialog"] button:has-text("保存")',
+    'button:has-text("确认")',
+    'button:has-text("确定")',
+    'button:has-text("完成")',
+    'button:has-text("保存")',
+    ':text-is("确认")',
+    ':text-is("确定")',
 )
 _DEBUG_DIR = Path("./data/debug")
 
@@ -228,9 +238,12 @@ async def _upload_files(page, media_type: str, files: List[str]) -> bool:
 
 
 async def _dismiss_guides(page) -> None:
-    """跳过快手新手引导气泡，防止遮挡编辑区或发布按钮。"""
-    if await human_click_first(page, _JOYRIDE_SKIP, timeout=1500):
-        await human_wait(page, 250)
+    """跳过快手新手引导气泡/全屏 react-joyride 遮罩，防止遮挡编辑区、封面卡片或发布按钮。"""
+    for _ in range(3):
+        if await human_click_first(page, _JOYRIDE_SKIP, timeout=1500):
+            await human_wait(page, 350)
+            continue
+        break
 
 
 async def _upload_error_message(page) -> str:
@@ -252,10 +265,19 @@ async def _wait_upload_complete(page, timeout_ms: int, on_stage=None,
     """轮询 .ant-progress 上传进度与失败文案（进度推进自动续期），完成后再提交发布。"""
     tracker = UploadProgressTracker(max(30.0, timeout_ms / 1000.0))
     last_prog = ""
+    verify_notified = ""
     while True:
         err = await _upload_error_message(page)
         if err:
             return f"快手媒体上传失败: {err}"
+        verify_hit = await _visible_text(page, _VERIFY_KW)
+        if verify_hit and verify_hit != verify_notified:
+            verify_notified = verify_hit
+            _log(f"快手上传阶段出现安全验证({verify_hit})，等待用户在浏览器窗口人工完成")
+            await _notify_stage(
+                on_stage,
+                f"快手上传触发安全验证（{verify_hit}），请在弹出的浏览器窗口中人工完成验证…",
+            )
         busy_prog = ""
         for sel in _PROGRESS_SEL:
             try:
@@ -277,6 +299,9 @@ async def _wait_upload_complete(page, timeout_ms: int, on_stage=None,
             tracker.note_pulse(phase="uploading")
         reason = tracker.timeout_reason()
         if reason:
+            if verify_hit or verify_notified:
+                vkw = verify_hit or verify_notified
+                return f"快手上传触发安全验证（{vkw}），请先在弹出的快手窗口完成人工验证后再重试"
             size_part = f"文件 {size_label}，" if size_label else ""
             prog_part = f"最后进度：{tracker.last_label}，" if tracker.last_label else ""
             hint = (
@@ -353,72 +378,422 @@ async def _primary_publish_button(page, *, save_as_draft: bool = False):
     return None
 
 
-async def _apply_kuaishou_cover(page, cover_path: str, on_stage=None) -> str:
-    """上传快手视频自定义封面并确认，成功返回空串，失败返回明确原因。"""
-    resolved = str(Path(cover_path).resolve())
-    if not Path(resolved).is_file():
-        return f"自定义封面文件不存在: {cover_path}"
-    await _notify_stage(on_stage, "正在上传快手自定义视频封面…")
-    fc_state = {"handled": 0}
+async def _kuaishou_cover_preview_src(page) -> str:
+    """读取快手表单「封面设置」旁当前缩略图的 src，用于确认自定义封面已刷新。"""
+    for img_sel in (
+        'div[class*="_default-cover_"] img',
+        'div[class*="_cover-full-editor_"] img',
+        'div[class*="_high-cover-editor-main_"] img',
+    ):
+        try:
+            img = page.locator(img_sel).first
+            if await img.count():
+                src = str(await img.get_attribute("src") or "")
+                if src:
+                    return src
+        except Exception:
+            continue
+    try:
+        label = page.locator("span, div").filter(has_text="封面设置").first
+        if await label.count():
+            sibling = label.locator("xpath=../following-sibling::div[1]")
+            img = sibling.locator("img").first
+            if await img.count():
+                return str(await img.get_attribute("src") or "")
+    except Exception:
+        pass
+    return ""
 
-    def _on_fc(fc):
-        fc_state["handled"] += 1
-        asyncio.ensure_future(fc.set_files(resolved))
+
+async def _find_kuaishou_cover_modal(page):
+    """返回当前可见的快手封面编辑弹窗容器。"""
+    for sel in _COVER_MODAL_SEL:
+        try:
+            loc = page.locator(sel)
+            cnt = min(await loc.count(), 6)
+        except Exception:
+            continue
+        for idx in range(cnt - 1, -1, -1):
+            cand = loc.nth(idx)
+            try:
+                if not await cand.is_visible():
+                    continue
+                txt = str(await cand.inner_text() or "")
+                if any(bad in txt for bad in ("扫码验证", "安全验证", "下载记录")):
+                    continue
+                if any(k in txt for k in ("封面", "上传封面", "截取", "上传图片", "清空上传", "加载中")):
+                    return cand
+                if await cand.locator('input[type="file"]').count():
+                    return cand
+            except Exception:
+                continue
+    return None
+
+
+async def _try_set_kuaishou_modal_input(modal, upload_path: str) -> bool:
+    """仅在已打开的封面弹窗内部定位非视频 file input 并注入封面图（避免误触图文页隐藏 input）。"""
+    try:
+        loc = modal.locator('input[type="file"]')
+        cnt = min(await loc.count(), 8)
+        for idx in range(cnt - 1, -1, -1):
+            cand = loc.nth(idx)
+            acc = str(await cand.get_attribute("accept") or "").lower()
+            if any(k in acc for k in ("video", "mp4", "mov", "flv")):
+                continue
+            await cand.set_input_files(upload_path, timeout=10000)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _click_kuaishou_cover_tab(page, modal) -> bool:
+    """在快手封面弹窗中切换到「上传封面」Tab。"""
+    for sel in _COVER_UPLOAD_TAB_SEL:
+        try:
+            loc = modal.locator(sel)
+            cnt = min(await loc.count(), 4)
+            for idx in range(cnt):
+                cand = loc.nth(idx)
+                if await cand.is_visible():
+                    await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3000)
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+async def _click_kuaishou_modal_confirm(page, modal) -> bool:
+    """点击快手封面弹窗内可见且可用的「确认/确定/完成/保存」按钮。"""
+    for sel in _COVER_CONFIRM_SEL:
+        try:
+            loc = modal.locator(sel)
+            cnt = min(await loc.count(), 6)
+            for idx in range(cnt - 1, -1, -1):
+                cand = loc.nth(idx)
+                if not await cand.is_visible():
+                    continue
+                cls = str(await cand.get_attribute("class") or "").lower()
+                aria_dis = str(await cand.get_attribute("aria-disabled") or "").lower()
+                if "disabled" in cls or aria_dis == "true":
+                    continue
+                try:
+                    if not await cand.is_enabled():
+                        continue
+                except Exception:
+                    pass
+                await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3500)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _apply_kuaishou_cover(page, cover_path: str, on_stage=None) -> str:
+    """上传快手视频自定义封面并确认，等待 coverKey/封面应用生效后再返回。"""
+    try:
+        cover_cm = prepared_cover_file(cover_path, max_bytes=10_000_000)
+        upload_path, _dims = cover_cm.__enter__()
+    except FileNotFoundError:
+        return f"自定义封面文件不存在: {cover_path}"
+
+    await _notify_stage(on_stage, "正在上传快手自定义视频封面…")
+    fc_state = {"handled": 0, "error": ""}
+    fc_tasks: list[asyncio.Task] = []
+
+    async def _handle_fc(fc) -> None:
+        try:
+            await fc.set_files(upload_path)
+            fc_state["handled"] += 1
+        except Exception as exc:
+            fc_state["error"] = repr(exc)
+
+    def _on_fc(fc) -> None:
+        fc_tasks.append(asyncio.ensure_future(_handle_fc(fc)))
+
+    async def _flush_fc() -> None:
+        if not fc_tasks:
+            return
+        pending = list(fc_tasks)
+        fc_tasks.clear()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    cover_key_holder: dict[str, str] = {}
+
+    async def _on_cover_upload(response) -> None:
+        try:
+            if str(getattr(response.request, "method", "") or "").upper() != "POST":
+                return
+            url = str(response.url or "").lower()
+            if "cover/upload" not in url and "cover/edit/cover/upload" not in url:
+                return
+            payload = await response.json()
+            if not isinstance(payload, dict):
+                return
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            key = str(data.get("coverKey") or data.get("cover_key") or "").strip()
+            if key and payload.get("result") in (1, "1", 0, "0"):
+                cover_key_holder["coverKey"] = key
+        except Exception:
+            pass
 
     page.on("filechooser", _on_fc)
+    page.on("response", _on_cover_upload)
     try:
-        opened = await _click_first_visible(page, _COVER_TRIGGER_SEL, timeout=3500)
-        if not opened:
-            return "未找到快手「封面设置 / 编辑封面」入口，已停止提交以防使用默认封面"
-        await human_wait(page, 1200)
+        await _dismiss_guides(page)
+        before_src = await _kuaishou_cover_preview_src(page)
 
-        uploaded = fc_state["handled"] > 0
-        if not uploaded:
-            await _click_first_visible(page, _COVER_UPLOAD_SEL, timeout=2500)
-            await human_wait(page, 900)
-            uploaded = fc_state["handled"] > 0
-
-        if not uploaded:
-            for sel in _COVER_INPUT_SEL:
+        # 1) 打开快手封面弹窗：「封面设置」本身是左侧静态标签，真正可点区域是新版封面卡片或紧邻兄弟容器
+        modal = await _find_kuaishou_cover_modal(page)
+        if modal is None:
+            cover_anchor = page.locator(
+                'div[class*="_high-cover-editor_"], div[class*="_high-cover-editor-label_"]'
+            ).first
+            cover_label = page.locator("span").filter(has_text="封面设置").first
+            for anchor in (cover_anchor, cover_label):
                 try:
-                    loc = page.locator(sel)
-                    for idx in range(await loc.count()):
-                        cand = loc.nth(idx)
-                        acc = str(await cand.get_attribute("accept") or "").lower()
-                        if "video" in acc or "mp4" in acc:
-                            continue
-                        await cand.set_input_files(resolved, timeout=10000)
-                        uploaded = True
-                        break
-                    if uploaded:
+                    if await anchor.count():
+                        await anchor.wait_for(state="visible", timeout=10000)
+                        await anchor.scroll_into_view_if_needed(timeout=3000)
                         break
                 except Exception:
                     continue
+            await human_wait(page, 400)
+
+            for round_idx in range(3):
+                # 优先点击新版封面卡片（_cover-full-editor_ / _default-cover_）及标签旁兄弟容器
+                card_candidates = []
+                for card_sel in (
+                    'div[class*="_cover-full-editor_"]',
+                    'div[class*="_default-cover_"]',
+                    'div[class*="_high-cover-editor-main_"] > div:first-child',
+                ):
+                    card_candidates.append(page.locator(card_sel).first)
+                try:
+                    if await cover_label.count():
+                        sib = cover_label.locator("xpath=../following-sibling::div[1]")
+                        card_candidates.extend([
+                            sib.locator("div").first,
+                            sib.locator("img").first,
+                            sib,
+                        ])
+                except Exception:
+                    pass
+                for cand in card_candidates:
+                    try:
+                        if await cand.count() and await cand.is_visible():
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3500)
+                            await human_wait(page, 900)
+                            await _flush_fc()
+                            modal = await _find_kuaishou_cover_modal(page)
+                            if modal is not None or fc_state["handled"] > 0:
+                                break
+                    except Exception:
+                        continue
+                if modal is not None or fc_state["handled"] > 0:
+                    break
+
+                # 回退：遍历显式编辑/更换封面按钮，但每次都校验弹窗是否真的打开
+                for sel in _COVER_TRIGGER_SEL:
+                    try:
+                        loc = page.locator(sel)
+                        cnt = min(await loc.count(), 4)
+                        for idx in range(cnt):
+                            cand = loc.nth(idx)
+                            if not await cand.is_visible():
+                                continue
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3000)
+                            await human_wait(page, 900)
+                            await _flush_fc()
+                            modal = await _find_kuaishou_cover_modal(page)
+                            if modal is not None or fc_state["handled"] > 0:
+                                break
+                        if modal is not None or fc_state["handled"] > 0:
+                            break
+                    except Exception:
+                        continue
+                if modal is not None or fc_state["handled"] > 0:
+                    break
+                if round_idx < 2:
+                    await human_wait(page, 1000)
+
+        if modal is None and fc_state["handled"] == 0:
+            return "未成功打开快手「封面设置」弹窗，已停止提交以防使用默认封面"
+
+        # 2) 等待弹窗内部「加载中」结束（视频帧列表初始化期间切 Tab 容易被弹回）
+        if modal is not None:
+            for _ in range(25):
+                try:
+                    loading = modal.locator('span:text-is("加载中")')
+                    if not (await loading.count() and await loading.first.is_visible()):
+                        break
+                except Exception:
+                    break
+                await human_wait(page, 700)
+
+        # 3) 切到「上传封面」Tab 并上传，同时防御快手 ~1s 后自动弹回「封面截取」的竞态
+        uploaded = False
+        if modal is not None:
+            await _click_kuaishou_cover_tab(page, modal)
+            await human_wait(page, 450)
+
+            for attempt in range(3):
+                try:
+                    cur_txt = str(await modal.inner_text() or "")
+                except Exception:
+                    cur_txt = ""
+                if "清空上传" in cur_txt or "重新上传" in cur_txt:
+                    uploaded = True
+                    break
+
+                # 优先点击弹窗内可见「上传图片 / 拖拽图片到此或点击上传」触发 filechooser
+                triggered = False
+                for up_sel in _COVER_UPLOAD_ACTION_SEL:
+                    try:
+                        uloc = modal.locator(up_sel)
+                        cnt = min(await uloc.count(), 4)
+                        for idx in range(cnt):
+                            cand = uloc.nth(idx)
+                            if not await cand.is_visible():
+                                continue
+                            prev_fc = fc_state["handled"]
+                            await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=3000)
+                            for _ in range(8):
+                                await _flush_fc()
+                                if fc_state["handled"] > prev_fc:
+                                    triggered = not fc_state["error"]
+                                    break
+                                await human_wait(page, 180)
+                            if triggered:
+                                break
+                        if triggered:
+                            break
+                    except Exception:
+                        continue
+
+                if not triggered:
+                    triggered = await _try_set_kuaishou_modal_input(modal, upload_path)
+
+                if not triggered:
+                    await _click_kuaishou_cover_tab(page, modal)
+                    await human_wait(page, 500)
+                    triggered = await _try_set_kuaishou_modal_input(modal, upload_path)
+
+                # 轮询确认自定义封面真正进入上传预览（出现「清空上传」或预览图），防止被弹回「封面截取」
+                for _ in range(45):
+                    await _flush_fc()
+                    if fc_state["error"]:
+                        return f"快手自定义封面选择文件失败: {fc_state['error']}"
+                    try:
+                        mtxt = str(await modal.inner_text() or "")
+                    except Exception:
+                        mtxt = ""
+                    if "上传失败" in mtxt or "格式不支持" in mtxt:
+                        return "快手封面上传失败（页面提示上传失败或格式不支持）"
+                    if "清空上传" in mtxt or "重新上传" in mtxt:
+                        uploaded = True
+                        break
+                    # 检测 Tab 是否被页面帧列表加载弹回「封面截取」
+                    if (
+                        triggered
+                        and "拖拽图片到此" not in mtxt
+                        and "上传图片" not in mtxt
+                        and "清空上传" not in mtxt
+                        and "上传中" not in mtxt
+                        and ("封面截取" in mtxt or "选择封面" in mtxt)
+                    ):
+                        await _click_kuaishou_cover_tab(page, modal)
+                        await human_wait(page, 350)
+                        break
+                    await human_wait(page, 220)
+
+                if uploaded:
+                    break
+                _log(f"快手封面预览未就绪，重试上传 ({attempt + 1}/3)")
 
         if not uploaded:
-            return "已打开快手封面弹窗，但未找到封面图片上传控件"
+            if fc_state["error"]:
+                return f"快手自定义封面选择文件失败: {fc_state['error']}"
+            return "已打开快手封面弹窗，但自定义封面图片未能加载到预览区"
 
-        await human_wait(page, 1400)
+        # 4) 点击「确认」提交封面，等待弹窗关闭以及 cover/upload 接口返回 coverKey
         confirmed = False
         for _ in range(5):
-            if await _click_first_visible(page, _COVER_CONFIRM_SEL, timeout=2500):
+            modal = await _find_kuaishou_cover_modal(page)
+            if modal is None:
+                break
+            if await _click_kuaishou_modal_confirm(page, modal):
                 confirmed = True
-                await human_wait(page, 900)
-                if not await page.locator('.ant-modal, [role="dialog"]').count():
+                for _ in range(25):
+                    await human_wait(page, 350)
+                    if await _find_kuaishou_cover_modal(page) is None:
+                        break
+                if await _find_kuaishou_cover_modal(page) is None:
                     break
             elif confirmed:
                 break
             else:
                 await human_wait(page, 500)
+
         if not confirmed:
             return "已选择快手自定义封面图，但未找到弹窗「确认/完成」按钮"
-        _log("已完成快手自定义视频封面设置")
+        if await _find_kuaishou_cover_modal(page) is not None:
+            return "已点击快手封面弹窗「确认」，但弹窗未关闭，已停止提交以防卡住"
+
+        # 等待 cover/upload 返回 coverKey 或页面出现「封面应用成功」/缩略图刷新
+        applied = False
+        for _ in range(40):
+            if cover_key_holder.get("coverKey"):
+                applied = True
+                break
+            if await _visible_text(page, ("封面应用成功",)):
+                applied = True
+                break
+            after_src = await _kuaishou_cover_preview_src(page)
+            if after_src and before_src and after_src != before_src:
+                applied = True
+                break
+            await human_wait(page, 250)
+
+        # 若 toast/预览先于 coverKey 到达，再多留一小段窗口等 cover/upload 与 snapshot/save 落盘
+        if not cover_key_holder.get("coverKey"):
+            for _ in range(16):
+                if cover_key_holder.get("coverKey"):
+                    break
+                await human_wait(page, 250)
+
+        if not applied and not cover_key_holder.get("coverKey"):
+            after_src = await _kuaishou_cover_preview_src(page)
+            if after_src and after_src != before_src:
+                applied = True
+        if not applied and not cover_key_holder.get("coverKey"):
+            _log("快手封面弹窗已确认关闭，但未捕获到 coverKey 响应（已等待落盘）")
+        else:
+            _log(f"已完成快手自定义视频封面设置 coverKey={cover_key_holder.get('coverKey', '')}")
+        await human_wait(page, 1000)
         return ""
     except Exception as exc:
         return f"设置快手自定义封面异常: {exc!r}"
     finally:
         try:
+            await _flush_fc()
+        except Exception:
+            pass
+        try:
             page.remove_listener("filechooser", _on_fc)
+        except Exception:
+            pass
+        try:
+            page.remove_listener("response", _on_cover_upload)
+        except Exception:
+            pass
+        try:
+            if await _find_kuaishou_cover_modal(page) is not None:
+                await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        try:
+            cover_cm.__exit__(None, None, None)
         except Exception:
             pass
 
@@ -526,14 +901,36 @@ async def publish_kuaishou(mgr: BrowserManager, identity: Identity,
         _log(f"打开统一发布页 media_type={media_type}, files={len(files)}")
         await _notify_stage(on_stage, "正在打开快手发布页并上传媒体…")
         await page.goto(PUBLISH_URL, wait_until="domcontentloaded", timeout=40000)
-        await human_wait(page, 3500)
+        # cp.kuaishou.com 冷缓存加载或通过 passToken 静默换票时，会先显示齿轮动画并短暂闪现
+        # 「立即登录」落地页 1~3 秒后再自动跳入上传页；轮询等待上传入口就绪，避免误判未登录。
         body_text = ""
-        try:
-            body_text = await page.locator("body").inner_text()
-        except Exception:
-            pass
-        if ("passport" in page.url or "/login" in page.url
-                or "立即登录" in body_text):
+        logged_out_streak = 0
+        for _ in range(25):
+            await human_wait(page, 900)
+            try:
+                body_text = await page.locator("body").inner_text()
+            except Exception:
+                body_text = ""
+            has_upload_entry = False
+            try:
+                up_btn = page.get_by_role("button", name="上传视频", exact=True).first
+                if await up_btn.count() and await up_btn.is_visible():
+                    has_upload_entry = True
+                elif await page.locator('#root-video-publish input[type="file"]').count():
+                    has_upload_entry = True
+            except Exception:
+                pass
+            if has_upload_entry:
+                logged_out_streak = 0
+                break
+            if ("passport" in page.url or "/login" in page.url
+                    or "立即登录" in body_text):
+                logged_out_streak += 1
+                if logged_out_streak >= 8:
+                    break
+            else:
+                logged_out_streak = 0
+        if logged_out_streak >= 8:
             await _dump(page, "loggedout")
             return False, "", "logged_out:快手创作平台未登录"
 

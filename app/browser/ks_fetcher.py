@@ -772,12 +772,20 @@ def _harvest_self(node, uid: str, out: list, depth: int = 0):
 
 
 _KS_WEB_ORIGIN = "https://www.kuaishou.com/"
+_KS_CP_ORIGIN = "https://cp.kuaishou.com/"
 _KS_LOGIN_BUTTON_SELECTORS = (
     'span[role="button"]:has-text("登录")',
     'button:has-text("登录")',
     '[class*="login-button"]',
     '[class*="login-btn"]',
 )
+_KS_CP_LOGIN_BUTTON_SELECTORS = (
+    'button:has-text("立即登录")',
+    '[role="button"]:has-text("立即登录")',
+    'a:has-text("立即登录")',
+    'div:text-is("立即登录")',
+    'span:text-is("立即登录")',
+) + _KS_LOGIN_BUTTON_SELECTORS
 _KS_LOGIN_PROMPT_TEXTS = frozenset({
     "登录",
     "立即登录",
@@ -786,6 +794,17 @@ _KS_LOGIN_PROMPT_TEXTS = frozenset({
     "请登录",
     "去登录",
     "扫码登录",
+})
+_KS_CP_BOILERPLATE_NAMES = frozenset({
+    "快手",
+    "快手创作者服务平台",
+    "创作者服务平台",
+    "创作服务平台",
+    "立即登录",
+    "登录",
+    "平台介绍",
+    "机构入驻",
+    "视频上传",
 })
 
 
@@ -800,8 +819,17 @@ def _is_ks_web_auth_cookie(name: str) -> bool:
     )
 
 
-def _cookie_applies_to_ks_web(cookie: dict, now: float) -> bool:
-    """判断单条 Cookie 是否未过期且会被浏览器发往 www.kuaishou.com。"""
+def _is_ks_creator_auth_cookie(name: str) -> bool:
+    """判断是否为 cp.kuaishou.com 创作者平台会话令牌 Cookie。"""
+    clean = str(name or "").strip()
+    return (
+        clean in {"kuaishou.web.cp.api_st", "kuaishou.web.cp.api_ph"}
+        or (clean.startswith("kuaishou.web.cp.") and clean.endswith("_st"))
+    )
+
+
+def _cookie_applies_to_host(cookie: dict, host: str, now: float) -> bool:
+    """判断单条 Cookie 是否未过期且会被浏览器发往目标主机。"""
     if not isinstance(cookie, dict):
         return False
     val = str(cookie.get("value") or "").strip()
@@ -818,10 +846,16 @@ def _cookie_applies_to_ks_web(cookie: dict, now: float) -> bool:
     dom = str(cookie.get("domain") or "").strip().lower()
     if not dom:
         return True
+    target = str(host or "").strip().lower().lstrip(".")
     if dom.startswith("."):
         root = dom.lstrip(".")
-        return "www.kuaishou.com" == root or "www.kuaishou.com".endswith("." + root)
-    return dom == "www.kuaishou.com"
+        return target == root or target.endswith("." + root)
+    return dom == target
+
+
+def _cookie_applies_to_ks_web(cookie: dict, now: float) -> bool:
+    """判断单条 Cookie 是否未过期且会被浏览器发往 www.kuaishou.com。"""
+    return _cookie_applies_to_host(cookie, "www.kuaishou.com", now)
 
 
 async def _read_ks_web_cookies(context) -> Tuple[List[dict], bool]:
@@ -841,6 +875,48 @@ async def _read_ks_web_cookies(context) -> Tuple[List[dict], bool]:
     except Exception:
         return [], False
     return [c for c in (raw or []) if _cookie_applies_to_ks_web(c, now)], True
+
+
+async def _read_ks_creator_cookies(context) -> Tuple[List[dict], bool]:
+    """读取当前上下文里未过期且作用于 cp.kuaishou.com 的 Cookie。"""
+    now = time.time()
+    try:
+        try:
+            raw = await context.cookies([_KS_CP_ORIGIN])
+        except TypeError:
+            raw = await context.cookies()
+    except Exception:
+        return [], False
+    return [
+        c for c in (raw or []) if _cookie_applies_to_host(c, "cp.kuaishou.com", now)
+    ], True
+
+
+async def _detect_ks_creator_login_prompt(page) -> Optional[bool]:
+    """检测快手创作者平台页面是否处于未登录态（跳护照页或显示「立即登录」）。"""
+    try:
+        url = (page.url or "").lower()
+        if "passport.kuaishou.com" in url or "id.kuaishou.com" in url or "/login" in url:
+            return True
+    except Exception:
+        pass
+    saw_check = False
+    for selector in _KS_CP_LOGIN_BUTTON_SELECTORS:
+        try:
+            loc = page.locator(selector)
+            cnt = await loc.count()
+            saw_check = True
+            for idx in range(min(cnt, 6)):
+                cand = loc.nth(idx)
+                if not await cand.is_visible():
+                    continue
+                raw_text = await cand.inner_text()
+                norm_text = re.sub(r"\s+", "", raw_text or "")
+                if norm_text in _KS_LOGIN_PROMPT_TEXTS:
+                    return True
+        except Exception:
+            continue
+    return False if saw_check else None
 
 
 async def _detect_ks_login_prompt(page) -> Optional[bool]:
@@ -1046,6 +1122,229 @@ async def fetch_ks_self_profile(mgr: BrowserManager, identity: Identity,
         _log.warning(
             "快手本人资料未获取: err=%s login_btn=%s web_auth=%s hit_urls=%s",
             error, has_login_btn, has_web_auth if cookies_checked else None, hit_urls[:6],
+        )
+    return result, error
+
+
+def _normalize_ks_creator_profile(raw: dict) -> dict:
+    """将创作者平台响应规范化为 parse_self_user 结构，并避免纯数字 userId 覆盖 3x sec_uid。"""
+    profile_in = (raw.get("profile") if isinstance(raw, dict) else None) or {}
+    counts_in = (raw.get("ownerCount") if isinstance(raw, dict) else None) or {}
+    if not isinstance(profile_in, dict):
+        profile_in = {}
+    if not isinstance(counts_in, dict):
+        counts_in = {}
+
+    public_3x = ""
+    for candidate in (
+        profile_in.get("eid"),
+        profile_in.get("encryptedUserId"),
+        profile_in.get("user_id"),
+    ):
+        text = str(candidate or "").strip()
+        if text.startswith("3x"):
+            public_3x = text
+            break
+
+    raw_name = str(
+        profile_in.get("user_name")
+        or profile_in.get("userName")
+        or profile_in.get("nickName")
+        or profile_in.get("nickname")
+        or profile_in.get("name")
+        or ""
+    ).strip()
+    if raw_name in _KS_CP_BOILERPLATE_NAMES:
+        raw_name = ""
+
+    raw_head = (
+        profile_in.get("headurl")
+        or profile_in.get("headerUrl")
+        or profile_in.get("headUrl")
+        or profile_in.get("userHead")
+        or profile_in.get("avatar")
+        or ""
+    )
+    if isinstance(raw_head, list):
+        first = raw_head[0] if raw_head else ""
+        raw_head = first.get("url", "") if isinstance(first, dict) else str(first or "")
+
+    kwai_id = str(
+        profile_in.get("kwaiId") or profile_in.get("userDefineId") or ""
+    ).strip()
+    gender = str(profile_in.get("gender") or profile_in.get("sex") or "").strip()
+
+    stat_keys = ("fan", "fans", "follower", "fanCount", "photo", "photo_public",
+                 "photoCount", "work", "follow", "follows", "following", "like", "likes")
+    has_stats = any(counts_in.get(k) not in (None, "") for k in stat_keys)
+    return {
+        "profile": {
+            "user_id": public_3x,
+            "user_name": raw_name[:40],
+            "headurl": str(raw_head or "").strip(),
+            "kwaiId": kwai_id,
+            "gender": gender,
+        },
+        "ownerCount": dict(counts_in) if has_stats else {},
+        "_creator_only": True,
+        "_has_stats": has_stats,
+    }
+
+
+async def fetch_ks_creator_profile(mgr: BrowserManager, identity: Identity,
+                                   timeout_ms: int = 15000, block_media: bool = False
+                                   ) -> Tuple[dict, str]:
+    """校验快手创作者服务平台（cp.kuaishou.com）登录态并尽量补全本人创作者资料。
+
+    当账号仅通过「创作者中心登录」或主站 7 天 webday7_st 过期但 cp.kuaishou.com
+    会话仍有效时，避免被主站未登录误判为整体失效。
+    """
+    result: dict = {}
+    error = ""
+    page = await mgr.new_page(identity, block_media)
+    logged_out = False
+    has_login_btn = None
+    profile_seen = asyncio.Event()
+
+    cp_cks0, cookies_checked = await _read_ks_creator_cookies(page.context)
+    has_cp_auth = any(_is_ks_creator_auth_cookie(c.get("name", "")) for c in cp_cks0)
+    uid_cookie = next(
+        (str(c.get("value") or "") for c in cp_cks0
+         if c.get("name") in {"userId", "bUserId"} and c.get("value")),
+        "",
+    )
+    hits: list = []
+    hit_urls: list = []
+
+    async def on_response(resp):
+        nonlocal result
+        rt = resp.request.resource_type
+        if rt not in ("xhr", "fetch"):
+            return
+        url = str(resp.url or "")
+        if "cp.kuaishou.com/" not in url:
+            return
+        try:
+            payload = await resp.json()
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        res_code = payload.get("result")
+        if res_code not in (None, 1, "1", 0, "0"):
+            return
+        url_l = url.lower()
+        if any(tok in url_l for tok in (
+            "/account", "/personal", "/profile", "/userinfo", "/user/",
+            "/authority", "/overview", "/home", "/creator/info",
+        )):
+            cand = None
+            up, _ = _extract_rest_profile(payload)
+            if up and up.get("profile"):
+                cand = up
+            elif isinstance(payload.get("data"), dict):
+                up2, _ = _extract_rest_profile(payload["data"])
+                if up2 and up2.get("profile"):
+                    cand = up2
+            if cand:
+                norm = _normalize_ks_creator_profile(cand)
+                if norm["profile"].get("user_name") or norm["profile"].get("headurl"):
+                    result = norm
+                    hit_urls.append(url.split("?")[0])
+                    profile_seen.set()
+                    return
+        if uid_cookie and len(hits) < 3:
+            try:
+                raw_txt = json.dumps(payload, ensure_ascii=False)
+            except Exception:
+                return
+            if uid_cookie in raw_txt:
+                hit_urls.append(url.split("?")[0])
+                _harvest_self(payload, uid_cookie, hits)
+
+    page.on("response", on_response)
+    try:
+        await page.goto("https://cp.kuaishou.com/profile",
+                        wait_until="domcontentloaded",
+                        timeout=30000)
+        try:
+            await asyncio.wait_for(profile_seen.wait(), timeout=4.5)
+        except asyncio.TimeoutError:
+            await human_wait(page, 1200)
+
+        has_login_btn = await _detect_ks_creator_login_prompt(page)
+        cp_cks_after, cookies_checked_after = await _read_ks_creator_cookies(page.context)
+        if cookies_checked_after:
+            has_cp_auth = any(
+                _is_ks_creator_auth_cookie(c.get("name", "")) for c in cp_cks_after
+            )
+            cookies_checked = True
+
+        if has_login_btn is True:
+            result = {}
+            logged_out = True
+        elif cookies_checked and not has_cp_auth:
+            result = {}
+            logged_out = True
+        else:
+            if not result and hits:
+                result = _normalize_ks_creator_profile(hits[0])
+            if not result:
+                dom_name = ""
+                for sel in (
+                    '[class*="user-name"]', '[class*="userName"]',
+                    '[class*="creator-name"]', '[class*="nick-name"]',
+                    '[class*="nickname"]', '.user-name',
+                ):
+                    try:
+                        loc = page.locator(sel)
+                        for idx in range(min(await loc.count(), 4)):
+                            cand = loc.nth(idx)
+                            if not await cand.is_visible():
+                                continue
+                            txt = (await cand.inner_text() or "").strip()
+                            if txt and txt not in _KS_CP_BOILERPLATE_NAMES and len(txt) <= 40:
+                                dom_name = txt
+                                break
+                        if dom_name:
+                            break
+                    except Exception:
+                        continue
+                result = {
+                    "profile": {
+                        "user_id": "",
+                        "user_name": dom_name,
+                        "headurl": "",
+                        "kwaiId": "",
+                        "gender": "",
+                    },
+                    "ownerCount": {},
+                    "_creator_only": True,
+                    "_has_stats": False,
+                }
+    except Exception as e:
+        error = f"{e!r}"
+    finally:
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                await page.close()
+            except Exception:
+                pass
+
+    if not result:
+        if logged_out and not error:
+            error = "logged_out"
+        elif not error:
+            error = "no_profile_data"
+        _log.warning(
+            "快手创作者资料未获取: err=%s login_btn=%s cp_auth=%s hit_urls=%s",
+            error, has_login_btn, has_cp_auth if cookies_checked else None, hit_urls[:6],
         )
     return result, error
 

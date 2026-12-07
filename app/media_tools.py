@@ -4,6 +4,8 @@ No NumPy/OpenCV, additional download, or second statically linked FFmpeg suite.
 Header parsing is provided by the pinned imageio-ffmpeg dependency; both the
 probe and extraction have deadlines and all temporary files are removed.
 """
+from contextlib import contextmanager
+import base64
 import io
 import math
 import os
@@ -11,12 +13,125 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from typing import Iterator, Tuple
 
 from app.runtime_tools import find_ffmpeg
 
 
 class MediaToolError(RuntimeError):
     pass
+
+
+def _image_to_jpeg_bytes(image, *, max_bytes: int = 0) -> bytes:
+    """Convert any PIL Image to RGB JPEG bytes, stepping quality down if ``max_bytes`` is set."""
+    from PIL import Image, ImageOps
+
+    img = ImageOps.exif_transpose(image)
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[-1])
+        rgb = bg
+    elif img.mode != "RGB":
+        rgb = img.convert("RGB")
+    else:
+        rgb = img
+
+    for quality in (92, 85, 76, 68, 58):
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+        blob = buf.getvalue()
+        if not max_bytes or len(blob) <= max_bytes:
+            return blob
+
+    # Still above max_bytes: downscale proportionally
+    cur = rgb
+    for _ in range(4):
+        w, h = cur.size
+        if max(w, h) <= 640:
+            break
+        cur = cur.resize((max(1, int(w * 0.78)), max(1, int(h * 0.78))), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        cur.save(buf, format="JPEG", quality=80, optimize=True)
+        blob = buf.getvalue()
+        if len(blob) <= max_bytes:
+            return blob
+    return blob
+
+
+@contextmanager
+def prepared_cover_file(
+    cover_path: str,
+    *,
+    max_bytes: int = 0,
+    allowed_formats: Tuple[str, ...] = ("JPEG", "PNG"),
+) -> Iterator[Tuple[str, Tuple[int, int]]]:
+    """Ensure a local cover image is a valid JPEG/PNG (converting WEBP/mismatched/oversized files).
+
+    Yields ``(upload_path, (width, height))`` and cleans up any temporary transcoded file on exit.
+    """
+    resolved = Path(cover_path).resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"自定义封面文件不存在: {cover_path}")
+
+    allowed_upper = {fmt.upper() for fmt in allowed_formats}
+    ext_map = {"JPEG": {".jpg", ".jpeg"}, "PNG": {".png"}}
+    width, height = 0, 0
+    needs_convert = False
+    tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+
+    try:
+        from PIL import Image
+
+        with Image.open(resolved) as img:
+            width, height = img.size
+            real_fmt = str(img.format or "").upper()
+            file_size = resolved.stat().st_size
+            ext_ok = resolved.suffix.lower() in ext_map.get(real_fmt, set())
+            size_ok = (not max_bytes) or (file_size <= max_bytes)
+            if real_fmt not in allowed_upper or not ext_ok or not size_ok:
+                needs_convert = True
+                jpeg_bytes = _image_to_jpeg_bytes(img, max_bytes=max_bytes)
+                tmp_dir = tempfile.TemporaryDirectory(prefix="creatorhub-cover-")
+                out_path = Path(tmp_dir.name) / "cover.jpg"
+                out_path.write_bytes(jpeg_bytes)
+                upload_path = str(out_path)
+            else:
+                upload_path = str(resolved)
+    except Exception:
+        upload_path = str(resolved)
+
+    try:
+        yield upload_path, (width, height)
+    finally:
+        if tmp_dir is not None:
+            try:
+                tmp_dir.cleanup()
+            except Exception:
+                pass
+
+
+def cover_to_data_uri(cover_path: str, *, max_bytes: int = 4_800_000) -> str:
+    """Read a cover image and encode it as an accurate ``data:image/...;base64,...`` URI."""
+    resolved = Path(cover_path).resolve()
+    raw = resolved.read_bytes()
+    mime = "image/jpeg"
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as img:
+            real_fmt = str(img.format or "").upper()
+            if real_fmt == "PNG" and (not max_bytes or len(raw) <= max_bytes):
+                mime = "image/png"
+            elif real_fmt == "JPEG" and (not max_bytes or len(raw) <= max_bytes):
+                mime = "image/jpeg"
+            else:
+                raw = _image_to_jpeg_bytes(img, max_bytes=max_bytes)
+                mime = "image/jpeg"
+    except Exception:
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+    return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
 def video_cover_and_meta(source, *, timeout=30, max_pixels=50_000_000):

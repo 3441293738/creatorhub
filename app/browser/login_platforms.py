@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Tuple
 import asyncio
 import json
+import time
 
 from app.browser.douyin_auth import douyin_login_prompt_visible
 from app.browser.human_interaction import (
@@ -141,6 +142,67 @@ _KS_CREATOR_LOGIN_BUTTONS = (
 )
 
 
+def _ks_active_cookies(cookies, now: float | None = None) -> list[dict]:
+    """过滤出值非空且未过期的 Cookie，避免旧过期凭据误触发登录完成。"""
+    ts = time.time() if now is None else now
+    active: list[dict] = []
+    for cookie in (cookies or ()):
+        if not isinstance(cookie, dict):
+            continue
+        if not str(cookie.get("value") or "").strip():
+            continue
+        exp = cookie.get("expires")
+        if exp is not None and not isinstance(exp, bool):
+            try:
+                exp_ts = float(exp)
+                if exp_ts > 0 and exp_ts <= ts:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        active.append(cookie)
+    return active
+
+
+def _ks_cookie_matches_host(domain: str, host: str) -> bool:
+    raw = str(domain or "").strip().lower()
+    target = str(host or "").strip().lower().lstrip(".")
+    if not raw or not target:
+        return True
+    clean = raw.lstrip(".")
+    if raw.startswith("."):
+        return target == clean or target.endswith("." + clean)
+    return target == clean
+
+
+def _ks_has_active_web_st(active_cookies) -> bool:
+    """判断 www.kuaishou.com 主站会话令牌（webday7_st / web_st）是否已就绪。"""
+    for cookie in active_cookies:
+        if not _ks_cookie_matches_host(cookie.get("domain", ""), "www.kuaishou.com"):
+            continue
+        name = str(cookie.get("name") or "").strip()
+        if (
+            name in {"web_st", "kuaishou.server.web_st"}
+            or (name.startswith("kuaishou.server.") and name.endswith("_st"))
+            or name.endswith(".webday7_st")
+            or name.endswith(".web_st")
+        ):
+            return True
+    return False
+
+
+def _ks_has_active_creator_st(active_cookies) -> bool:
+    """判断 cp.kuaishou.com 创作者会话令牌是否已就绪。"""
+    for cookie in active_cookies:
+        if not _ks_cookie_matches_host(cookie.get("domain", ""), "cp.kuaishou.com"):
+            continue
+        name = str(cookie.get("name") or "").strip()
+        if name in _KS_CREATOR_COOKIES or (
+            name.startswith("kuaishou.web.cp.") and name.endswith("_st")
+        ):
+            return True
+    return False
+
+
 def _ks_web_login_ready(cookie_names) -> bool:
     """兼容当前 webday7_st 与旧 web_st 的快手主站登录态。"""
     names = set(cookie_names or ())
@@ -154,20 +216,24 @@ def _ks_web_login_ready(cookie_names) -> bool:
     return "userId" in names and has_web_st
 
 
-async def _click_ks_login_button(page, selectors) -> bool:
-    """只点击可见的登录按钮，避免旧的 ``[class*=login]`` 点中整块容器。"""
-    for selector in selectors:
-        try:
-            loc = page.locator(selector)
-            for index in range(await loc.count()):
-                candidate = loc.nth(index)
-                if not await candidate.is_visible():
-                    continue
-                await DEFAULT_HUMAN_ENGINE.click_locator(candidate, page=page, timeout=3000)
-                return True
-        except Exception:
-            continue
-    return False
+async def _click_ks_login_button(page, selectors, wait_seconds: float = 3.0) -> bool:
+    """等待并点击可见的登录按钮，避免 SPA 首屏未挂载或点中整块容器。"""
+    deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    while True:
+        for selector in selectors:
+            try:
+                loc = page.locator(selector)
+                for index in range(await loc.count()):
+                    candidate = loc.nth(index)
+                    if not await candidate.is_visible():
+                        continue
+                    await DEFAULT_HUMAN_ENGINE.click_locator(candidate, page=page, timeout=3000)
+                    return True
+            except Exception:
+                continue
+        if time.monotonic() >= deadline or page.is_closed():
+            return False
+        await asyncio.sleep(0.3)
 
 
 async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
@@ -177,7 +243,8 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
                                ) -> Tuple[bool, str, str]:
     """快手扫码登录。打开真实窗口让用户扫码,落地登录态。
     返回 (是否成功, storage_state_json, nickname)。
-    判定登录:出现 userId + web_st/passToken(游客态没有)。用户中途关窗视为未登录。
+    判定登录:优先等待 www.kuaishou.com 写入有效 webday7_st/web_st；若仅出现新 passToken
+    则短等主站令牌落盘后再收尾，避免过早关窗导致主站 Cookie 缺失。用户中途关窗视为未登录。
     ⚠️ 选择器/登录态 Cookie 名随快手改版可能变化,集中在 _KS_LOGIN_COOKIES。"""
     ctx = await mgr.open_headed(identity)
     if force_reauth:
@@ -189,12 +256,23 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
     nickname = ""
     state_json = ""
     try:
+        initial_pass_token = ""
+        if not force_reauth:
+            try:
+                initial_active = _ks_active_cookies(await ctx.cookies())
+                initial_pass_token = next(
+                    (str(c.get("value") or "") for c in initial_active if c.get("name") == "passToken"),
+                    "",
+                )
+            except Exception:
+                initial_pass_token = ""
         await page.goto(start_url, wait_until="domcontentloaded", timeout=30000)
         await _focus(page)
         # 新版按钮是 ``span[role=button].sidebar-login-button``，文案被拆成
         # “立即”+“登录”，旧的 text=登录 / [class*=login] 会点不中或点到容器。
         await _click_ks_login_button(page, _KS_WEB_LOGIN_BUTTONS)
-        waited = 0
+        waited = 0.0
+        pass_token_seen_at: float | None = None
         while waited < timeout_seconds:
             if page.is_closed():
                 break
@@ -202,10 +280,22 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
                 cookies = await ctx.cookies()
             except Exception:
                 break
-            names = {c["name"] for c in cookies}
-            if _ks_web_login_ready(names):
+            active = _ks_active_cookies(cookies)
+            if _ks_has_active_web_st(active):
                 logged = True
                 break
+            cur_pass_token = next(
+                (str(c.get("value") or "") for c in active if c.get("name") == "passToken"),
+                "",
+            )
+            if cur_pass_token and (force_reauth or cur_pass_token != initial_pass_token):
+                if pass_token_seen_at is None:
+                    pass_token_seen_at = waited
+                elif waited - pass_token_seen_at >= 6.0:
+                    on_web = "www.kuaishou.com" in (page.url or "") and "/login" not in (page.url or "")
+                    if on_web:
+                        logged = True
+                        break
             await asyncio.sleep(0.5)
             waited += 0.5
         if logged:
@@ -225,7 +315,7 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
                                        force_reauth: bool = False,
                                        ) -> Tuple[bool, str, str]:
     """快手「创作者服务平台」登录(cp.kuaishou.com,发布用)。扫码后落地含创作者会话的登录态。
-    返回 (是否成功, storage_state_json, nickname)。登录成功标志:出现 cp.api_st/api_ph。"""
+    返回 (是否成功, storage_state_json, nickname)。登录成功标志:出现有效 cp.api_st/api_ph。"""
     ctx = await mgr.open_headed(identity)
     if force_reauth:
         await ctx.clear_cookies()
@@ -239,8 +329,8 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
         await page.goto("https://cp.kuaishou.com/", wait_until="domcontentloaded",
                         timeout=30000)
         await _focus(page)
-        await _click_ks_login_button(page, _KS_CREATOR_LOGIN_BUTTONS)
-        waited = 0
+        await _click_ks_login_button(page, _KS_CREATOR_LOGIN_BUTTONS, wait_seconds=4.0)
+        waited = 0.0
         while waited < timeout_seconds:
             if page.is_closed():
                 break
@@ -248,10 +338,10 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
                 cookies = await ctx.cookies()
             except Exception:
                 break
-            names = {c["name"] for c in cookies}
-            on_cp = "cp.kuaishou.com" in page.url and "/passport" not in page.url
-            if (names & _KS_CREATOR_COOKIES) or (
-                    on_cp and _ks_web_login_ready(names)):
+            active = _ks_active_cookies(cookies)
+            url_l = (page.url or "").lower()
+            on_cp = "cp.kuaishou.com" in url_l and "/passport" not in url_l and "/login" not in url_l
+            if _ks_has_active_creator_st(active) or (on_cp and _ks_has_active_web_st(active)):
                 await human_wait(page, 1500)
                 try:
                     state_json = json.dumps(
