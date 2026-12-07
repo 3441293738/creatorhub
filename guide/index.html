@@ -11,7 +11,7 @@
 <a class="skip" href="#main">跳到正文</a>
 <header class="topbar">
   <a class="brand" href="#welcome">CreatorHub <span>使用指南</span></a>
-  <nav aria-label="站点导航"><a href="../">在线体验</a><a href="https://github.com/3441293738/creatorhub">GitHub 项目</a></nav>
+  <nav aria-label="站点导航"><a href="../">在线体验</a><a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">AI 故障诊断</a><a href="https://github.com/3441293738/creatorhub">GitHub 项目</a></nav>
 </header>
 <div class="layout">
   <aside>
@@ -36,7 +36,7 @@
       <a href="#ai-agent">AI 助手与 MCP</a>
       <a href="#browser-environment">浏览器与代理</a><a href="#cli-download">命令行下载</a>
       <p>日常维护</p>
-      <a href="#backup">更新、备份与恢复</a><a href="#faq">常见问题</a><a href="#help">反馈问题</a>
+      <a href="#backup">更新、备份与恢复</a><a href="#faq">常见问题</a><a href="#help">诊断与反馈</a>
     </nav>
   </aside>
   <main id="main">
@@ -358,7 +358,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
 
     <section id="settings">
       <h2>设置与账号环境</h2><p class="path">入口：系统设置；账号环境在“账号矩阵 → 浏览器内核 / 代理池”</p>
-      <dl><dt>外观与体验</dt><dd>切换浅色、深色等显示选项；平台配色与主题分别控制。</dd><dt>下载设置</dt><dd>调整保存目录与默认下载选项。改动后用一条内容确认实际落盘位置。</dd><dt>AI 文案</dt><dd>按页面字段配置自动评论与回复的文案生成渠道、模型与人设预设，在实际生成文案时核对效果。服务可能产生第三方费用，发送前检查生成内容；不用 AI 时可跳过。</dd><dt>文案提取</dt><dd>通过四选一场景卡片配置视频/图文语音转写与 AI 爆款拆解渠道（支持免额外语音 Key 视觉兜底、硅基流动 SenseVoice、Groq/OpenAI 与本地免 Key 服务），管理自定义拆解预设及 <code>.transcript.md</code> / <code>.srt</code> 自动落盘开关；步骤见<a href="#transcripts">视频/图文文案提取</a>。</dd><dt>采集与运行</dt><dd>调整浏览器、调度等运行参数。新手先保留默认，修改前记录原值，一次只调整一项。</dd><dt>视频号微信通道</dt><dd>连接本机已登录的桌面微信，开启视频号搜索、他人主页、评论与视频下载。只用本账号功能时可以不配置，步骤见<a href="#channels-wechat">视频号微信通道</a>。</dd></dl>
+      <dl><dt>外观与体验</dt><dd>切换浅色、深色等显示选项；平台配色与主题分别控制。</dd><dt>下载设置</dt><dd>调整保存目录与默认下载选项。改动后用一条内容确认实际落盘位置。</dd><dt>AI 文案</dt><dd>按页面字段配置自动评论与回复的文案生成渠道、模型与人设预设，在实际生成文案时核对效果。服务可能产生第三方费用，发送前检查生成内容；不用 AI 时可跳过。</dd><dt>文案提取</dt><dd>通过四选一场景卡片配置视频/图文语音转写与 AI 爆款拆解渠道（支持免额外语音 Key 视觉兜底、硅基流动 SenseVoice、Groq/OpenAI 与本地免 Key 服务），管理自定义拆解预设及 <code>.transcript.md</code> / <code>.srt</code> 自动落盘开关；步骤见<a href="#transcripts">视频/图文文案提取</a>。</dd><dt>采集与运行</dt><dd>调整浏览器、调度等运行参数。新手先保留默认，修改前记录原值，一次只调整一项。</dd><dt>视频号微信通道</dt><dd>连接本机已登录的桌面微信，开启视频号搜索、他人主页、评论与视频下载。只用本账号功能时可以不配置，步骤见<a href="#channels-wechat">视频号微信通道</a>。</dd><dt>日志与诊断</dt><dd>查看精简运行日志、按需临时开启调试级别、一键复制排查摘要或导出自动脱敏诊断包（<code>.zip</code>），可上传至 <a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">在线 AI 故障诊断</a> 快速定位问题原因。</dd></dl>
       <h3 id="browser-environment">账号隔离与代理</h3><p>每个账号有独立的持久化浏览器 Profile、底层语言首选项、确定性硬件指纹种子与 TLS 握手指纹，Cookie、缓存和本地存储互不共享，也与日常个人 Chrome 配置完全分开。浏览器环境默认阻断非代理 WebRTC UDP 旁路泄露；Profile 带有跨进程占用保护，不要让其他 Chrome 进程同时打开项目账号的 Profile，也不要随意删除它。</p>
       <p><strong>弹性代理、跨区防错配与防关联风险提醒：</strong>系统不强制要求「一号一代理」，也不阻断「本机直连」——无论是无代理直接走本机网络，还是在同区代理节点较少时多个账号复用同一代理，均可正常完成登录、浏览器打开与读写任务。自动分配严格区分国内与海外平台（国内平台仅自动匹配中国大陆或未测节点，海外平台仅自动匹配非中国大陆或未测节点，绝不将反方向地区节点自动错配以免连接被拒）。当检测到<strong>海外平台本机直连</strong>、<strong>同平台多账号共用本机 IP</strong>或<strong>同平台多账号共用同一代理 / 出口 IP</strong>时，结构化代理选择器、全局大盘、账号矩阵与风控中心会自动高亮防关联提醒，建议多账号矩阵与海外平台尽量配置独立住宅代理以降低同 IP 连坐风险。<code>socks5://</code> 代理在协议与下载通道会自动升级为远程 DNS 解析（<code>socks5h://</code>）以防本地 DNS 污染。</p>
       <p><strong>代理池管理与批量导入：</strong>支持 HTTP、HTTPS、SOCKS5 及账号密码认证。除标准代理 URL 外，单条添加和批量导入均原生识别服务商常见的六种导出格式：<code>主机:端口:用户名:密码</code>、<code>主机,端口,用户名,密码</code>、<code>主机:端口@用户名:密码</code>、<code>用户名:密码:主机:端口</code>、<code>用户名:密码@主机:端口</code>、<code>主机:端口##用户名##密码</code>；未填备注时可按探测到的出口归属地自动命名，批量导入支持自动并发测速补齐归属地。代理池面板支持按连通状态、空闲/已绑、大陆/境外快速筛选及多选批量测速、按地区命名、启停与删除，并直接展示每个节点绑定的具体账号胶囊与网关通道特征标识；节点“编辑”支持同时修改备注、完整代理地址与账密并自动同步给关联账号。同出口多个账号集中触发风险时，可进入出口组熔断。不要把代理密码或账号 Profile 分享到公开反馈中。</p>
@@ -473,6 +473,7 @@ proxies: []</code></pre>
     <section id="faq">
       <h2>常见问题：先按现象排查</h2>
       <p>浏览器查找快捷键：Windows / Linux 按 <kbd>Ctrl</kbd> + <kbd>F</kbd>，macOS 按 <kbd>⌘</kbd> + <kbd>F</kbd>，搜索错误关键词。</p>
+      <div class="note"><strong>遇到报错想直接定位原因？</strong>可在工作台「系统设置 → 日志与诊断」一键导出脱敏诊断包（<code>.zip</code>），或在桌面启动中心「诊断与帮助」导出诊断摘要，前往 <a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">CreatorHub AI Doctor 在线故障诊断 ↗</a> 上传分析（自动剥离 Cookie / 密钥等隐私信息，无需手动翻查源码）。</div>
       <details open><summary>打开 127.0.0.1:8000 提示连接失败</summary><p>确认启动终端仍在运行且没有报错，首次依赖安装已完成，地址与启动端口一致。若端口被占用，运行 <code>.\start.cmd --port 8080</code> 后打开 <code>http://127.0.0.1:8080</code>。不要在另一台电脑上用 127.0.0.1 访问这台电脑。</p></details>
       <details><summary>双击启动一闪而过 / 找不到 Python</summary><p>按安装章节在终端中启动以保留错误信息。确认安装了 Python 3.10+ 并加入 PATH，重新打开终端；Windows 可用 <code>py -3 --version</code> 查看版本，macOS / Linux 使用 <code>python3 --version</code>。</p></details>
       <details><summary>依赖下载失败 / 找不到 Chromium</summary><p>先检查网络和磁盘，再在项目目录运行 <code>.\start.cmd install</code>（macOS / Linux：<code>./start.sh install</code>）。若仍提示浏览器缺失，使用项目虚拟环境修复，避免把浏览器装到另一个 Python 环境：</p><pre><code># Windows
@@ -496,8 +497,11 @@ proxies: []</code></pre>
     </section>
 
     <section id="help">
-      <h2>仍有问题？让反馈更容易复现</h2>
-      <p>到 <a href="https://github.com/3441293738/creatorhub/issues">GitHub Issues</a> 提交问题，或者查看<a href="https://github.com/3441293738/creatorhub#赞赏与交流">README 中的群二维码和作者微信</a>。提交前搜索是否已有相同问题。</p>
+      <h2>在线 AI 诊断与问题反馈</h2>
+      <p>遇到报错或异常时，推荐先使用 <strong>CreatorHub AI Doctor 在线故障诊断</strong>，系统会自动完成环境体检、多平台问题聚类与源码级根因分析，并在确认为程序缺陷时直接生成脱敏后的 Issue 报告：</p>
+      <ol><li><strong>导出脱敏诊断包：</strong>工作台正常打开时，进入左侧「安全与系统 → 系统设置 → 日志与诊断」，简述现象后点击「导出脱敏诊断包 (.zip)」；若工作台打不开，可在桌面启动中心「诊断与帮助」导出诊断摘要，或直接复制 <code>logs/error.log</code> 末尾报错。</li><li><strong>上传并查看诊断结论：</strong>打开在线诊断工具上传诊断包（或粘贴脱敏日志 / 报错截图），即可获得分项排查步骤与修复建议。</li></ol>
+      <div class="actions"><a class="button" href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">打开在线 AI 故障诊断 ↗</a><a class="button secondary" href="https://github.com/3441293738/creatorhub/issues" target="_blank" rel="noopener noreferrer">前往 GitHub Issues</a></div>
+      <p>若仍需人工协助或确认为新 Bug，请携带诊断结果到 <a href="https://github.com/3441293738/creatorhub/issues">GitHub Issues</a> 提交问题，或者查看<a href="https://github.com/3441293738/creatorhub#赞赏与交流">README 中的群二维码和作者微信</a>。提交前请先搜索是否已有相同问题，并尽量附带以下信息：</p>
       <pre><code>操作系统及版本：
 Python 版本：
 CreatorHub 版本 / 提交号 / ZIP 下载日期：
