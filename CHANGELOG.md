@@ -2,6 +2,37 @@
 
 此处记录各版本的用户可见变化；是否已经发布，以 GitHub Releases 中的正式安装包为准。
 
+## [0.10.0]
+
+### 比特浏览器外部指纹托管与小红书全链路防风控加固
+
+- **比特浏览器（BitBrowser）Local API 接入与全平台免扫码导入（`app/browser/bitbrowser.py`、`app/bitbrowser_settings.py`、`app/api/browser_runtimes.py`）**：支持在「账号管理 → 浏览器内核」中持久化配置比特浏览器 Local API 地址、可选 API Key 与空闲自动关闭开关，支持一键检测连通、拉取窗口列表、直接接管已登录对应平台的窗口免扫码导入为 CreatorHub 账号，并支持十一平台账号绑定托管；严格遵循「不注入指纹 / 不覆写 Emulation / 不回滚 Cookie」三不原则并保护用户手动打开的窗口，`/browser/open` 支持 180 秒超时与超时边缘补拉重试；重构可视化比特浏览器窗口选择器（支持搜索/筛选卡片列表、清理重复 UUID 与国内外出口提醒），完善账号列表与矩阵托管展示，并区分登录 `opening` / `waiting` 状态避免抢跑提示。
+- **小红书全链路防风控与浏览器底层能力增强**：Windows 后台浏览器窗口移除最小化运行改为置底不抢焦（`app/windowing.py` `send_window_to_back`），保留真实视口并规避 `visibilityState=hidden` 异常特征；扩展防 Cookie 回滚保护，新增小红书发布主号强制走浏览器读取/体检开关（`xhs_publish_role_force_browser`）与 4 小时独立降频保活间隔（`xhs_keepalive_interval_seconds`），补全风控码识别与全账号出口熔断，加固拟人化写入交互与直连协议签名细节；同时新增设备指纹 WebRTC 禁用档位（`disable`，Preferences + 页面脚本双重屏蔽）与全平台后台强制有头浏览器开关（`browser_force_headed`）。
+
+### 系统公告与使用注意事项中心
+
+- **内置 + 远程同步的系统公告与注意事项中心（`app/announcements.py`、`app/announcements.json`、`app/api/announcements.py`、`frontend/announcements.jsx`）**：移除旧版首次打开新手向导，替换为结构化的「必读注意事项」与「版本更新」双栏公告中心，内置采集小号隔离、大号先存草稿、代理环境隔离与风控验证等高频安全指引及页面快捷跳转入口；支持跨重启与端口切换的已读状态持久化、顶栏「公告」未读红点角标以及远程公告拉取与离线内置无缝兜底。
+
+### 任务队列卡死恢复、下载中断回收与一键清理
+
+- **卡死任务识别、强制停止与下载中断回收（`app/api/task_queue.py`、`app/engine/download_jobs.py`、`app/engine/collection_comments.py`）**：统一任务队列实时核对进程内在途协程，自动标记无后台任务或对应监控/采集已删除的「已卡死」记录，全面放开卡死与失败任务的停止和勾选删除；取消关键词采集、停止下载或删除监控目标/作品记录时主动中断在途下载协程并清理顶栏活动中心进度项，彻底解决卡死下载无法停止、无法删除与进度残留问题。
+- **任务队列「一键清理」中心（`/api/task-queue/clear-stats`、`/api/task-queue/clear`、`/api/task-queue/batch-delete`）**：新增任务队列按范围统计与一键清理弹窗，支持「仅清理卡死任务」「停止并清理下载中任务」「清理失败 / 已取消任务」「清理全部可清理任务」四档清理（下载类任务可选仅移出队列或同时删除记录）；清理时严格保护执行中写操作与结果待核对任务，已中断的发布/评论/账号动作自动转为待人工核对而非直接删除。
+
+### YouTube 监控补查升级与全平台实时入库、下载进度优化
+
+- **解除 YouTube 监控 20 条点赞/评论补查上限（`app/engine/target_scans_social.py`）**：将 YouTube 频道监控详情补查改为每 6 条一小批受控并发补查并立刻入库，彻底突破此前 20 条补查上限；同时自动顺带回补同目标此前因旧版上限落库为 0 赞 / 0 评的存量作品（每轮最多 60 条）。
+- **全平台监控实时入库与原生下载进度透传（`app/engine/target_scans.py`、`app/engine/target_scans_notes.py`、`app/engine/downloader.py`、`app/api/share_downloads.py`）**：抓取到创作者/频道资料后立即回填来源信息并分批实时写库通知前端刷新，不再等待整轮扫描结束才可见；全面打通各平台原生分享链接下载与监控下载的实时字节数、百分比、速率与剩余时间（ETA）回调透传。
+
+### 多平台自定义视频封面上传、慢代理容错与平台稳定性修复
+
+- **六平台自定义视频封面上传适配（`app/media_tools.py`）**：新增 `prepared_cover_file` / `cover_to_data_uri` 统一规范封面图片格式与体积，全面适配小红书、海外小红书、快手、视频号、B 站与抖音 2026 发布页自定义封面弹窗、引导遮罩与裁剪确认流程。
+- **快手重登秒失效与视频号本地代理套娃修复**：修正 `relogin_start` 默认分流与单一会话平台 `storage_state` 同步，新增 `fetch_ks_creator_profile` 与快手创作者态保活兜底；视频号本地代理增加同源 CreatorHub Local CA 自链检测（`_sanitize_previous_for_self_chain`）避免多实例套娃转发报错，并吞掉客户端主动断连导致的 `asyncio` 未捕获异常刷屏。
+- **慢代理交互登录、手动开窗与 YouTube 采集超时容错（`app/browser/login_common.py`、`app/browser/youtube_fetcher.py`、`app/services/login_flows.py`）**：重构高延迟代理下全平台登录页与手动开窗导航等待（`_goto_login_page`）以及 YouTube 页面采集导航容错（`_goto_youtube`），并修正比特浏览器窗口代理连接失败、407 鉴权与超时场景的中文报错提示，避免误导排查 CreatorHub 代理池。
+
+### 客户端健康检查与升级说明
+
+- 同步更新内置公告数据至 `v0.10.0`（`seq=2`）并重新构建前端资源；补齐桌面增量更新健康检查对比特浏览器外部运行时、系统公告中心、任务队列清理与下载中断回收、YouTube 监控分批补查、自定义封面规范、快手创作者态抓取、视频号代理自链检测及慢代理登录容错的校验，并完善静态在线预览的比特浏览器面板、任务队列一键清理与新引擎参数兼容；v0.2.0 及以上 Windows 客户端可在启动中心检查更新，请先完成正在运行的任务，安装后手动启动服务。
+
 ## [0.9.1]
 
 ### 全平台大视频上传等待与转码诊断重构

@@ -3,14 +3,15 @@
 
   let demoDiagLevel = "info";
   const demoGeneralSettings = { download_dir: "data/media", video_quality: "highest", download_cover: true };
+  const demoBitBrowser = { api_url: "http://127.0.0.1:54345", api_key_set: false, close_on_idle: true };
   const demoDeletedMediaUids = new Set();
   const realFetch = window.fetch.bind(window);
   const now = Math.floor(Date.now() / 1000);
   const iso = (secondsAgo) => new Date(Date.now() - secondsAgo * 1000).toISOString().replace(/Z$/, "");
   const engineDefaults = {
     worker_pool_size: 2, scan_concurrency: 2, collection_concurrency: 2, active_accounts: 3, max_live_contexts: 6,
-    resident_browser_sessions: true, browser_session_idle_seconds: 1800,
-    xhs_read_mode: "api", rednote_read_mode: "hybrid", douyin_read_mode: "hybrid", douyin_write_mode: "browser",
+    resident_browser_sessions: true, browser_session_idle_seconds: 1800, browser_force_headed: false,
+    xhs_read_mode: "api", xhs_publish_role_force_browser: true, rednote_read_mode: "hybrid", douyin_read_mode: "hybrid", douyin_write_mode: "browser",
     tiktok_read_mode: "native", channels_read_mode: "auto",
     bilibili_read_mode: "hybrid", bilibili_write_mode: "hybrid",
     instagram_read_mode: "hybrid", instagram_write_mode: "hybrid",
@@ -32,7 +33,7 @@
     work_health_recent_days: 7, work_health_stat_snapshots: true,
     scan_interval_seconds: 300, idle_keepalive_hours: 6,
     keepalive_cookie_sync_enabled: true, bilibili_auto_cookie_refresh: true,
-    shipinhao_keepalive_interval_seconds: 900, keepalive_notify_on_invalid: true,
+    shipinhao_keepalive_interval_seconds: 900, xhs_keepalive_interval_seconds: 14400, twitter_keepalive_interval_seconds: 14400, keepalive_notify_on_invalid: true,
     danmaku_probe_step_seconds: 1, danmaku_max_probe_points: 120,
     danmaku_max_records_per_scan: 1000, danmaku_max_records_total: 0,
     xhs_dm_monitor_enabled: false, xhs_dm_poll_interval_seconds: 120,
@@ -488,13 +489,14 @@
     const platform = params.get("platform") || "all";
     const platforms = platform === "all" ? Object.keys(platformName) : [platform];
     const tasks = platforms.flatMap(pf => publishTasks(pf).map(task => ({
-      ...task, queue_type: "publish", queue_label: "发布", state: "pending",
+      ...task, key: `publishes:${task.id}`, queue_type: "publishes", queue_label: "发布", state: "pending",
       account_name: platformAccount(pf).nickname, source_tab: "publish", created_at: iso(1800),
+      stuck: false, can_stop: true, can_delete: true, orphan_target: false,
     })));
     const state = params.get("state") || "active", type = params.get("queue_type"), query = (params.get("q") || "").toLowerCase();
     const matching = tasks.filter(task => (!type || task.queue_type === type)
       && `${task.queue_label} ${task.title} ${task.account_name} ${task.platform} ${task.status}`.toLowerCase().includes(query));
-    const summary = { total: matching.length, active: matching.length, pending: matching.length, running: 0, blocked: 0, failed: 0, completed: 0 };
+    const summary = { total: matching.length, active: matching.length, pending: matching.length, running: 0, blocked: 0, failed: 0, completed: 0, stuck: 0 };
     const rows = matching.filter(task => ["all", "active"].includes(state) || task.state === state);
     const size = Math.max(1, Number(params.get("page_size")) || 20);
     const pages = Math.max(1, Math.ceil(rows.length / size));
@@ -625,6 +627,52 @@
       comments: platform === "shipinhao" ? 0 : comments(platform).length,
     };
     if (path === "/api/progress/tasks") return { tasks: [] };
+    if (path === "/api/browser-backends") return {
+      default: "local",
+      backends: [
+        { name: "local", label: "本地 Patchright / 系统 Chrome", available: true, detail: "" },
+        { name: "fingerprint_chromium", label: "开源指纹内核（Fingerprint Chromium）", available: false, detail: "在线演示未扫描本机内核" },
+        { name: "bitbrowser", label: "比特浏览器（指纹浏览器）", available: Boolean(demoBitBrowser.api_url), detail: "" },
+      ],
+      default_runtime_id: "",
+      runtimes: [],
+      bitbrowser: { ...demoBitBrowser },
+    };
+    if (path === "/api/browser-runtimes") return { root: "", scan_roots: [], default_runtime_id: "", runtimes: [] };
+    if (path === "/api/external-browsers/bitbrowser/config") return { ...demoBitBrowser };
+    if (path === "/api/external-browsers/bitbrowser/profiles") return {
+      ok: true,
+      api_url: demoBitBrowser.api_url,
+      profiles: [
+        {
+          profile_id: "demo-bit-xhs-01", seq: "101", name: "小红书主力号 · 上海住宅",
+          remark: "已养号 90 天，独立住宅代理（示例窗口）", group_id: "g1", group_name: "小红书主力矩阵",
+          proxy_type: "http", ip: "113.***.***.26", ip_country: "CN",
+          bound_accounts: [{ id: 2, platform: "xhs", nickname: "小红书示例号" }],
+        },
+        {
+          profile_id: "demo-bit-yt-02", seq: "102", name: "YouTube 出海频道 · 美西",
+          remark: "洛杉矶静态住宅出口（示例窗口）", group_id: "g2", group_name: "海外社媒矩阵",
+          proxy_type: "socks5", ip: "75.***.***.84", ip_country: "US",
+          bound_accounts: [],
+        },
+      ],
+    };
+    if (path === "/api/task-queue/clear-stats") {
+      const pf = url.searchParams.get("platform") || "all";
+      const qt = url.searchParams.get("queue_type") || "";
+      const q = taskQueue(url);
+      return {
+        platform: pf,
+        queue_type: qt,
+        stuck: 0,
+        active_downloads: 0,
+        failed_canceled: 0,
+        all: q.summary.total,
+        protected: 0,
+        download_counts: { stuck: 0, active_downloads: 0, failed_canceled: 0, all: 0 },
+      };
+    }
     if (path === "/api/task-queue/summary") return { summary: taskQueue(url).summary, generated_at: new Date().toISOString() };
     if (path === "/api/task-queue") return taskQueue(url);
     if (path === "/api/share-download/jobs") return { jobs: [] };
@@ -1034,6 +1082,54 @@
     if (typeof rawBody === "string" && rawBody.trim()) {
       try { body = JSON.parse(rawBody); } catch (_) {}
     }
+    if (path === "/api/external-browsers/bitbrowser/test") {
+      return { ok: true, message: "在线演示：比特浏览器 Local API 示例连通（真实接管请在本地运行并打开比特浏览器）" };
+    }
+    if (path === "/api/external-browsers/bitbrowser/import-account") {
+      return {
+        ok: true,
+        account: {
+          id: 99,
+          platform: body.platform || "xhs",
+          nickname: body.profile_name || "比特浏览器示例账号",
+          browser_backend: "bitbrowser",
+          external_profile_id: body.profile_id || "demo-bit-xhs-01",
+          external_profile_name: body.profile_name || "比特浏览器示例窗口",
+          account_role: body.account_role || "publish",
+        },
+      };
+    }
+    if (path === "/api/task-queue/batch-stop") {
+      const items = Array.isArray(body.items) ? body.items : [];
+      return { ok: true, stopped: items, skipped: [], stopped_count: items.length, skipped_count: 0 };
+    }
+    if (path === "/api/task-queue/batch-delete") {
+      const items = Array.isArray(body.items) ? body.items : [];
+      return {
+        ok: true,
+        deleted: items.map(it => ({ queue_type: it.queue_type, id: it.id, outcome: "removed" })),
+        skipped: [],
+        deleted_count: items.length,
+        removed: items.length,
+        archived: 0,
+        stopped: 0,
+        skipped_count: 0,
+      };
+    }
+    if (path === "/api/task-queue/clear") {
+      return {
+        ok: true,
+        platform: body.platform || "all",
+        queue_type: body.queue_type || "",
+        scope: body.scope || "stuck",
+        cleared: 0,
+        deleted: 0,
+        stopped: 0,
+        archived: 0,
+        resolved_uncertain: 0,
+        skipped_protected: 0,
+      };
+    }
     if (path === "/api/douyin/open-cli/install") {
       demoDouyinCli.installed = true;
       demoDouyinCli.enabled = true;
@@ -1352,13 +1448,23 @@
       return new Response(JSON.stringify({
         ok: true,
         use_bundled: true,
-        app_version: "0.9.1 (demo)",
+        app_version: "0.10.0 (demo)",
         source: "bundled",
         remote_enabled: false,
         remote_status: "disabled",
         remote_error: "",
         read_state: { last_seen_seq: 0, last_seen_revision: "", read_ids: [] },
       }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "PUT" && url.pathname === "/api/external-browsers/bitbrowser/config") {
+      try {
+        const body = JSON.parse(init && init.body ? init.body : "{}");
+        if (typeof body.api_url === "string" && body.api_url.trim()) demoBitBrowser.api_url = body.api_url.trim();
+        if (body.clear_api_key) demoBitBrowser.api_key_set = false;
+        else if (typeof body.api_key === "string" && body.api_key.trim()) demoBitBrowser.api_key_set = true;
+        if (typeof body.close_on_idle === "boolean") demoBitBrowser.close_on_idle = body.close_on_idle;
+      } catch (_) {}
+      return new Response(JSON.stringify({ ok: true, config: { ...demoBitBrowser } }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "POST" && url.pathname === "/api/youtube/channels") {
       return new Response(JSON.stringify({

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "seq": 1,
-  "revision": "2026-12-08-v0.9.1",
+  "seq": 2,
+  "revision": "2026-12-08-v0.10.0",
   "updated_at": "2026-12-08",
   "auto_popup": true,
   "items": [
@@ -73,14 +73,65 @@
       ]
     },
     {
-      "id": "update-v0.9.1",
+      "id": "update-v0.10.0",
       "category": "update",
       "severity": "info",
       "pinned": false,
       "auto_popup": true,
       "published_at": "2026-12-08",
+      "version": "0.10.0",
+      "badge": "v0.10.0 更新",
+      "title": "比特浏览器外部指纹托管、小红书防风控加固与任务队列一键清理",
+      "summary": "正式接入比特浏览器 Local API 与全平台免扫码导入，完成小红书全链路防风控加固，新增系统公告中心与任务队列卡死恢复/一键清理，并全面升级 YouTube 监控实时入库与多平台自定义封面上传。",
+      "points": [
+        {
+          "tag": "比特浏览器",
+          "tone": "info",
+          "title": "外部指纹环境托管、免扫码导入与小红书防风控加固",
+          "body": "支持对接比特浏览器 Local API、可视化搜索选择窗口、一键免扫码导入并全平台托管（遵循不注入指纹/不覆写 Emulation/不回滚 Cookie 三不原则）；小红书新增 Windows 置底不抢焦、发布主号强制浏览器与 4 小时独立保活，同时开放 WebRTC 禁用档位与全平台有头后台开关。",
+          "action": {
+            "label": "前往浏览器内核",
+            "tab": "accounts",
+            "section": "runtime"
+          }
+        },
+        {
+          "tag": "任务队列",
+          "tone": "info",
+          "title": "卡死任务强停/删除、下载中断回收与一键清理中心",
+          "body": "实时核对后台协程精准识别卡死与孤儿下载任务，全面支持强制停止、批量删除与按范围一键清理；删除监控或取消采集时自动中断在途下载并回收活动中心进度，执行中写操作与待核对任务自动受保护。",
+          "action": {
+            "label": "查看任务队列",
+            "tab": "queue"
+          }
+        },
+        {
+          "tag": "监控与进度",
+          "tone": "info",
+          "title": "YouTube 监控解除 20 条补查上限 & 全平台实时入库",
+          "body": "YouTube 频道监控改为 6 条小批受控并发补查点赞评论并立刻入库（顺带回补旧版 0 赞 0 评存量记录）；全平台监控抓取实时写库刷新，并打通分享下载与作品下载的实时字节数、速率与 ETA 进度显示。"
+        },
+        {
+          "tag": "稳定性修复",
+          "tone": "info",
+          "title": "六平台自定义封面适配、慢代理登录容错与快手/视频号修复",
+          "body": "统一规范自定义封面格式并适配小红书、海外小红书、快手、视频号、B 站、抖音 2026 发布页封面弹窗；修复快手重登秒失效与视频号本地代理套娃报错，并优化慢代理下全平台登录、手动开窗及比特浏览器代理报错提示。"
+        }
+      ],
+      "link": {
+        "label": "查看 Releases 与完整更新日志",
+        "url": "https://github.com/3441293738/creatorhub/releases"
+      }
+    },
+    {
+      "id": "update-v0.9.1",
+      "category": "update",
+      "severity": "info",
+      "pinned": false,
+      "auto_popup": false,
+      "published_at": "2026-12-07",
       "version": "0.9.1",
-      "badge": "v0.9.1 更新",
+      "badge": "v0.9.1",
       "title": "全平台大视频上传稳态升级、电影级视频二创与多平台稳定性加固",
       "summary": "升级十一平台大视频上传进度感知等待底座，重构视频二创无框电影感画质与无 libass 字幕兜底，并增强高保真原文提取、账号保活退避与浏览器防崩保护。",
       "points": [
@@ -110,7 +161,7 @@
         }
       ],
       "link": {
-        "label": "查看 Releases 与完整更新日志",
+        "label": "查看 v0.9.1 发布说明",
         "url": "https://github.com/3441293738/creatorhub/releases"
       }
     },
