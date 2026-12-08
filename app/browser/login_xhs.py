@@ -7,7 +7,13 @@ import asyncio
 import json
 
 from app.browser.identity import Identity
-from app.browser.login_common import _LOG, _focus, _open_first_environment_check, _read_xhs_nickname
+from app.browser.login_common import (
+    _LOG,
+    _focus,
+    _goto_login_page,
+    _open_first_environment_check,
+    _read_xhs_nickname,
+)
 from app.browser.manager import BrowserManager
 from app.browser.storage_state import capture_context_storage_state
 
@@ -256,9 +262,11 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
                 pass
         # 从官网首页进入登录流程。直接访问 /explore 会让全新隔离 profile
         # 更容易被重定向到 website-login/captcha 的设备安全验证页。
-        await page.goto(
-            "https://www.xiaohongshu.com/",
-            wait_until="domcontentloaded", timeout=60000)
+        nav_state = await _goto_login_page(
+            page, "https://www.xiaohongshu.com/", identity=identity
+        )
+        if nav_state == "closed":
+            return False, "", ""
         security_verification_seen = _is_xhs_security_verification_url(page.url)
         # 记录首页初始游客 web_session；仅当会话切实变化并静置数秒后才兜底刷新，
         # 避免游客 Cookie 刚写入或扫码刚完成时被强制 reload() 打断 b1/风控脚本初始化。
@@ -405,9 +413,14 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
         # creator.xiaohongshu.com/login loads dozens of large script bundles
         # before DOMContentLoaded; return on commit so slow/proxied networks
         # render visibly instead of aborting the browser window at 30s.
-        await page.goto(
+        nav_state = await _goto_login_page(
+            page,
             "https://creator.xiaohongshu.com/login",
-            wait_until="commit", timeout=60000)
+            identity=identity,
+            dom_wait_ms=0,
+        )
+        if nav_state == "closed":
+            return False, "", ""
         await _focus(page)
         init_ws = await _xhs_web_session(ctx)
         deadline = asyncio.get_running_loop().time() + max(0, timeout_seconds)

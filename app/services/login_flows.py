@@ -66,6 +66,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
     new_fields = None
     fingerprint_fields = None
     is_fingerprint_environment = False
+    is_bitbrowser_login = False
     login_environment = {}
     nm = ("小红书账号" if platform == "xhs"
           else "海外小红书账号" if platform == "rednote"
@@ -75,6 +76,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
           else "Instagram账号" if platform == "instagram"
           else "Twitter账号" if platform == "twitter"
           else "Facebook账号" if platform == "facebook"
+          else "YouTube账号" if platform == "youtube"
           else "TikTok账号" if platform == "tiktok"
           else "创作者账号" if creator else "扫码账号")
     try:
@@ -598,14 +600,25 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
         app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
             status="error", platform=platform, creator=creator,
             account_id=account_id,
-            error=_friendly_login_error(e, platform=platform, has_proxy=bool(proxy)),
+            error=_friendly_login_error(
+                e,
+                platform=platform,
+                has_proxy=bool(proxy),
+                is_bitbrowser=is_bitbrowser_login,
+            ),
             environment=login_environment)
     finally:
         if proxy_reservation_key:
             release_proxy_reservation(proxy_reservation_key)
 
 
-def _friendly_login_error(exc: Exception, *, platform: str = "", has_proxy: bool = False) -> str:
+def _friendly_login_error(
+    exc: Exception,
+    *,
+    platform: str = "",
+    has_proxy: bool = False,
+    is_bitbrowser: bool = False,
+) -> str:
     """Translate raw Playwright/Chromium network errors into actionable Chinese hints."""
     from ..browser.bitbrowser import BitBrowserError, BitBrowserUnavailableError
     raw = str(exc or "").strip()
@@ -627,6 +640,12 @@ def _friendly_login_error(exc: Exception, *, platform: str = "", has_proxy: bool
             else "ERR_PROXY_CONNECTION_FAILED" if "ERR_PROXY_CONNECTION_FAILED" in upper
             else "ERR_TUNNEL_CONNECTION_FAILED"
         )
+        if is_bitbrowser:
+            return (
+                f"比特浏览器窗口代理连接失败（{code_hint}）："
+                "请在比特浏览器客户端检查该窗口的代理协议、账密、白名单与节点连通性"
+                "（比特浏览器模式下不使用 CreatorHub 代理池）。"
+            )
         if domestic:
             return (
                 f"代理服务器拒绝或无法访问目标站点（{code_hint}）："
@@ -639,9 +658,16 @@ def _friendly_login_error(exc: Exception, *, platform: str = "", has_proxy: bool
         )
 
     if "ERR_PROXY_AUTH" in upper or "HTTP 407" in upper:
+        if is_bitbrowser:
+            return "比特浏览器窗口代理身份认证失败（407）：请在比特浏览器客户端检查该窗口代理的用户名与密码。"
         return "代理身份认证失败（407）：请检查该代理节点的用户名与密码是否有效。"
 
     if any(code in upper for code in ("ERR_TIMED_OUT", "TIMEOUT")):
+        if is_bitbrowser:
+            return (
+                "打开登录页超时：当前比特浏览器窗口代理响应过慢或无法直达目标站点，"
+                "请在比特浏览器客户端检测该窗口代理速度或更换更快节点后重试。"
+            )
         if overseas and not has_proxy:
             return "打开海外平台登录页超时：当前为「本机直连」，可能受本地网络环境限制，建议绑定境外独立代理后重试。"
         if has_proxy:
@@ -649,6 +675,8 @@ def _friendly_login_error(exc: Exception, *, platform: str = "", has_proxy: bool
         return "打开登录页面超时，请检查本机网络连接后重试。"
 
     if any(code in upper for code in ("ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET", "ERR_EMPTY_RESPONSE")):
+        if is_bitbrowser:
+            return "比特浏览器窗口访问目标站点时连接中断：请检查比特浏览器该窗口的代理节点稳定性或切换节点后重试。"
         if has_proxy and domestic:
             return (
                 "目标页面连接被重置或中断：所选代理可能拦截了国内站点流量或节点不稳定，"

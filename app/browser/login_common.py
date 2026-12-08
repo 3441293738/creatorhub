@@ -1,6 +1,7 @@
-"""交互式浏览器登录公共焦点控制、首次环境自检页与昵称读取辅助。"""
+"""交互式浏览器登录公共焦点控制、慢代理导航、首次环境自检页与昵称读取辅助。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from app.browser.identity import Identity
@@ -12,6 +13,124 @@ _LOG = logging.getLogger(__name__)
 
 # 登录后才会出现的 Cookie(用于判断是否已登录)
 _LOGIN_COOKIES = {"sessionid", "sessionid_ss", "sid_tt"}
+
+# 海外及重型 SPA 平台在慢代理下首屏脚本下载常超过 45 秒，
+# 交互式登录采用 commit 阶段返回 + 非致命 DOMContentLoaded 宽限等待，
+# 避免页面正在缓慢渲染时直接抛出 TimeoutError 并关闭窗口。
+_SLOW_NAV_PLATFORMS = {"youtube", "tiktok", "instagram", "twitter", "facebook", "rednote"}
+
+
+def _default_login_commit_timeout_ms(identity: Identity | None) -> int:
+    if identity is None:
+        return 90_000
+    platform = str(getattr(identity, "platform", "") or "").strip().lower()
+    backend = str(getattr(identity, "browser_backend", "") or "").strip().lower()
+    has_proxy = bool(str(getattr(identity, "proxy", "") or "").strip())
+    if has_proxy or backend == "bitbrowser" or platform in _SLOW_NAV_PLATFORMS:
+        return 120_000
+    return 90_000
+
+
+def _is_page_closed(page) -> bool:
+    try:
+        return bool(page.is_closed())
+    except Exception:
+        return True
+
+
+def _is_target_closed_exc(page, exc: Exception) -> bool:
+    if _is_page_closed(page):
+        return True
+    name = type(exc).__name__
+    low = str(exc or "").lower()
+    return name == "TargetClosedError" or any(
+        tok in low
+        for tok in (
+            "target page, context or browser has been closed",
+            "browser has been closed",
+            "context has been closed",
+        )
+    )
+
+
+def _is_playwright_timeout_exc(exc: Exception) -> bool:
+    """区分 Playwright 客户端等待超时与 Chromium 底层 net::ERR_TIMED_OUT。"""
+    if isinstance(exc, asyncio.TimeoutError):
+        return True
+    name = type(exc).__name__
+    low = str(exc or "").lower()
+    return name == "TimeoutError" or ("timeout" in low and "exceeded" in low)
+
+
+def _has_committed_url(page) -> bool:
+    try:
+        cur = str(getattr(page, "url", "") or "").strip().lower()
+    except Exception:
+        return False
+    if not cur or cur == "about:blank":
+        return False
+    return not cur.startswith(("chrome-error://", "edge-error://", "about:"))
+
+
+async def _goto_login_page(
+    page,
+    url: str,
+    *,
+    identity: Identity | None = None,
+    commit_timeout_ms: int | None = None,
+    dom_wait_ms: int = 15_000,
+    focus: bool = True,
+) -> str:
+    """面向慢代理的交互式页面导航，不在 DOMContentLoaded 慢加载阶段误杀窗口。
+
+    返回值：
+    - ``"ready"``：已 commit 且在 ``dom_wait_ms`` 内完成了 ``domcontentloaded``。
+    - ``"committed"``：已拿到响应头并开始渲染（页面仍在慢速下载脚本/资源），
+      调用方应直接进入交互等待循环而不是关闭浏览器窗口。
+    - ``"closed"``：加载过程中用户主动关闭了标签页/窗口。
+    """
+    nav_timeout = (
+        int(commit_timeout_ms)
+        if commit_timeout_ms is not None
+        else _default_login_commit_timeout_ms(identity)
+    )
+    try:
+        await page.goto(url, wait_until="commit", timeout=nav_timeout)
+    except Exception as exc:
+        if _is_target_closed_exc(page, exc):
+            return "closed"
+        low = str(exc or "").lower()
+        if (_is_playwright_timeout_exc(exc) or "err_aborted" in low) and _has_committed_url(page):
+            _LOG.info(
+                "交互页面导航在慢代理下已跳转至 %s（%s），保留可见窗口继续等待",
+                getattr(page, "url", ""),
+                type(exc).__name__,
+            )
+            return "committed"
+        raise
+
+    if focus:
+        await _focus(page)
+    if dom_wait_ms <= 0:
+        return "committed"
+
+    wait_load = getattr(page, "wait_for_load_state", None)
+    if not callable(wait_load):
+        return "ready"
+    try:
+        await wait_load("domcontentloaded", timeout=int(dom_wait_ms))
+        return "ready"
+    except Exception as exc:
+        if _is_target_closed_exc(page, exc):
+            return "closed"
+        if _is_playwright_timeout_exc(exc) or _has_committed_url(page):
+            _LOG.info(
+                "交互页面已开始加载但 DOMContentLoaded 超过 %dms（%s），保留可见窗口继续等待",
+                int(dom_wait_ms),
+                url,
+            )
+            return "committed"
+        raise
 
 
 async def _focus(page):

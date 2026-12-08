@@ -8,7 +8,13 @@ import json
 
 from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE
 from app.browser.identity import Identity
-from app.browser.login_common import _LOG, _focus, _open_first_environment_check, _read_xhs_nickname
+from app.browser.login_common import (
+    _LOG,
+    _focus,
+    _goto_login_page,
+    _open_first_environment_check,
+    _read_xhs_nickname,
+)
 from app.browser.login_xhs import _XHS_IDENTITY_RECHECK_DELAY_SECONDS, _XHS_PAGE_IDENTITY_POLL_SECONDS, _XHS_QRCODE_STATUS_API, _XHS_USER_ME_API, _xhs_page_identity
 from app.browser.manager import BrowserManager
 from app.browser.storage_state import capture_context_storage_state
@@ -217,9 +223,11 @@ async def interactive_rednote_login(
                 context_on("page", observe)
             except Exception:
                 pass
-        await page.goto(
-            REDNOTE_LOGIN_URL, wait_until="domcontentloaded", timeout=60000
+        nav_state = await _goto_login_page(
+            page, REDNOTE_LOGIN_URL, identity=identity
         )
+        if nav_state == "closed":
+            return False, "", ""
         qr_triggered = await _ensure_rednote_login_modal(page)
         security_verification_seen = _is_rednote_security_verification_url(page.url)
         loop = asyncio.get_running_loop()
@@ -401,7 +409,11 @@ async def interactive_rednote_creator_login(
     state_json = ""
     async with mgr.visible_page(identity) as page:
         await _focus(page)
-        await page.goto(CREATOR_LOGIN_URL, wait_until="commit", timeout=60000)
+        nav_state = await _goto_login_page(
+            page, CREATOR_LOGIN_URL, identity=identity, dom_wait_ms=0
+        )
+        if nav_state == "closed":
+            return False, "", ""
         await _focus(page)
         init_ws = await _rednote_web_session(ctx)
         deadline = asyncio.get_running_loop().time() + max(0, timeout_seconds)

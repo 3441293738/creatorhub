@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_scroll, human_wait
 from app.browser.identity import Identity
+from app.browser.login_common import _goto_login_page
 from app.browser.manager import BrowserManager
 from app.platforms.youtube.extract import (
     extract_channel_profile,
@@ -45,6 +46,28 @@ from app.platforms.youtube.urls import (
 )
 
 _log = logging.getLogger("creatorhub.browser.youtube")
+
+
+async def _goto_youtube(
+    page,
+    url: str,
+    *,
+    identity: Identity | None = None,
+    commit_timeout_ms: int = 90_000,
+    dom_wait_ms: int = 25_000,
+) -> str:
+    """面向慢代理的 YouTube 页面跳转：按 commit 返回并给 DOMContentLoaded 宽限等待。"""
+    state = await _goto_login_page(
+        page,
+        url,
+        identity=identity,
+        commit_timeout_ms=commit_timeout_ms,
+        dom_wait_ms=dom_wait_ms,
+        focus=False,
+    )
+    if state == "closed":
+        raise RuntimeError("YouTube 浏览器页面已关闭")
+    return state
 
 
 @asynccontextmanager
@@ -147,7 +170,7 @@ async def fetch_youtube_self_profile(
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """在账号隔离浏览器中校验 YouTube 登录态并读取昵称、@handle、头像、频道列表与订阅数。"""
     async with open_youtube_page(mgr, identity, headed=headed) as page:
-        await page.goto(HOME_URL, wait_until="domcontentloaded", timeout=40000)
+        await _goto_youtube(page, HOME_URL, identity=identity)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2200)
 
@@ -213,7 +236,7 @@ async def fetch_youtube_self_profile(
 
         # 2) 读取 channel_switcher 获取多频道列表
         try:
-            await page.goto(CHANNEL_SWITCHER_URL, wait_until="domcontentloaded", timeout=35000)
+            await _goto_youtube(page, CHANNEL_SWITCHER_URL, identity=identity, commit_timeout_ms=75_000, dom_wait_ms=20_000)
             await human_wait(page, 1800)
             init_sw, _ = await _read_page_yt_initial(page)
             channels = extract_managed_channels(init_sw)
@@ -236,7 +259,7 @@ async def fetch_youtube_self_profile(
         ch_ref = str(profile.get("unique_id") or profile.get("uid") or "").strip()
         if ch_ref:
             try:
-                await page.goto(channel_url(ch_ref), wait_until="domcontentloaded", timeout=35000)
+                await _goto_youtube(page, channel_url(ch_ref), identity=identity, commit_timeout_ms=75_000, dom_wait_ms=20_000)
                 await human_wait(page, 1800)
                 ch_init, _ = await _read_page_yt_initial(page)
                 ch_prof = extract_channel_profile(ch_init)
@@ -251,7 +274,7 @@ async def fetch_youtube_self_profile(
 
         if not profile.get("follower_count"):
             try:
-                await page.goto(STUDIO_CHANNEL_URL, wait_until="domcontentloaded", timeout=30000)
+                await _goto_youtube(page, STUDIO_CHANNEL_URL, identity=identity, commit_timeout_ms=75_000, dom_wait_ms=20_000)
                 for _ in range(8):
                     await human_wait(page, 900)
                     txt = await page.evaluate(
@@ -278,7 +301,7 @@ async def fetch_youtube_managed_channels(
 ) -> Tuple[List[Dict[str, Any]], str]:
     """经浏览器打开 `/channel_switcher` 同步当前账号下全部可选频道。"""
     async with open_youtube_page(mgr, identity, headed=False) as page:
-        await page.goto(CHANNEL_SWITCHER_URL, wait_until="domcontentloaded", timeout=35000)
+        await _goto_youtube(page, CHANNEL_SWITCHER_URL, identity=identity, commit_timeout_ms=75_000, dom_wait_ms=20_000)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2000)
         auth_err = await _check_page_auth_block(page)
@@ -362,7 +385,7 @@ async def fetch_youtube_channel_videos(
                 collected.setdefault(r["video_id"], r)
 
         page.on("response", on_response)
-        await page.goto(target_url, wait_until="domcontentloaded", timeout=40000)
+        await _goto_youtube(page, target_url, identity=identity)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2200)
 
@@ -442,7 +465,7 @@ async def fetch_youtube_channel_videos(
         if include_shorts and tab == "videos" and (not limit or len(collected) < limit):
             shorts_u = channel_url(key or base_u or channel_ref, tab="shorts")
             try:
-                await page.goto(shorts_u, wait_until="domcontentloaded", timeout=35000)
+                await _goto_youtube(page, shorts_u, identity=identity, commit_timeout_ms=75_000, dom_wait_ms=20_000)
                 await human_wait(page, 1800)
                 s_init, _ = await _read_page_yt_initial(page)
                 s_rows, _ = extract_channel_videos(
@@ -502,7 +525,7 @@ async def fetch_youtube_search(
                 collected.setdefault(r["video_id"], r)
 
         page.on("response", on_response)
-        await page.goto(target_url, wait_until="domcontentloaded", timeout=40000)
+        await _goto_youtube(page, target_url, identity=identity)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2200)
 
@@ -563,7 +586,7 @@ async def fetch_youtube_channels_search(
                 collected.setdefault(r["sec_uid"], r)
 
         page.on("response", on_response)
-        await page.goto(target_url, wait_until="domcontentloaded", timeout=40000)
+        await _goto_youtube(page, target_url, identity=identity)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2000)
 
@@ -600,7 +623,7 @@ async def fetch_youtube_video_detail(
         return None, "invalid_video_ref:请输入有效的 YouTube 视频链接或 ID"
 
     async with open_youtube_page(mgr, identity, headed=False, block_media=block_media) as page:
-        await page.goto(ref.watch_url, wait_until="domcontentloaded", timeout=40000)
+        await _goto_youtube(page, ref.watch_url, identity=identity)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2200)
 
@@ -647,7 +670,7 @@ async def fetch_youtube_comments(
                 collected.setdefault(row["comment_id"], row)
 
         page.on("response", on_response)
-        await page.goto(ref.watch_url, wait_until="domcontentloaded", timeout=40000)
+        await _goto_youtube(page, ref.watch_url, identity=identity)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2200)
 
@@ -731,7 +754,7 @@ async def fetch_youtube_subscriptions(
     """在账号隔离浏览器中抓取当前账号已订阅频道列表 (`/feed/channels`)。"""
     collected: Dict[str, Dict[str, Any]] = {}
     async with open_youtube_page(mgr, identity, headed=False, block_media=block_media) as page:
-        await page.goto(SUBSCRIPTIONS_URL, wait_until="domcontentloaded", timeout=40000)
+        await _goto_youtube(page, SUBSCRIPTIONS_URL, identity=identity)
         await _dismiss_consent_if_present(page)
         await human_wait(page, 2200)
 
