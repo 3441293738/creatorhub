@@ -1348,6 +1348,18 @@
     if (method === "POST" && (url.pathname === "/api/diagnostics/open-dir" || url.pathname === "/api/diagnostics/clear-logs")) {
       return new Response(JSON.stringify({ ok: true, cleared: 2, log_dir: "./logs" }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
+    if (url.pathname === "/api/announcements" || url.pathname === "/api/announcements/refresh" || url.pathname === "/api/announcements/read") {
+      return new Response(JSON.stringify({
+        ok: true,
+        use_bundled: true,
+        app_version: "0.9.1 (demo)",
+        source: "bundled",
+        remote_enabled: false,
+        remote_status: "disabled",
+        remote_error: "",
+        read_state: { last_seen_seq: 0, last_seen_revision: "", read_ids: [] },
+      }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
     if (method === "POST" && url.pathname === "/api/youtube/channels") {
       return new Response(JSON.stringify({
         items: [

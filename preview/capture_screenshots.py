@@ -140,7 +140,7 @@ def capture() -> None:
                                     if response.status >= 400 else None)
                             page.clock.set_fixed_time(CAPTURE_TIME)
                             page.goto(origin, wait_until="networkidle")
-                            page.get_by_role("button", name="关闭新手向导", exact=True).click()
+                            page.get_by_role("button", name="关闭公告", exact=True).click()
                             page.locator(".wb-attention").wait_for()
                             page.wait_for_function("document.querySelector('#stat-acc').textContent === '1'")
                             page.wait_for_function("document.querySelector('[data-overview-state=active]').textContent === '1'")

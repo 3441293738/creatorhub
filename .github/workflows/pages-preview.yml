@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "app/announcements.json"
       - "app/web/**"
       - "assets/screenshots/**"
       - "guide/**"

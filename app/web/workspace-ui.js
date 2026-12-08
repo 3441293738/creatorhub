@@ -77,6 +77,17 @@
       button.addEventListener("click", () => { commandNavigated = true; dialog.close(); switchTab(name, true); byId("page-title").focus({ preventScroll: true }); });
       results.append(button);
     });
+    if (!query || "系统公告 公告 更新日志 注意事项 风控建议 小红书草稿".toLocaleLowerCase().includes(query)) {
+      const button = document.createElement("button");
+      button.className = "command-result"; button.type = "button";
+      button.innerHTML = '<svg aria-hidden="true"><use href="#i-megaphone"/></svg><span><b>系统公告与使用注意事项</b><small>查看近期版本更新内容与账号风控必读提醒</small></span>';
+      button.addEventListener("click", () => {
+        commandNavigated = true;
+        dialog.close();
+        globalThis.CreatorHubWorkbench?.openAnnouncements?.();
+      });
+      results.append(button);
+    }
     if (!results.children.length) {
       const empty = document.createElement("p");
       empty.className = "command-empty"; empty.setAttribute("role", "status");

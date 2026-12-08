@@ -80,6 +80,9 @@ def build(destination: Path) -> None:
     (destination / "index.html").write_text(html, encoding="utf-8")
     shutil.copy2(SOURCE / "app.js", destination / "app.js")
     shutil.copy2(PREVIEW / "demo-api.js", destination / "demo-api.js")
+    announcements_file = ROOT / "app" / "announcements.json"
+    if announcements_file.is_file():
+        shutil.copy2(announcements_file, destination / "announcements.json")
     build_guide(destination / "guide")
     (destination / ".nojekyll").write_text("", encoding="utf-8")
 
