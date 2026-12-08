@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import urlsplit
 import json
 
@@ -63,6 +64,7 @@ async def _instagram_native_share(
     save_thumbnail: bool,
     proxy: str,
     user_agent: str,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict | None:
     """使用 InstagramClient 直连解析单图 / 轮播 / Reels 并下载无水印原片。"""
     state_text = ""
@@ -142,6 +144,15 @@ async def _instagram_native_share(
     target_root = output_root / "instagram"
     dl_ua = acc_ua or app_runtime.cfg.engine.user_agent
     dl_timeout = max(30.0, float(app_runtime.cfg.engine.download_timeout_seconds))
+    if on_progress is not None:
+        try:
+            on_progress({
+                "status": "downloading",
+                "title": str(metadata.get("title") or aweme.aweme_id)[:160],
+                "phase_label": "开始下载 Instagram 媒体",
+            })
+        except Exception:
+            pass
     downloader = Downloader(
         str(target_root),
         dl_ua,
@@ -154,6 +165,7 @@ async def _instagram_native_share(
         user_agent=dl_ua,
         referer="https://www.instagram.com/",
         save_cover=bool(save_thumbnail),
+        on_progress=on_progress,
     )
     if not ok:
         raise ShareDownloadError(f"Instagram 媒体下载失败: {dl_err}")
@@ -234,6 +246,7 @@ async def _twitter_native_share(
     save_thumbnail: bool,
     proxy: str,
     user_agent: str,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict | None:
     """使用 TwitterClient Syndication 直连（及账号浏览器回退）解析推文视频/多图原图并下载。"""
     state_text = ""
@@ -311,6 +324,15 @@ async def _twitter_native_share(
     target_root = output_root / "twitter"
     dl_ua = acc_ua or app_runtime.cfg.engine.user_agent
     dl_timeout = max(30.0, float(app_runtime.cfg.engine.download_timeout_seconds))
+    if on_progress is not None:
+        try:
+            on_progress({
+                "status": "downloading",
+                "title": str(metadata.get("title") or aweme.aweme_id)[:160],
+                "phase_label": "开始下载 X (Twitter) 媒体",
+            })
+        except Exception:
+            pass
     downloader = Downloader(str(target_root), dl_ua, timeout=dl_timeout)
     ok, saved_path, dl_err = await downloader.download_aweme(
         aweme,
@@ -319,6 +341,7 @@ async def _twitter_native_share(
         user_agent=dl_ua,
         referer="https://x.com/",
         save_cover=bool(save_thumbnail),
+        on_progress=on_progress,
     )
     if not ok:
         raise ShareDownloadError(f"X (Twitter) 媒体下载失败: {dl_err}")
@@ -399,6 +422,7 @@ async def _facebook_native_share(
     save_thumbnail: bool,
     proxy: str,
     user_agent: str,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict | None:
     """使用 FacebookClient SSR 解析（及隔离浏览器 GraphQL 回退）下载 Facebook 帖子 / 视频 / Reels 媒体。"""
     state_text = ""
@@ -475,6 +499,15 @@ async def _facebook_native_share(
     target_root = output_root / "facebook"
     dl_ua = acc_ua or app_runtime.cfg.engine.user_agent
     dl_timeout = max(30.0, float(app_runtime.cfg.engine.download_timeout_seconds))
+    if on_progress is not None:
+        try:
+            on_progress({
+                "status": "downloading",
+                "title": str(metadata.get("title") or aweme.aweme_id)[:160],
+                "phase_label": "开始下载 Facebook 媒体",
+            })
+        except Exception:
+            pass
     downloader = Downloader(str(target_root), dl_ua, timeout=dl_timeout)
     ok, saved_path, dl_err = await downloader.download_aweme(
         aweme,
@@ -483,6 +516,7 @@ async def _facebook_native_share(
         user_agent=dl_ua,
         referer="https://www.facebook.com/",
         save_cover=bool(save_thumbnail),
+        on_progress=on_progress,
     )
     if not ok:
         raise ShareDownloadError(f"Facebook 媒体下载失败: {dl_err}")
@@ -638,6 +672,7 @@ async def _xhs_native_share(
     save_metadata: bool,
     save_thumbnail: bool,
     proxy: str,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict | None:
     """Read XHS note metadata in the selected account browser, then fetch CDN media."""
     if account_id is None:
@@ -722,12 +757,26 @@ async def _xhs_native_share(
             "warnings": [],
         }
 
+    if on_progress is not None:
+        try:
+            on_progress({
+                "status": "downloading",
+                "title": str(metadata.get("title") or aweme.aweme_id)[:160],
+                "phase_label": "开始下载小红书媒体",
+            })
+        except Exception:
+            pass
     downloader = Downloader(
         str(output_root), actual_ua,
         timeout=max(30.0, app_runtime.cfg.engine.download_timeout_seconds),
     )
     ok, _local_path, error = await downloader.download_aweme(
-        aweme, base_dir=str(output_root), proxy=dl_proxy, save_cover=bool(save_thumbnail))
+        aweme,
+        base_dir=str(output_root),
+        proxy=dl_proxy,
+        save_cover=bool(save_thumbnail),
+        on_progress=on_progress,
+    )
     if not ok:
         raise ShareDownloadError(error or "小红书媒体下载失败")
 
@@ -802,6 +851,7 @@ async def _rednote_native_share(
     save_metadata: bool,
     save_thumbnail: bool,
     proxy: str,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict | None:
     """Read Rednote (海外小红书) note metadata in the selected account session, then fetch CDN media."""
     if account_id is None:
@@ -892,6 +942,15 @@ async def _rednote_native_share(
             "warnings": [],
         }
 
+    if on_progress is not None:
+        try:
+            on_progress({
+                "status": "downloading",
+                "title": str(metadata.get("title") or aweme.aweme_id)[:160],
+                "phase_label": "开始下载海外小红书媒体",
+            })
+        except Exception:
+            pass
     downloader = Downloader(
         str(output_root), actual_ua,
         timeout=max(30.0, app_runtime.cfg.engine.download_timeout_seconds),
@@ -900,6 +959,7 @@ async def _rednote_native_share(
         aweme, base_dir=str(output_root), proxy=acc_proxy or "",
         referer="https://www.rednote.com/",
         save_cover=bool(save_thumbnail),
+        on_progress=on_progress,
     )
     if not ok:
         raise ShareDownloadError(error or "海外小红书媒体下载失败")

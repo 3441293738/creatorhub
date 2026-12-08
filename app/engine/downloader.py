@@ -106,16 +106,21 @@ class Downloader:
             eta = None
             if sum_total > sum_written and sum_speed > 0:
                 eta = max(1, int((sum_total - sum_written) / sum_speed))
+            elif total_items == 1 and entry.get("eta_seconds") is not None:
+                eta = int(entry["eta_seconds"])
+            payload: dict[str, Any] = {
+                "phase": entry.get("phase") or "downloading",
+                "phase_label": entry.get("phase_label") or "正在下载媒体",
+                "downloaded_bytes": sum_written,
+                "total_bytes": sum_total if len(item_progress) >= total_items or total_items == 1 else 0,
+                "speed_bps": sum_speed if sum_speed > 0 else None,
+                "eta_seconds": eta,
+                "media_count": total_items,
+            }
+            if total_items == 1 and entry.get("percent") is not None:
+                payload["percent"] = float(entry["percent"])
             try:
-                on_progress({
-                    "phase": entry.get("phase") or "downloading",
-                    "phase_label": entry.get("phase_label") or "正在下载媒体",
-                    "downloaded_bytes": sum_written,
-                    "total_bytes": sum_total if len(item_progress) >= total_items or total_items == 1 else 0,
-                    "speed_bps": sum_speed if sum_speed > 0 else None,
-                    "eta_seconds": eta,
-                    "media_count": total_items,
-                })
+                on_progress(payload)
             except Exception:
                 pass
 
@@ -396,6 +401,7 @@ class Downloader:
         """通过 yt-dlp + 内置 FFmpeg 下载并无损封装 YouTube 高清音视频流。"""
         import shutil
         import tempfile
+        from ..netfp import curl_proxy_url
         from ..runtime_tools import find_ffmpeg, find_node
 
         try:
@@ -411,12 +417,23 @@ class Downloader:
             node = find_node()
             q = str(quality or "highest").strip().lower()
             if ff:
+                # 优先选择直连 HTTP(S) DASH 音视频流，规避 f616 等上百片 HLS(m3u8) 流拖慢下载；不可用时平滑回退
                 if q == "lowest":
-                    fmt = "worstvideo[ext=mp4]+worstaudio[ext=m4a]/worst[ext=mp4]/worst"
+                    fmt = (
+                        "worstvideo[ext=mp4][protocol^=http]+worstaudio[ext=m4a][protocol^=http]/"
+                        "worstvideo[ext=mp4]+worstaudio[ext=m4a]/worst[ext=mp4]/worst"
+                    )
                 elif q.isdigit():
-                    fmt = f"bestvideo[height<={q}][ext=mp4]+bestaudio[ext=m4a]/best[height<={q}][ext=mp4]/best[height<={q}]/best"
+                    fmt = (
+                        f"bestvideo[height<={q}][ext=mp4][protocol^=http]+bestaudio[ext=m4a][protocol^=http]/"
+                        f"bestvideo[height<={q}][ext=mp4]+bestaudio[ext=m4a]/"
+                        f"best[height<={q}][ext=mp4]/best[height<={q}]/best"
+                    )
                 else:
-                    fmt = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+                    fmt = (
+                        "bestvideo[ext=mp4][protocol^=http]+bestaudio[ext=m4a][protocol^=http]/"
+                        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+                    )
             else:
                 # 环境中无 FFmpeg 时必须选择单流音视频封装格式，避免 yt-dlp 合并报错
                 if q == "lowest":
@@ -435,8 +452,13 @@ class Downloader:
                 "no_color": True,
                 "noprogress": True,
                 "noplaylist": True,
-                "retries": 2,
+                "retries": 3,
+                "fragment_retries": 3,
+                "continuedl": True,
+                "concurrent_fragment_downloads": 4,
                 "socket_timeout": 30,
+                # 显式传入空字符串防止无代理时隐式读取宿主机环境变量代理；socks5 自动转为 socks5h
+                "proxy": curl_proxy_url(proxy) if proxy else "",
             }
             if on_progress is not None:
                 def _yt_hook(d: dict[str, Any]) -> None:
@@ -444,22 +466,66 @@ class Downloader:
                     dl = int(d.get("downloaded_bytes") or 0)
                     tot = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
                     spd = float(d.get("speed") or 0.0)
-                    on_progress({
-                        "written": dl,
-                        "total": tot,
-                        "speed_bps": spd,
-                        "phase": "downloading" if st == "downloading" else "muxing",
-                        "phase_label": "正在下载 YouTube 流" if st == "downloading" else "正在封装 MP4",
-                    })
+                    raw_eta = d.get("eta")
+                    eta_sec = int(raw_eta) if raw_eta is not None and float(raw_eta) >= 0 else None
+                    frag_idx = int(d.get("fragment_index") or 0)
+                    frag_cnt = int(d.get("fragment_count") or 0)
+                    info_d = d.get("info_dict") if isinstance(d.get("info_dict"), dict) else {}
+                    vcodec = str(info_d.get("vcodec") or "")
+                    acodec = str(info_d.get("acodec") or "")
+                    if vcodec and vcodec != "none" and acodec == "none":
+                        stream_kind = "视频流"
+                    elif acodec and acodec != "none" and vcodec == "none":
+                        stream_kind = "音频流"
+                    else:
+                        stream_kind = "媒体流"
+                    pct: float | None = None
+                    if tot > 0:
+                        pct = round(min(99.5, (dl * 100.0) / tot), 1)
+                    elif frag_cnt > 0 and frag_idx > 0:
+                        pct = round(min(99.5, (frag_idx * 100.0) / frag_cnt), 1)
+                        if dl > 0:
+                            tot = max(dl, int(dl * frag_cnt / frag_idx))
+                    frag_note = f" ({frag_idx}/{frag_cnt}片)" if frag_cnt > 1 and frag_idx > 0 else ""
+                    if st == "downloading":
+                        upd: dict[str, Any] = {
+                            "written": dl,
+                            "total": tot,
+                            "speed_bps": spd,
+                            "eta_seconds": eta_sec,
+                            "phase": "downloading",
+                            "phase_label": f"正在下载 YouTube {stream_kind}{frag_note}",
+                        }
+                        if pct is not None:
+                            upd["percent"] = pct
+                        on_progress(upd)
+                    elif st == "finished":
+                        on_progress({
+                            "written": dl or tot,
+                            "total": tot or dl,
+                            "speed_bps": 0.0,
+                            "eta_seconds": None,
+                            "phase": "muxing",
+                            "phase_label": f"YouTube {stream_kind}已下载，准备合流",
+                        })
                 def _yt_pp_hook(d: dict[str, Any]) -> None:
                     if d.get("status") == "started":
                         on_progress({
                             "phase": "muxing",
                             "phase_label": "正在 FFmpeg 无损合流",
                             "speed_bps": 0.0,
+                            "eta_seconds": None,
                         })
                 base_opts["progress_hooks"] = [_yt_hook]
                 base_opts["postprocessor_hooks"] = [_yt_pp_hook]
+                on_progress({
+                    "written": 0,
+                    "total": 0,
+                    "speed_bps": 0.0,
+                    "eta_seconds": None,
+                    "phase": "downloading",
+                    "phase_label": "正在解析 YouTube 媒体流",
+                })
             if ff:
                 # imageio-ffmpeg 可执行文件名通常带版本后缀（如 ffmpeg-win-x86_64-v7.1.exe），
                 # 必须传完整文件路径而非父目录，否则 yt-dlp 只认目录里的 ffmpeg.exe。
@@ -467,8 +533,6 @@ class Downloader:
                 base_opts["merge_output_format"] = "mp4"
             if node:
                 base_opts["js_runtimes"] = {"node": {"path": str(node)}}
-            if proxy:
-                base_opts["proxy"] = proxy
 
             # 依次尝试：
             # 1) 默认客户端（无 PO Token 限制的视频 / Shorts 可直接拿到高清 DASH 并由 FFmpeg 无损合流）；

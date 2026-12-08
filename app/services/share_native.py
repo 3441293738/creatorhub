@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Callable
 import json
 import re
 
@@ -118,6 +119,7 @@ async def _douyin_native_share(
     save_thumbnail: bool,
     proxy: str,
     user_agent: str,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict | None:
     """按读取模式复用所选账号，解析视频、图文和短链。
 
@@ -246,13 +248,26 @@ async def _douyin_native_share(
             "warnings": warnings,
         }
 
+    if on_progress is not None:
+        try:
+            on_progress({
+                "status": "downloading",
+                "title": str(metadata.get("title") or aweme.aweme_id)[:160],
+                "phase_label": "开始下载抖音媒体",
+            })
+        except Exception:
+            pass
     downloader = Downloader(
         str(output_root),
         download_ua,
         timeout=max(30.0, app_runtime.cfg.engine.request_timeout_seconds),
     )
     ok, _local_path, error = await downloader.download_aweme(
-        aweme, base_dir=str(output_root), proxy=proxy, save_cover=bool(save_thumbnail)
+        aweme,
+        base_dir=str(output_root),
+        proxy=proxy,
+        save_cover=bool(save_thumbnail),
+        on_progress=on_progress,
     )
     if not ok:
         raise ShareDownloadError(error or "抖音媒体下载失败")

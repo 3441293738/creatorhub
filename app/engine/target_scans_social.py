@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+import asyncio
 import json
+import random
 
 from sqlmodel import select
 
-from app.browser import fetch_bili_videos, fetch_facebook_comments, fetch_facebook_search, fetch_facebook_user_posts, fetch_ig_posts, fetch_twitter_comments, fetch_twitter_search, fetch_twitter_user_tweets, fetch_youtube_channel_videos, fetch_youtube_comments, fetch_youtube_search
+from app.browser import fetch_bili_videos, fetch_facebook_comments, fetch_facebook_search, fetch_facebook_user_posts, fetch_ig_posts, fetch_twitter_comments, fetch_twitter_search, fetch_twitter_user_tweets, fetch_youtube_channel_videos, fetch_youtube_comments, fetch_youtube_search, fetch_youtube_video_detail
 from app.db import get_session
-from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_fetch_item_cap, _monitor_strategy, _should_download_monitor_aweme, _utc_ts
+from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_fetch_item_cap, _monitor_strategy, _should_download_monitor_aweme, _utc_ts, log
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.bilibili import BilibiliClient, cookie_map_from_state as bili_cookie_map, parse_bili_aweme
 from app.platforms.douyin.extract import Aweme
@@ -16,12 +18,79 @@ from app.platforms.facebook import FacebookClient, get_slot_operation, parse_fac
 from app.platforms.instagram import InstagramClient, parse_ig_aweme
 from app.platforms.twitter import TwitterClient, parse_twitter_aweme
 from app.platforms.youtube import YouTubeClient, cookie_map_from_state as yt_cookie_map, parse_youtube_aweme, video_url as yt_video_url
+from app.progress_hub import progress_hub
 from app.risk import RiskCategory, classify_platform_error
 from app.services import thumb_cache
 from app.settings import get_setting
 
 
 class SocialTargetScanMixin:
+    @staticmethod
+    def _sync_social_target_profile(target_id: int, author_name: str, author_avatar: str) -> tuple[str, str]:
+        """拿到频道/作者资料后立即回填目标昵称与头像，便于实时入库记录展示正确来源名。"""
+        target_name = ""
+        target_avatar = ""
+        if not author_name and not author_avatar:
+            return target_name, target_avatar
+        with get_session() as s:
+            t = s.get(MonitorTarget, target_id)
+            if t:
+                changed = False
+                if author_name and (not t.nickname or t.nickname == t.sec_uid):
+                    t.nickname = author_name
+                    changed = True
+                if author_avatar and not t.avatar:
+                    t.avatar = author_avatar
+                    changed = True
+                target_name = t.nickname or t.sec_uid
+                target_avatar = t.avatar or ""
+                if changed:
+                    s.add(t)
+                    s.commit()
+        return target_name, target_avatar
+
+    @staticmethod
+    def _persist_social_records(
+        records: list[tuple[ContentRecord, Aweme, bool]],
+        *,
+        target_id: int,
+        platform: str,
+        proxy: str,
+        total_saved: int,
+        processed: int = 0,
+        total_candidates: int = 0,
+        phase_label: str = "",
+    ) -> None:
+        """将刚解析完的一条或一批监控作品立即写入数据库，并通知活动进度中心触发前端实时刷新。"""
+        if not records:
+            return
+        with get_session() as s:
+            for rec, _, _ in records:
+                s.add(rec)
+            s.commit()
+            for rec, _, _ in records:
+                s.refresh(rec)
+        covers = [aw.cover for _, aw, dl in records if aw.cover and not dl]
+        if covers:
+            thumb_cache.schedule_thumb_prewarm(covers, platform=platform, proxy=proxy)
+        fields: dict[str, object] = {
+            "detail": f"已实时入库 {total_saved} 条",
+            "metrics": {"saved": total_saved},
+        }
+        if phase_label:
+            fields["phase"] = "enriching"
+            fields["phase_label"] = phase_label
+        if total_candidates > 0:
+            fields["determinate"] = True
+            fields["current"] = min(processed, total_candidates)
+            fields["total"] = total_candidates
+            fields["unit"] = "items"
+        progress_hub.update_if_exists(
+            f"monitor_scan:{target_id}",
+            immediate=True,
+            **fields,
+        )
+
     async def _scan_bilibili_target_locked(self, target_id: int) -> dict:
         with get_session() as s:
             target = s.get(MonitorTarget, target_id)
@@ -134,11 +203,13 @@ class SocialTargetScanMixin:
             else:
                 candidates = [a for a in candidates if not a.create_time or a.create_time >= scan_since]
 
+            self._sync_social_target_profile(target_id, author_name, author_avatar)
             new_records = []
             filtered_count = 0
             from app.pacing import PagePacer as _BiliPlayPacer
             play_pacer = _BiliPlayPacer(0.45, long_pause_every=(5, 8), long_pause_range=(1.2, 2.5))
-            for aw in candidates:
+            total_cands = len(candidates)
+            for cand_idx, aw in enumerate(candidates, start=1):
                 if not _monitor_content_matches(aw, strategy):
                     filtered_count += 1
                     continue
@@ -194,12 +265,21 @@ class SocialTargetScanMixin:
                         else ""
                     ),
                 )
-                new_records.append((rec, aw, bool(should_download and aw.medias)))
+                item_tuple = (rec, aw, bool(should_download and aw.medias))
+                new_records.append(item_tuple)
+                self._persist_social_records(
+                    [item_tuple],
+                    target_id=target_id,
+                    platform="bilibili",
+                    proxy=proxy,
+                    total_saved=len(new_records),
+                    processed=cand_idx,
+                    total_candidates=total_cands,
+                    phase_label=f"正在读取稿件详情 ({cand_idx}/{total_cands})",
+                )
 
         target_name = ""
         with get_session() as s:
-            for rec, _, _ in new_records:
-                s.add(rec)
             t = s.get(MonitorTarget, target_id)
             if t:
                 t.last_scan_at = datetime.utcnow()
@@ -214,35 +294,28 @@ class SocialTargetScanMixin:
             else:
                 target_avatar = ""
             s.commit()
-            for rec, _, _ in new_records:
-                s.refresh(rec)
 
-        thumb_cache.schedule_thumb_prewarm(
-            [target_avatar, *(aw.cover for _, aw, dl in new_records if aw.cover and not dl)],
-            platform="bilibili",
-            proxy=proxy,
-        )
+        if target_avatar:
+            thumb_cache.schedule_thumb_prewarm([target_avatar], platform="bilibili", proxy=proxy)
 
         dl_cookies = bili_cookie_map(state) if state else None
-        for rec, aw, should_download in new_records:
-            if not should_download:
-                continue
-            ok, path, dl_err = await self.downloader.download_aweme(
-                aw,
-                base_dir,
-                self._dl_proxy(proxy),
-                user_agent=ua,
-                cookies=dl_cookies,
-                referer=aw.source_url or "https://www.bilibili.com/",
-            )
-            with get_session() as s:
-                r = s.get(ContentRecord, rec.id)
-                if r:
-                    r.download_status = "done" if ok else "failed"
-                    r.local_path = path
-                    r.error = dl_err
-                    s.add(r)
-                    s.commit()
+        await self._run_monitor_downloads(
+            target_id,
+            [
+                {
+                    "record_id": rec.id,
+                    "aweme": aw,
+                    "base_dir": base_dir,
+                    "proxy": proxy,
+                    "user_agent": ua,
+                    "cookies": dl_cookies,
+                    "referer": aw.source_url or "https://www.bilibili.com/",
+                }
+                for rec, aw, should_download in new_records
+                if should_download and rec.id is not None
+            ],
+            total_new=len(new_records),
+        )
 
         if not first_scan and new_records:
             await self._notify_new(target_name, [aw for _, aw, _ in new_records])
@@ -400,9 +473,11 @@ class SocialTargetScanMixin:
             else:
                 candidates = [a for a in candidates if not a.create_time or a.create_time >= scan_since]
 
+            self._sync_social_target_profile(target_id, author_name, author_avatar)
             new_records = []
             filtered_count = 0
-            for aw in candidates:
+            total_cands = len(candidates)
+            for cand_idx, aw in enumerate(candidates, start=1):
                 if not _monitor_content_matches(aw, strategy):
                     filtered_count += 1
                     continue
@@ -450,12 +525,21 @@ class SocialTargetScanMixin:
                         else ""
                     ),
                 )
-                new_records.append((rec, aw, bool(should_download and aw.medias)))
+                item_tuple = (rec, aw, bool(should_download and aw.medias))
+                new_records.append(item_tuple)
+                self._persist_social_records(
+                    [item_tuple],
+                    target_id=target_id,
+                    platform="instagram",
+                    proxy=proxy,
+                    total_saved=len(new_records),
+                    processed=cand_idx,
+                    total_candidates=total_cands,
+                    phase_label=f"正在读取作品详情 ({cand_idx}/{total_cands})",
+                )
 
         target_name = ""
         with get_session() as s:
-            for rec, _, _ in new_records:
-                s.add(rec)
             t = s.get(MonitorTarget, target_id)
             if t:
                 t.last_scan_at = datetime.utcnow()
@@ -470,33 +554,26 @@ class SocialTargetScanMixin:
             else:
                 target_avatar = ""
             s.commit()
-            for rec, _, _ in new_records:
-                s.refresh(rec)
 
-        thumb_cache.schedule_thumb_prewarm(
-            [target_avatar, *(aw.cover for _, aw, dl in new_records if aw.cover and not dl)],
-            platform="instagram",
-            proxy=proxy,
+        if target_avatar:
+            thumb_cache.schedule_thumb_prewarm([target_avatar], platform="instagram", proxy=proxy)
+
+        await self._run_monitor_downloads(
+            target_id,
+            [
+                {
+                    "record_id": rec.id,
+                    "aweme": aw,
+                    "base_dir": base_dir,
+                    "proxy": proxy,
+                    "user_agent": ua,
+                    "referer": "https://www.instagram.com/",
+                }
+                for rec, aw, should_download in new_records
+                if should_download and rec.id is not None
+            ],
+            total_new=len(new_records),
         )
-
-        for rec, aw, should_download in new_records:
-            if not should_download:
-                continue
-            ok, path, dl_err = await self.downloader.download_aweme(
-                aw,
-                base_dir,
-                self._dl_proxy(proxy),
-                user_agent=ua,
-                referer="https://www.instagram.com/",
-            )
-            with get_session() as s:
-                r = s.get(ContentRecord, rec.id)
-                if r:
-                    r.download_status = "done" if ok else "failed"
-                    r.local_path = path
-                    r.error = dl_err
-                    s.add(r)
-                    s.commit()
 
         if not first_scan and new_records:
             await self._notify_new(target_name, [aw for _, aw, _ in new_records])
@@ -742,10 +819,12 @@ class SocialTargetScanMixin:
             locale=getattr(identity, "locale", "") or "en-US",
             timeout=self.cfg.engine.request_timeout_seconds,
         )
+        self._sync_social_target_profile(target_id, author_name, author_avatar)
         new_records = []
         filtered_count = 0
+        total_cands = len(candidates)
         async with tcli.session_scope():
-            for aw in candidates:
+            for cand_idx, aw in enumerate(candidates, start=1):
                 if not _monitor_content_matches(aw, strategy):
                     filtered_count += 1
                     continue
@@ -794,12 +873,21 @@ class SocialTargetScanMixin:
                     download_status=dl_status,
                     error="",
                 )
-                new_records.append((rec, aw, bool(should_download and aw.medias)))
+                item_tuple = (rec, aw, bool(should_download and aw.medias))
+                new_records.append(item_tuple)
+                self._persist_social_records(
+                    [item_tuple],
+                    target_id=target_id,
+                    platform="twitter",
+                    proxy=proxy,
+                    total_saved=len(new_records),
+                    processed=cand_idx,
+                    total_candidates=total_cands,
+                    phase_label=f"正在读取推文详情 ({cand_idx}/{total_cands})",
+                )
 
         target_name = ""
         with get_session() as s:
-            for rec, _, _ in new_records:
-                s.add(rec)
             t = s.get(MonitorTarget, target_id)
             if t:
                 t.last_scan_at = datetime.utcnow()
@@ -814,33 +902,26 @@ class SocialTargetScanMixin:
             else:
                 target_avatar = ""
             s.commit()
-            for rec, _, _ in new_records:
-                s.refresh(rec)
 
-        thumb_cache.schedule_thumb_prewarm(
-            [target_avatar, *(aw.cover for _, aw, dl in new_records if aw.cover and not dl)],
-            platform="twitter",
-            proxy=proxy,
+        if target_avatar:
+            thumb_cache.schedule_thumb_prewarm([target_avatar], platform="twitter", proxy=proxy)
+
+        await self._run_monitor_downloads(
+            target_id,
+            [
+                {
+                    "record_id": rec.id,
+                    "aweme": aw,
+                    "base_dir": base_dir,
+                    "proxy": proxy,
+                    "user_agent": ua,
+                    "referer": "https://x.com/",
+                }
+                for rec, aw, should_download in new_records
+                if should_download and rec.id is not None
+            ],
+            total_new=len(new_records),
         )
-
-        for rec, aw, should_download in new_records:
-            if not should_download:
-                continue
-            ok, path, dl_err = await self.downloader.download_aweme(
-                aw,
-                base_dir,
-                self._dl_proxy(proxy),
-                user_agent=ua,
-                referer="https://x.com/",
-            )
-            with get_session() as s:
-                r = s.get(ContentRecord, rec.id)
-                if r:
-                    r.download_status = "done" if ok else "failed"
-                    r.local_path = path
-                    r.error = dl_err
-                    s.add(r)
-                    s.commit()
 
         if not first_scan and new_records:
             await self._notify_new(target_name, [aw for _, aw, _ in new_records])
@@ -1187,10 +1268,12 @@ class SocialTargetScanMixin:
             proxy=proxy,
             timeout=self.cfg.engine.request_timeout_seconds,
         )
+        self._sync_social_target_profile(target_id, author_name, author_avatar)
         new_records = []
         filtered_count = 0
+        total_cands = len(candidates)
         async with fcli.session_scope():
-            for aw in candidates:
+            for cand_idx, aw in enumerate(candidates, start=1):
                 if not _monitor_content_matches(aw, strategy):
                     filtered_count += 1
                     continue
@@ -1237,12 +1320,21 @@ class SocialTargetScanMixin:
                     download_status=dl_status,
                     error="",
                 )
-                new_records.append((rec, aw, bool(should_download and aw.medias)))
+                item_tuple = (rec, aw, bool(should_download and aw.medias))
+                new_records.append(item_tuple)
+                self._persist_social_records(
+                    [item_tuple],
+                    target_id=target_id,
+                    platform="facebook",
+                    proxy=proxy,
+                    total_saved=len(new_records),
+                    processed=cand_idx,
+                    total_candidates=total_cands,
+                    phase_label=f"正在读取帖子详情 ({cand_idx}/{total_cands})",
+                )
 
         target_name = ""
         with get_session() as s:
-            for rec, _, _ in new_records:
-                s.add(rec)
             t = s.get(MonitorTarget, target_id)
             if t:
                 t.last_scan_at = datetime.utcnow()
@@ -1257,33 +1349,26 @@ class SocialTargetScanMixin:
             else:
                 target_avatar = ""
             s.commit()
-            for rec, _, _ in new_records:
-                s.refresh(rec)
 
-        thumb_cache.schedule_thumb_prewarm(
-            [target_avatar, *(aw.cover for _, aw, dl in new_records if aw.cover and not dl)],
-            platform="facebook",
-            proxy=proxy,
+        if target_avatar:
+            thumb_cache.schedule_thumb_prewarm([target_avatar], platform="facebook", proxy=proxy)
+
+        await self._run_monitor_downloads(
+            target_id,
+            [
+                {
+                    "record_id": rec.id,
+                    "aweme": aw,
+                    "base_dir": base_dir,
+                    "proxy": proxy,
+                    "user_agent": ua,
+                    "referer": "https://www.facebook.com/",
+                }
+                for rec, aw, should_download in new_records
+                if should_download and rec.id is not None
+            ],
+            total_new=len(new_records),
         )
-
-        for rec, aw, should_download in new_records:
-            if not should_download:
-                continue
-            ok, path, dl_err = await self.downloader.download_aweme(
-                aw,
-                base_dir,
-                self._dl_proxy(proxy),
-                user_agent=ua,
-                referer="https://www.facebook.com/",
-            )
-            with get_session() as s:
-                r = s.get(ContentRecord, rec.id)
-                if r:
-                    r.download_status = "done" if ok else "failed"
-                    r.local_path = path
-                    r.error = dl_err
-                    s.add(r)
-                    s.commit()
 
         if not first_scan and new_records:
             await self._notify_new(target_name, [aw for _, aw, _ in new_records])
@@ -1453,6 +1538,179 @@ class SocialTargetScanMixin:
             rows = [c for c in rows if not c.get("reply_to")]
         return rows[:max_count], ("" if rows or err == "empty" else err), source
 
+    async def _enrich_youtube_awemes(
+        self,
+        awemes: list[Aweme],
+        *,
+        target_id: int,
+        identity=None,
+        state: str = "",
+        ua: str = "",
+        proxy: str = "",
+        quality: str = "highest",
+        yt_mode: str = "hybrid",
+        label_prefix: str = "正在补全视频点赞/评论",
+        progress_offset: int = 0,
+        progress_total: int | None = None,
+        client: YouTubeClient | None = None,
+        saved_count: int = 0,
+    ) -> dict[str, object]:
+        """受控并发补查 YouTube 视频详情页，补齐点赞数、评论数、时长与发布时间。"""
+        if not awemes:
+            return {"enriched": 0, "failed": 0, "aborted": False, "fetched_ids": set()}
+
+        batch_total = len(awemes)
+        overall_total = max(progress_offset + batch_total, int(progress_total or 0))
+        done = 0
+        enriched = 0
+        failed = 0
+        aborted = False
+        fetched_ids: set[str] = set()
+        task_key = f"monitor_scan:{target_id}"
+
+        def _report(immediate: bool = False) -> None:
+            cur = progress_offset + done
+            extra_fields: dict[str, object] = {}
+            if saved_count > 0:
+                extra_fields["detail"] = f"已实时入库 {saved_count} 条"
+                extra_fields["metrics"] = {"saved": saved_count}
+            progress_hub.update_if_exists(
+                task_key,
+                immediate=immediate,
+                phase="enriching",
+                phase_label=f"{label_prefix} ({cur}/{overall_total})",
+                determinate=True,
+                current=cur,
+                total=overall_total,
+                unit="items",
+                **extra_fields,
+            )
+
+        def _merge_detail(aw: Aweme, full_aw: Aweme) -> None:
+            aw.like_count = max(int(aw.like_count or 0), int(full_aw.like_count or 0))
+            aw.comment_count = max(int(aw.comment_count or 0), int(full_aw.comment_count or 0))
+            if not aw.duration and full_aw.duration:
+                aw.duration = full_aw.duration
+            if not aw.create_time and full_aw.create_time:
+                aw.create_time = full_aw.create_time
+
+        _report(immediate=(progress_offset == 0))
+
+        if yt_mode == "browser" and identity is not None:
+            for idx, aw in enumerate(awemes):
+                if aborted:
+                    break
+                if idx > 0:
+                    await asyncio.sleep(random.uniform(0.25, 0.55))
+                try:
+                    det, derr = await fetch_youtube_video_detail(
+                        self.browser,
+                        identity,
+                        aw.source_url or aw.aweme_id,
+                        block_media=self.cfg.engine.block_media_resources,
+                    )
+                    full_aw = (
+                        parse_youtube_aweme(det, quality=quality or "highest")
+                        if det is not None
+                        else None
+                    )
+                    if full_aw is not None:
+                        _merge_detail(aw, full_aw)
+                        fetched_ids.add(aw.aweme_id)
+                        enriched += 1
+                    elif derr:
+                        failed += 1
+                        if str(derr).startswith(("rate_limit:", "verification_required:", "logged_out:")):
+                            aborted = True
+                            log.warning(
+                                "YouTube 浏览器详情补查触发风控/登录态异常(target=%s, video=%s): %s，停止本轮剩余补查",
+                                target_id, aw.aweme_id, derr,
+                            )
+                        else:
+                            log.debug(
+                                "YouTube 浏览器详情补查失败(target=%s, video=%s): %s",
+                                target_id, aw.aweme_id, derr,
+                            )
+                except Exception as exc:
+                    failed += 1
+                    log.debug(
+                        "YouTube 浏览器详情补查异常(target=%s, video=%s): %s",
+                        target_id, aw.aweme_id, exc,
+                    )
+                finally:
+                    done += 1
+                    _report(immediate=(done == batch_total or done % 3 == 0))
+            return {
+                "enriched": enriched,
+                "failed": failed,
+                "aborted": aborted,
+                "fetched_ids": fetched_ids,
+            }
+
+        sem = asyncio.Semaphore(3)
+
+        async def _run_with_client(active_cli: YouTubeClient) -> None:
+            async def _one(idx: int, aw: Aweme) -> None:
+                nonlocal done, enriched, failed, aborted
+                if aborted:
+                    return
+                async with sem:
+                    if aborted:
+                        return
+                    if idx > 0 or progress_offset > 0:
+                        await asyncio.sleep(random.uniform(0.15, 0.42))
+                    if aborted:
+                        return
+                    try:
+                        full_aw, _det, derr = await active_cli.fetch_video_detail(
+                            aw.source_url or aw.aweme_id,
+                            quality=quality or "highest",
+                        )
+                        if full_aw is not None:
+                            _merge_detail(aw, full_aw)
+                            fetched_ids.add(aw.aweme_id)
+                            enriched += 1
+                        elif derr:
+                            failed += 1
+                            if str(derr).startswith(("rate_limit:", "verification_required:")):
+                                aborted = True
+                                log.warning(
+                                    "YouTube 详情补查触发限流/风控(target=%s, video=%s): %s，停止本轮剩余补查",
+                                    target_id, aw.aweme_id, derr,
+                                )
+                            else:
+                                log.debug(
+                                    "YouTube 详情补查失败(target=%s, video=%s): %s",
+                                    target_id, aw.aweme_id, derr,
+                                )
+                    except Exception as exc:
+                        failed += 1
+                        log.debug(
+                            "YouTube 详情补查异常(target=%s, video=%s): %s",
+                            target_id, aw.aweme_id, exc,
+                        )
+                    finally:
+                        done += 1
+                        _report(immediate=(done == batch_total or done % 3 == 0))
+
+            await asyncio.gather(*(_one(i, aw) for i, aw in enumerate(awemes)))
+
+        try:
+            if client is not None:
+                await _run_with_client(client)
+            else:
+                enrich_cli = self._make_youtube_client(identity, state=state, ua=ua, proxy=proxy)
+                async with enrich_cli.session_scope():
+                    await _run_with_client(enrich_cli)
+        except Exception as exc:
+            log.warning("YouTube 详情补查会话异常(target=%s): %s", target_id, exc)
+        return {
+            "enriched": enriched,
+            "failed": failed,
+            "aborted": aborted,
+            "fetched_ids": fetched_ids,
+        }
+
     async def _scan_youtube_target_locked(self, target_id: int) -> dict:
         """扫描单个 YouTube 频道主页监控目标（支持 Videos & Shorts 与 yt-dlp 无损下载）。"""
         with get_session() as s:
@@ -1557,42 +1815,25 @@ class SocialTargetScanMixin:
         else:
             candidates = [a for a in candidates if not a.create_time or a.create_time >= scan_since]
 
-        new_records = []
+        self._sync_social_target_profile(target_id, author_name, author_avatar)
+        new_records: list[tuple[ContentRecord, Aweme, bool]] = []
         filtered_count = 0
-        matched_awemes: list[Aweme] = []
+        needs_metric_filter = bool(strategy["min_likes"] or strategy["min_comments"])
+        pre_strategy = (
+            {**strategy, "min_likes": 0, "min_comments": 0}
+            if needs_metric_filter
+            else strategy
+        )
+        pre_matched: list[Aweme] = []
         for aw in candidates:
-            if not _monitor_content_matches(aw, strategy):
+            if not _monitor_content_matches(aw, pre_strategy):
                 filtered_count += 1
                 continue
-            if strategy["max_items"] and len(matched_awemes) >= strategy["max_items"]:
+            if not needs_metric_filter and strategy["max_items"] and len(pre_matched) >= strategy["max_items"]:
                 break
-            matched_awemes.append(aw)
+            pre_matched.append(aw)
 
-        # YouTube 搜索/频道列表页不返回点赞数与总评论数，对本次命中的新视频补查详情页元数据
-        need_enrich = [aw for aw in matched_awemes if aw.like_count == 0 or aw.comment_count == 0]
-        if need_enrich:
-            enrich_cli = self._make_youtube_client(identity, state=state, ua=ua, proxy=proxy)
-            try:
-                async with enrich_cli.session_scope():
-                    for aw in need_enrich[:20]:
-                        try:
-                            full_aw, _det, _err = await enrich_cli.fetch_video_detail(
-                                aw.source_url or aw.aweme_id,
-                                quality=quality or "highest",
-                            )
-                            if full_aw is not None:
-                                aw.like_count = max(aw.like_count, full_aw.like_count)
-                                aw.comment_count = max(aw.comment_count, full_aw.comment_count)
-                                if not aw.duration and full_aw.duration:
-                                    aw.duration = full_aw.duration
-                                if not aw.create_time and full_aw.create_time:
-                                    aw.create_time = full_aw.create_time
-                        except Exception:
-                            continue
-            except Exception:
-                pass
-
-        for aw in matched_awemes:
+        def _build_yt_record(aw: Aweme) -> tuple[ContentRecord, Aweme, bool]:
             should_download = _should_download_monitor_aweme(
                 aw,
                 auto_download=auto_download,
@@ -1620,13 +1861,70 @@ class SocialTargetScanMixin:
                 download_status=dl_status,
                 error="",
             )
-            new_records.append((rec, aw, bool(should_download and aw.medias)))
+            return (rec, aw, bool(should_download and aw.medias))
+
+        # YouTube 列表页不返回点赞数与总评论数：按 6 条一小批受控并发补查并立刻入库，前端实时可见
+        enrich_aborted = False
+        batch_size = 6
+        total_pre = len(pre_matched)
+
+        async def _process_yt_batches(active_cli: YouTubeClient | None) -> None:
+            nonlocal filtered_count, enrich_aborted
+            processed = 0
+            for start in range(0, total_pre, batch_size):
+                batch = pre_matched[start : start + batch_size]
+                batch_need = [aw for aw in batch if aw.like_count == 0 or aw.comment_count == 0]
+                if batch_need and not enrich_aborted:
+                    e_res = await self._enrich_youtube_awemes(
+                        batch_need,
+                        target_id=target_id,
+                        identity=identity,
+                        state=state,
+                        ua=ua,
+                        proxy=proxy,
+                        quality=quality or "highest",
+                        yt_mode=yt_mode,
+                        progress_offset=processed,
+                        progress_total=total_pre,
+                        client=active_cli,
+                        saved_count=len(new_records),
+                    )
+                    enrich_aborted = bool(e_res.get("aborted"))
+                processed += len(batch)
+                batch_to_save: list[tuple[ContentRecord, Aweme, bool]] = []
+                for aw in batch:
+                    if needs_metric_filter and not _monitor_content_matches(aw, strategy):
+                        filtered_count += 1
+                        continue
+                    if strategy["max_items"] and (len(new_records) + len(batch_to_save)) >= strategy["max_items"]:
+                        break
+                    batch_to_save.append(_build_yt_record(aw))
+                if batch_to_save:
+                    new_records.extend(batch_to_save)
+                    self._persist_social_records(
+                        batch_to_save,
+                        target_id=target_id,
+                        platform="youtube",
+                        proxy=proxy,
+                        total_saved=len(new_records),
+                        processed=processed,
+                        total_candidates=total_pre,
+                        phase_label=f"正在补全视频点赞/评论 ({processed}/{total_pre})",
+                    )
+                if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
+                    break
+
+        if pre_matched:
+            if yt_mode == "browser" and identity is not None:
+                await _process_yt_batches(None)
+            else:
+                shared_cli = self._make_youtube_client(identity, state=state, ua=ua, proxy=proxy)
+                async with shared_cli.session_scope():
+                    await _process_yt_batches(shared_cli)
 
         target_name = ""
         target_avatar = ""
         with get_session() as s:
-            for rec, _, _ in new_records:
-                s.add(rec)
             t = s.get(MonitorTarget, target_id)
             if t:
                 t.last_scan_at = datetime.utcnow()
@@ -1639,36 +1937,138 @@ class SocialTargetScanMixin:
                 target_avatar = t.avatar or ""
                 s.add(t)
             s.commit()
-            for rec, _, _ in new_records:
-                s.refresh(rec)
 
-        thumb_cache.schedule_thumb_prewarm(
-            [target_avatar, *(aw.cover for _, aw, dl in new_records if aw.cover and not dl)],
-            platform="youtube",
-            proxy=proxy,
-        )
+        if target_avatar:
+            thumb_cache.schedule_thumb_prewarm([target_avatar], platform="youtube", proxy=proxy)
+
+        # 顺带补齐此前因旧版 20 条补查上限而落库为 0 赞 / 0 评的同目标存量作品（分批实时写回，每轮最多 60 条）
+        if not enrich_aborted:
+            new_rec_ids = {rec.id for rec, _, _ in new_records if rec.id is not None}
+            checked_zero: set[int] = self.__dict__.setdefault("_yt_zero_checked_ids", set())
+            with get_session() as s:
+                stale_rows = list(
+                    s.exec(
+                        select(ContentRecord)
+                        .where(ContentRecord.target_id == target_id)
+                        .where(ContentRecord.platform == "youtube")
+                        .where(ContentRecord.like_count == 0)
+                        .where(ContentRecord.comment_count == 0)
+                        .order_by(ContentRecord.id.desc())
+                    ).all()
+                )
+                stale_targets = [
+                    (r.id, r.aweme_id, int(r.duration or 0), int(r.create_time or 0))
+                    for r in stale_rows
+                    if r.id is not None and r.id not in new_rec_ids and r.id not in checked_zero
+                ][:60]
+            if stale_targets:
+                stale_stubs: list[tuple[int, int, int, Aweme]] = []
+                for rid, vid, old_dur, old_ct in stale_targets:
+                    stub = Aweme(
+                        aweme_id=vid,
+                        desc="",
+                        create_time=old_ct,
+                        author_name=author_name,
+                        media_type="video",
+                        medias=[],
+                        like_count=0,
+                        comment_count=0,
+                        duration=old_dur,
+                        platform="youtube",
+                        source_url=yt_video_url(vid),
+                    )
+                    stale_stubs.append((rid, old_dur, old_ct, stub))
+
+                stale_total = len(stale_stubs)
+                stale_updated_count = 0
+
+                async def _process_stale_batches(active_cli: YouTubeClient | None) -> None:
+                    nonlocal stale_updated_count
+                    stale_aborted = False
+                    for start in range(0, stale_total, batch_size):
+                        if stale_aborted:
+                            break
+                        chunk = stale_stubs[start : start + batch_size]
+                        backfill_res = await self._enrich_youtube_awemes(
+                            [item[3] for item in chunk],
+                            target_id=target_id,
+                            identity=identity,
+                            state=state,
+                            ua=ua,
+                            proxy=proxy,
+                            quality=quality or "highest",
+                            yt_mode=yt_mode,
+                            label_prefix="正在补齐历史作品点赞/评论",
+                            progress_offset=start,
+                            progress_total=stale_total,
+                            client=active_cli,
+                        )
+                        stale_aborted = bool(backfill_res.get("aborted"))
+                        fetched_ids = backfill_res.get("fetched_ids") or set()
+                        chunk_updated = 0
+                        with get_session() as s:
+                            for rid, old_dur, old_ct, stub in chunk:
+                                if stub.aweme_id not in fetched_ids:
+                                    continue
+                                changed = (
+                                    stub.like_count > 0
+                                    or stub.comment_count > 0
+                                    or (not old_dur and stub.duration > 0)
+                                    or (not old_ct and stub.create_time > 0)
+                                )
+                                if changed:
+                                    rec_row = s.get(ContentRecord, rid)
+                                    if rec_row is not None:
+                                        rec_row.like_count = max(int(rec_row.like_count or 0), int(stub.like_count or 0))
+                                        rec_row.comment_count = max(int(rec_row.comment_count or 0), int(stub.comment_count or 0))
+                                        if not rec_row.duration and stub.duration:
+                                            rec_row.duration = stub.duration
+                                        if not rec_row.create_time and stub.create_time:
+                                            rec_row.create_time = stub.create_time
+                                        s.add(rec_row)
+                                        chunk_updated += 1
+                                else:
+                                    checked_zero.add(rid)
+                            if chunk_updated:
+                                s.commit()
+                        if chunk_updated:
+                            stale_updated_count += chunk_updated
+                            progress_hub.update_if_exists(
+                                f"monitor_scan:{target_id}",
+                                immediate=True,
+                                detail=f"已更新历史作品 {stale_updated_count} 条",
+                                metrics={"updated": stale_updated_count},
+                            )
+
+                if yt_mode == "browser" and identity is not None:
+                    await _process_stale_batches(None)
+                else:
+                    stale_cli = self._make_youtube_client(identity, state=state, ua=ua, proxy=proxy)
+                    async with stale_cli.session_scope():
+                        await _process_stale_batches(stale_cli)
 
         yt_cookies = yt_cookie_map(state) if state else None
+        yt_dl_jobs: list[dict] = []
         for rec, aw, should_download in new_records:
-            if not should_download:
+            if not should_download or rec.id is None:
                 continue
             aw.quality_label = quality or aw.quality_label
-            ok, path, dl_err = await self.downloader.download_aweme(
-                aw,
-                base_dir,
-                self._dl_proxy(proxy),
-                user_agent=ua,
-                cookies=yt_cookies,
-                referer="https://www.youtube.com/",
+            yt_dl_jobs.append(
+                {
+                    "record_id": rec.id,
+                    "aweme": aw,
+                    "base_dir": base_dir,
+                    "proxy": proxy,
+                    "user_agent": ua,
+                    "cookies": yt_cookies,
+                    "referer": "https://www.youtube.com/",
+                }
             )
-            with get_session() as s:
-                r = s.get(ContentRecord, rec.id)
-                if r:
-                    r.download_status = "done" if ok else "failed"
-                    r.local_path = path
-                    r.error = dl_err
-                    s.add(r)
-                    s.commit()
+        await self._run_monitor_downloads(
+            target_id,
+            yt_dl_jobs,
+            total_new=len(new_records),
+        )
 
         if not first_scan and new_records:
             await self._notify_new(target_name, [aw for _, aw, _ in new_records])

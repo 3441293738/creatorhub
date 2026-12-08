@@ -15,7 +15,7 @@ import json
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from curl_cffi.requests import AsyncSession
 
@@ -111,6 +111,7 @@ async def inspect_or_download_channels_share(
     proxy: str = "",
     user_agent: str = "",
     account_storage_state: str = "",
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """解析或下载一条微信视频号分享链接。非视频号的 qq.com 链接抛出 ShareDownloadFallback 交通用提取器。"""
     if not is_channels_share_url(source_url):
@@ -231,6 +232,15 @@ async def inspect_or_download_channels_share(
         if not ffmpeg_bin:
             raise ShareDownloadError("提取视频号纯音频需要安装 ffmpeg")
 
+    if on_progress is not None:
+        try:
+            on_progress({
+                "status": "downloading",
+                "title": str(metadata.get("title") or aweme.aweme_id)[:160],
+                "phase_label": "开始下载视频号媒体",
+            })
+        except Exception:
+            pass
     dl_timeout = max(30.0, float(getattr(cfg.engine, "download_timeout_seconds", 120.0) or 120.0))
     downloader = Downloader(str(output_root), ua, timeout=dl_timeout)
     ok, _local_path, dl_err = await downloader.download_aweme(
@@ -240,6 +250,7 @@ async def inspect_or_download_channels_share(
         user_agent=ua,
         referer="https://channels.weixin.qq.com/",
         save_cover=bool(save_thumbnail),
+        on_progress=on_progress,
     )
     if not ok:
         raise ShareDownloadError(dl_err or "视频号媒体下载或解密失败")

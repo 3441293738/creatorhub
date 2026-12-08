@@ -479,11 +479,78 @@ function renderInlineDownloadProgHtml(recordId, downloadStatus = "", liveTask = 
   return `<div class="dl-inline-prog">${bar}<div class="dl-inline-prog-meta progress-num">${esc(parts.join(" · ") || "正在下载…")}</div></div>`;
 }
 let _CONTENT_DL_REFRESH_TIMER = null;
+let _LAST_LIVE_CONTENT_REFRESH_AT = 0;
+const _SCAN_DL_REFRESHED = new Set();
+const _SCAN_LIVE_COUNT = new Map();
+function scheduleLiveContentsRefresh(minGapMs = 1100) {
+  if (typeof CURRENT_TAB === "undefined" || CURRENT_TAB !== "monitors") return;
+  const now = Date.now();
+  const elapsed = now - _LAST_LIVE_CONTENT_REFRESH_AT;
+  if (elapsed >= minGapMs && !_CONTENT_DL_REFRESH_TIMER) {
+    _LAST_LIVE_CONTENT_REFRESH_AT = now;
+    refreshContents(false);
+    return;
+  }
+  if (_CONTENT_DL_REFRESH_TIMER) return;
+  const wait = Math.max(250, minGapMs - Math.max(0, elapsed));
+  _CONTENT_DL_REFRESH_TIMER = setTimeout(() => {
+    _CONTENT_DL_REFRESH_TIMER = null;
+    if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors") {
+      _LAST_LIVE_CONTENT_REFRESH_AT = Date.now();
+      refreshContents(false);
+    }
+  }, wait);
+}
+function effectiveContentDlStatus(recordId, dbStatus) {
+  const live = window.CreatorHubProgress?.getTask?.("download:content:" + recordId);
+  if (live) {
+    if (live.status === "running") return "downloading";
+    if (live.status === "queued" && (!dbStatus || dbStatus === "pending" || dbStatus === "skipped" || dbStatus === "failed")) return "pending";
+  }
+  return dbStatus || "pending";
+}
+function syncInlineDownloadPill(recId, taskStatus) {
+  const nextStatus = taskStatus === "running"
+    ? "downloading"
+    : taskStatus === "queued"
+      ? "pending"
+      : taskStatus === "completed"
+        ? "done"
+        : taskStatus === "failed"
+          ? "failed"
+          : "";
+  if (!nextStatus) return;
+  document.querySelectorAll(`[data-dl-pill="${recId}"]`).forEach(pill => {
+    pill.className = `pill ${nextStatus}`;
+    pill.textContent = contentStatusLabel(nextStatus);
+  });
+}
 window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task) return;
-  if (task.category === "monitor_scan" && _WATCHED_MONITOR_SCANS.has(task.task_key)) {
-    if (["completed", "failed", "canceled", "skipped"].includes(task.status)) {
+  if (task.category === "monitor_scan") {
+    if (
+      task.status === "running"
+      && typeof CURRENT_TAB !== "undefined"
+      && CURRENT_TAB === "monitors"
+    ) {
+      const taskPf = String(task.platform || "");
+      const taskTid = String(task.extra?.target_id || String(task.task_key || "").split(":")[1] || "");
+      const matchesView = (!taskPf || taskPf === PLATFORM) && (!CONTENT_SRC || !taskTid || String(CONTENT_SRC) === taskTid);
+      if (matchesView) {
+        const stamp = `${task.task_key}:${task.started_at || ""}`;
+        const liveCount = Number(task.metrics?.saved || 0) + Number(task.metrics?.updated || 0);
+        const prevCount = _SCAN_LIVE_COUNT.get(stamp) || 0;
+        if (liveCount > prevCount) {
+          _SCAN_LIVE_COUNT.set(stamp, liveCount);
+          scheduleLiveContentsRefresh(1100);
+        } else if (task.phase === "downloading" && !_SCAN_DL_REFRESHED.has(stamp)) {
+          _SCAN_DL_REFRESHED.add(stamp);
+          scheduleLiveContentsRefresh(350);
+        }
+      }
+    }
+    if (_WATCHED_MONITOR_SCANS.has(task.task_key) && ["completed", "failed", "canceled", "skipped"].includes(task.status)) {
       _WATCHED_MONITOR_SCANS.delete(task.task_key);
       const r = task.extra?.result;
       const tid = Number(task.extra?.target_id || 0);
@@ -507,14 +574,12 @@ window.addEventListener("creatorhub:progress:update", e => {
   if (task.category === "monitor_download" && typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors") {
     const recId = Number(task.extra?.record_id || String(task.task_key || "").split(":")[2] || 0);
     if (!recId) return;
+    syncInlineDownloadPill(recId, task.status);
     document.querySelectorAll(`[data-dl-prog="${recId}"]`).forEach(slot => {
       slot.innerHTML = renderInlineDownloadProgHtml(recId, ["queued", "running"].includes(task.status) ? "downloading" : "", task);
     });
-    if (["completed", "failed"].includes(task.status)) {
-      clearTimeout(_CONTENT_DL_REFRESH_TIMER);
-      _CONTENT_DL_REFRESH_TIMER = setTimeout(() => {
-        if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors") refreshContents(false);
-      }, 450);
+    if (["completed", "failed", "canceled"].includes(task.status)) {
+      scheduleLiveContentsRefresh(450);
     }
   }
 });
@@ -708,6 +773,7 @@ function noteCard(r) {
     : `<div class="ncard-cover ph" onclick="openPreview(${r.id})">${ic(r.media_type === "images" ? "i-image" : "i-film")}</div>`;
   const hasLocal = Boolean(String(r.local_path || "").trim());
   const canPickRepost = ["douyin", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(PLATFORM) && r.download_status === "done";
+  const effStatus = effectiveContentDlStatus(r.id, r.download_status);
   return `<div class="ncard">
     ${cover}
     <span class="ncard-type">${ic(typeIc)}${esc(typeLabel)}</span>
@@ -720,9 +786,9 @@ function noteCard(r) {
         <span>${fmtTime(r.create_time)}</span>
         <span class="like">${ic("i-heart")}${fmtNum(r.like_count)} · 💬${fmtNum(r.comment_count)}</span>
       </div>
-      <div data-dl-prog="${r.id}">${renderInlineDownloadProgHtml(r.id, r.download_status)}</div>
+      <div data-dl-prog="${r.id}">${renderInlineDownloadProgHtml(r.id, effStatus)}</div>
       <div class="ncard-actions">
-        <span class="pill ${r.download_status}" title="${esc(r.error || "")}">${contentStatusLabel(r.download_status)}${r.error ? " ⓘ" : ""}</span>
+        <span class="pill ${effStatus}" data-dl-pill="${r.id}" title="${esc(r.error || "")}">${contentStatusLabel(effStatus)}${r.error ? " ⓘ" : ""}</span>
         ${(hasLocal || ((PLATFORM === "twitter" || PLATFORM === "facebook") && r.desc)) ? `<button type="button" class="ghost sm ncard-icon-btn" onclick="openMediaInHubForTranscript('monitor',${r.id})" title="提取文案与AI拆解" aria-label="提取文案">${ic("i-captions")}</button>` : ""}
         ${hasLocal ? `<button type="button" class="ghost sm ncard-icon-btn" onclick="revealContentPath(${r.id},this)" title="打开文件夹" aria-label="打开文件夹">${ic("i-folder")}</button>` : ""}
         ${["failed", "skipped"].includes(r.download_status) ? `<button type="button" class="ghost sm" onclick="retryDl(${r.id})">${r.download_status === "skipped" ? "下载" : "重试"}</button>` : ""}
@@ -886,6 +952,7 @@ async function refreshContents(resetPage = false) {
     const durBadge = durText ? `<span class="thumb-dur">${esc(durText)}</span>` : "";
     const specSub = [r.quality, durText].filter(Boolean).join(" · ");
     const hasLocal = Boolean(String(r.local_path || "").trim());
+    const effStatus = effectiveContentDlStatus(r.id, r.download_status);
     return `<tr>
       <td class="content-check-cell"><label class="content-selection" title="选择这条作品"><input type="checkbox" data-id="${r.id}" aria-label="选择这条作品" onchange="contentToggleOne(${r.id}, this.checked)" ${selContent.has(r.id) ? "checked" : ""}></label></td>
       <td class="content-cover-cell"><span class="content-cover-box" onclick="openPreview(${r.id})" title="点击站内预览">${r.cover_url ? `<img class="thumb" src="${esc(safeMediaUrl(r.cover_url))}" alt="封面" loading="lazy" referrerpolicy="no-referrer">` : `<span class="content-cover-empty">${ic(r.media_type === "images" ? "i-image" : "i-film")}</span>`}${durBadge}</span></td>
@@ -897,8 +964,8 @@ async function refreshContents(resetPage = false) {
       <td class="content-record-time"><span class="content-origin-label">抓取入库</span>${contentCapturedTime(r.captured_at)}<div class="content-published-time">发布 · ${fmtTime(r.create_time)}</div></td>
       <td class="content-metrics num"><span class="metric like">${ic("i-heart")}${fmtNum(r.like_count)}</span><span class="metric">${ic("i-msg")}${fmtNum(r.comment_count)}</span></td>
       <td class="content-status-cell">
-        <div class="content-status-row"><span class="pill ${r.download_status}">${contentStatusLabel(r.download_status)}</span>${r.error ? `<span class="warn-ic" data-tip="${esc(r.error)}" title="${esc(r.error)}">${ic("i-info")}</span>` : ""}</div>
-        <div data-dl-prog="${r.id}">${renderInlineDownloadProgHtml(r.id, r.download_status)}</div>
+        <div class="content-status-row"><span class="pill ${effStatus}" data-dl-pill="${r.id}">${contentStatusLabel(effStatus)}</span>${r.error ? `<span class="warn-ic" data-tip="${esc(r.error)}" title="${esc(r.error)}">${ic("i-info")}</span>` : ""}</div>
+        <div data-dl-prog="${r.id}">${renderInlineDownloadProgHtml(r.id, effStatus)}</div>
         ${contentPathCell(r)}
       </td>
       <td class="content-action-cell acttd">

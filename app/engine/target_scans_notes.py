@@ -15,6 +15,7 @@ from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.douyin.extract import Aweme
 from app.platforms.rednote import RednoteApiError, parse_rednote_brief, parse_rednote_detail, parse_rednote_self_user, cookie_str_from_state as rednote_cookie_str_from_state
 from app.platforms.xhs import XhsApiClient, XhsApiError, cookie_str_from_state, has_a1, parse_note_brief, parse_note_detail, parse_self_user as parse_xhs_self_user
+from app.progress_hub import progress_hub
 from app.risk import RiskCategory, classify_platform_error
 from app.services import thumb_cache
 from app.settings import get_setting
@@ -188,6 +189,11 @@ class NoteTargetScanMixin:
         access_updates = {}
         default_note_source = "pc_feed" if browser_reads else "pc_user"
         next_long_pause = random.randint(3, 5)
+        unknown_brief_total = sum(
+            1 for raw_b in briefs_raw
+            if (pb := parse_note_brief(raw_b)) and pb["note_id"] not in known
+        )
+        detail_total = min(detail_budget, unknown_brief_total) if detail_budget else unknown_brief_total
         for raw in briefs_raw:
             if error and classify_platform_error(error)[0] in {
                     RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
@@ -295,7 +301,29 @@ class NoteTargetScanMixin:
                                  else ("skipped" if aw.medias else "failed")),
                 error="" if aw.medias else (derr or "未取到媒体直链"),
             )
+            with get_session() as s:
+                s.add(rec)
+                s.commit()
+                s.refresh(rec)
             new_records.append((rec, aw, should_download))
+            if aw.cover and not should_download:
+                thumb_cache.schedule_thumb_prewarm([aw.cover], platform="xhs", proxy=proxy)
+            progress_hub.update_if_exists(
+                f"monitor_scan:{target_id}",
+                immediate=True,
+                phase="enriching",
+                phase_label=(
+                    f"正在读取笔记详情 ({detail_attempts}/{detail_total})"
+                    if detail_total > 0
+                    else f"正在读取笔记详情 ({detail_attempts})"
+                ),
+                detail=f"已实时入库 {len(new_records)} 条",
+                determinate=(detail_total > 0),
+                current=detail_attempts,
+                total=max(detail_total, detail_attempts),
+                unit="items",
+                metrics={"saved": len(new_records)},
+            )
             if consecutive_detail_failures >= 3:
                 # Repeated unavailable results may indicate compatibility or
                 # access-context trouble. Do not walk a whole list blindly.
@@ -321,8 +349,6 @@ class NoteTargetScanMixin:
         target_name = ""
         refreshed_access = 0
         with get_session() as s:
-            for rec, _, _ in new_records:
-                s.add(rec)
             for record_id, (token, source) in access_updates.items():
                 rec = s.get(ContentRecord, record_id)
                 if rec and rec.download_status == "failed" and not _loads(rec.media_json):
@@ -345,22 +371,28 @@ class NoteTargetScanMixin:
             else:
                 target_avatar = ""
             s.commit()
-            for rec, _, _ in new_records:
-                s.refresh(rec)
 
-        thumb_cache.schedule_thumb_prewarm(
-            [target_avatar, *(aw.cover for _, aw, dl in new_records if aw.cover and not dl)],
-            platform="xhs",
-            proxy=proxy,
-        )
+        if target_avatar:
+            thumb_cache.schedule_thumb_prewarm([target_avatar], platform="xhs", proxy=proxy)
 
         captured = [aw for _, aw, _ in new_records if aw.medias]
         if captured and not first_scan:
             await self._notify_new(target_name, captured)
 
-        await asyncio.gather(*(self._download(rec.id, aw, base_dir, proxy)
-                               for rec, aw, should_download in new_records
-                               if should_download))
+        await self._run_monitor_downloads(
+            target_id,
+            [
+                {
+                    "record_id": rec.id,
+                    "aweme": aw,
+                    "base_dir": base_dir,
+                    "proxy": proxy,
+                }
+                for rec, aw, should_download in new_records
+                if should_download and rec.id is not None
+            ],
+            total_new=len(new_records),
+        )
         return {"ok": not error, "new": len(new_records), "error": error,
                 "scanned": detail_attempts, "filtered": filtered_count,
                 "captured": len(captured), "failed": detail_failures,
@@ -537,6 +569,11 @@ class NoteTargetScanMixin:
         access_updates = {}
         default_note_source = "pc_feed" if use_browser else "pc_user"
         next_long_pause = random.randint(3, 5)
+        unknown_brief_total = sum(
+            1 for raw_b in briefs_raw
+            if (pb := parse_rednote_brief(raw_b)) and pb["note_id"] not in known
+        )
+        detail_total = min(detail_budget, unknown_brief_total) if detail_budget else unknown_brief_total
         for raw in briefs_raw:
             if error and classify_platform_error(error)[0] in {
                     RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
@@ -649,7 +686,29 @@ class NoteTargetScanMixin:
                                  else ("skipped" if aw.medias else "failed")),
                 error="" if aw.medias else (derr or "未取到媒体直链"),
             )
+            with get_session() as s:
+                s.add(rec)
+                s.commit()
+                s.refresh(rec)
             new_records.append((rec, aw, should_download))
+            if aw.cover and not should_download:
+                thumb_cache.schedule_thumb_prewarm([aw.cover], platform="rednote", proxy=proxy)
+            progress_hub.update_if_exists(
+                f"monitor_scan:{target_id}",
+                immediate=True,
+                phase="enriching",
+                phase_label=(
+                    f"正在读取笔记详情 ({detail_attempts}/{detail_total})"
+                    if detail_total > 0
+                    else f"正在读取笔记详情 ({detail_attempts})"
+                ),
+                detail=f"已实时入库 {len(new_records)} 条",
+                determinate=(detail_total > 0),
+                current=detail_attempts,
+                total=max(detail_total, detail_attempts),
+                unit="items",
+                metrics={"saved": len(new_records)},
+            )
             if consecutive_detail_failures >= 3:
                 error = RednoteApiError(
                     f"连续 3 条海外小红书笔记详情未返回，已停止本轮请求。{first_detail_error}",
@@ -662,8 +721,6 @@ class NoteTargetScanMixin:
         target_name = ""
         refreshed_access = 0
         with get_session() as s:
-            for rec, _, _ in new_records:
-                s.add(rec)
             for record_id, (token, source) in access_updates.items():
                 rec = s.get(ContentRecord, record_id)
                 if rec and rec.download_status == "failed" and not _loads(rec.media_json):
@@ -686,22 +743,29 @@ class NoteTargetScanMixin:
             else:
                 target_avatar = ""
             s.commit()
-            for rec, _, _ in new_records:
-                s.refresh(rec)
 
-        thumb_cache.schedule_thumb_prewarm(
-            [target_avatar, *(aw.cover for _, aw, dl in new_records if aw.cover and not dl)],
-            platform="rednote",
-            proxy=proxy,
-        )
+        if target_avatar:
+            thumb_cache.schedule_thumb_prewarm([target_avatar], platform="rednote", proxy=proxy)
 
         captured = [aw for _, aw, _ in new_records if aw.medias]
         if captured and not first_scan:
             await self._notify_new(target_name, captured)
 
-        await asyncio.gather(*(self._download(
-            rec.id, aw, base_dir, proxy, referer="https://www.rednote.com/"
-        ) for rec, aw, should_download in new_records if should_download))
+        await self._run_monitor_downloads(
+            target_id,
+            [
+                {
+                    "record_id": rec.id,
+                    "aweme": aw,
+                    "base_dir": base_dir,
+                    "proxy": proxy,
+                    "referer": "https://www.rednote.com/",
+                }
+                for rec, aw, should_download in new_records
+                if should_download and rec.id is not None
+            ],
+            total_new=len(new_records),
+        )
         return {"ok": not error, "new": len(new_records), "error": error,
                 "scanned": detail_attempts, "filtered": filtered_count,
                 "captured": len(captured), "failed": detail_failures,

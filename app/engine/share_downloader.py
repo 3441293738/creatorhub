@@ -747,6 +747,14 @@ class ShareDownloader:
             ):
                 if data.get(key) is not None:
                     progress[key] = _json_value(data.get(key))
+            frag_idx = int(data.get("fragment_index") or 0)
+            frag_cnt = int(data.get("fragment_count") or 0)
+            if frag_cnt > 1 and frag_idx > 0:
+                if not (data.get("total_bytes") or data.get("total_bytes_estimate")):
+                    progress["percent"] = round(min(99.5, (frag_idx * 100.0) / frag_cnt), 1)
+                progress["phase_label"] = f"正在下载媒体 ({frag_idx}/{frag_cnt}片)"
+            elif status == "downloading":
+                progress["phase_label"] = "正在下载媒体"
             info_dict = data.get("info_dict")
             if isinstance(info_dict, dict) and info_dict.get("title") and not progress.get("title"):
                 progress["title"] = str(info_dict.get("title") or "")[:200]

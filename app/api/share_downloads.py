@@ -423,6 +423,7 @@ async def _process_one_share_link(
                     save_thumbnail=body.save_thumbnail,
                     proxy=proxy,
                     user_agent=user_agent,
+                    on_progress=on_progress,
                 )
             except ShareDownloadFallback as exc:
                 fallback_error = str(exc)
@@ -436,6 +437,7 @@ async def _process_one_share_link(
                 save_metadata=body.save_metadata,
                 save_thumbnail=body.save_thumbnail,
                 proxy=proxy,
+                on_progress=on_progress,
             )
         elif link.platform == "rednote":
             item = await share_native_social_service._rednote_native_share(
@@ -447,6 +449,7 @@ async def _process_one_share_link(
                 save_metadata=body.save_metadata,
                 save_thumbnail=body.save_thumbnail,
                 proxy=proxy,
+                on_progress=on_progress,
             )
         elif link.platform == "instagram":
             try:
@@ -460,6 +463,7 @@ async def _process_one_share_link(
                     save_thumbnail=body.save_thumbnail,
                     proxy=proxy,
                     user_agent=user_agent,
+                    on_progress=on_progress,
                 )
             except ShareDownloadFallback as exc:
                 fallback_error = str(exc)
@@ -475,6 +479,7 @@ async def _process_one_share_link(
                     save_thumbnail=body.save_thumbnail,
                     proxy=proxy,
                     user_agent=user_agent,
+                    on_progress=on_progress,
                 )
             except ShareDownloadFallback as exc:
                 fallback_error = str(exc)
@@ -490,6 +495,7 @@ async def _process_one_share_link(
                     save_thumbnail=body.save_thumbnail,
                     proxy=proxy,
                     user_agent=user_agent,
+                    on_progress=on_progress,
                 )
             except ShareDownloadFallback as exc:
                 fallback_error = str(exc)
@@ -531,6 +537,7 @@ async def _process_one_share_link(
                     proxy=proxy,
                     user_agent=user_agent,
                     account_storage_state=account_state,
+                    on_progress=on_progress,
                 )
             except ShareDownloadFallback:
                 item = None
@@ -839,7 +846,7 @@ async def _run_share_download_job(
                     _sync_share_job_to_hub(job, immediate=True)
 
                     def on_item_progress(data: dict[str, Any]) -> None:
-                        st = str(data.get("status") or "")
+                        st = str(data.get("status") or data.get("phase") or "")
                         if data.get("title"):
                             entry["title"] = str(data["title"])[:160]
                         dl = data.get("downloaded_bytes")
@@ -850,22 +857,28 @@ async def _run_share_download_job(
                             entry["total_bytes"] = int(tot)
                             entry["determinate"] = True
                             entry["percent"] = round(min(99.5, (float(dl or 0) * 100.0) / float(tot)), 1)
-                        if data.get("speed") is not None:
-                            entry["speed_bps"] = float(data["speed"])
-                        if data.get("eta") is not None:
-                            entry["eta_seconds"] = int(data["eta"])
-                        if st == "postprocessing":
-                            entry["phase_label"] = "正在合并/封装音视频"
+                        elif data.get("percent") is not None:
+                            entry["determinate"] = True
+                            entry["percent"] = round(max(0.0, min(99.5, float(data["percent"]))), 1)
+                        spd = data.get("speed") if data.get("speed") is not None else data.get("speed_bps")
+                        if spd is not None:
+                            entry["speed_bps"] = float(spd)
+                        eta_val = data.get("eta") if data.get("eta") is not None else data.get("eta_seconds")
+                        if eta_val is not None:
+                            entry["eta_seconds"] = int(eta_val)
+                        custom_label = str(data.get("phase_label") or "").strip()
+                        if st in {"postprocessing", "muxing", "decrypting"}:
+                            entry["phase_label"] = custom_label or "正在合并/封装音视频"
                             entry["speed_bps"] = None
                             entry["eta_seconds"] = None
-                        elif st == "finished":
-                            entry["phase_label"] = "下载完成，正在收尾"
+                        elif st in {"finished", "done"}:
+                            entry["phase_label"] = custom_label or "下载完成，正在收尾"
                             entry["percent"] = 99.0
                             entry["determinate"] = True
                         elif st == "downloading":
-                            entry["phase_label"] = "正在下载媒体"
-                        elif data.get("phase_label"):
-                            entry["phase_label"] = str(data["phase_label"])
+                            entry["phase_label"] = custom_label or "正在下载媒体"
+                        elif custom_label:
+                            entry["phase_label"] = custom_label
                         _sync_share_job_to_hub(job)
 
                     result = await _process_one_share_link(

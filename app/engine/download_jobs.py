@@ -91,10 +91,25 @@ class MediaDownloadMixin:
             log.warning("通知发送失败: %s", e)
 
     @staticmethod
-    def _publish_download_progress(record_id: int, aweme, data: dict) -> None:
+    def _publish_download_progress(
+        record_id: int,
+        aweme,
+        data: dict,
+        *,
+        target_id: int | None = None,
+    ) -> None:
         dl = int(data.get("downloaded_bytes") or 0)
         tot = int(data.get("total_bytes") or 0)
-        pct = round(min(99.5, (dl * 100.0) / tot), 1) if tot > 0 else None
+        raw_pct = data.get("percent")
+        if raw_pct is not None:
+            pct = round(max(0.0, min(99.5, float(raw_pct))), 1)
+        elif tot > 0:
+            pct = round(min(99.5, (dl * 100.0) / tot), 1)
+        else:
+            pct = None
+        extra: dict[str, object] = {"record_id": record_id}
+        if target_id is not None:
+            extra["target_id"] = target_id
         progress_hub.upsert(
             f"download:content:{record_id}",
             category="monitor_download",
@@ -104,18 +119,24 @@ class MediaDownloadMixin:
             status="running",
             phase=str(data.get("phase") or "downloading"),
             phase_label=str(data.get("phase_label") or "正在下载媒体"),
-            determinate=tot > 0,
+            determinate=bool(pct is not None),
             percent=pct,
             current=dl,
             total=tot,
             unit="bytes",
             speed_bps=data.get("speed_bps"),
             eta_seconds=data.get("eta_seconds"),
-            extra={"record_id": record_id},
+            extra=extra,
         )
 
     async def _download(self, record_id: int, aweme, base_dir: str = "", proxy: str = "",
-                        *, user_agent: str = "", cookies=None, referer: str = ""):
+                        *, user_agent: str = "", cookies=None, referer: str = "",
+                        target_id: int | None = None) -> bool:
+        title = str(getattr(aweme, "desc", "") or getattr(aweme, "aweme_id", "") or f"作品 #{record_id}")[:120]
+        pf = str(getattr(aweme, "platform", "") or "")
+        extra: dict[str, object] = {"record_id": record_id}
+        if target_id is not None:
+            extra["target_id"] = target_id
         await download_stagger(0.15, 0.6)
         async with self._sem:
             with get_session() as s:
@@ -123,8 +144,6 @@ class MediaDownloadMixin:
                 if rec:
                     rec.download_status = "downloading"
                     s.add(rec); s.commit()
-            title = str(getattr(aweme, "desc", "") or getattr(aweme, "aweme_id", "") or f"作品 #{record_id}")[:120]
-            pf = str(getattr(aweme, "platform", "") or "")
             progress_hub.upsert(
                 f"download:content:{record_id}",
                 immediate=True,
@@ -138,13 +157,39 @@ class MediaDownloadMixin:
                 determinate=False,
                 percent=None,
                 unit="bytes",
-                extra={"record_id": record_id},
+                extra=extra,
             )
-            ok, path, err = await self.downloader.download_aweme(
-                aweme, base_dir, self._dl_proxy(proxy), user_agent=user_agent,
-                cookies=cookies, referer=referer,
-                on_progress=lambda d: self._publish_download_progress(record_id, aweme, d),
-            )
+            try:
+                ok, path, err = await self.downloader.download_aweme(
+                    aweme, base_dir, self._dl_proxy(proxy), user_agent=user_agent,
+                    cookies=cookies, referer=referer,
+                    on_progress=lambda d: self._publish_download_progress(
+                        record_id, aweme, d, target_id=target_id
+                    ),
+                )
+            except asyncio.CancelledError:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec and rec.download_status in {"pending", "downloading"}:
+                        rec.download_status = "skipped"
+                        s.add(rec); s.commit()
+                progress_hub.upsert(
+                    f"download:content:{record_id}",
+                    immediate=True,
+                    category="monitor_download",
+                    title=title,
+                    platform=pf,
+                    source_tab="monitors",
+                    status="canceled",
+                    phase="canceled",
+                    phase_label="已取消",
+                    determinate=False,
+                    percent=None,
+                    extra=extra,
+                )
+                raise
+            except Exception as exc:
+                ok, path, err = False, "", str(exc)[:300]
             progress_hub.upsert(
                 f"download:content:{record_id}",
                 immediate=True,
@@ -158,7 +203,7 @@ class MediaDownloadMixin:
                 error="" if ok else str(err or ""),
                 determinate=True if ok else False,
                 percent=100.0 if ok else None,
-                extra={"record_id": record_id},
+                extra=extra,
             )
             with get_session() as s:
                 rec = s.get(ContentRecord, record_id)
@@ -167,12 +212,95 @@ class MediaDownloadMixin:
                     rec.local_path = path
                     rec.error = err
                     s.add(rec); s.commit()
+            return bool(ok)
+
+    async def _run_monitor_downloads(
+        self,
+        target_id: int,
+        download_jobs: list[dict],
+        *,
+        total_new: int = 0,
+    ) -> dict[str, int]:
+        """统一调度全平台主页监控新增作品的并发下载，并实时推送队列、下载进度与父扫描阶段。"""
+        if not download_jobs:
+            return {"total": 0, "ok": 0, "failed": 0}
+
+        total_dl = len(download_jobs)
+        scan_key = f"monitor_scan:{target_id}"
+        for job in download_jobs:
+            rid = int(job["record_id"])
+            aw = job["aweme"]
+            title = str(getattr(aw, "desc", "") or getattr(aw, "aweme_id", "") or f"作品 #{rid}")[:120]
+            pf = str(getattr(aw, "platform", "") or "")
+            progress_hub.upsert(
+                f"download:content:{rid}",
+                immediate=True,
+                category="monitor_download",
+                title=title,
+                platform=pf,
+                source_tab="monitors",
+                status="queued",
+                phase="queued",
+                phase_label="等待下载队列",
+                determinate=False,
+                percent=None,
+                unit="bytes",
+                extra={"record_id": rid, "target_id": target_id},
+            )
+
+        done_dl = 0
+        ok_dl = 0
+        fail_dl = 0
+
+        def _sync_scan_progress(immediate: bool = True) -> None:
+            prefix = f"已入库 {total_new} 条，" if total_new else ""
+            detail = (
+                f"成功 {ok_dl}" + (f" · 失败 {fail_dl}" if fail_dl else "")
+                if done_dl
+                else f"共 {total_dl} 条媒体待下载"
+            )
+            progress_hub.update_if_exists(
+                scan_key,
+                immediate=immediate,
+                phase="downloading",
+                phase_label=f"{prefix}正在下载媒体 ({done_dl}/{total_dl})",
+                detail=detail,
+                determinate=True,
+                current=done_dl,
+                total=total_dl,
+                unit="items",
+            )
+
+        _sync_scan_progress(immediate=True)
+
+        async def _run_one(job: dict) -> None:
+            nonlocal done_dl, ok_dl, fail_dl
+            ok = await self._download(
+                int(job["record_id"]),
+                job["aweme"],
+                str(job.get("base_dir") or ""),
+                str(job.get("proxy") or ""),
+                user_agent=str(job.get("user_agent") or ""),
+                cookies=job.get("cookies"),
+                referer=str(job.get("referer") or ""),
+                target_id=target_id,
+            )
+            done_dl += 1
+            if ok:
+                ok_dl += 1
+            else:
+                fail_dl += 1
+            _sync_scan_progress(immediate=True)
+
+        await asyncio.gather(*(_run_one(job) for job in download_jobs))
+        return {"total": total_dl, "ok": ok_dl, "failed": fail_dl}
 
     # ── 失败重试 ──
     def _rebuild_aweme(self, rec: ContentRecord, author_name: str) -> Aweme:
         aw = Aweme(aweme_id=rec.aweme_id, desc=rec.desc, create_time=rec.create_time,
                    author_name=author_name, media_type=rec.media_type,
                    cover=rec.cover_url or None,
+                   quality_label=rec.quality or "",
                    object_nonce_id=rec.xsec_token if rec.platform == "shipinhao" else "")
         aw.platform = rec.platform or "douyin"
         for m in _loads_list(rec.media_json) if rec.media_json else []:
@@ -234,10 +362,49 @@ class MediaDownloadMixin:
                 not media_json or not aw.medias)
             needs_yt_refetch = platform == "youtube" and (
                 not media_json or not aw.medias)
+            target_id = rec.target_id
             rec.download_status = "downloading"
             if not needs_xhs_refetch and not needs_bili_refetch and not needs_ig_refetch and not needs_tw_refetch and not needs_fb_refetch and not needs_yt_refetch:
                 rec.retry_count = (rec.retry_count or 0) + 1
             s.add(rec); s.commit()
+
+        retry_title = str(getattr(aw, "desc", "") or getattr(aw, "aweme_id", "") or f"作品 #{record_id}")[:120]
+        retry_extra: dict[str, object] = {"record_id": record_id}
+        if target_id is not None:
+            retry_extra["target_id"] = target_id
+        progress_hub.upsert(
+            f"download:content:{record_id}",
+            immediate=True,
+            category="monitor_download",
+            title=retry_title,
+            platform=str(platform or ""),
+            source_tab="monitors",
+            status="running",
+            phase="downloading",
+            phase_label="正在准备下载媒体",
+            determinate=False,
+            percent=None,
+            unit="bytes",
+            extra=retry_extra,
+        )
+
+        def _fail_retry(err_msg: str) -> dict:
+            progress_hub.upsert(
+                f"download:content:{record_id}",
+                immediate=True,
+                category="monitor_download",
+                title=retry_title,
+                platform=str(platform or ""),
+                source_tab="monitors",
+                status="failed",
+                phase="failed",
+                phase_label="下载失败",
+                error=str(err_msg or "")[:300],
+                determinate=False,
+                percent=None,
+                extra=retry_extra,
+            )
+            return {"ok": False, "error": err_msg}
 
         if platform == "youtube" and (not media_json or not aw.medias):
             aw.source_url = aw.source_url or yt_video_url(note_id)
@@ -346,7 +513,7 @@ class MediaDownloadMixin:
                         rec.download_status = "failed"
                         rec.error = tw_err or "重拉 Twitter 推文详情仍无可用媒体直链(可能为纯文本推文)"
                         s.add(rec); s.commit()
-                return {"ok": False, "error": tw_err or "重拉 Twitter 推文详情仍无可用媒体直链"}
+                return _fail_retry(tw_err or "重拉 Twitter 推文详情仍无可用媒体直链")
 
         if platform == "instagram" and (not media_json or not aw.medias):
             async def _refetch_ig():
@@ -403,7 +570,7 @@ class MediaDownloadMixin:
                         rec.download_status = "failed"
                         rec.error = ig_err or "重拉 Instagram 作品详情仍无可用媒体直链"
                         s.add(rec); s.commit()
-                return {"ok": False, "error": ig_err or "重拉 Instagram 作品详情仍无可用媒体直链"}
+                return _fail_retry(ig_err or "重拉 Instagram 作品详情仍无可用媒体直链")
 
         if platform == "bilibili" and (not media_json or not aw.medias):
             async def _refetch_bili():
@@ -454,7 +621,7 @@ class MediaDownloadMixin:
                         rec.download_status = "failed"
                         rec.error = berr or "重拉 B 站稿件详情仍无可用直链"
                         s.add(rec); s.commit()
-                return {"ok": False, "error": berr or "重拉 B 站稿件详情仍无可用直链"}
+                return _fail_retry(berr or "重拉 B 站稿件详情仍无可用直链")
 
         # 小红书 / 海外小红书:无媒体快照时,重新拉详情补齐媒体直链
         if platform == "rednote" and (not media_json or not aw.medias):
@@ -523,7 +690,7 @@ class MediaDownloadMixin:
                         rec.download_status = "failed"
                         rec.error = derr or "重拉海外小红书详情仍无媒体(笔记可能已删/私密)"
                         s.add(rec); s.commit()
-                return {"ok": False, "error": derr or "重拉海外小红书详情仍无媒体"}
+                return _fail_retry(derr or "重拉海外小红书详情仍无媒体")
         elif platform == "xhs" and (not media_json or not aw.medias):
             browser_reads = bool(identity is not None and self._xhs_browser_reads_enabled(identity))
             client = None if browser_reads else self._xhs_client(
@@ -586,7 +753,7 @@ class MediaDownloadMixin:
                         rec.download_status = "failed"
                         rec.error = derr or "重拉详情仍无媒体(笔记可能已删/私密)"
                         s.add(rec); s.commit()
-                return {"ok": False, "error": derr or "重拉详情仍无媒体"}
+                return _fail_retry(derr or "重拉详情仍无媒体")
         elif not media_json or not aw.medias:
             with get_session() as s:
                 rec = s.get(ContentRecord, record_id)
@@ -594,7 +761,7 @@ class MediaDownloadMixin:
                     rec.download_status = "failed"
                     rec.error = "无媒体直链快照,请对该目标重新抓取"
                     s.add(rec); s.commit()
-            return {"ok": False, "error": "无媒体直链快照"}
+            return _fail_retry("无媒体直链快照")
 
         download_ua = ""
         download_cookies = None
@@ -623,10 +790,11 @@ class MediaDownloadMixin:
             download_referer = "https://www.youtube.com/"
             if acc_state:
                 download_cookies = yt_cookie_map(acc_state)
+        dl_progress_cb = lambda d: self._publish_download_progress(record_id, aw, d, target_id=target_id)
         ok, path, err = await self.downloader.download_aweme(
             aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
             cookies=download_cookies, referer=download_referer,
-            on_progress=lambda d: self._publish_download_progress(record_id, aw, d),
+            on_progress=dl_progress_cb,
         )
         if not ok and platform == "bilibili" and not needs_bili_refetch and "403" in str(err):
             # B 站 CDN 防盗链签名过期时自动重拉一次最新直链重试下载
@@ -642,7 +810,9 @@ class MediaDownloadMixin:
                 aw = aw_fresh
                 ok, path, err = await self.downloader.download_aweme(
                     aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
-                    cookies=download_cookies, referer=download_referer)
+                    cookies=download_cookies, referer=download_referer,
+                    on_progress=lambda d: self._publish_download_progress(record_id, aw, d, target_id=target_id),
+                )
         elif not ok and platform == "instagram" and not needs_ig_refetch and "403" in str(err):
             icli_refresh = InstagramClient(
                 acc_state,
@@ -656,7 +826,9 @@ class MediaDownloadMixin:
                 aw = aw_fresh
                 ok, path, err = await self.downloader.download_aweme(
                     aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
-                    cookies=download_cookies, referer=download_referer)
+                    cookies=download_cookies, referer=download_referer,
+                    on_progress=lambda d: self._publish_download_progress(record_id, aw, d, target_id=target_id),
+                )
         elif not ok and platform == "twitter" and not needs_tw_refetch and "403" in str(err):
             tcli_refresh = TwitterClient(
                 acc_state,
@@ -670,7 +842,9 @@ class MediaDownloadMixin:
                 aw = aw_fresh
                 ok, path, err = await self.downloader.download_aweme(
                     aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
-                    cookies=download_cookies, referer=download_referer)
+                    cookies=download_cookies, referer=download_referer,
+                    on_progress=lambda d: self._publish_download_progress(record_id, aw, d, target_id=target_id),
+                )
         with get_session() as s:
             rec = s.get(ContentRecord, record_id)
             if rec:
@@ -698,7 +872,7 @@ class MediaDownloadMixin:
             error="" if ok else str(err or ""),
             determinate=True if ok else False,
             percent=100.0 if ok else None,
-            extra={"record_id": record_id},
+            extra=retry_extra,
         )
         return {"ok": ok, "error": err}
 
