@@ -385,13 +385,17 @@
         <div class="form-field" id="queue-platform-wrap"><label for="queue-platform">平台范围</label><select id="queue-platform" onchange="refreshTaskQueue(true)"><option value="all">全部平台</option></select></div>
         <div class="form-field"><label for="queue-type">队列类型</label><select id="queue-type" onchange="refreshTaskQueue(true)"><option value="">全部队列</option><option value="collections">关键词采集</option><option value="publishes">内容发布</option><option value="comments">自动评论</option><option value="actions">账号动作</option><option value="monitor_downloads">监控下载</option><option value="collection_downloads">采集下载</option></select></div>
         <div class="form-field"><label for="queue-state">任务状态</label><select id="queue-state" onchange="refreshTaskQueue(true)"><option value="active">活动任务</option><option value="pending">等待执行</option><option value="running">正在执行</option><option value="blocked">风控延后</option><option value="failed">失败任务</option><option value="completed">已完成</option><option value="all">全部状态</option></select></div>
-        <div class="form-field"><label for="queue-query">搜索</label><input id="queue-query" type="search" placeholder="任务内容、账号、错误或风控原因" onkeydown="if(event.key==='Enter'){event.preventDefault();refreshTaskQueue(true)}"></div>
-        <button type="button" class="ghost" onclick="refreshTaskQueue(true)"><svg><use href="#i-refresh"/></svg>刷新</button>
-        <button type="button" class="ghost danger" id="queue-batch-stop" onclick="batchStopSelectedTasks()"><svg><use href="#i-x"/></svg>停止所选</button>
+        <div class="form-field queue-query-field"><label for="queue-query">搜索</label><input id="queue-query" type="search" placeholder="任务内容、账号、错误或风控原因" onkeydown="if(event.key==='Enter'){event.preventDefault();refreshTaskQueue(true)}"></div>
+        <div class="queue-toolbar-actions">
+          <button type="button" class="ghost" onclick="refreshTaskQueue(true)"><svg><use href="#i-refresh"/></svg>刷新</button>
+          <button type="button" class="ghost" id="queue-batch-stop" onclick="batchStopSelectedTasks()" disabled><svg><use href="#i-x"/></svg>停止所选</button>
+          <button type="button" class="ghost danger" id="queue-batch-delete" onclick="batchDeleteSelectedTasks()" disabled><svg><use href="#i-trash"/></svg>删除所选</button>
+          <button type="button" class="ghost danger" id="queue-clear-btn" onclick="openTaskQueueClearModal()"><svg><use href="#i-trash"/></svg>一键清理</button>
+        </div>
       </div>
       <div class="table-wrap" id="queue-table-wrap">
         <table class="queue-table" aria-label="任务队列明细">
-          <thead><tr><th class="queue-col-check"><input type="checkbox" aria-label="选择本页全部任务" onchange="toggleTaskQueuePage(this.checked)"></th><th class="queue-col-type">队列</th><th class="queue-col-content">任务内容</th><th class="queue-col-account">账号</th><th class="queue-col-time">时间</th><th class="queue-col-status">状态</th><th class="queue-col-progress">进度 / 阶段</th><th class="queue-col-reason">阻塞 / 错误</th><th class="queue-col-action">操作</th></tr></thead>
+          <thead><tr><th class="queue-col-check"><input type="checkbox" id="queue-select-all" aria-label="选择本页全部任务" onchange="toggleTaskQueuePage(this.checked)"></th><th class="queue-col-type">队列</th><th class="queue-col-content">任务内容</th><th class="queue-col-account">账号</th><th class="queue-col-time">时间</th><th class="queue-col-status">状态</th><th class="queue-col-progress">进度 / 阶段</th><th class="queue-col-reason">阻塞 / 错误</th><th class="queue-col-action">操作</th></tr></thead>
           <tbody id="queue-table"></tbody>
         </table>
       </div>

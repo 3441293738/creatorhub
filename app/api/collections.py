@@ -433,6 +433,21 @@ async def cancel_keyword_collection(job_id: int):
             if refreshed is not None:
                 payload = collections_service._collection_job_dict(refreshed)
     elif payload.get("status") == "canceled":
+        settled_cids: list[int] = []
+        with get_session() as session:
+            for crow in session.exec(
+                select(KeywordCollectionContent)
+                .where(KeywordCollectionContent.job_id == job_id)
+                .where(KeywordCollectionContent.download_status.in_(("pending", "downloading")))
+            ).all():
+                crow.download_status = "skipped"
+                session.add(crow)
+                if crow.id is not None:
+                    settled_cids.append(crow.id)
+            if settled_cids:
+                session.commit()
+        for cid in settled_cids:
+            progress_hub.remove(f"download:collection:{cid}")
         progress_hub.unregister_cancel(f"collection:{job_id}")
         progress_hub.update_if_exists(
             f"collection:{job_id}",

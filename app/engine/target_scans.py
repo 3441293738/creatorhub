@@ -109,6 +109,10 @@ class TargetScanMixin:
                     res["error"] = str(error)
             # 用该账号成功抓取过=登录态被有效使用,顺带续期,免得再被闲置保活重复摸
             return res
+        except BaseException:
+            if hasattr(self, "_settle_interrupted_target_downloads"):
+                self._settle_interrupted_target_downloads(target_id)
+            raise
         finally:
             self._inflight.discard(target_id)
 

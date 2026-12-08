@@ -589,12 +589,44 @@ class TargetBatchDeleteIn(BaseModel):
     ids: list[int] = PydanticField(default_factory=list)
 
 
+async def _cleanup_deleted_monitor_downloads(target_ids: list[int]) -> None:
+    """删除监控目标后，停止并清理仍停留在 pending/downloading 的下载任务，保留已下载作品。"""
+    if not target_ids:
+        return
+    stuck_ids: list[int] = []
+    with get_session() as s:
+        rows = s.exec(
+            select(ContentRecord)
+            .where(ContentRecord.target_id.in_(target_ids))
+            .where(ContentRecord.download_status.in_(("pending", "downloading")))
+        ).all()
+        for rec in rows:
+            rec.download_status = "skipped"
+            rec.next_retry_at = None
+            s.add(rec)
+            if rec.id is not None:
+                stuck_ids.append(rec.id)
+        if stuck_ids:
+            s.commit()
+    for tid in target_ids:
+        progress_hub.remove(f"monitor_scan:{tid}")
+    for rid in stuck_ids:
+        if app_runtime.engine is not None and hasattr(app_runtime.engine, "cancel_content_download"):
+            await app_runtime.engine.cancel_content_download(rid, clear_error=False)
+        else:
+            progress_hub.remove(f"download:content:{rid}")
+
+
 @router.delete("/api/monitors/{tid}")
 async def del_monitor(tid: int):
+    existed = False
     with get_session() as s:
         t = s.get(MonitorTarget, tid)
         if t:
             s.delete(t); s.commit()
+            existed = True
+    if existed:
+        await _cleanup_deleted_monitor_downloads([tid])
     return {"ok": True}
 
 
@@ -602,6 +634,7 @@ async def del_monitor(tid: int):
 async def batch_del_monitors(body: TargetBatchDeleteIn):
     target_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
     deleted = 0
+    deleted_ids: list[int] = []
     if target_ids:
         with get_session() as s:
             for tid in target_ids:
@@ -609,7 +642,10 @@ async def batch_del_monitors(body: TargetBatchDeleteIn):
                 if t:
                     s.delete(t)
                     deleted += 1
+                    deleted_ids.append(tid)
             s.commit()
+    if deleted_ids:
+        await _cleanup_deleted_monitor_downloads(deleted_ids)
     return {"ok": True, "deleted": deleted}
 
 

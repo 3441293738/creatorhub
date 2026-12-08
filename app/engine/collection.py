@@ -46,6 +46,8 @@ class KeywordCollector(
         self.cfg = cfg
         self.browser = browser
         self.downloader = downloader
+        self._collection_download_tasks: dict[int, asyncio.Task] = {}
+        self._canceled_collection_downloads: set[int] = set()
 
     async def _xhs_gap(self, seconds: float) -> None:
         base = max(0.0, float(seconds or 0.0))
@@ -1079,4 +1081,6 @@ class KeywordCollector(
             raise
         finally:
             await _drain_downloads(cancel=self._cancel_requested(job_id))
+            if hasattr(self, "_settle_unfinished_job_downloads"):
+                self._settle_unfinished_job_downloads(job_id)
             self._JOB_RUNTIME.pop(int(job_id), None)

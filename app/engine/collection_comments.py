@@ -86,6 +86,73 @@ class CollectionCommentsMixin:
             thumb_cache.schedule_thumb_prewarm([aweme.cover], platform=job.platform)
         return row
 
+    def _settle_unfinished_job_downloads(self, job_id: int) -> int:
+        """采集任务结束或中断后，回收其仍停留在 pending/downloading 且无在途手动协程的作品。"""
+        inflight: set[int] = self.__dict__.setdefault("_manual_col_dl_inflight", set())
+        task_map: dict[int, asyncio.Task] = self.__dict__.setdefault("_collection_download_tasks", {})
+        settled_ids: list[int] = []
+        with get_session() as session:
+            rows = session.exec(
+                select(KeywordCollectionContent)
+                .where(KeywordCollectionContent.job_id == job_id)
+                .where(KeywordCollectionContent.download_status.in_(("pending", "downloading")))
+            ).all()
+            for row in rows:
+                cid = row.id
+                if cid is None or cid in inflight:
+                    continue
+                live = task_map.get(cid)
+                if live is not None and not live.done():
+                    continue
+                row.download_status = "skipped"
+                session.add(row)
+                settled_ids.append(cid)
+            if settled_ids:
+                session.commit()
+        for cid in settled_ids:
+            progress_hub.unregister_cancel(f"download:collection:{cid}")
+            progress_hub.remove(f"download:collection:{cid}")
+        return len(settled_ids)
+
+    async def cancel_collection_download(
+        self,
+        content_id: int,
+        *,
+        clear_error: bool = True,
+        timeout: float = 1.5,
+    ) -> bool:
+        """立即取消单条采集作品的在途或排队下载，落库为 skipped 并释放进度总线。"""
+        task_map: dict[int, asyncio.Task] = self.__dict__.setdefault("_collection_download_tasks", {})
+        canceled_set: set[int] = self.__dict__.setdefault("_canceled_collection_downloads", set())
+        inflight: set[int] = self.__dict__.setdefault("_manual_col_dl_inflight", set())
+        canceled_set.add(content_id)
+        task = task_map.get(content_id)
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await asyncio.wait({task}, timeout=max(0.1, float(timeout)))
+            except Exception:
+                pass
+        if task_map.get(content_id) is task:
+            task_map.pop(content_id, None)
+        inflight.discard(content_id)
+        progress_hub.unregister_cancel(f"download:collection:{content_id}")
+        changed = False
+        with get_session() as session:
+            row = session.get(KeywordCollectionContent, content_id)
+            if row and row.download_status in {"pending", "downloading", "failed"}:
+                row.download_status = "skipped"
+                if clear_error:
+                    row.error = ""
+                session.add(row)
+                session.commit()
+                changed = True
+            elif row and row.download_status == "skipped":
+                changed = True
+        progress_hub.remove(f"download:collection:{content_id}")
+        canceled_set.discard(content_id)
+        return changed
+
     async def _download(self, job: KeywordCollectionJob,
                         content: KeywordCollectionContent, aweme: Aweme,
                         proxy: str, *, account=None, identity=None,
@@ -95,6 +162,17 @@ class CollectionCommentsMixin:
             return (content.download_status == "done"), ""
         task_key = f"download:collection:{content.id}"
         title = (content.desc or aweme.desc or f"作品 {content.aweme_id}")[:80]
+        task_map: dict[int, asyncio.Task] = self.__dict__.setdefault("_collection_download_tasks", {})
+        cur_task = asyncio.current_task()
+        registered_self = False
+        if cur_task is not None and content.id is not None and content.id not in task_map:
+            task_map[content.id] = cur_task
+            registered_self = True
+        if content.id is not None:
+            progress_hub.register_cancel(
+                task_key,
+                lambda cid=content.id: self.cancel_collection_download(cid),
+            )
         with get_session() as session:
             row = session.get(KeywordCollectionContent, content.id)
             if row:
@@ -116,7 +194,7 @@ class CollectionCommentsMixin:
             determinate=False,
             percent=None,
             unit="bytes",
-            cancelable=False,
+            cancelable=True,
             extra={"job_id": job.id, "content_id": content.id},
         )
         root = Path(job.download_dir).expanduser() if job.download_dir else \
@@ -196,8 +274,8 @@ class CollectionCommentsMixin:
         except asyncio.CancelledError:
             with get_session() as session:
                 row = session.get(KeywordCollectionContent, content.id)
-                if row and row.download_status == "downloading":
-                    row.download_status = "pending"
+                if row and row.download_status in {"pending", "downloading"}:
+                    row.download_status = "skipped"
                     session.add(row)
                     session.commit()
             progress_hub.upsert(
@@ -216,6 +294,12 @@ class CollectionCommentsMixin:
                 cancelable=False,
             )
             raise
+        except Exception as exc:
+            ok, local_path, error = False, "", (str(exc) or repr(exc))[:300]
+        finally:
+            if registered_self and content.id is not None and task_map.get(content.id) is cur_task:
+                task_map.pop(content.id, None)
+            progress_hub.unregister_cancel(task_key)
         with get_session() as session:
             row = session.get(KeywordCollectionContent, content.id)
             if row:
@@ -389,6 +473,7 @@ class CollectionCommentsMixin:
         from app.services import collections as collections_service
 
         inflight: set[int] = self.__dict__.setdefault("_manual_col_dl_inflight", set())
+        task_map: dict[int, asyncio.Task] = self.__dict__.setdefault("_collection_download_tasks", {})
         sem: asyncio.Semaphore = self.__dict__.setdefault(
             "_manual_col_dl_sem",
             asyncio.Semaphore(max(1, min(3, int(getattr(self.cfg.engine, "worker_pool_size", 2) or 2)))),
@@ -407,7 +492,7 @@ class CollectionCommentsMixin:
                 if row is None or row.job_id != job_id:
                     missing += 1
                     continue
-                if cid in inflight or row.download_status == "downloading":
+                if cid in inflight or (cid in task_map and not task_map[cid].done()):
                     skipped_running += 1
                     continue
                 if row.download_status == "done" and collections_service._collection_local_media_paths(row):
@@ -418,6 +503,28 @@ class CollectionCommentsMixin:
                 session.add(row)
                 inflight.add(cid)
                 queued_ids.append(cid)
+                progress_hub.upsert(
+                    f"download:collection:{cid}",
+                    immediate=True,
+                    category="collection_download",
+                    title=str(row.desc or row.aweme_id or f"作品 #{cid}")[:80],
+                    platform=str(job.platform or ""),
+                    account_id=job.account_id,
+                    source_tab="collections",
+                    status="queued",
+                    phase="queued",
+                    phase_label="已加入批量下载队列",
+                    detail=f"采集任务 #{job.id} · {row.keyword}",
+                    determinate=False,
+                    percent=None,
+                    unit="bytes",
+                    cancelable=True,
+                    extra={"job_id": job.id, "content_id": cid},
+                )
+                progress_hub.register_cancel(
+                    f"download:collection:{cid}",
+                    lambda _cid=cid: self.cancel_collection_download(_cid),
+                )
             if queued_ids:
                 session.commit()
 
@@ -433,14 +540,38 @@ class CollectionCommentsMixin:
                         cur.download_status = "skipped"
                         session.add(cur)
                         session.commit()
+                progress_hub.remove(f"download:collection:{cid}")
                 raise
             except Exception as exc:
                 log.warning("采集结果批量补下载异常(job=%s content=%s): %s", job_id, cid, exc)
+                with get_session() as session:
+                    cur = session.get(KeywordCollectionContent, cid)
+                    if cur and cur.download_status in {"pending", "downloading"}:
+                        cur.download_status = "failed"
+                        cur.error = (str(exc) or repr(exc))[:300]
+                        session.add(cur)
+                        session.commit()
+                progress_hub.update_if_exists(
+                    f"download:collection:{cid}",
+                    immediate=True,
+                    status="failed",
+                    phase="failed",
+                    phase_label="下载失败",
+                    error=(str(exc) or repr(exc))[:300],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                )
             finally:
                 inflight.discard(cid)
+                cur_t = asyncio.current_task()
+                if cur_t is not None and task_map.get(cid) is cur_t:
+                    task_map.pop(cid, None)
+                progress_hub.unregister_cancel(f"download:collection:{cid}")
 
         for cid in queued_ids:
             bg_task = asyncio.create_task(_run_one(cid))
+            task_map[cid] = bg_task
             app_runtime._background_tasks.add(bg_task)
             bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
 

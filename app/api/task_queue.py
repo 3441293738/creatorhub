@@ -1,4 +1,4 @@
-"""全站统一任务队列聚合检索、异常结果人工核对与批量停止接口。"""
+"""全站统一任务队列聚合检索、异常结果人工核对、批量停止、删除与一键清理接口。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -12,7 +12,18 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.db import get_session
-from app.models import AccountActionTask, CommentTask, ContentRecord, DouyinAccount, KeywordCollectionContent, KeywordCollectionJob, MonitorTarget, PublishTask, RiskAdminAudit
+from app.models import (
+    AccountActionTask,
+    CommentTask,
+    ContentRecord,
+    DouyinAccount,
+    KeywordCollectionComment,
+    KeywordCollectionContent,
+    KeywordCollectionJob,
+    MonitorTarget,
+    PublishTask,
+    RiskAdminAudit,
+)
 from app.operations import record_account_operation
 from app.progress_hub import progress_hub
 from app.services import metadata as metadata_service
@@ -60,6 +71,90 @@ def _queue_keywords(value: str) -> str:
         if text:
             return text
     return str(value or "").strip() or "未命名关键词任务"
+
+
+def _clear_block_fields(row: Any) -> None:
+    for name, value in (
+        ("blocked_reason", ""),
+        ("blocked_signal", ""),
+        ("blocked_operation", ""),
+        ("blocked_at", None),
+        ("next_allowed_at", None),
+    ):
+        if hasattr(row, name):
+            setattr(row, name, value)
+
+
+def _is_task_live(queue_type: str, row: Any) -> bool:
+    """判断数据库里处于执行/下载中状态的记录在当前进程内存中是否确有在途协程。"""
+    engine = app_runtime.engine
+    if engine is None or row is None:
+        return False
+    row_id = getattr(row, "id", None)
+    if queue_type == "collections":
+        task = getattr(engine, "_collection_tasks", {}).get(row_id)
+        return bool(task is not None and not task.done())
+    if queue_type == "publishes":
+        return row_id in getattr(engine, "_publishing", set())
+    if queue_type == "comments":
+        return row_id in getattr(engine, "_commenting", set())
+    if queue_type == "actions":
+        return row_id in getattr(engine, "_actioning", set())
+    if queue_type == "monitor_downloads":
+        task = getattr(engine, "_content_download_tasks", {}).get(row_id)
+        if task is not None and not task.done():
+            return True
+        if row_id in getattr(engine, "_manual_dl_inflight", set()):
+            return True
+        target_id = getattr(row, "target_id", None)
+        if target_id in getattr(engine, "_inflight", set()):
+            return True
+        return False
+    if queue_type == "collection_downloads":
+        kc = getattr(engine, "keyword_collector", None)
+        if kc is not None:
+            task = getattr(kc, "_collection_download_tasks", {}).get(row_id)
+            if task is not None and not task.done():
+                return True
+            if row_id in getattr(kc, "_manual_col_dl_inflight", set()):
+                return True
+        job_id = getattr(row, "job_id", None)
+        col_task = getattr(engine, "_collection_tasks", {}).get(job_id)
+        return bool(col_task is not None and not col_task.done())
+    return False
+
+
+def _item_capabilities(
+    queue_type: str,
+    status: str,
+    *,
+    is_live: bool,
+    orphan_target: bool = False,
+) -> tuple[bool, bool, bool]:
+    """返回 (stuck, can_stop, can_delete) 能力标记，驱动前端勾选框与操作按钮。"""
+    st = str(status or "").lower()
+    if queue_type in {"monitor_downloads", "collection_downloads"}:
+        stuck = st in {"pending", "downloading"} and (not is_live or orphan_target)
+        can_stop = st in {"pending", "downloading", "failed"}
+        can_delete = True
+        return stuck, can_stop, can_delete
+    if queue_type == "collections":
+        stuck = st == "running" and not is_live
+        can_stop = st in {"pending", "running", "failed", "partial"}
+        can_delete = (st != "running") or (not is_live)
+        return stuck, can_stop, can_delete
+    if queue_type in {"publishes", "comments"}:
+        transient = "publishing" if queue_type == "publishes" else "doing"
+        stuck = st == transient and not is_live
+        can_stop = st in {"draft", "pending", "failed"} or stuck
+        can_delete = st in {"draft", "pending", "failed", "canceled", "done"}
+        return stuck, can_stop, can_delete
+    if queue_type == "actions":
+        stuck = st == "doing" and not is_live
+        can_stop = st in {"draft", "pending", "failed"} or stuck
+        can_delete = st in {"draft", "pending", "failed", "canceled"}
+        return stuck, can_stop, can_delete
+    return False, False, False
 
 
 @router.get("/api/task-queue/summary")
@@ -161,10 +256,14 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 schedule_is_utc: bool = True,
                 blocked_reason: str = "", blocked_signal: str = "",
                 next_allowed_at: datetime | None = None, error: str = "",
-                progress: dict[str, Any] | None = None) -> None:
+                progress: dict[str, Any] | None = None,
+                is_live: bool = False, orphan_target: bool = False) -> None:
             queue_state = _queue_state(
                 status, blocked_reason=blocked_reason,
                 next_allowed_at=next_allowed_at)
+            stuck, can_stop, can_delete = _item_capabilities(
+                queue, status, is_live=is_live, orphan_target=orphan_target,
+            )
             items.append({
                 "key": f"{queue}:{row_id}",
                 "queue_type": queue,
@@ -187,6 +286,10 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 "error": str(error or "")[:1000],
                 "source_tab": source_tab,
                 "progress": progress,
+                "stuck": stuck,
+                "can_stop": can_stop,
+                "can_delete": can_delete,
+                "orphan_target": orphan_target,
             })
 
         task_specs = (
@@ -270,7 +373,8 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 scheduled_at=row.started_at, source_tab="collections",
                 blocked_reason=row.blocked_reason, blocked_signal=row.blocked_signal,
                 next_allowed_at=row.next_allowed_at, error=row.error,
-                progress=col_progress)
+                progress=col_progress,
+                is_live=_is_task_live("collections", row))
 
         for row in loaded[PublishTask]:
             live_pub = progress_hub.get(f"publish:{row.id}")
@@ -310,7 +414,8 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 schedule_is_utc=row.scheduled_at_is_utc,
                 blocked_reason=row.blocked_reason, blocked_signal=row.blocked_signal,
                 next_allowed_at=row.next_allowed_at, error=row.error,
-                progress=pub_progress)
+                progress=pub_progress,
+                is_live=_is_task_live("publishes", row))
 
         for row in loaded[CommentTask]:
             target = f"回复 {row.target_nick}" if row.target_nick else f"作品 {row.aweme_id}"
@@ -321,7 +426,8 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 status=row.status, created_at=row.created_at,
                 scheduled_at=row.scheduled_at, source_tab="autocomment",
                 blocked_reason=row.blocked_reason, blocked_signal=row.blocked_signal,
-                next_allowed_at=row.next_allowed_at, error=row.error)
+                next_allowed_at=row.next_allowed_at, error=row.error,
+                is_live=_is_task_live("comments", row))
 
         action_labels = {"follow": "关注", "unfollow": "取关", "send_dm": "发送私信"}
         for row in loaded[AccountActionTask]:
@@ -334,13 +440,14 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 status=row.status, created_at=row.created_at,
                 scheduled_at=row.scheduled_at, source_tab="hub",
                 blocked_reason=row.blocked_reason, blocked_signal=row.blocked_signal,
-                next_allowed_at=row.next_allowed_at, error=row.error)
+                next_allowed_at=row.next_allowed_at, error=row.error,
+                is_live=_is_task_live("actions", row))
 
         for row in loaded[ContentRecord]:
             target = targets.get(row.target_id)
             account_id = target.account_id if target else None
             target_name = ((target.alias or target.nickname or target.keyword)
-                           if target else "主页作品监控")
+                           if target else "监控目标已删除")
             live_dl = progress_hub.get(f"download:content:{row.id}")
             dl_progress = None
             if live_dl is not None:
@@ -360,7 +467,9 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 title=row.desc or f"作品 {row.aweme_id}", detail=target_name,
                 status=row.download_status, created_at=row.created_at,
                 source_tab="monitors", error=row.error,
-                progress=dl_progress)
+                progress=dl_progress,
+                is_live=_is_task_live("monitor_downloads", row),
+                orphan_target=target is None)
 
         for row in loaded[KeywordCollectionContent]:
             job = jobs.get(row.job_id)
@@ -382,10 +491,13 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 row_platform=row.platform,
                 account_id=job.account_id if job else None,
                 title=row.desc or f"作品 {row.aweme_id}",
-                detail=f"关键词：{row.keyword}" if row.keyword else "关键词采集媒体",
+                detail=(f"关键词：{row.keyword}" if row.keyword else "关键词采集媒体")
+                if job is not None else "采集任务已删除",
                 status=row.download_status, created_at=row.created_at,
                 source_tab="collections", error=row.error,
-                progress=cdl_progress)
+                progress=cdl_progress,
+                is_live=_is_task_live("collection_downloads", row),
+                orphan_target=job is None)
 
     if platform:
         items = [item for item in items if item["platform"] == platform]
@@ -400,13 +512,15 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
         items = [item for item in items if matches(item)]
 
     summary = {name: 0 for name in (
-        "total", "active", "pending", "running", "blocked", "failed", "completed")}
+        "total", "active", "pending", "running", "blocked", "failed", "completed", "stuck")}
     summary["total"] = len(items)
     for item in items:
         item_state = item["state"]
         summary[item_state] += 1
         if item_state in {"pending", "running", "blocked"}:
             summary["active"] += 1
+        if item.get("stuck"):
+            summary["stuck"] += 1
 
     if state == "active":
         filtered = [item for item in items if item["state"] in {"pending", "running", "blocked"}]
@@ -513,14 +627,91 @@ class BatchStopIn(BaseModel):
     platform: str = ""
 
 
+class BatchDeleteIn(BaseModel):
+    items: list[BatchStopItem] = PydanticField(default_factory=list, max_length=1000)
+    delete_download_records: bool = True
+
+
+class TaskQueueClearIn(BaseModel):
+    platform: str = ""
+    queue_type: str = ""
+    scope: str = "stuck"  # stuck | active_downloads | failed_canceled | all
+    delete_download_records: bool = False
+
+
+async def _cancel_live_download_item(queue_type: str, task_id: int) -> None:
+    engine = app_runtime.engine
+    if queue_type == "monitor_downloads":
+        if engine is not None and hasattr(engine, "cancel_content_download"):
+            await engine.cancel_content_download(task_id, clear_error=False)
+        else:
+            progress_hub.unregister_cancel(f"download:content:{task_id}")
+            progress_hub.remove(f"download:content:{task_id}")
+    elif queue_type == "collection_downloads":
+        kc = getattr(engine, "keyword_collector", None) if engine is not None else None
+        if kc is not None and hasattr(kc, "cancel_collection_download"):
+            await kc.cancel_collection_download(task_id, clear_error=False)
+        else:
+            progress_hub.unregister_cancel(f"download:collection:{task_id}")
+            progress_hub.remove(f"download:collection:{task_id}")
+
+
+def _settle_collection_job_contents(session, job_id: int) -> list[int]:
+    settled: list[int] = []
+    for crow in session.exec(
+        select(KeywordCollectionContent)
+        .where(KeywordCollectionContent.job_id == job_id)
+        .where(KeywordCollectionContent.download_status.in_(("pending", "downloading")))
+    ).all():
+        crow.download_status = "skipped"
+        session.add(crow)
+        if crow.id is not None:
+            settled.append(crow.id)
+    return settled
+
+
+def _refresh_collection_job_counts(session, job_ids: set[int]) -> None:
+    for job_id in job_ids:
+        job = session.get(KeywordCollectionJob, job_id)
+        if job is None:
+            continue
+        job.content_count = int(
+            session.exec(
+                select(func.count(KeywordCollectionContent.id))
+                .where(KeywordCollectionContent.job_id == job_id)
+            ).one()
+            or 0
+        )
+        job.comment_count = int(
+            session.exec(
+                select(func.count(KeywordCollectionComment.id))
+                .where(KeywordCollectionComment.job_id == job_id)
+            ).one()
+            or 0
+        )
+        session.add(job)
+
+
 @router.post("/api/task-queue/batch-stop")
 async def batch_stop_tasks(body: BatchStopIn):
-    specs = {"collections": KeywordCollectionJob, "publishes": PublishTask,
-             "comments": CommentTask, "actions": AccountActionTask}
+    specs = {
+        "collections": KeywordCollectionJob,
+        "publishes": PublishTask,
+        "comments": CommentTask,
+        "actions": AccountActionTask,
+        "monitor_downloads": ContentRecord,
+        "collection_downloads": KeywordCollectionContent,
+    }
     requested = {(item.queue_type, item.id) for item in body.items}
     stopped: list[dict] = []
     skipped: list[dict] = []
+    cancel_live_collections: list[int] = []
+    cancel_live_downloads: list[tuple[str, int]] = []
+    settled_col_content_ids: list[int] = []
+
     with get_session() as session:
+        targets_map = {row.id: row for row in session.exec(select(MonitorTarget)).all()}
+        jobs_map = {row.id: row for row in session.exec(select(KeywordCollectionJob)).all()}
         candidates = []
         if requested:
             for queue_type, task_id in requested:
@@ -530,27 +721,78 @@ async def batch_stop_tasks(body: BatchStopIn):
         else:
             if not body.account_ids and not body.platform:
                 raise HTTPException(422, "请选择任务，或指定账号/平台范围")
+            acc_set = set(int(i) for i in body.account_ids)
             for queue_type, model in specs.items():
                 stmt = select(model)
                 if hasattr(model, "archived"):
                     stmt = stmt.where(model.archived == False)  # noqa: E712
-                if body.account_ids:
-                    stmt = stmt.where(model.account_id.in_(body.account_ids))
                 if body.platform:
                     stmt = stmt.where(model.platform == body.platform)
+                if body.account_ids and hasattr(model, "account_id"):
+                    stmt = stmt.where(model.account_id.in_(body.account_ids))
                 for row in session.exec(stmt).all():
+                    if body.account_ids and not hasattr(model, "account_id"):
+                        if queue_type == "monitor_downloads":
+                            tgt = targets_map.get(row.target_id)
+                            if not tgt or tgt.account_id not in acc_set:
+                                continue
+                        elif queue_type == "collection_downloads":
+                            job_row = jobs_map.get(row.job_id)
+                            if not job_row or job_row.account_id not in acc_set:
+                                continue
                     candidates.append((queue_type, row, row.id))
+        now_utc = datetime.utcnow()
         for queue_type, row, task_id in candidates:
             if row is None or getattr(row, "archived", False):
                 skipped.append({"queue_type": queue_type, "id": task_id,
                                 "reason": "任务不存在或已清理"})
                 continue
+            if queue_type in {"monitor_downloads", "collection_downloads"}:
+                if row.download_status in {"pending", "downloading", "failed"}:
+                    row.download_status = "skipped"
+                    row.error = ""
+                    if hasattr(row, "next_retry_at"):
+                        row.next_retry_at = None
+                    session.add(row)
+                    cancel_live_downloads.append((queue_type, int(task_id)))
+                    acc_id = (
+                        targets_map.get(row.target_id).account_id
+                        if (queue_type == "monitor_downloads" and targets_map.get(row.target_id))
+                        else (jobs_map.get(row.job_id).account_id
+                              if (queue_type == "collection_downloads" and jobs_map.get(row.job_id))
+                              else None)
+                    )
+                    stopped.append({
+                        "queue_type": queue_type, "id": task_id,
+                        "account_id": acc_id, "platform": row.platform,
+                        "status": "skipped",
+                    })
+                else:
+                    skipped.append({"queue_type": queue_type, "id": task_id,
+                                    "reason": f"状态 {row.download_status} 无需停止"})
+                continue
+
             if queue_type == "collections" and row.status == "running":
                 row.cancel_requested = True
-                row.current_step = "正在安全停止"
-                live_task = getattr(app_runtime.engine, "_collection_tasks", {}).get(row.id) if app_runtime.engine is not None else None
-                if live_task is not None and not live_task.done():
-                    live_task.cancel()
+                if _is_task_live("collections", row):
+                    row.current_step = "正在安全停止"
+                    cancel_live_collections.append(int(task_id))
+                else:
+                    row.status = "canceled"
+                    row.current_step = "已取消"
+                    row.finished_at = row.finished_at or now_utc
+                    settled_col_content_ids.extend(_settle_collection_job_contents(session, int(task_id)))
+            elif queue_type in {"publishes", "comments", "actions"} and row.status in {"publishing", "doing"}:
+                if not _is_task_live(queue_type, row):
+                    row.status = "uncertain"
+                    if hasattr(row, "scheduled_at"):
+                        row.scheduled_at = None
+                    _clear_block_fields(row)
+                    row.error = "检测到任务执行已中断，已转为结果待确认，请核对平台结果后处理"
+                else:
+                    skipped.append({"queue_type": queue_type, "id": task_id,
+                                    "reason": f"执行中的写操作（{row.status}）不支持强制中断"})
+                    continue
             elif row.status in {"pending", "draft", "failed", "partial"}:
                 row.status = "canceled"
                 if hasattr(row, "cancel_requested"):
@@ -560,16 +802,29 @@ async def batch_stop_tasks(body: BatchStopIn):
                 if hasattr(row, "scheduled_at"):
                     row.scheduled_at = None
                 if hasattr(row, "finished_at"):
-                    row.finished_at = datetime.utcnow()
+                    row.finished_at = now_utc
+                _clear_block_fields(row)
+                if queue_type == "collections":
+                    settled_col_content_ids.extend(_settle_collection_job_contents(session, int(task_id)))
             else:
                 skipped.append({"queue_type": queue_type, "id": task_id,
                                 "reason": f"状态 {row.status} 不支持安全停止"})
                 continue
             session.add(row)
             stopped.append({"queue_type": queue_type, "id": task_id,
-                            "account_id": row.account_id, "platform": row.platform,
+                            "account_id": getattr(row, "account_id", None),
+                            "platform": row.platform,
                             "status": row.status})
         session.commit()
+
+    for qtype, tid in cancel_live_downloads:
+        await _cancel_live_download_item(qtype, tid)
+    for jid in cancel_live_collections:
+        if app_runtime.engine is not None and hasattr(app_runtime.engine, "cancel_collection_job"):
+            await app_runtime.engine.cancel_collection_job(jid)
+    for cid in settled_col_content_ids:
+        await _cancel_live_download_item("collection_downloads", cid)
+
     for item in stopped:
         qtype = item["queue_type"]
         tid = item["id"]
@@ -586,21 +841,555 @@ async def batch_stop_tasks(body: BatchStopIn):
                 cancelable=False,
                 immediate=True,
             )
-        elif qtype == "publishes" and item["status"] == "canceled":
+        elif qtype == "publishes" and item["status"] in {"canceled", "uncertain"}:
             progress_hub.update_if_exists(
                 f"publish:{tid}",
-                status="canceled",
-                phase="canceled",
-                phase_label="已取消",
+                status="canceled" if item["status"] == "canceled" else "waiting_user",
+                phase="canceled" if item["status"] == "canceled" else "uncertain",
+                phase_label="已取消" if item["status"] == "canceled" else "结果待人工核对",
                 error="",
                 action_required=None,
                 next_allowed_at=None,
                 cancelable=False,
                 immediate=True,
             )
-        record_account_operation(
-            platform=item["platform"], account_id=item["account_id"],
-            task_type=qtype, task_id=tid,
-            action="batch_stop", status=item["status"], channel="api")
+        if item.get("account_id") is not None:
+            record_account_operation(
+                platform=item["platform"], account_id=int(item["account_id"] or 0),
+                task_type=qtype, task_id=tid,
+                action="batch_stop", status=item["status"], channel="api")
     return {"ok": True, "stopped": stopped, "skipped": skipped,
             "stopped_count": len(stopped), "skipped_count": len(skipped)}
+
+
+@router.post("/api/task-queue/batch-delete")
+async def batch_delete_tasks(body: BatchDeleteIn):
+    """批量删除或清理任务队列中选中的任务，支持监控下载/采集下载等全类型队列。"""
+    specs = {
+        "collections": KeywordCollectionJob,
+        "publishes": PublishTask,
+        "comments": CommentTask,
+        "actions": AccountActionTask,
+        "monitor_downloads": ContentRecord,
+        "collection_downloads": KeywordCollectionContent,
+    }
+    requested = list(dict.fromkeys((item.queue_type, int(item.id)) for item in body.items if int(item.id) > 0))
+    if not requested:
+        raise HTTPException(422, "请先选择要删除的任务")
+
+    # 先中断在途的下载协程，再进入数据库清理，避免锁竞争或协程写回旧状态。
+    for qtype, tid in requested:
+        if qtype in {"monitor_downloads", "collection_downloads"}:
+            await _cancel_live_download_item(qtype, tid)
+
+    deleted: list[dict] = []
+    skipped: list[dict] = []
+    removed = archived = stopped = 0
+    progress_keys_to_remove: list[str] = []
+    touched_collection_jobs: set[int] = set()
+
+    with get_session() as session:
+        for qtype, tid in requested:
+            model = specs.get(qtype)
+            row = session.get(model, tid) if model else None
+            if row is None or getattr(row, "archived", False):
+                skipped.append({"queue_type": qtype, "id": tid, "reason": "任务不存在或已清理"})
+                continue
+
+            if qtype == "monitor_downloads":
+                if body.delete_download_records:
+                    session.delete(row)
+                    removed += 1
+                    outcome = "removed"
+                elif row.download_status != "done":
+                    row.download_status = "skipped"
+                    row.error = ""
+                    row.next_retry_at = None
+                    session.add(row)
+                    stopped += 1
+                    outcome = "stopped"
+                else:
+                    skipped.append({"queue_type": qtype, "id": tid, "reason": "已下载作品无需取消下载"})
+                    continue
+                progress_keys_to_remove.append(f"download:content:{tid}")
+                deleted.append({"queue_type": qtype, "id": tid, "outcome": outcome})
+                continue
+
+            if qtype == "collection_downloads":
+                if body.delete_download_records:
+                    job_id = row.job_id
+                    for cmt in session.exec(
+                        select(KeywordCollectionComment)
+                        .where(KeywordCollectionComment.content_id == tid)
+                    ).all():
+                        session.delete(cmt)
+                    session.delete(row)
+                    if job_id is not None:
+                        touched_collection_jobs.add(int(job_id))
+                    removed += 1
+                    outcome = "removed"
+                elif row.download_status != "done":
+                    row.download_status = "skipped"
+                    row.error = ""
+                    session.add(row)
+                    stopped += 1
+                    outcome = "stopped"
+                else:
+                    skipped.append({"queue_type": qtype, "id": tid, "reason": "已下载作品无需取消下载"})
+                    continue
+                progress_keys_to_remove.append(f"download:collection:{tid}")
+                deleted.append({"queue_type": qtype, "id": tid, "outcome": outcome})
+                continue
+
+            if qtype == "collections":
+                if row.status == "running" and _is_task_live("collections", row):
+                    skipped.append({"queue_type": qtype, "id": tid, "reason": "请先停止正在执行的采集任务"})
+                    continue
+                for cmt in session.exec(
+                    select(KeywordCollectionComment)
+                    .where(KeywordCollectionComment.job_id == tid)
+                ).all():
+                    session.delete(cmt)
+                for crow in session.exec(
+                    select(KeywordCollectionContent)
+                    .where(KeywordCollectionContent.job_id == tid)
+                ).all():
+                    if crow.id is not None:
+                        progress_keys_to_remove.append(f"download:collection:{crow.id}")
+                    session.delete(crow)
+                session.delete(row)
+                progress_keys_to_remove.append(f"collection:{tid}")
+                removed += 1
+                deleted.append({"queue_type": qtype, "id": tid, "outcome": "removed"})
+                continue
+
+            if qtype == "publishes":
+                if row.status in {"publishing", "uncertain"}:
+                    skipped.append({"queue_type": qtype, "id": tid,
+                                    "reason": "执行中或结果待核对的发布任务受保护"})
+                    continue
+                if row.status == "done":
+                    row.archived = True
+                    session.add(row)
+                    archived += 1
+                    outcome = "archived"
+                else:
+                    session.delete(row)
+                    removed += 1
+                    outcome = "removed"
+                progress_keys_to_remove.append(f"publish:{tid}")
+                deleted.append({"queue_type": qtype, "id": tid, "outcome": outcome})
+                continue
+
+            if qtype == "comments":
+                if row.status in {"doing", "uncertain"}:
+                    skipped.append({"queue_type": qtype, "id": tid,
+                                    "reason": "执行中或结果待核对的评论任务受保护"})
+                    continue
+                if row.status == "done":
+                    row.archived = True
+                    session.add(row)
+                    archived += 1
+                    outcome = "archived"
+                else:
+                    session.delete(row)
+                    removed += 1
+                    outcome = "removed"
+                deleted.append({"queue_type": qtype, "id": tid, "outcome": outcome})
+                continue
+
+            if qtype == "actions":
+                if row.status in {"doing", "uncertain"}:
+                    skipped.append({"queue_type": qtype, "id": tid,
+                                    "reason": "执行中或结果待核对的账号动作受保护"})
+                    continue
+                if row.status == "done":
+                    skipped.append({"queue_type": qtype, "id": tid,
+                                    "reason": "已完成的账号动作记录保留用于风控限额统计"})
+                    continue
+                session.delete(row)
+                removed += 1
+                deleted.append({"queue_type": qtype, "id": tid, "outcome": "removed"})
+
+        if touched_collection_jobs:
+            _refresh_collection_job_counts(session, touched_collection_jobs)
+        session.commit()
+
+    for pkey in progress_keys_to_remove:
+        progress_hub.unregister_cancel(pkey)
+        progress_hub.remove(pkey)
+
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "skipped": skipped,
+        "deleted_count": len(deleted),
+        "removed": removed,
+        "archived": archived,
+        "stopped": stopped,
+        "skipped_count": len(skipped),
+    }
+
+
+def _collect_clear_buckets(session, *, platform: str, queue_type: str) -> dict[str, Any]:
+    """统计指定平台/队列范围内各一键清理桶的明细键列表与受保护计数。"""
+    targets_ids = set(session.exec(select(MonitorTarget.id)).all())
+    jobs_ids = set(session.exec(select(KeywordCollectionJob.id)).all())
+
+    buckets: dict[str, set[tuple[str, int]]] = {
+        "stuck": set(),
+        "active_downloads": set(),
+        "failed_canceled": set(),
+        "all": set(),
+    }
+    protected = 0
+
+    def _scope_match(qtype: str) -> bool:
+        return not queue_type or queue_type == qtype
+
+    def _query(model):
+        stmt = select(model)
+        if hasattr(model, "archived"):
+            stmt = stmt.where(model.archived == False)  # noqa: E712
+        if platform:
+            stmt = stmt.where(model.platform == platform)
+        return stmt
+
+    if _scope_match("monitor_downloads"):
+        for row in session.exec(
+            _query(ContentRecord).where(ContentRecord.download_status.in_(("pending", "downloading", "failed")))
+        ).all():
+            if row.id is None:
+                continue
+            key = ("monitor_downloads", int(row.id))
+            st = row.download_status
+            is_live = _is_task_live("monitor_downloads", row)
+            orphan = row.target_id not in targets_ids
+            if st in {"pending", "downloading"}:
+                buckets["active_downloads"].add(key)
+                buckets["all"].add(key)
+                if not is_live or orphan:
+                    buckets["stuck"].add(key)
+            elif st == "failed":
+                buckets["failed_canceled"].add(key)
+                buckets["all"].add(key)
+
+    if _scope_match("collection_downloads"):
+        for row in session.exec(
+            _query(KeywordCollectionContent).where(
+                KeywordCollectionContent.download_status.in_(("pending", "downloading", "failed"))
+            )
+        ).all():
+            if row.id is None:
+                continue
+            key = ("collection_downloads", int(row.id))
+            st = row.download_status
+            is_live = _is_task_live("collection_downloads", row)
+            orphan = row.job_id not in jobs_ids
+            if st in {"pending", "downloading"}:
+                buckets["active_downloads"].add(key)
+                buckets["all"].add(key)
+                if not is_live or orphan:
+                    buckets["stuck"].add(key)
+            elif st == "failed":
+                buckets["failed_canceled"].add(key)
+                buckets["all"].add(key)
+
+    if _scope_match("collections"):
+        for row in session.exec(
+            _query(KeywordCollectionJob).where(
+                KeywordCollectionJob.status.in_(("pending", "running", "failed", "partial", "canceled"))
+            )
+        ).all():
+            if row.id is None:
+                continue
+            key = ("collections", int(row.id))
+            st = row.status
+            is_live = _is_task_live("collections", row)
+            if st == "running":
+                if not is_live:
+                    buckets["stuck"].add(key)
+                    buckets["all"].add(key)
+                else:
+                    buckets["all"].add(key)
+            elif st == "pending":
+                buckets["all"].add(key)
+            elif st in {"failed", "partial"}:
+                buckets["failed_canceled"].add(key)
+                buckets["all"].add(key)
+            elif st == "canceled" and not ((row.content_count or 0) > 0 or (row.comment_count or 0) > 0):
+                buckets["failed_canceled"].add(key)
+                buckets["all"].add(key)
+
+    for qtype, model, transient in (
+        ("publishes", PublishTask, "publishing"),
+        ("comments", CommentTask, "doing"),
+        ("actions", AccountActionTask, "doing"),
+    ):
+        if not _scope_match(qtype):
+            continue
+        for row in session.exec(
+            _query(model).where(
+                model.status.in_(("draft", "pending", transient, "failed", "canceled", "uncertain"))
+            )
+        ).all():
+            if row.id is None:
+                continue
+            key = (qtype, int(row.id))
+            st = row.status
+            if st == "uncertain":
+                protected += 1
+            elif st == transient:
+                if _is_task_live(qtype, row):
+                    protected += 1
+                else:
+                    buckets["stuck"].add(key)
+                    buckets["all"].add(key)
+            elif st in {"failed", "canceled"}:
+                buckets["failed_canceled"].add(key)
+                buckets["all"].add(key)
+            elif st in {"draft", "pending"}:
+                buckets["all"].add(key)
+
+    dl_types = {"monitor_downloads", "collection_downloads"}
+    return {
+        "buckets": buckets,
+        "stats": {
+            "stuck": len(buckets["stuck"]),
+            "active_downloads": len(buckets["active_downloads"]),
+            "failed_canceled": len(buckets["failed_canceled"]),
+            "all": len(buckets["all"]),
+            "protected": protected,
+            "download_counts": {
+                name: sum(1 for qt, _ in keys if qt in dl_types)
+                for name, keys in buckets.items()
+            },
+        },
+    }
+
+
+@router.get("/api/task-queue/clear-stats")
+async def task_queue_clear_stats(platform: str | None = None, queue_type: str = ""):
+    """返回任务队列「一键清理」弹窗所需的各清理范围实时计数。"""
+    pf = str(platform or "").strip().lower()
+    if pf == "all":
+        pf = ""
+    qt = str(queue_type or "").strip().lower()
+    if qt and qt not in _QUEUE_TYPES:
+        raise HTTPException(400, "未知队列类型")
+    with get_session() as session:
+        collected = _collect_clear_buckets(session, platform=pf, queue_type=qt)
+    return {
+        "platform": pf or "all",
+        "queue_type": qt,
+        **collected["stats"],
+    }
+
+
+@router.post("/api/task-queue/clear")
+async def clear_task_queue(body: TaskQueueClearIn):
+    """按范围一键清理卡死/下载中/失败或全部可清理的任务队列记录，严格保护执行中写操作与待核对任务。"""
+    pf = str(body.platform or "").strip().lower()
+    if pf == "all":
+        pf = ""
+    qt = str(body.queue_type or "").strip().lower()
+    if qt and qt not in _QUEUE_TYPES:
+        raise HTTPException(400, "未知队列类型")
+    scope = str(body.scope or "").strip().lower()
+    if scope not in {"stuck", "active_downloads", "failed_canceled", "all"}:
+        raise HTTPException(422, "清理范围无效，仅支持 stuck / active_downloads / failed_canceled / all")
+
+    with get_session() as session:
+        collected = _collect_clear_buckets(session, platform=pf, queue_type=qt)
+        target_keys = list(collected["buckets"][scope])
+        protected = int(collected["stats"]["protected"])
+
+    # 先取消在途下载与采集任务，再入库清理。
+    for item_qt, item_id in target_keys:
+        if item_qt in {"monitor_downloads", "collection_downloads"}:
+            await _cancel_live_download_item(item_qt, item_id)
+        elif item_qt == "collections" and scope == "all":
+            if app_runtime.engine is not None and hasattr(app_runtime.engine, "cancel_collection_job"):
+                await app_runtime.engine.cancel_collection_job(item_id)
+
+    cleared = deleted_cnt = stopped_cnt = archived_cnt = uncertain_cnt = 0
+    progress_keys_to_remove: list[str] = []
+    touched_collection_jobs: set[int] = set()
+    now_utc = datetime.utcnow()
+
+    with get_session() as session:
+        for item_qt, item_id in target_keys:
+            if item_qt == "monitor_downloads":
+                row = session.get(ContentRecord, item_id)
+                if row is None or row.download_status == "done":
+                    continue
+                if body.delete_download_records:
+                    session.delete(row)
+                    deleted_cnt += 1
+                else:
+                    row.download_status = "skipped"
+                    row.error = ""
+                    row.next_retry_at = None
+                    session.add(row)
+                    stopped_cnt += 1
+                cleared += 1
+                progress_keys_to_remove.append(f"download:content:{item_id}")
+                continue
+
+            if item_qt == "collection_downloads":
+                row = session.get(KeywordCollectionContent, item_id)
+                if row is None or row.download_status == "done":
+                    continue
+                if body.delete_download_records:
+                    job_id = row.job_id
+                    for cmt in session.exec(
+                        select(KeywordCollectionComment)
+                        .where(KeywordCollectionComment.content_id == item_id)
+                    ).all():
+                        session.delete(cmt)
+                    session.delete(row)
+                    if job_id is not None:
+                        touched_collection_jobs.add(int(job_id))
+                    deleted_cnt += 1
+                else:
+                    row.download_status = "skipped"
+                    row.error = ""
+                    session.add(row)
+                    stopped_cnt += 1
+                cleared += 1
+                progress_keys_to_remove.append(f"download:collection:{item_id}")
+                continue
+
+            if item_qt == "collections":
+                row = session.get(KeywordCollectionJob, item_id)
+                if row is None:
+                    continue
+                if row.status == "running" and _is_task_live("collections", row):
+                    continue
+                has_data = bool((row.content_count or 0) > 0 or (row.comment_count or 0) > 0)
+                if scope == "stuck" or has_data:
+                    if row.status != "canceled":
+                        row.status = "canceled"
+                        row.cancel_requested = True
+                        row.current_step = "已取消"
+                        row.finished_at = row.finished_at or now_utc
+                        _clear_block_fields(row)
+                        session.add(row)
+                        stopped_cnt += 1
+                        cleared += 1
+                    for cid in _settle_collection_job_contents(session, item_id):
+                        progress_keys_to_remove.append(f"download:collection:{cid}")
+                    progress_keys_to_remove.append(f"collection:{item_id}")
+                else:
+                    for cmt in session.exec(
+                        select(KeywordCollectionComment)
+                        .where(KeywordCollectionComment.job_id == item_id)
+                    ).all():
+                        session.delete(cmt)
+                    for crow in session.exec(
+                        select(KeywordCollectionContent)
+                        .where(KeywordCollectionContent.job_id == item_id)
+                    ).all():
+                        if crow.id is not None:
+                            progress_keys_to_remove.append(f"download:collection:{crow.id}")
+                        session.delete(crow)
+                    session.delete(row)
+                    deleted_cnt += 1
+                    cleared += 1
+                    progress_keys_to_remove.append(f"collection:{item_id}")
+                continue
+
+            if item_qt == "publishes":
+                row = session.get(PublishTask, item_id)
+                if row is None or row.archived or row.status in {"done", "uncertain"}:
+                    continue
+                if row.status == "publishing":
+                    if _is_task_live("publishes", row):
+                        continue
+                    row.status = "uncertain"
+                    row.scheduled_at = None
+                    _clear_block_fields(row)
+                    row.error = "检测到任务执行已中断，已转为结果待确认，请核对平台结果后处理"
+                    session.add(row)
+                    uncertain_cnt += 1
+                    cleared += 1
+                    progress_hub.update_if_exists(
+                        f"publish:{item_id}",
+                        status="waiting_user",
+                        phase="uncertain",
+                        phase_label="结果待人工核对",
+                        error="",
+                        action_required=None,
+                        next_allowed_at=None,
+                        cancelable=False,
+                        immediate=True,
+                    )
+                else:
+                    session.delete(row)
+                    deleted_cnt += 1
+                    cleared += 1
+                    progress_keys_to_remove.append(f"publish:{item_id}")
+                continue
+
+            if item_qt == "comments":
+                row = session.get(CommentTask, item_id)
+                if row is None or row.archived or row.status in {"done", "uncertain"}:
+                    continue
+                if row.status == "doing":
+                    if _is_task_live("comments", row):
+                        continue
+                    row.status = "uncertain"
+                    row.scheduled_at = None
+                    _clear_block_fields(row)
+                    row.error = "检测到任务执行已中断，已转为结果待确认，请核对平台结果后处理"
+                    session.add(row)
+                    uncertain_cnt += 1
+                    cleared += 1
+                else:
+                    row.archived = True
+                    row.scheduled_at = None
+                    _clear_block_fields(row)
+                    session.add(row)
+                    archived_cnt += 1
+                    cleared += 1
+                continue
+
+            if item_qt == "actions":
+                row = session.get(AccountActionTask, item_id)
+                if row is None or row.status in {"done", "uncertain"}:
+                    continue
+                if row.status == "doing":
+                    if _is_task_live("actions", row):
+                        continue
+                    row.status = "uncertain"
+                    row.scheduled_at = None
+                    _clear_block_fields(row)
+                    row.error = "检测到任务执行已中断，已转为结果待确认，请核对平台结果后处理"
+                    session.add(row)
+                    uncertain_cnt += 1
+                    cleared += 1
+                else:
+                    session.delete(row)
+                    deleted_cnt += 1
+                    cleared += 1
+
+        if touched_collection_jobs:
+            _refresh_collection_job_counts(session, touched_collection_jobs)
+        session.commit()
+
+    for pkey in progress_keys_to_remove:
+        progress_hub.unregister_cancel(pkey)
+        progress_hub.remove(pkey)
+
+    return {
+        "ok": True,
+        "platform": pf or "all",
+        "queue_type": qt,
+        "scope": scope,
+        "cleared": cleared,
+        "deleted": deleted_cnt,
+        "stopped": stopped_cnt,
+        "archived": archived_cnt,
+        "resolved_uncertain": uncertain_cnt,
+        "skipped_protected": protected,
+    }
