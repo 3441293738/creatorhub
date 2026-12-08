@@ -103,7 +103,7 @@ def _validate_fingerprint_update(body: AccountFingerprintUpdateIn) -> dict:
         "fp_location_mode": (body.location_mode, {"auto", "custom"}, "位置模式"),
         "fp_geolocation_permission": (
             body.geolocation_permission, {"ask", "allow", "deny"}, "地理位置权限"),
-        "fp_webrtc_mode": (body.webrtc_mode, {"conceal", "allow"}, "WebRTC 模式"),
+        "fp_webrtc_mode": (body.webrtc_mode, {"conceal", "disable", "allow"}, "WebRTC 模式"),
     }
     normalized_modes = {}
     for field_name, (raw_value, allowed, label) in modes.items():

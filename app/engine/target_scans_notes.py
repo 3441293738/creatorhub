@@ -84,7 +84,7 @@ class NoteTargetScanMixin:
             return {"ok": False, "new": 0, "error": msg}
 
         client = None
-        browser_reads = self._xhs_browser_reads_enabled()
+        browser_reads = self._xhs_browser_reads_enabled(identity)
         if not browser_reads:
             client = XhsApiClient(
                 cookie_str,

@@ -61,395 +61,315 @@ def _finalize_imported_account_identity(acc: DouyinAccount) -> None:
         pass
 
 
-@router.post("/api/login/browser/start")
-async def login_browser_start(proxy: str = "auto", browser_backend: str = "default",
-                              browser_runtime_id: str = "",
-                              fingerprint: dict[str, Any] | None = None):
+async def _start_platform_login(
+    *,
+    platform: str,
+    creator: bool,
+    hint: str,
+    proxy: str = "auto",
+    browser_backend: str = "default",
+    browser_runtime_id: str = "",
+    external_profile_id: str = "",
+    external_profile_name: str = "",
+    fingerprint: dict[str, Any] | None = None,
+) -> dict:
     if app_runtime.browser is None:
         raise HTTPException(503, "浏览器未就绪")
     browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
+        browser_backend,
+        browser_runtime_id,
+        platform=platform,
+        external_profile_id=external_profile_id,
+    )
     fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
         fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("douyin", False)
+    reused = await login_sessions_service._reuse_or_reject_interactive_login(platform, creator)
     if reused is not None:
         return reused
     task_id = uuid.uuid4().hex
     app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="douyin", creator=False, account_id=None)
+        status="opening", platform=platform, creator=creator, account_id=None)
     asyncio.create_task(login_flows_service._run_login(
-        task_id, proxy_choice=proxy, browser_backend=browser_backend,
+        task_id,
+        creator=creator,
+        platform=platform,
+        proxy_choice=proxy,
+        browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开浏览器窗口,请在其中点击“登录”并用抖音 App 扫码"}
+        fingerprint_overrides=fingerprint_overrides,
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+    ))
+    return {"task_id": task_id, "status": "opening", "hint": hint}
+
+
+@router.post("/api/login/browser/start")
+async def login_browser_start(proxy: str = "auto", browser_backend: str = "default",
+                              browser_runtime_id: str = "",
+                              external_profile_id: str = "",
+                              external_profile_name: str = "",
+                              fingerprint: dict[str, Any] | None = None):
+    return await _start_platform_login(
+        platform="douyin", creator=False,
+        hint="已打开浏览器窗口,请在其中点击“登录”并用抖音 App 扫码",
+        proxy=proxy, browser_backend=browser_backend,
+        browser_runtime_id=browser_runtime_id,
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/creator/start")
 async def login_creator_start(proxy: str = "auto", browser_backend: str = "default",
                               browser_runtime_id: str = "",
+                              external_profile_id: str = "",
+                              external_profile_name: str = "",
                               fingerprint: dict[str, Any] | None = None):
     """创作中心登录(用于自有账号评论模式;其登录态同样可用于公开抓取)。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("douyin", True)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="douyin", creator=True, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, creator=True, proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="douyin", creator=True,
+        hint="已打开创作中心窗口,请在其中扫码登录你的抖音号",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开创作中心窗口,请在其中扫码登录你的抖音号"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/xhs/start")
 async def login_xhs_start(proxy: str = "auto", browser_backend: str = "default",
                           browser_runtime_id: str = "",
+                          external_profile_id: str = "",
+                          external_profile_name: str = "",
                           fingerprint: dict[str, Any] | None = None):
     """小红书扫码登录(用于监控/读取)。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id, platform="xhs")
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("xhs", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="xhs", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="xhs", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="xhs", creator=False,
+        hint="已打开小红书官网首页,请在窗口中点击登录并用小红书 App 扫码",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开小红书官网首页,请在窗口中点击登录并用小红书 App 扫码"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/xhs-creator/start")
 async def login_xhs_creator_start(proxy: str = "auto", browser_backend: str = "default",
                                   browser_runtime_id: str = "",
+                                  external_profile_id: str = "",
+                                  external_profile_name: str = "",
                                   fingerprint: dict[str, Any] | None = None):
     """小红书「创作服务平台」登录(用于发布/已发布列表)。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id, platform="xhs")
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("xhs", True)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="xhs", creator=True, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, creator=True, platform="xhs", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="xhs", creator=True,
+        hint="已打开小红书创作平台窗口,请扫码登录(发布用)",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开小红书创作平台窗口,请扫码登录(发布用)"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/kuaishou/start")
 async def login_ks_start(proxy: str = "auto", browser_backend: str = "default",
                          browser_runtime_id: str = "",
+                         external_profile_id: str = "",
+                         external_profile_name: str = "",
                          fingerprint: dict[str, Any] | None = None):
     """快手扫码登录(用于监控/读取)。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("kuaishou", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="kuaishou", creator=False,
-        account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="kuaishou", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="kuaishou", creator=False,
+        hint="已打开快手窗口,请在其中用快手 App 扫码登录",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开快手窗口,请在其中用快手 App 扫码登录"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/kuaishou-creator/start")
 async def login_ks_creator_start(proxy: str = "auto", browser_backend: str = "default",
                                  browser_runtime_id: str = "",
+                                 external_profile_id: str = "",
+                                 external_profile_name: str = "",
                                  fingerprint: dict[str, Any] | None = None):
     """快手「创作者服务平台」登录(用于发布)。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("kuaishou", True)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="kuaishou", creator=True,
-        account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, creator=True, platform="kuaishou", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="kuaishou", creator=True,
+        hint="已打开快手创作平台窗口,请扫码登录(发布用)",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开快手创作平台窗口,请扫码登录(发布用)"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/shipinhao/start")
 async def login_channels_start(proxy: str = "auto", browser_backend: str = "default",
                                browser_runtime_id: str = "",
+                               external_profile_id: str = "",
+                               external_profile_name: str = "",
                                fingerprint: dict[str, Any] | None = None):
     """视频号扫码登录(读取/发布共用,微信扫码)。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("shipinhao", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="shipinhao", creator=False,
-        account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="shipinhao", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="shipinhao", creator=False,
+        hint="已打开视频号助手窗口,请用微信扫码登录",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开视频号助手窗口,请用微信扫码登录"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/tiktok/start")
 async def login_tiktok_start(proxy: str = "auto", browser_backend: str = "default",
                              browser_runtime_id: str = "",
+                             external_profile_id: str = "",
+                             external_profile_name: str = "",
                              fingerprint: dict[str, Any] | None = None):
     """TikTok Web 登录；页面内动态签名和后续读写共用此 Profile。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("tiktok", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="tiktok", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="tiktok", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="tiktok", creator=False,
+        hint="已打开 TikTok 窗口，请完成登录",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 TikTok 窗口，请完成登录"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/bilibili/start")
 async def login_bilibili_start(proxy: str = "auto", browser_backend: str = "default",
                                browser_runtime_id: str = "",
+                               external_profile_id: str = "",
+                               external_profile_name: str = "",
                                fingerprint: dict[str, Any] | None = None):
     """哔哩哔哩扫码/网页登录；主站、创作中心与私信共用同一 `.bilibili.com` 会话。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("bilibili", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="bilibili", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="bilibili", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="bilibili", creator=False,
+        hint="已打开哔哩哔哩登录窗口，请使用 B 站 App 扫码或完成网页登录",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开哔哩哔哩登录窗口，请使用 B 站 App 扫码或完成网页登录"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/rednote/start")
 async def login_rednote_start(proxy: str = "auto", browser_backend: str = "default",
                               browser_runtime_id: str = "",
+                              external_profile_id: str = "",
+                              external_profile_name: str = "",
                               fingerprint: dict[str, Any] | None = None):
     """海外小红书（Rednote）主站扫码/网页登录（www.rednote.com/zh）。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id, platform="rednote")
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("rednote", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="rednote", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="rednote", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="rednote", creator=False,
+        hint="已打开海外小红书（www.rednote.com）窗口，请扫码或完成登录",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开海外小红书（www.rednote.com）窗口，请扫码或完成登录"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/rednote-creator/start")
 async def login_rednote_creator_start(proxy: str = "auto", browser_backend: str = "default",
                                       browser_runtime_id: str = "",
+                                      external_profile_id: str = "",
+                                      external_profile_name: str = "",
                                       fingerprint: dict[str, Any] | None = None):
     """海外小红书创作服务平台登录（creator.rednote.com/login，发布与笔记管理用）。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id, platform="rednote")
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("rednote", True)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="rednote", creator=True, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, creator=True, platform="rednote", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="rednote", creator=True,
+        hint="已打开海外小红书创作服务平台（creator.rednote.com）窗口，请扫码登录",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开海外小红书创作服务平台（creator.rednote.com）窗口，请扫码登录"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/instagram/start")
 async def login_instagram_start(proxy: str = "auto", browser_backend: str = "default",
                                 browser_runtime_id: str = "",
+                                external_profile_id: str = "",
+                                external_profile_name: str = "",
                                 fingerprint: dict[str, Any] | None = None):
     """Instagram 独立浏览器登录；`.instagram.com` 会话同时用于 Mobile API 与 Web 端。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("instagram", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="instagram", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="instagram", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="instagram", creator=False,
+        hint="已打开 Instagram 登录窗口，请完成登录及双重验证(如有)",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 Instagram 登录窗口，请完成登录及双重验证(如有)"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/twitter/start")
 async def login_twitter_start(proxy: str = "auto", browser_backend: str = "default",
                               browser_runtime_id: str = "",
+                              external_profile_id: str = "",
+                              external_profile_name: str = "",
                               fingerprint: dict[str, Any] | None = None):
     """X (Twitter) 独立浏览器登录；`.x.com` 会话同时用于采集、互动、私信与发布。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("twitter", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="twitter", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="twitter", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="twitter", creator=False,
+        hint="已打开 X (Twitter) 登录窗口，请完成登录及两步验证(如有)",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 X (Twitter) 登录窗口，请完成登录及两步验证(如有)"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/facebook/start")
 async def login_facebook_start(proxy: str = "auto", browser_backend: str = "default",
                                browser_runtime_id: str = "",
+                               external_profile_id: str = "",
+                               external_profile_name: str = "",
                                fingerprint: dict[str, Any] | None = None):
     """Facebook 独立浏览器登录；`.facebook.com` 会话同时用于采集、互动、私信与发布。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("facebook", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="facebook", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="facebook", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="facebook", creator=False,
+        hint="已打开 Facebook 登录窗口，请完成登录及双重验证/安全检查(如有)",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 Facebook 登录窗口，请完成登录及双重验证/安全检查(如有)"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.post("/api/login/youtube/start")
 async def login_youtube_start(proxy: str = "auto", browser_backend: str = "default",
                               browser_runtime_id: str = "",
+                              external_profile_id: str = "",
+                              external_profile_name: str = "",
                               fingerprint: dict[str, Any] | None = None):
     """YouTube 独立浏览器登录；`.youtube.com` / Google 会话同时用于采集、互动与 Studio 发布。"""
-    if app_runtime.browser is None:
-        raise HTTPException(503, "浏览器未就绪")
-    browser_backend, browser_runtime_id = login_flows_service._validate_login_browser_backend(
-        browser_backend, browser_runtime_id)
-    fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
-        fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login("youtube", False)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform="youtube", creator=False, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id, platform="youtube", proxy_choice=proxy,
-        browser_backend=browser_backend,
+    return await _start_platform_login(
+        platform="youtube", creator=False,
+        hint="已打开 YouTube / Google 登录窗口，请完成登录及两步验证/通行密钥(如有)",
+        proxy=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 YouTube / Google 登录窗口，请完成登录及两步验证/通行密钥(如有)"}
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
 
 
 @router.get("/api/login/browser/poll")

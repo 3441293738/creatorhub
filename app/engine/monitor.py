@@ -103,11 +103,27 @@ class MonitorEngine(
             0.0, float(self.cfg.engine.xhs_request_jitter or 0.0)))
         await asyncio.sleep(base * random.uniform(1.0, 1.0 + jitter))
 
-    def _xhs_browser_reads_enabled(self) -> bool:
-        return bool(
-            self.cfg.engine.xhs_read_mode == "browser"
-            and callable(getattr(self.browser, "visible_page", None))
-        )
+    def _xhs_browser_reads_enabled(self, identity_or_account=None) -> bool:
+        if not callable(getattr(self.browser, "visible_page", None)):
+            return False
+        if self.cfg.engine.xhs_read_mode == "browser":
+            return True
+        if identity_or_account is not None:
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    if resolver(identity_or_account) == "bitbrowser":
+                        return True
+                except Exception:
+                    pass
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+                return True
+            if (
+                bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
+                and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+            ):
+                return True
+        return False
 
     def _twitter_effective_read_mode(self, identity_or_account=None) -> str:
         """解析 X (Twitter) 实际读取模式；发布主号与比特浏览器账号默认走隔离浏览器，避免与裸 HTTP 混跑。"""

@@ -923,6 +923,10 @@
                 <input id="engine-block_media_resources" name="block_media_resources" type="checkbox" disabled>
                 <span class="switch-copy"><b>浏览器采集时屏蔽图片/视频（省流量）</b><span>建议保持关闭。开启虽省流量，但可能导致部分页面数据加载不全。</span></span>
               </label>
+              <label class="switch-row" for="engine-browser_force_headed">
+                <input id="engine-browser_force_headed" name="browser_force_headed" type="checkbox" disabled>
+                <span class="switch-copy"><b>全平台后台任务强制使用有头浏览器（防无头特征打标）</b><span>开启后，抖音/快手/TikTok 等后台采集也以真实可见窗口在后台静默运行（Windows 自动置底不抢焦点），不再使用无头渲染；内存占用略增但显著降低无头特征打标概率。</span></span>
+              </label>
             </div>
             <details class="risk-module-details">
               <summary>展开：精细调整并发与内存上限 <span class="eng-summary-meta">并发项需重启生效</span></summary>
@@ -1010,9 +1014,9 @@
                 <div class="stack">
                   <div class="form-field">
                     <label for="engine-xhs_read_mode">作品与公开评论读取</label>
-                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="默认使用常驻签名客户端 API 直连，不打开页面；需要页面兼容时切浏览器">
-                      <option value="api">API 直连（推荐 · 不打开浏览器）</option>
-                      <option value="browser">浏览器页面</option>
+                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="API 直连适合采集小号；发布主号与绑定比特浏览器的账号会自动优先走浏览器通道防风控">
+                      <option value="api">API 直连（推荐采集小号 · 轻量不弹窗）</option>
+                      <option value="browser">浏览器页面（推荐主号 · 协议完全一致）</option>
                     </select>
                   </div>
                   <div class="form-field">
@@ -1029,6 +1033,15 @@
                       <option value="manual">仅保存草稿（不自动发送）</option>
                       <option value="api">API 直连（兼容模式）</option>
                     </select>
+                  </div>
+                  <label class="switch-row" for="engine-xhs_publish_role_force_browser">
+                    <input id="engine-xhs_publish_role_force_browser" name="xhs_publish_role_force_browser" type="checkbox" disabled>
+                    <span class="switch-copy"><b>发布主号强制走浏览器读取与体检</b><span>推荐开启。标记为「发布主号」的小红书账号不混用裸 HTTP 直连，避免双端指纹撕裂触发风控。</span></span>
+                  </label>
+                  <div class="form-field">
+                    <label for="engine-xhs_keepalive_interval_seconds">小红书保活体检间隔（分钟）</label>
+                    <input id="engine-xhs_keepalive_interval_seconds" name="xhs_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="10" required disabled>
+                    <p class="field-help">推荐 240 分钟（4 小时）以上并自动跳过近期活跃账号，避免每 30 分钟机械心跳；填 0 表示跟随全局间隔。</p>
                   </div>
                 </div>
               </div>

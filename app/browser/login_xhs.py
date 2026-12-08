@@ -22,7 +22,7 @@ class XhsSecurityVerificationRequired(RuntimeError):
 
 
 def _is_xhs_security_verification_url(url: str) -> bool:
-    """识别小红书设备验证页和已知的 IP 风险错误页。"""
+    """识别小红书设备验证页和已知的 IP/账号风险错误页。"""
     try:
         parsed = urlparse(str(url or ""))
     except Exception:
@@ -30,9 +30,11 @@ def _is_xhs_security_verification_url(url: str) -> bool:
     host = (parsed.hostname or "").lower()
     if host != "xiaohongshu.com" and not host.endswith(".xiaohongshu.com"):
         return False
-    if parsed.path.rstrip("/").lower() == "/website-login/captcha":
+    path = parsed.path.rstrip("/").lower()
+    if path in {"/website-login/captcha", "/website-login/error"} or "redcaptcha" in path:
         return True
-    return "300012" in parse_qs(parsed.query).get("error_code", [])
+    err_codes = set(parse_qs(parsed.query).get("error_code", []))
+    return bool(err_codes & {"300011", "300012", "300013", "300015"})
 
 
 async def _xhs_web_session(ctx) -> str:
@@ -52,10 +54,10 @@ _XHS_USER_ME_API = "/api/sns/web/v2/user/me"
 _XHS_QRCODE_STATUS_API = "/api/sns/web/v1/login/qrcode/status"
 
 
-_XHS_IDENTITY_RECHECK_DELAY_SECONDS = 2.0
+_XHS_IDENTITY_RECHECK_DELAY_SECONDS = 6.5
 
 
-_XHS_PAGE_IDENTITY_POLL_SECONDS = 1.0
+_XHS_PAGE_IDENTITY_POLL_SECONDS = 2.0
 
 
 _XHS_PAGE_IDENTITY_JS = """() => {
@@ -258,6 +260,13 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
             "https://www.xiaohongshu.com/",
             wait_until="domcontentloaded", timeout=60000)
         security_verification_seen = _is_xhs_security_verification_url(page.url)
+        # 记录首页初始游客 web_session；仅当会话切实变化并静置数秒后才兜底刷新，
+        # 避免游客 Cookie 刚写入或扫码刚完成时被强制 reload() 打断 b1/风控脚本初始化。
+        initial_ws = await _xhs_web_session(ctx)
+        if initial_ws:
+            last_rechecked_session = initial_ws
+        pending_ws_value = ""
+        pending_ws_changed_at = 0.0
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0, timeout_seconds)
         while loop.time() < deadline:
@@ -285,24 +294,27 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
                 security_cleared_notified = True
                 await report_status(active_url)
             ws = await _xhs_web_session(ctx)
-            # The QR flow can update web_session without issuing user/me again
-            # in the tab that was already on /explore.  Cookie alone is not a
-            # success signal because guests also receive web_session.  When
-            # its value changes, visibly reload the healthy XHS page once so
-            # the site's own startup request supplies an authoritative
-            # guest/non-guest user/me response to our existing listener.
-            if (ws and len(ws) >= 20 and not authenticated_user
-                    and ws != last_rechecked_session
+            if ws and len(ws) >= 20 and ws != last_rechecked_session:
+                if ws != pending_ws_value:
+                    pending_ws_value = ws
+                    pending_ws_changed_at = loop.time()
+            # 仅在 web_session 变化并稳定超过 6.5s 且仍未拿到非游客身份时，才执行一次兜底刷新，
+            # 优先让小红书前端自行完成扫码回调与 b1/websectiga/sec_poison_id 初始化。
+            if (pending_ws_value and ws == pending_ws_value
+                    and not authenticated_user
+                    and not login_signals.get("qr_confirmed")
+                    and (loop.time() - pending_ws_changed_at) >= _XHS_IDENTITY_RECHECK_DELAY_SECONDS
                     and loop.time() >= next_identity_recheck_at
                     and "xiaohongshu.com" in active_url.lower()
                     and "passport" not in active_url.lower()
                     and not _is_xhs_security_verification_url(active_url)):
                 last_rechecked_session = ws
+                pending_ws_value = ""
                 next_identity_recheck_at = (
                     loop.time() + _XHS_IDENTITY_RECHECK_DELAY_SECONDS)
                 try:
                     _LOG.info(
-                        "XHS web_session changed; reloading page to verify identity")
+                        "XHS web_session changed and settled; reloading once to verify identity")
                     await active_page.reload(
                         wait_until="domcontentloaded", timeout=30000)
                     active_url = str(active_page.url or "")
@@ -332,6 +344,8 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
             if (ws and len(ws) >= 20 and identity_confirmed
                     and "passport" not in active_url
                     and not _is_xhs_security_verification_url(active_url)):
+                # 等待登录后前端写入 b1 / websectiga / sec_poison_id 与 localStorage 落盘
+                await mgr.xhs_interaction.pause(1.3, 2.2)
                 try:
                     state_json = json.dumps(
                         await capture_context_storage_state(ctx, platform="xhs"),
@@ -403,10 +417,14 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
             cookies = await ctx.cookies()
             names = {c["name"] for c in cookies}
             ws = next((c.get("value", "") for c in cookies if c["name"] == "web_session"), "")
-            # 创作平台登录成功:出现创作者专属 Cookie,或离开 /login 且 web_session 变为有效
+            # 创作平台登录成功:离开 /login 进入创作中心首页且具备创作者 Cookie 或新 web_session；
+            # 避免刚出现首个 Cookie 仍在 /login 跳转途中就提前截断初始化。
             on_creator = "creator.xiaohongshu.com" in page.url and "/login" not in page.url
-            if (names & _XHS_CREATOR_COOKIES) or \
-                    (on_creator and ws and len(ws) >= 20 and ws != init_ws):
+            has_creator_cookie = bool(names & _XHS_CREATOR_COOKIES)
+            if (on_creator and (has_creator_cookie or (ws and len(ws) >= 20 and ws != init_ws))) or (
+                has_creator_cookie and ws and len(ws) >= 20 and ws != init_ws and "/login" not in page.url
+            ):
+                await mgr.xhs_interaction.pause(1.6, 2.6)
                 try:
                     state_json = json.dumps(
                         await capture_context_storage_state(ctx, platform="xhs"),

@@ -307,16 +307,22 @@ async def _scroll_profile_notes(
     for step_idx in range(steps):
         before = len(collection)
         batches_before = len(page_batches)
-        for _ in range(4):
-            amount = int(DEFAULT_HUMAN_ENGINE.rng.randint(800, 1300))
+        strokes = int(DEFAULT_HUMAN_ENGINE.rng.randint(2, 3))
+        for _ in range(strokes):
+            amount = int(DEFAULT_HUMAN_ENGINE.rng.randint(620, 1120))
             try:
                 await mgr.xhs_interaction.scroll_step(page, distance=amount, settle=False)
             except TypeError:
                 await mgr.xhs_interaction.scroll_step(page)
-            await human_wait(page, 320)
+            await human_wait(page, int(DEFAULT_HUMAN_ENGINE.rng.randint(480, 860)))
             if len(page_batches) > batches_before or len(collection) > before:
                 break
-        await human_wait(page, 650 if len(page_batches) > batches_before else 1300)
+        await human_wait(
+            page,
+            int(DEFAULT_HUMAN_ENGINE.rng.randint(900, 1450))
+            if len(page_batches) > batches_before
+            else int(DEFAULT_HUMAN_ENGINE.rng.randint(1450, 2150)),
+        )
         fresh_batches = page_batches[batches_before:]
         if (
             stop_ids
@@ -382,7 +388,11 @@ async def _xhs_page_failure(page) -> str:
     possible explanation.
     """
     current_url = str(getattr(page, "url", "") or "").lower()
-    if "/website-login/captcha" in current_url or "error_code=300012" in current_url:
+    if any(marker in current_url for marker in (
+        "/website-login/captcha", "/website-login/error", "redcaptcha",
+        "error_code=300011", "error_code=300012",
+        "error_code=300013", "error_code=300015",
+    )):
         return "captcha:小红书要求安全验证"
     if "passport" in current_url or "/login" in current_url:
         return "logged_out:小红书登录态已失效"
@@ -408,7 +418,8 @@ async def _xhs_page_failure(page) -> str:
     normalized = " ".join(str(body_text or "").split())
     if any(marker in normalized for marker in (
             "请求太频繁", "请求频繁", "操作频繁", "访问频繁",
-            "一分钟后再试", "安全验证", "扫码验证身份")):
+            "一分钟后再试", "安全验证", "安全限制", "扫码验证身份",
+            "账号异常", "网络连接异常", "人机验证", "滑块验证")):
         return f"captcha:小红书平台频控/安全验证：{normalized[:120]}"
     return ""
 
@@ -583,10 +594,20 @@ async def fetch_xhs_search(mgr: BrowserManager, identity: Identity, keyword: str
                 or content_type in {"video", "images"}
             )
             if filtered_search:
-                # 搜索筛选属于结果页 URL 状态。直接打开筛选后的结果页，确保首屏
-                # 和后续滚动由相同的平台条件产生，而不是只对综合结果做本地排序。
+                # 若当前页不在小红书域内，先经过 /explore 预热再带真实 Referer 跳转结果页，
+                # 避免 source=web_explore_feed 搭配空来源直接冷跳触发风控。
+                cur_host = str(getattr(page, "url", "") or "").lower()
+                if "xiaohongshu.com" not in cur_host:
+                    await page.goto(
+                        f"{_BASE}/explore",
+                        wait_until="domcontentloaded", timeout=30000)
+                    await mgr.xhs_interaction.pause(0.8, 1.6)
                 await page.goto(
-                    search_url, wait_until="domcontentloaded", timeout=30000)
+                    search_url,
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                    referer=f"{_BASE}/explore",
+                )
                 response = await responses.wait(12000, on_response)
             else:
                 # 综合搜索首选正常入口和逐字输入。
@@ -1081,3 +1102,89 @@ async def fetch_xhs_self_profile(mgr: BrowserManager, identity: Identity,
         _log.debug("小红书本人资料 api_seen(%d)=%s", len(api_seen), api_seen[:25])
         return ({} if logged_out else result), error
     return result, error
+
+
+async def fetch_xhs_creator_profile(
+    mgr: BrowserManager, identity: Identity, timeout_ms: int = 15000,
+) -> Tuple[dict, str]:
+    """在账号浏览器内打开创作者中心首页验证创作者登录态并提取资料，避免混用裸 HTTP。"""
+    creator_data: dict = {}
+    error = ""
+    logged_out = False
+    page_failure = ""
+
+    async def on_response(resp):
+        url = resp.url
+        if "creator.xiaohongshu.com" not in url:
+            return
+        if not any(path in url for path in (
+            "/api/galaxy/user/info",
+            "/api/galaxy/creator/home/personal_info",
+            "/api/galaxy/creator/note/user/posted",
+        )):
+            return
+        try:
+            body = await resp.json()
+            if isinstance(body, dict) and body.get("code") in (-100, -101, -104, 401):
+                return
+            data = body.get("data") if isinstance(body, dict) else None
+            if isinstance(data, dict):
+                for key in ("user_id", "userId", "red_id", "redId", "nickname",
+                            "nick_name", "nickName", "name", "avatar", "head_img",
+                            "fans_count", "fansCount", "note_count", "noteCount"):
+                    if data.get(key) not in (None, ""):
+                        creator_data[key] = data[key]
+                creator_data.setdefault("_creator_ok", True)
+        except Exception:
+            pass
+
+    try:
+        async with _visible_page_scope(mgr, identity, False) as page:
+            page.on("response", on_response)
+            responses = _ResponseInbox(
+                page,
+                lambda r: (
+                    "creator.xiaohongshu.com" in r.url
+                    and any(p in r.url for p in (
+                        "/api/galaxy/user/info",
+                        "/api/galaxy/creator/home/personal_info",
+                    ))
+                    and r.status == 200
+                ),
+            )
+            await page.goto(
+                "https://creator.xiaohongshu.com/new/home",
+                wait_until="domcontentloaded",
+                timeout=30000,
+            )
+            await responses.wait(timeout_ms, on_response)
+            final_url = str(page.url or "").lower()
+            if "/login" in final_url or "passport" in final_url:
+                logged_out = True
+            else:
+                page_failure = await _xhs_page_failure(page)
+                if not page_failure and "creator.xiaohongshu.com" in final_url:
+                    creator_data.setdefault("_creator_ok", True)
+    except Exception as exc:
+        error = f"{exc!r}"
+
+    if logged_out:
+        return {}, "logged_out"
+    if page_failure:
+        return {}, page_failure
+    if not creator_data:
+        return {}, error or "未获取到创作者中心登录态"
+    normalized = {
+        "user_id": str(creator_data.get("user_id") or creator_data.get("userId") or ""),
+        "red_id": str(creator_data.get("red_id") or creator_data.get("redId") or ""),
+        "nickname": str(
+            creator_data.get("nickname")
+            or creator_data.get("nick_name")
+            or creator_data.get("nickName")
+            or creator_data.get("name")
+            or ""
+        ),
+        "images": str(creator_data.get("avatar") or creator_data.get("head_img") or ""),
+        "ok": 1,
+    }
+    return normalized, ""

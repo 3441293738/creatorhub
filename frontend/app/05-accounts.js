@@ -630,7 +630,16 @@ async function refreshAccounts() {
     const proxyWarnDetail = pxWarnings.length
       ? `<div class="ic-text" style="font-size:11px;margin-top:3px;color:var(--warn)">${ic("i-info")}${esc(pxWarnTitle)}</div>`
       : "";
-    const proxyLine = a.has_proxy
+    const isBitBrowser = a.browser_backend === "bitbrowser";
+    const bitShortId = typeof bitbrowserShortId === "function"
+      ? bitbrowserShortId(a.external_profile_id)
+      : String(a.external_profile_id || "");
+    const bitDisplayName = (a.external_profile_name && a.external_profile_name !== a.external_profile_id)
+      ? a.external_profile_name
+      : (bitShortId || "已绑定");
+    const proxyLine = isBitBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">网络与代理 <span class="pill active">比特浏览器窗口托管</span>（${esc(bitDisplayName)}）</div>`
+      : a.has_proxy
       ? `<div class="mut" style="font-size:11px;margin-top:2px">代理 <code>${esc(a.proxy)}</code> <span class="pill ${pxCls}">${pxText[a.proxy_status] || a.proxy_status}</span> ${sharedBadge}</div>${proxyWarnDetail}`
       : `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--warn)">${ic("i-info")}${esc(pxWarnTitle || "未配置代理（当前走本机直连；不拦截任务，同平台多账号建议配置独立代理防关联）")}</div>`;
     const browserLine = a.environment
@@ -638,15 +647,19 @@ async function refreshAccounts() {
       : "";
     const fingerprintPlace = [a.fingerprint_country, a.fingerprint_region, a.fingerprint_city]
       .filter(Boolean).join(" · ");
-    const fingerprintLine = a.fingerprint_ip
+    const fingerprintLine = isBitBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">指纹与 WebRTC <span class="pill active">比特浏览器内核托管</span> · ID <code title="${esc(a.external_profile_id || "")}">${esc(bitShortId || "-")}</code></div>`
+      : a.fingerprint_ip
       ? `<div class="mut" style="font-size:11px;margin-top:2px">指纹 ${esc(a.fingerprint_id || "-")} · IP ${esc(a.fingerprint_ip)} · ${esc(fingerprintPlace || a.fingerprint_timezone || "未知地区")}${a.exit_ip && !a.fingerprint_ip_matches_exit ? ' <span class="pill invalid">与当前出口不一致</span>' : ""}</div>`
       : `<div class="mut" style="font-size:11px;margin-top:2px">指纹尚未按出口 IP 生成</div>`;
-    const isolationLine = a.profile_isolated
+    const isolationLine = isBitBrowser
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境隔离 <span class="pill active" title="${esc(a.external_profile_id || "")}">比特浏览器独立窗口 ${esc(bitDisplayName)}</span></div>`
+      : a.profile_isolated
       ? `<div class="mut" style="font-size:11px;margin-top:2px">环境隔离 <span class="pill active">独立 Profile ${esc(a.profile_isolation_id || "")}</span></div>`
       : `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--danger)">${ic("i-info")}环境隔离异常：Profile 与其他账号重复或尚未分配</div>`;
     const environmentCheck = a.environment_check;
     const checkLine = environmentCheck && environmentCheck.enabled
-      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : "已提示"}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : " · 新环境首次启动自动打开"}</div>`
+      ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : (isBitBrowser ? "可手动体检" : "已提示")}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : (isBitBrowser ? " · 支持随时打开 BrowserScan 自检" : " · 新环境首次启动自动打开")}</div>`
       : "";
     const reloginButton = isXhs && !a.has_read_login
       ? `<button class="sm warning-action" onclick="relogin(${a.id},'read')">补读取登录</button>`
@@ -664,7 +677,7 @@ async function refreshAccounts() {
           <div>
             <button type="button" class="wb-account-name" data-account-detail="${a.id}" aria-haspopup="dialog">${esc(a.nickname || "未命名账号")}${ic("i-next")}</button>
             <div class="wb-account-meta">${idline || `账号 #${a.id}`} · ${a.monitor_count || 0} 个监控</div>
-            <div class="wb-account-pills">${pill}${!a.has_proxy ? directPill : `<span class="pill ${pxCls}">${pxText[a.proxy_status] || "代理状态未知"}</span>${sharedBadge}`}</div>
+            <div class="wb-account-pills">${pill}${isBitBrowser ? `<span class="pill active" title="网络与硬件指纹由比特浏览器独立窗口托管（ID: ${esc(a.external_profile_id || "-")}）">比特浏览器 · ${esc(bitDisplayName)}</span>` : (!a.has_proxy ? directPill : `<span class="pill ${pxCls}">${pxText[a.proxy_status] || "代理状态未知"}</span>${sharedBadge}`)}</div>
           </div>
         </div>
         <div data-account-info hidden><div class="wb-inspector-block"><h3>账号资料</h3><p>${idline}</p><p>${esc(detail)}</p></div>

@@ -26,8 +26,54 @@ from .proxy import HttpProxyAuthRelay, ProxyPlan, Socks5AuthRelay
 _OWNER_FILE = ".creatorhub-cdp-owner.json"
 _WEBRTC_PROXY_ARGS = (
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--enforce-webrtc-ip-permission-check",
 )
+
+
+def sync_profile_webrtc_preferences(
+        profile_dir: Path, webrtc_mode: str = "conceal") -> bool:
+    """Persist Chromium's native webrtc.ip_handling_policy into Default/Preferences.
+
+    Combining the Profile preference with the command-line flag ensures WebRTC
+    non-proxied UDP restriction stays active across Chromium milestones.
+    """
+    mode = str(webrtc_mode or "conceal").strip().lower()
+    restricted = mode != "allow"
+    desired = {
+        "ip_handling_policy": (
+            "disable_non_proxied_udp" if restricted else "default"),
+        "multiple_routes_enabled": not restricted,
+        "nonproxied_udp_enabled": not restricted,
+    }
+    preferences = Path(profile_dir) / "Default" / "Preferences"
+    data: dict[str, Any] = {}
+    if preferences.exists():
+        try:
+            loaded = json.loads(preferences.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                return False
+            data = loaded
+        except (OSError, ValueError, TypeError):
+            return False
+    current = data.get("webrtc")
+    if isinstance(current, dict) and all(
+        current.get(k) == v for k, v in desired.items()
+    ):
+        return False
+    webrtc_section = dict(current) if isinstance(current, dict) else {}
+    webrtc_section.update(desired)
+    data["webrtc"] = webrtc_section
+    try:
+        preferences.parent.mkdir(parents=True, exist_ok=True)
+        temporary = preferences.with_suffix(".creatorhub-webrtc.tmp")
+        temporary.write_text(
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        temporary.replace(preferences)
+        return True
+    except OSError:
+        return False
 
 # Chrome 会在用户数据目录被占用时创建以下锁文件。使用同一目录再次启动
 # Chrome 不会创建第二个浏览器，而是把 URL 转发给现有进程后立即退出
@@ -199,7 +245,8 @@ class ChromeLocator:
 def chrome_launch_args(
         profile_dir: Path, port: int,
         proxy_server: str = "",
-        *, locale: str = "", accept_lang: str = "") -> list[str]:
+        *, locale: str = "", accept_lang: str = "",
+        webrtc_mode: str = "conceal") -> list[str]:
     """Build the minimal native Chrome argument set used by the CDP backend."""
     port = int(port)
     if not (1 <= port <= 65535):
@@ -211,7 +258,6 @@ def chrome_launch_args(
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-session-crashed-bubble",
-        "--start-minimized",
     ]
     loc = str(locale or "").strip()
     if loc:
@@ -225,7 +271,8 @@ def chrome_launch_args(
     else:
         # 仅绕过内置视频号本地桥接拦截域名，保留宿主真实网络或本机系统代理直连能力
         args.append("--proxy-bypass-list=channels.weixin.qq.com")
-    args.extend(_WEBRTC_PROXY_ARGS)
+    if str(webrtc_mode or "conceal").strip().lower() != "allow":
+        args.extend(_WEBRTC_PROXY_ARGS)
     args.append("about:blank")
     return args
 
@@ -529,12 +576,15 @@ class XhsCdpBackend:
                     proxy_server = proxy_plan.chrome_server()
 
             owned = None
+            webrtc_mode = str(getattr(identity, "fp_webrtc_mode", "conceal") or "conceal")
+            sync_profile_webrtc_preferences(profile_dir, webrtc_mode)
             for attempt in range(3):
                 port = int(self.port_selector())
                 args = [str(Path(executable)), *chrome_launch_args(
                     profile_dir, port, proxy_server,
                     locale=getattr(identity, "locale", ""),
-                    accept_lang=getattr(identity, "fp_accept_languages", ""))]
+                    accept_lang=getattr(identity, "fp_accept_languages", ""),
+                    webrtc_mode=webrtc_mode)]
                 process = self._launch_with_identity_env(args, identity)
                 started_at = datetime.now(timezone.utc).isoformat()
                 owned = OwnedChromeProcess(
@@ -922,14 +972,21 @@ class XhsCdpBackend:
         tz = str(getattr(identity, "timezone_id", "") or "").strip()
         if tz:
             env["TZ"] = tz
-        return subprocess.Popen(
-            args,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=(os.name != "nt"),
-            env=env,
-        )
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": (os.name != "nt"),
+            "env": env,
+        }
+        if os.name == "nt":
+            # Keep normal (non-minimized) window bounds so document.visibilityState
+            # stays visible while avoiding stealing focus from the user's desktop.
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 4  # SW_SHOWNOACTIVATE
+            popen_kwargs["startupinfo"] = si
+        return subprocess.Popen(args, **popen_kwargs)
 
     def _spawn_process(self, args: list[str]):
         return subprocess.Popen(

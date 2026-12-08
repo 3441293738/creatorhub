@@ -46,7 +46,8 @@ _FP_PLATFORM_VERSIONS = {
     "linux": ("6.5.0", "6.6.0", "6.8.0", "6.11.0"),
 }
 _FP_HARDWARE_CONCURRENCY = (4, 6, 8, 12, 16)
-_FP_WINDOWS_BRANDS = ("Chrome", "Chrome", "Edge")
+# 保持纯 Chrome 品牌，避免 Chromium 内核伪装 Edge 时产生细微行为/特性差异
+_FP_WINDOWS_BRANDS = ("Chrome",)
 
 
 def host_fingerprint_platform() -> str:
@@ -226,8 +227,11 @@ class Identity:
     bridge_states: tuple = ()
     # 仅用于选择浏览器后端；放在末尾保持现有位置参数构造兼容。
     platform: str = ""
-    # fingerprint_chromium 下选择的具体本地内核；空表示跟随默认内核。
+    # fingerprint_chromium 下绑定的具体本地内核；空表示跟随默认内核。
     browser_runtime_id: str = ""
+    # 外部指纹浏览器（比特浏览器）绑定的窗口 ID 与名称。
+    external_profile_id: str = ""
+    external_profile_name: str = ""
     # 账号职能角色（publish | crawler | hybrid），用于发布主号隔离策略。
     account_role: str = "hybrid"
     # 扫码页已经观察到的当前用户资料，仅在本次登录内存中传递；不参与指纹签名。
@@ -290,6 +294,10 @@ class Identity:
                 getattr(acc, "browser_backend", "default") or "default"),
             browser_runtime_id=(
                 getattr(acc, "browser_runtime_id", "") or ""),
+            external_profile_id=(
+                getattr(acc, "external_profile_id", "") or ""),
+            external_profile_name=(
+                getattr(acc, "external_profile_name", "") or ""),
             account_role=(
                 getattr(acc, "account_role", "hybrid") or "hybrid"),
             proxy=acc.proxy or "",
@@ -431,7 +439,7 @@ def fingerprint_script(seed: str, ua: str = "", locale: str = "zh-CN") -> str:
     rnd = random.Random(seed)
     hw = rnd.choice([4, 6, 8, 12, 16])
     mem = rnd.choice([4, 8, 16])
-    noise = [rnd.randint(0, 7) for _ in range(8)]
+    noise = [rnd.choice([-1, 0, 1]) for _ in range(16)]
     noise_js = json.dumps(noise)
     audio_noise = rnd.uniform(1e-7, 1e-6)
     platform, ua_data_plat, plat_ver, webgl_pool = _platform_bits(ua)
@@ -497,11 +505,20 @@ def fingerprint_script(seed: str, ua: str = "", locale: str = "zh-CN") -> str:
     const toJSON = cloak(() => ({{
       brands: brands, mobile: false, platform: {json.dumps(ua_data_plat)}
     }}), 'toJSON');
-    const uad = Object.freeze({{
-      brands: brands, mobile: false, platform: {json.dumps(ua_data_plat)},
-      getHighEntropyValues, toJSON,
+    const uadProto = (typeof NavigatorUAData !== 'undefined' && NavigatorUAData.prototype)
+      ? NavigatorUAData.prototype : Object.prototype;
+    const uad = Object.create(uadProto);
+    Object.defineProperties(uad, {{
+      brands: {{ value: Object.freeze(brands), enumerable: true }},
+      mobile: {{ value: false, enumerable: true }},
+      platform: {{ value: {json.dumps(ua_data_plat)}, enumerable: true }},
+      getHighEntropyValues: {{ value: getHighEntropyValues, enumerable: true }},
+      toJSON: {{ value: toJSON, enumerable: true }},
     }});
-    def(navProto, 'userAgentData', uad);
+    if (uadProto === Object.prototype) {{
+      Object.defineProperty(uad, Symbol.toStringTag, {{ value: 'NavigatorUAData' }});
+    }}
+    def(navProto, 'userAgentData', Object.freeze(uad));
   }} catch (e) {{}}
 
   try {{
@@ -524,7 +541,11 @@ def fingerprint_script(seed: str, ua: str = "", locale: str = "zh-CN") -> str:
   const NOISE = {noise_js};
   const addNoise = (data) => {{
     for (let i = 0; i < data.length; i += 4) {{
-      data[i] = (data[i] + NOISE[(i >> 2) % NOISE.length]) & 0xff;
+      if (data[i + 3] === 0) continue;
+      const delta = NOISE[(i >> 2) % NOISE.length];
+      if (!delta) continue;
+      const v = data[i] + delta;
+      if (v >= 0 && v <= 255) data[i] = v;
     }}
   }};
   try {{
@@ -602,4 +623,37 @@ def fingerprint_script(seed: str, ua: str = "", locale: str = "zh-CN") -> str:
     }});
   }} catch (e) {{}}
 }})();
+"""
+
+
+def webrtc_disable_script() -> str:
+    """Strict WebRTC block script injected only when fp_webrtc_mode == 'disable'.
+
+    Default 'conceal' mode relies exclusively on Chromium's native
+    disable_non_proxied_udp policy without touching page JS prototypes.
+    """
+    return """
+(() => {
+  const blockCtor = function RTCPeerConnection() {
+    throw new DOMException('WebRTC is disabled by browser privacy policy.', 'NotAllowedError');
+  };
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection']) {
+    try {
+      Object.defineProperty(window, name, {
+        value: blockCtor,
+        writable: false,
+        configurable: true,
+      });
+    } catch (e) {}
+  }
+  try {
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', {
+        value: () => Promise.resolve([]),
+        writable: false,
+        configurable: true,
+      });
+    }
+  } catch (e) {}
+})();
 """

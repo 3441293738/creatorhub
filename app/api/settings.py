@@ -122,6 +122,8 @@ async def put_engine_settings(body: Any = Body(...)):
                 setattr(app_runtime.browser, key, getattr(app_runtime.cfg.engine, key))
         if "max_live_contexts" in body and hasattr(app_runtime.browser, "max_live"):
             app_runtime.browser.max_live = max(1, int(app_runtime.cfg.engine.max_live_contexts))
+        if "browser_force_headed" in body and hasattr(app_runtime.browser, "force_headed"):
+            app_runtime.browser.force_headed = bool(app_runtime.cfg.engine.browser_force_headed)
         if "resident_browser_sessions" in body and hasattr(app_runtime.browser, "resident_sessions"):
             app_runtime.browser.resident_sessions = bool(app_runtime.cfg.engine.resident_browser_sessions)
         if "browser_session_idle_seconds" in body:

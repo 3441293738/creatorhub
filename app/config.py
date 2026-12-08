@@ -33,6 +33,7 @@ class EngineConfig:
     keepalive_cookie_sync_enabled: bool = True       # 体检/保活成功后自动将最新响应/浏览器 Cookie 同步落库
     bilibili_auto_cookie_refresh: bool = True        # B站检测到需续期时自动执行官方 RSA-OAEP Cookie 续期
     shipinhao_keepalive_interval_seconds: int = 900  # 视频号独立保活间隔(秒,0=跟随 account_check_interval_seconds)
+    xhs_keepalive_interval_seconds: int = 14400      # 小红书独立保活间隔(秒,默认4小时降频防机械心跳;0=跟随全局)
     twitter_keepalive_interval_seconds: int = 14400  # X (Twitter) 独立保活间隔(秒,默认4小时降频防机械心跳;0=跟随全局)
     keepalive_notify_on_invalid: bool = True         # 账号登录态由有效转为失效时通过通知渠道告警
     # 自有账号评论模式:创作中心评论管理页(实验性,抖音改版时改这里)
@@ -54,10 +55,14 @@ class EngineConfig:
     max_live_contexts: int = 6              # 同时常驻的浏览器 context 上限(LRU 驱逐,控内存)
     # 全局浏览器运行时；账号可用 browser_backend 单独覆盖。
     browser_backend: str = "local"          # local | fingerprint_chromium
+    browser_force_headed: bool = False      # 全平台后台任务强制使用有头浏览器（规避 headless 渲染特征）
     fingerprint_chromium_path: str = ""     # 开源 fingerprint-chromium 的 chrome/chrome.exe
     fingerprint_chromium_root: str = ""     # 多内核扫描根目录；递归发现 chrome/chrome.exe
     fingerprint_chromium_allow_headless: bool = False  # 上游无头画像不完整，默认强制有头
     fingerprint_chromium_platform: str = "auto"       # auto | windows | linux | macos
+    bitbrowser_api_url: str = "http://127.0.0.1:54345"  # 比特浏览器 Local API 地址
+    bitbrowser_api_key: str = ""                        # 比特浏览器 API Key（x-api-key，可选）
+    bitbrowser_close_on_idle: bool = True               # 空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口
     # 小红书浏览器:默认优先连接 CreatorHub 管理的每账号系统 Chrome CDP。
     xhs_browser_mode: str = "auto"          # auto | cdp | patchright
     # 账号浏览器默认常驻并复用同一 Profile/任务页；空闲后统一回收。旧配置
@@ -67,6 +72,7 @@ class EngineConfig:
     xhs_cdp_idle_seconds: int | None = None
     # 小红书读取默认使用常驻签名客户端直连；browser 保留为页面兼容模式。
     xhs_read_mode: str = "api"               # api | browser
+    xhs_publish_role_force_browser: bool = True  # 小红书发布主号(account_role=publish)强制走浏览器读取/体检，不混用裸 HTTP 直连
     # 海外小红书(Rednote)读取通道: hybrid=XYS/XYW+b1 直连优先、普通兼容失败回退页面(默认推荐); api=仅直连; browser=仅页面
     rednote_read_mode: str = "hybrid"        # hybrid | api | browser
     douyin_read_mode: str = "hybrid"         # 默认 API 优先/浏览器回退；api=仅 API；browser=仅浏览器
@@ -345,10 +351,15 @@ def load_config(path: str | None = None) -> Config:
             0, min(120, int(cfg.engine.quiet_hours_wake_jitter_minutes)))
         cfg.engine.shipinhao_keepalive_interval_seconds = max(
             0, min(86400, int(cfg.engine.shipinhao_keepalive_interval_seconds or 0)))
+        cfg.engine.xhs_keepalive_interval_seconds = max(
+            0, min(86400, int(cfg.engine.xhs_keepalive_interval_seconds or 0)))
+        cfg.engine.xhs_publish_role_force_browser = bool(
+            cfg.engine.xhs_publish_role_force_browser)
         cfg.engine.twitter_keepalive_interval_seconds = max(
             0, min(86400, int(cfg.engine.twitter_keepalive_interval_seconds or 0)))
         cfg.engine.twitter_publish_role_force_browser = bool(
             cfg.engine.twitter_publish_role_force_browser)
+        cfg.engine.browser_force_headed = bool(cfg.engine.browser_force_headed)
         cfg.engine.browser_session_idle_seconds = max(
             0, int(cfg.engine.browser_session_idle_seconds))
         if cfg.engine.xhs_cdp_idle_seconds is not None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import io
 import os
+import random
 import re
 import tempfile
 import threading
@@ -20,8 +21,8 @@ from curl_cffi.curl import CURL_READFUNC_ABORT
 from curl_cffi.requests import Session
 
 from . import creator_sign as sign
-from .client import _coherent_direct_headers
-from .cookies import cookie_str_from_state, extract_b1_from_state
+from .client import _apply_set_cookie_to_map, _coherent_direct_headers
+from .cookies import cookie_str_from_state, extract_b1_from_state, extract_sign_meta_from_state
 from .deadline import remaining_seconds
 from .media import (COPY_CHUNK_BYTES, MediaFile, media_size, validate_media_count,
                     validate_media_size)
@@ -35,7 +36,7 @@ EDITH_URL = "https://edith.xiaohongshu.com"
 WEB_URL = "https://www.xiaohongshu.com"
 _DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 )
 _UA = _DEFAULT_UA
 TRANSCODE_MAX_RETRIES = 20
@@ -129,11 +130,21 @@ class XhsCreatorApi:
             raise XhsPublishError("登录态缺少 a1,请重新扫码登录该小红书账号",
                                   category="auth", signal="auth_expired")
         self.a1 = self.cookies["a1"]
-        self.b1 = str(b1 or "").strip() or extract_b1_from_state(self.storage_state)
         raw_ua = str(user_agent or "").strip() or _DEFAULT_UA
         self.impersonate = impersonate_for_ua(raw_ua)
         self._coherent_headers = _coherent_direct_headers(raw_ua, self.impersonate)
         self.user_agent = self._coherent_headers["user-agent"]
+        sign_meta = extract_sign_meta_from_state(self.storage_state)
+        self._dsl_pair = str(sign_meta.get("dsllt") or "").strip()
+        raw_sc = sign_meta.get("sc")
+        self._sign_count = int(raw_sc) if isinstance(raw_sc, int) and raw_sc >= 0 else 0
+        self.b1 = (
+            str(b1 or "").strip()
+            or str(sign_meta.get("b1") or "").strip()
+            or sign.synthesize_xhs_b1(
+                self.a1, user_agent=self.user_agent, cookies=self.cookies
+            )
+        )
         from ...netfp import curl_proxies
         self._session_cls = Session
         self._session_options = {
@@ -148,18 +159,25 @@ class XhsCreatorApi:
         self.cli = self._session_cls(**self._session_options)
         self._captured_set_cookies: List[Tuple[str, str]] = []
 
-    def _headers(self) -> dict:
-        return {
+    def _next_sign_count(self) -> int:
+        val = self._sign_count
+        self._sign_count += 1
+        return val
+
+    def _headers(self, *, include_content_type: bool = True, same_origin: bool = False) -> dict:
+        headers = {
             "accept": "application/json, text/plain, */*",
-            "content-type": "application/json;charset=UTF-8",
             "origin": CREATOR_URL,
             "referer": f"{CREATOR_URL}/",
-            "sec-fetch-site": "same-site",
+            "sec-fetch-site": "same-origin" if same_origin else "same-site",
             "sec-fetch-mode": "cors",
             "sec-fetch-dest": "empty",
             "accept-language": "zh-CN,zh;q=0.9",
             **self._coherent_headers,
         }
+        if include_content_type:
+            headers["content-type"] = "application/json;charset=UTF-8"
+        return headers
 
     def close(self):
         for client in (self._upload_cli, self.cli):
@@ -187,6 +205,7 @@ class XhsCreatorApi:
                 from ...services.session_keepalive import extract_set_cookie_lines
                 for line in extract_set_cookie_lines(response):
                     self._captured_set_cookies.append((url, line))
+                    _apply_set_cookie_to_map(self.cookies, line)
             except Exception:
                 pass
         return response
@@ -277,8 +296,11 @@ class XhsCreatorApi:
         params = {"biz_name": "spectrum", "scene": media_type, "file_count": "1",
                   "version": "1", "source": "web"}
         spliced = sign.splice_str(api, params)
-        h = self._headers()
-        h.update(sign.generate_xsc(self.a1, spliced, b1=self.b1, user_agent=self.user_agent))
+        h = self._headers(include_content_type=False, same_origin=True)
+        h.update(sign.generate_xsc(
+            self.a1, spliced, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+        ))
         r = self._request("get", CREATOR_URL + spliced, headers=h, cookies=self.cookies)
         j = parse_response(r)
         return j, h["x-t"]
@@ -326,8 +348,11 @@ class XhsCreatorApi:
         api = "/web_api/sns/capa/postgw/query_transcode"
         params = {"video_id": str(video_id), "need_transcode": "false", "resource_type": "0"}
         spliced = sign.splice_str(api, params)
-        h = self._headers()
-        h.update(sign.generate_xsc(self.a1, spliced, b1=self.b1, user_agent=self.user_agent))
+        h = self._headers(include_content_type=False)
+        h.update(sign.generate_xsc(
+            self.a1, spliced, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+        ))
         r = self._request("get", EDITH_URL + spliced, headers=h, cookies=self.cookies)
         return parse_response(r)
 
@@ -336,8 +361,11 @@ class XhsCreatorApi:
         data = {"keyword": keyword,
                 "suggest_topic_request": {"title": "", "desc": f"#{keyword}"},
                 "page": {"page_size": 20, "page": 1}}
-        h = self._headers()
-        h.update(sign.generate_xsc(self.a1, api, data, b1=self.b1, user_agent=self.user_agent))
+        h = self._headers(include_content_type=True)
+        h.update(sign.generate_xsc(
+            self.a1, api, data, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+        ))
         body = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
         r = self._request("post", EDITH_URL + api, headers=h, data=body.encode("utf-8"),
                           cookies=self.cookies)
@@ -432,11 +460,11 @@ class XhsCreatorApi:
 
         body = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
         xs, xt, xs_common = sign.generate_xs_xs_common(
-            self.a1, post_api, body, b1=self.b1, user_agent=self.user_agent
+            self.a1, post_api, body, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
         )
         h = {
-            **self._headers(),
-            "content-type": "application/json",
+            **self._headers(include_content_type=True),
             "x-s": xs, "x-t": str(xt), "x-s-common": xs_common,
             "x-b3-traceid": sign.gen_b3_traceid(), "x-xray-traceid": sign.gen_xray_traceid(),
             "x-rap-param": sign.generate_x_rap_param(post_api, body),
@@ -457,9 +485,11 @@ class XhsCreatorApi:
     def my_info(self, *, detailed: bool = False):
         """创作平台「我的信息」；详细模式额外返回未裁剪的响应。"""
         api = "/api/galaxy/user/info"
-        h = self._headers()
-        h["sec-fetch-site"] = "same-origin"
-        h.update(sign.generate_xsc(self.a1, api, b1=self.b1, user_agent=self.user_agent))
+        h = self._headers(include_content_type=False, same_origin=True)
+        h.update(sign.generate_xsc(
+            self.a1, api, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+        ))
         r = self._request("get", CREATOR_URL + api, headers=h, cookies=self.cookies)
         j = parse_response(r)
         result = True, (j.get("data") or {})
@@ -469,8 +499,11 @@ class XhsCreatorApi:
         """轻量校验创作者登录态；详细模式额外返回未裁剪的响应。"""
         api = "/api/galaxy/creator/note/user/posted"
         spliced = sign.splice_str(api, {"tab": "0"})
-        h = self._headers()
-        h.update(sign.generate_xsc(self.a1, spliced, b1=self.b1, user_agent=self.user_agent))
+        h = self._headers(include_content_type=False, same_origin=True)
+        h.update(sign.generate_xsc(
+            self.a1, spliced, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+        ))
         r = self._request("get", CREATOR_URL + spliced, headers=h, cookies=self.cookies)
         j = parse_response(r)
         result = True, (j.get("msg") or "")
@@ -481,12 +514,17 @@ class XhsCreatorApi:
         notes, page = [], None
         api = "/api/galaxy/creator/note/user/posted"
         for i in range(30):
+            if i > 0:
+                time.sleep(random.uniform(0.9, 1.8))
             params = {"tab": "0"}
             if page:
                 params["page"] = str(page)
             spliced = sign.splice_str(api, params)
-            h = self._headers()
-            h.update(sign.generate_xsc(self.a1, spliced, b1=self.b1, user_agent=self.user_agent))
+            h = self._headers(include_content_type=False, same_origin=True)
+            h.update(sign.generate_xsc(
+                self.a1, spliced, b1=self.b1, user_agent=self.user_agent,
+                sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+            ))
             r = self._request("get", CREATOR_URL + spliced, headers=h, cookies=self.cookies)
             j = parse_response(r)
             d = j.get("data") or {}

@@ -1424,6 +1424,30 @@
     padding:22px 14px; border:1px dashed var(--line); border-radius:var(--r-sm);
     text-align:center; color:var(--mut); font-size:12px; display:grid; gap:8px; justify-items:center;
   }
+  /* ── 比特浏览器窗口可视化选择器（复用 pxp 视觉体系） ── */
+  #uimodal .bitp-wrap { gap:9px; }
+  #uimodal .bitp-tools-right { display:flex; align-items:center; gap:6px; flex:1 1 210px; justify-content:flex-end; }
+  #uimodal .bitp-tools-right .pxp-search { flex:1 1 160px; max-width:250px; }
+  #uimodal .bitp-refresh-btn { min-height:30px; padding:4px 10px; font-size:11.5px; flex:0 0 auto; }
+  #uimodal .bitp-list { max-height:236px; }
+  #uimodal .bitp-seq {
+    color:var(--acc); border-color:color-mix(in srgb,var(--acc) 26%,transparent);
+    background:var(--acc-soft); font-weight:700; min-width:30px; text-align:center;
+  }
+  #uimodal .bitp-item .pxp-geo {
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:150px;
+  }
+  #uimodal .bitp-item.bitp-disabled { cursor:not-allowed; opacity:.58; }
+  #uimodal .bitp-item.bitp-disabled:hover { border-color:var(--line-soft); background:var(--surface); }
+  #uimodal .bitp-manual-bar {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+    padding-top:2px;
+  }
+  #uimodal .bitp-manual-toggle { min-height:26px; padding:3px 9px; font-size:11.5px; }
+  #uimodal .bitp-tip { font-size:11px; line-height:1.45; }
+  #uimodal .bitp-manual-panel { padding:10px 12px; }
+  #uimodal .bitp-manual-panel .form-field { margin:0; }
+  #uimodal .bitp-manual-panel input { font-size:12px; }
   @media(max-width:600px) {
     .manage-toolbar input, .manage-toolbar select, .manage-toolbar .cs { flex:1 1 calc(50% - 8px); max-width:none; }
     .manage-toolbar input[type="search"] { min-width:0; }
@@ -1444,6 +1468,8 @@
     #uimodal .prelogin-fp-row { align-items:flex-start; flex-direction:column; gap:8px; }
     #uimodal .pxp-modes { grid-template-columns:repeat(2,minmax(0,1fr)); }
     #uimodal .pxp-search, #uimodal .pxp-label-inp { max-width:none; width:100%; }
+    #uimodal .bitp-tools-right { width:100%; flex:1 1 100%; }
+    #uimodal .bitp-tools-right .pxp-search { max-width:none; }
     #uimodal .pxp-item { flex-direction:column; align-items:stretch; }
     #uimodal .pxp-badges { justify-content:flex-start; padding-left:24px; }
     #uimodal .pxp-custom-row { flex-direction:column; }

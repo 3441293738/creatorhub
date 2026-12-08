@@ -407,7 +407,7 @@ async def creator_profile(storage_state_json: str, proxy: str = "",
 
 
 _LIST_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
+            "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 
 
 async def list_published(storage_state_json: str, proxy: str = "",
@@ -422,31 +422,32 @@ async def list_published(storage_state_json: str, proxy: str = "",
     client = XhsApiClient(
         cookie_str, eff_ua, proxy=proxy, storage_state=storage_state_json
     )
-    # 1) 取自己的 user_id
-    uid = ""
-    try:
-        me = await client.self_info()
-        uid = str((me or {}).get("user_id") or "")
-    except Exception:
+    async with client.session_scope():
+        # 1) 取自己的 user_id
         uid = ""
-    if not uid:
-        prof = await creator_profile(
-            storage_state_json, proxy=proxy, user_agent=eff_ua
-        )   # 创作平台资料兜底
-        uid = (prof or {}).get("sec_uid") or ""
-    if not uid:
-        return False, "拿不到账号 user_id(请先「刷新资料」或重新登录)", []
-    # 2) 拉自己的笔记
-    try:
-        d = await client.notes_by_creator(uid)
-        notes = d.get("notes") or []
-        logging.getLogger("creatorhub.publish.xhs").debug(
-            "xhs_published_web got=%d note0_keys=%s",
-            len(notes),
-            list(notes[0].keys()) if notes else [],
-        )
-        return True, "ok", notes
-    except XhsApiError as e:
-        return False, str(e), []
-    except Exception as e:
-        return False, f"{e!r}", []
+        try:
+            me = await client.self_info()
+            uid = str((me or {}).get("user_id") or "")
+        except Exception:
+            uid = ""
+        if not uid:
+            prof = await creator_profile(
+                storage_state_json, proxy=proxy, user_agent=eff_ua
+            )   # 创作平台资料兜底
+            uid = (prof or {}).get("sec_uid") or ""
+        if not uid:
+            return False, "拿不到账号 user_id(请先「刷新资料」或重新登录)", []
+        # 2) 拉自己的笔记
+        try:
+            d = await client.notes_by_creator(uid)
+            notes = d.get("notes") or []
+            logging.getLogger("creatorhub.publish.xhs").debug(
+                "xhs_published_web got=%d note0_keys=%s",
+                len(notes),
+                list(notes[0].keys()) if notes else [],
+            )
+            return True, "ok", notes
+        except XhsApiError as e:
+            return False, str(e), []
+        except Exception as e:
+            return False, f"{e!r}", []

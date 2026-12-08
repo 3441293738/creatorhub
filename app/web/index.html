@@ -1436,6 +1436,30 @@
     padding:22px 14px; border:1px dashed var(--line); border-radius:var(--r-sm);
     text-align:center; color:var(--mut); font-size:12px; display:grid; gap:8px; justify-items:center;
   }
+  /* ── 比特浏览器窗口可视化选择器（复用 pxp 视觉体系） ── */
+  #uimodal .bitp-wrap { gap:9px; }
+  #uimodal .bitp-tools-right { display:flex; align-items:center; gap:6px; flex:1 1 210px; justify-content:flex-end; }
+  #uimodal .bitp-tools-right .pxp-search { flex:1 1 160px; max-width:250px; }
+  #uimodal .bitp-refresh-btn { min-height:30px; padding:4px 10px; font-size:11.5px; flex:0 0 auto; }
+  #uimodal .bitp-list { max-height:236px; }
+  #uimodal .bitp-seq {
+    color:var(--acc); border-color:color-mix(in srgb,var(--acc) 26%,transparent);
+    background:var(--acc-soft); font-weight:700; min-width:30px; text-align:center;
+  }
+  #uimodal .bitp-item .pxp-geo {
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:150px;
+  }
+  #uimodal .bitp-item.bitp-disabled { cursor:not-allowed; opacity:.58; }
+  #uimodal .bitp-item.bitp-disabled:hover { border-color:var(--line-soft); background:var(--surface); }
+  #uimodal .bitp-manual-bar {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+    padding-top:2px;
+  }
+  #uimodal .bitp-manual-toggle { min-height:26px; padding:3px 9px; font-size:11.5px; }
+  #uimodal .bitp-tip { font-size:11px; line-height:1.45; }
+  #uimodal .bitp-manual-panel { padding:10px 12px; }
+  #uimodal .bitp-manual-panel .form-field { margin:0; }
+  #uimodal .bitp-manual-panel input { font-size:12px; }
   @media(max-width:600px) {
     .manage-toolbar input, .manage-toolbar select, .manage-toolbar .cs { flex:1 1 calc(50% - 8px); max-width:none; }
     .manage-toolbar input[type="search"] { min-width:0; }
@@ -1456,6 +1480,8 @@
     #uimodal .prelogin-fp-row { align-items:flex-start; flex-direction:column; gap:8px; }
     #uimodal .pxp-modes { grid-template-columns:repeat(2,minmax(0,1fr)); }
     #uimodal .pxp-search, #uimodal .pxp-label-inp { max-width:none; width:100%; }
+    #uimodal .bitp-tools-right { width:100%; flex:1 1 100%; }
+    #uimodal .bitp-tools-right .pxp-search { max-width:none; }
     #uimodal .pxp-item { flex-direction:column; align-items:stretch; }
     #uimodal .pxp-badges { justify-content:flex-start; padding-left:24px; }
     #uimodal .pxp-custom-row { flex-direction:column; }
@@ -10357,6 +10383,62 @@
         <button class="ghost" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
       </div>
       <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+
+      <!-- 比特浏览器外部指纹浏览器接入 -->
+      <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line)">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <b style="font-size:14px">比特浏览器（BitBrowser）外部指纹浏览器</b>
+            <span class="pill bare" id="bitbrowser-status-pill" style="margin-left:8px">未检测</span>
+          </div>
+          <span class="mut" style="font-size:12px">接管本机已养好的比特浏览器窗口（指纹/代理/WebRTC 全权由比特浏览器托管，支持免扫码导入）</span>
+        </div>
+        <div class="form-grid cols-2" style="margin-bottom:10px">
+          <div class="form-field">
+            <label for="bitbrowser-api-url">Local API 地址</label>
+            <input id="bitbrowser-api-url" placeholder="http://127.0.0.1:54345" value="http://127.0.0.1:54345">
+          </div>
+          <div class="form-field">
+            <label for="bitbrowser-api-key">API Token / x-api-key（可选，留空表示不修改/免密）</label>
+            <input id="bitbrowser-api-key" type="password" autocomplete="off" placeholder="未开启接口 Token 校验可留空">
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+            <input id="bitbrowser-close-idle" type="checkbox" checked>
+            <span>空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口（不会关闭你手动打开的窗口）</span>
+          </label>
+          <div class="form-actions" style="margin:0">
+            <button type="button" class="ghost sm" onclick="saveBitbrowserConfig()"><svg><use href="#i-check"/></svg>保存配置</button>
+            <button type="button" class="ghost sm" onclick="testBitbrowserConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
+            <button type="button" class="ghost sm" onclick="loadBitbrowserProfiles()"><svg><use href="#i-refresh"/></svg>拉取窗口列表</button>
+          </div>
+        </div>
+        <div id="bitbrowser-profiles-wrap" hidden>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input id="bitbrowser-profile-search" placeholder="筛选窗口名称 / 序号 / ID / 分组 / IP…" style="flex:1;min-width:180px" oninput="renderBitbrowserProfiles()">
+            <select id="bitbrowser-import-platform" aria-label="导入目标平台" style="min-width:130px">
+              <option value="xhs">导入为小红书</option>
+              <option value="douyin">导入为抖音</option>
+              <option value="rednote">导入为海外小红书</option>
+              <option value="kuaishou">导入为快手</option>
+              <option value="shipinhao">导入为视频号</option>
+              <option value="bilibili">导入为哔哩哔哩</option>
+              <option value="tiktok">导入为 TikTok</option>
+              <option value="instagram">导入为 Instagram</option>
+              <option value="twitter">导入为 X (Twitter)</option>
+              <option value="facebook">导入为 Facebook</option>
+              <option value="youtube">导入为 YouTube</option>
+            </select>
+            <select id="bitbrowser-import-role" aria-label="导入账号角色" style="min-width:120px">
+              <option value="publish">发布主号（推荐）</option>
+              <option value="hybrid">综合账号</option>
+              <option value="crawler">采集小号</option>
+            </select>
+          </div>
+          <div class="table-wrap mini-table"><table id="bitbrowser-profiles-table" aria-label="比特浏览器窗口列表"><thead><tr><th>比特浏览器窗口</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
     </div>
 
     <!-- 代理池(提前配置好,账号从池里关联) -->
@@ -12381,6 +12463,10 @@
                 <input id="engine-block_media_resources" name="block_media_resources" type="checkbox" disabled>
                 <span class="switch-copy"><b>浏览器采集时屏蔽图片/视频（省流量）</b><span>建议保持关闭。开启虽省流量，但可能导致部分页面数据加载不全。</span></span>
               </label>
+              <label class="switch-row" for="engine-browser_force_headed">
+                <input id="engine-browser_force_headed" name="browser_force_headed" type="checkbox" disabled>
+                <span class="switch-copy"><b>全平台后台任务强制使用有头浏览器（防无头特征打标）</b><span>开启后，抖音/快手/TikTok 等后台采集也以真实可见窗口在后台静默运行（Windows 自动置底不抢焦点），不再使用无头渲染；内存占用略增但显著降低无头特征打标概率。</span></span>
+              </label>
             </div>
             <details class="risk-module-details">
               <summary>展开：精细调整并发与内存上限 <span class="eng-summary-meta">并发项需重启生效</span></summary>
@@ -12468,9 +12554,9 @@
                 <div class="stack">
                   <div class="form-field">
                     <label for="engine-xhs_read_mode">作品与公开评论读取</label>
-                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="默认使用常驻签名客户端 API 直连，不打开页面；需要页面兼容时切浏览器">
-                      <option value="api">API 直连（推荐 · 不打开浏览器）</option>
-                      <option value="browser">浏览器页面</option>
+                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="API 直连适合采集小号；发布主号与绑定比特浏览器的账号会自动优先走浏览器通道防风控">
+                      <option value="api">API 直连（推荐采集小号 · 轻量不弹窗）</option>
+                      <option value="browser">浏览器页面（推荐主号 · 协议完全一致）</option>
                     </select>
                   </div>
                   <div class="form-field">
@@ -12487,6 +12573,15 @@
                       <option value="manual">仅保存草稿（不自动发送）</option>
                       <option value="api">API 直连（兼容模式）</option>
                     </select>
+                  </div>
+                  <label class="switch-row" for="engine-xhs_publish_role_force_browser">
+                    <input id="engine-xhs_publish_role_force_browser" name="xhs_publish_role_force_browser" type="checkbox" disabled>
+                    <span class="switch-copy"><b>发布主号强制走浏览器读取与体检</b><span>推荐开启。标记为「发布主号」的小红书账号不混用裸 HTTP 直连，避免双端指纹撕裂触发风控。</span></span>
+                  </label>
+                  <div class="form-field">
+                    <label for="engine-xhs_keepalive_interval_seconds">小红书保活体检间隔（分钟）</label>
+                    <input id="engine-xhs_keepalive_interval_seconds" name="xhs_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="10" required disabled>
+                    <p class="field-help">推荐 240 分钟（4 小时）以上并自动跳过近期活跃账号，避免每 30 分钟机械心跳；填 0 表示跟随全局间隔。</p>
                   </div>
                 </div>
               </div>

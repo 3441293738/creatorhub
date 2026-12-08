@@ -128,6 +128,62 @@
         <button class="ghost" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
       </div>
       <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+
+      <!-- 比特浏览器外部指纹浏览器接入 -->
+      <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line)">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <b style="font-size:14px">比特浏览器（BitBrowser）外部指纹浏览器</b>
+            <span class="pill bare" id="bitbrowser-status-pill" style="margin-left:8px">未检测</span>
+          </div>
+          <span class="mut" style="font-size:12px">接管本机已养好的比特浏览器窗口（指纹/代理/WebRTC 全权由比特浏览器托管，支持免扫码导入）</span>
+        </div>
+        <div class="form-grid cols-2" style="margin-bottom:10px">
+          <div class="form-field">
+            <label for="bitbrowser-api-url">Local API 地址</label>
+            <input id="bitbrowser-api-url" placeholder="http://127.0.0.1:54345" value="http://127.0.0.1:54345">
+          </div>
+          <div class="form-field">
+            <label for="bitbrowser-api-key">API Token / x-api-key（可选，留空表示不修改/免密）</label>
+            <input id="bitbrowser-api-key" type="password" autocomplete="off" placeholder="未开启接口 Token 校验可留空">
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+            <input id="bitbrowser-close-idle" type="checkbox" checked>
+            <span>空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口（不会关闭你手动打开的窗口）</span>
+          </label>
+          <div class="form-actions" style="margin:0">
+            <button type="button" class="ghost sm" onclick="saveBitbrowserConfig()"><svg><use href="#i-check"/></svg>保存配置</button>
+            <button type="button" class="ghost sm" onclick="testBitbrowserConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
+            <button type="button" class="ghost sm" onclick="loadBitbrowserProfiles()"><svg><use href="#i-refresh"/></svg>拉取窗口列表</button>
+          </div>
+        </div>
+        <div id="bitbrowser-profiles-wrap" hidden>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input id="bitbrowser-profile-search" placeholder="筛选窗口名称 / 序号 / ID / 分组 / IP…" style="flex:1;min-width:180px" oninput="renderBitbrowserProfiles()">
+            <select id="bitbrowser-import-platform" aria-label="导入目标平台" style="min-width:130px">
+              <option value="xhs">导入为小红书</option>
+              <option value="douyin">导入为抖音</option>
+              <option value="rednote">导入为海外小红书</option>
+              <option value="kuaishou">导入为快手</option>
+              <option value="shipinhao">导入为视频号</option>
+              <option value="bilibili">导入为哔哩哔哩</option>
+              <option value="tiktok">导入为 TikTok</option>
+              <option value="instagram">导入为 Instagram</option>
+              <option value="twitter">导入为 X (Twitter)</option>
+              <option value="facebook">导入为 Facebook</option>
+              <option value="youtube">导入为 YouTube</option>
+            </select>
+            <select id="bitbrowser-import-role" aria-label="导入账号角色" style="min-width:120px">
+              <option value="publish">发布主号（推荐）</option>
+              <option value="hybrid">综合账号</option>
+              <option value="crawler">采集小号</option>
+            </select>
+          </div>
+          <div class="table-wrap mini-table"><table id="bitbrowser-profiles-table" aria-label="比特浏览器窗口列表"><thead><tr><th>比特浏览器窗口</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
     </div>
 
     <!-- 代理池(提前配置好,账号从池里关联) -->

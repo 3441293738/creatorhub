@@ -58,7 +58,7 @@ async def collect_note_comments(client, note_id: str, xsec_token: str = "", *,
                                 xsec_source: str = "pc_feed",
                                 max_comments: int = 200, max_requests: int = 20,
                                 include_replies: bool = True,
-                                request_interval: float = 0.5) -> dict:
+                                request_interval: float = 1.8) -> dict:
     limit = max(0, min(2000, int(max_comments)))
     budget = max(0, min(100, int(max_requests)))
     interval = max(0.0, min(60.0, float(request_interval)))

@@ -15,6 +15,18 @@ class XhsApiError(Exception):
         self.code = code
 
 
+_XHS_AUTH_CODES = frozenset({-100, -101, -104, 401})
+_XHS_RISK_CODES = frozenset({
+    403, 406, 429, 461, 471,
+    300011, 300012, 300013, 300015, 300031, -510001,
+})
+_XHS_RISK_TEXT_MARKERS = (
+    "风控", "频控", "频繁", "验证码", "验证", "限流", "risk", "captcha",
+    "安全限制", "账号异常", "异常访问", "设备异常", "环境异常", "滑块",
+    "人机验证", "网络连接异常", "请重启试试", "redcaptcha",
+)
+
+
 def validate_payload(payload, *, status_code: int = 200) -> dict:
     """Validate an envelope without replacing a failure with its partial data."""
     def ambiguous(message):
@@ -37,16 +49,15 @@ def validate_payload(payload, *, status_code: int = 200) -> dict:
     if success is False or (code is not None and code != 0):
         message = str(payload.get("msg") or payload.get("message") or "")
         text = message.lower()
-        if code in {-100, -101, 401}:
+        if code in _XHS_AUTH_CODES:
             category, signal = "auth", "auth_expired"
         elif code == 407:
             category, signal = "network", "proxy_auth"
-        elif code in {403, 406, 429, 461, 471}:
+        elif code in _XHS_RISK_CODES:
             category, signal = "risk", f"api_code_{code}"
         elif code is not None and 500 <= code < 600:
             category, signal = "network", "network_failure"
-        elif any(marker in text for marker in (
-                "风控", "频控", "频繁", "验证码", "验证", "限流", "risk", "captcha")):
+        elif any(marker in text for marker in _XHS_RISK_TEXT_MARKERS):
             category, signal = "risk", f"api_code_{code}"
         elif any(marker in text for marker in (
                 "登录", "login expired", "session expired", "cookie expired", "logged_out")):

@@ -249,12 +249,16 @@ async def list_accounts(platform: str | None = None):
                     and total_proxy_counts.get(normalize_proxy(a.proxy), 0) > 1
                     and same_pf_proxy_counts.get((a.platform, normalize_proxy(a.proxy)), 0) <= 1
                 ),
-                "proxy_warnings": inspect_account_proxy_risk(
-                    s,
-                    platform=a.platform,
-                    proxy_url=a.proxy or "",
-                    exclude_account_id=a.id,
-                    candidate_exit_ip=a.exit_ip or "",
+                "proxy_warnings": (
+                    []
+                    if str(a.browser_backend or "").strip().lower() == "bitbrowser"
+                    else inspect_account_proxy_risk(
+                        s,
+                        platform=a.platform,
+                        proxy_url=a.proxy or "",
+                        exclude_account_id=a.id,
+                        candidate_exit_ip=a.exit_ip or "",
+                    )
                 ),
                 "exit_ip": a.exit_ip,
                 "exit_country": a.exit_country,
@@ -268,6 +272,8 @@ async def list_accounts(platform: str | None = None):
                 "identity_mode": a.identity_mode,
                 "browser_backend": a.browser_backend,
                 "browser_runtime_id": a.browser_runtime_id,
+                "external_profile_id": a.external_profile_id or "",
+                "external_profile_name": a.external_profile_name or "",
                 "fingerprint_id": (a.fp_seed or "")[:12],
                 "fingerprint_ip": a.fp_source_ip,
                 "fingerprint_country": a.fp_country,
@@ -392,6 +398,8 @@ def _account_fingerprint_payload(account: DouyinAccount) -> dict:
                          if account.fp_generated_at else None),
         "browser_backend": account.browser_backend,
         "browser_runtime_id": account.browser_runtime_id,
+        "external_profile_id": account.external_profile_id or "",
+        "external_profile_name": account.external_profile_name or "",
         "exit_ip": account.exit_ip,
         "ip_matches_exit": bool(
             account.fp_source_ip and account.exit_ip
@@ -527,6 +535,8 @@ async def generate_account_fingerprint_from_ip(account_id: int):
 class AccountBrowserBackendIn(BaseModel):
     browser_backend: str
     browser_runtime_id: str = ""
+    external_profile_id: str = ""
+    external_profile_name: str = ""
 
 
 @router.put("/api/accounts/{account_id}/browser-backend")
@@ -537,8 +547,12 @@ async def set_account_browser_backend(
         raise HTTPException(503, "浏览器未就绪")
     requested = str(body.browser_backend or "").strip().lower()
     runtime_id = str(body.browser_runtime_id or "").strip()
+    external_profile_id = str(body.external_profile_id or "").strip()
+    external_profile_name = str(body.external_profile_name or "").strip()[:120]
     if requested not in ACCOUNT_BROWSER_BACKENDS:
         raise HTTPException(400, "浏览器后端取值无效")
+    if requested == "bitbrowser" and not external_profile_id:
+        raise HTTPException(400, "切换至比特浏览器时必须选择或填写一个比特浏览器窗口 ID")
     status = browser_runtimes_service._browser_backend_status(requested, runtime_id)
     if not status["available"]:
         raise HTTPException(
@@ -548,6 +562,20 @@ async def set_account_browser_backend(
         account = session.get(DouyinAccount, account_id)
         if account is None:
             raise HTTPException(404, "账号不存在")
+        if requested == "bitbrowser":
+            conflict = session.exec(
+                select(DouyinAccount).where(
+                    DouyinAccount.id != account_id,
+                    DouyinAccount.platform == account.platform,
+                    DouyinAccount.browser_backend == "bitbrowser",
+                    DouyinAccount.external_profile_id == external_profile_id,
+                )
+            ).first()
+            if conflict is not None:
+                raise HTTPException(
+                    409,
+                    f"比特浏览器窗口 {external_profile_name or external_profile_id} 已绑定给同平台账号「{conflict.nickname or conflict.id}」，请为每个同平台账号使用独立窗口防关联",
+                )
 
     # A user-held headed context owns the same profile and must be released
     # before switching its runtime executable.
@@ -565,6 +593,10 @@ async def set_account_browser_backend(
         account.browser_backend = requested
         account.browser_runtime_id = (
             runtime_id if requested == "fingerprint_chromium" else "")
+        account.external_profile_id = (
+            external_profile_id if requested == "bitbrowser" else "")
+        account.external_profile_name = (
+            external_profile_name if requested == "bitbrowser" else "")
         session.add(account)
         session.commit()
         session.refresh(account)
@@ -576,6 +608,8 @@ async def set_account_browser_backend(
         "ok": True,
         "browser_backend": requested,
         "browser_runtime_id": identity.browser_runtime_id,
+        "external_profile_id": identity.external_profile_id,
+        "external_profile_name": identity.external_profile_name,
         "effective_backend": status["name"],
         "environment": environment,
     }

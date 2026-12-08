@@ -525,7 +525,7 @@ class MediaDownloadMixin:
                         s.add(rec); s.commit()
                 return {"ok": False, "error": derr or "重拉海外小红书详情仍无媒体"}
         elif platform == "xhs" and (not media_json or not aw.medias):
-            browser_reads = bool(identity is not None and self._xhs_browser_reads_enabled())
+            browser_reads = bool(identity is not None and self._xhs_browser_reads_enabled(identity))
             client = None if browser_reads else self._xhs_client(
                 identity, acc_state, acc_proxy)
             if not account_id:

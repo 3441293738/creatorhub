@@ -230,6 +230,8 @@ def _account_health_state(
         return "risk"
     if same_platform_shared_proxy:
         return "shared_proxy"
+    if str(acc.browser_backend or "").strip().lower() == "bitbrowser":
+        return "healthy"
     if not acc.proxy and (
         acc.platform in {"tiktok", "rednote", "instagram", "twitter", "facebook", "youtube"}
         or same_platform_total_count > 1
@@ -795,7 +797,11 @@ async def list_matrix_accounts(platform: str = ""):
                 "shared_proxy": shared_proxy,
                 "shared_proxy_count": shared_count,
                 "cross_platform_shared": cross_pf_shared,
-                "proxy_warnings": proxy_warns,
+                "proxy_warnings": (
+                    []
+                    if str(acc.browser_backend or "").strip().lower() == "bitbrowser"
+                    else proxy_warns
+                ),
                 "exit_ip": acc.exit_ip or "",
                 "exit_country": acc.exit_country or "",
                 "fp_country": acc.fp_country or "",
@@ -806,9 +812,15 @@ async def list_matrix_accounts(platform: str = ""):
                 ),
                 "browser_backend": acc.browser_backend or "default",
                 "browser_runtime_id": acc.browser_runtime_id or "",
+                "external_profile_id": acc.external_profile_id or "",
+                "external_profile_name": acc.external_profile_name or "",
                 "browser_open": aid in open_ids,
                 "worker_running": aid in running_workers or int(t_roll.get("running", 0)) > 0,
-                "profile_isolated": bool(p_key and profile_counts.get(p_key) == 1),
+                "profile_isolated": (
+                    True
+                    if str(acc.browser_backend or "").strip().lower() == "bitbrowser"
+                    else bool(p_key and profile_counts.get(p_key) == 1)
+                ),
                 "monitor_count": mon_counts.get(aid, 0),
                 "unread_dm": unread_map.get(aid, 0),
                 "zero_play_count": zero_play_map.get(aid, 0),
@@ -961,6 +973,8 @@ async def batch_operate_accounts(body: AccountBatchActionIn):
         runtime_id = str(body.browser_runtime_id or "").strip()
         if requested not in ACCOUNT_BROWSER_BACKENDS:
             raise HTTPException(400, "浏览器后端取值无效")
+        if requested == "bitbrowser":
+            raise HTTPException(400, "比特浏览器需为每个账号逐个绑定独立窗口 ID，请在单个账号的「切换浏览器内核」中配置")
         status = browser_runtimes_service._browser_backend_status(requested, runtime_id)
         if not status["available"]:
             raise HTTPException(400, f"所选浏览器内核不可用：{status['detail']}")
@@ -972,6 +986,8 @@ async def batch_operate_accounts(body: AccountBatchActionIn):
             for acc in rows:
                 acc.browser_backend = requested
                 acc.browser_runtime_id = runtime_id if requested == "fingerprint_chromium" else ""
+                acc.external_profile_id = ""
+                acc.external_profile_name = ""
                 session.add(acc)
                 if acc.id:
                     updated_ids.append(acc.id)

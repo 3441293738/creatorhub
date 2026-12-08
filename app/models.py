@@ -116,7 +116,7 @@ class DouyinAccount(SQLModel, table=True):
     fp_viewport_mode: str = "auto"       # auto | custom
     fp_location_mode: str = "auto"       # auto | custom
     fp_geolocation_permission: str = "allow"  # ask | allow | deny
-    fp_webrtc_mode: str = "conceal"      # conceal | allow
+    fp_webrtc_mode: str = "conceal"      # conceal | disable | allow
     fp_extra_args: str = ""               # validated additional Chromium args
     geo_lat: float = 0.0          # geolocation 伪造纬度(代理体检时按出口 IP 归属地写入;0=按种子派生兜底)
     geo_lon: float = 0.0          # geolocation 伪造经度
@@ -135,10 +135,13 @@ class DouyinAccount(SQLModel, table=True):
     write_paused_until: Optional[datetime] = None  # 平台风控后暂停自动写操作
     write_pause_reason: str = ""                    # 最近一次暂停原因
     identity_mode: str = "legacy"                  # legacy=保留存量画像 | native=浏览器原生画像
-    # default=跟随全局；local=现有 Patchright/CDP；fingerprint_chromium=开源内核。
+    # default=跟随全局；local=现有 Patchright/CDP；fingerprint_chromium=开源内核；bitbrowser=外部比特浏览器。
     browser_backend: str = "default"
     # fingerprint_chromium 下绑定的具体内核运行时；空=跟随默认内核。
     browser_runtime_id: str = ""
+    # 外部指纹浏览器（比特浏览器）绑定的窗口 ID 与备注名。
+    external_profile_id: str = ""
+    external_profile_name: str = ""
     # ── 矩阵组织、职能角色与展示排序 ──
     alias: str = ""                                     # 内部备注名(优先展示/搜索)
     group_name: str = Field(default="", index=True)     # 跨平台矩阵组 / 业务分组名

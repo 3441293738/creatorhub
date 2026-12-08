@@ -222,7 +222,7 @@ async def list_published_notes(account_id: int, platform: str | None = None):
         if read_state:
             uid = str(current.sec_uid or "") if current else ""
             uid_error = ""
-            if not uid and account_profiles_service._xhs_browser_reads_enabled():
+            if not uid and account_profiles_service._xhs_browser_reads_enabled(identity):
                 profile, uid_error = await fetch_xhs_self_profile(
                     app_runtime.browser, identity)
                 if profile:
@@ -378,7 +378,7 @@ async def publish_note_media(account_id: int, note_id: str,
                 if read_error and not card:
                     return None, read_error
             aw = parse_rednote_detail(card or {}, {"note_id": note_id})
-        elif account_profiles_service._xhs_browser_reads_enabled() and identity is not None:
+        elif account_profiles_service._xhs_browser_reads_enabled(identity) and identity is not None:
             card, read_error = await fetch_xhs_note_detail(
                 app_runtime.browser, identity, note_id,
                 xsec_token=xsec_token, xsec_source=xsec_source,
@@ -395,14 +395,16 @@ async def publish_note_media(account_id: int, note_id: str,
                 (account_profiles_service._direct_request_ua(identity)
                  if app_runtime.browser is not None and identity is not None
                  else app_runtime.cfg.engine.user_agent),
-                timeout=app_runtime.cfg.engine.request_timeout_seconds, proxy=proxy)
+                timeout=app_runtime.cfg.engine.request_timeout_seconds,
+                proxy=proxy,
+                storage_state=state)
             try:
                 card = await client.note_detail(
                     note_id, xsec_token=xsec_token, xsec_source=xsec_source)
             except XhsApiError as exc:
                 return None, exc
             aw = parse_note_detail(card or {}, {"note_id": note_id})
-        if acc_platform == "xhs" and account_profiles_service._xhs_browser_reads_enabled() and identity is not None:
+        if acc_platform == "xhs" and account_profiles_service._xhs_browser_reads_enabled(identity) and identity is not None:
             aw = parse_note_detail(card or {}, {"note_id": note_id})
         if not aw or not aw.medias:
             return None, no_media
@@ -513,7 +515,7 @@ async def publish_note_comments(account_id: int, note_id: str,
                 parsed.sort(key=lambda c: c.get("create_time") or 0, reverse=True)
                 return {"comments": parsed, "total": len(parsed), "has_more": False}, ""
             return None, "浏览器读取不可用"
-        if account_profiles_service._xhs_browser_reads_enabled() and identity is not None:
+        if account_profiles_service._xhs_browser_reads_enabled(identity) and identity is not None:
             raw, read_error = await fetch_xhs_comments(
                 app_runtime.browser, identity, note_id, set(),
                 xsec_token=xsec_token, xsec_source=xsec_source,
@@ -541,7 +543,9 @@ async def publish_note_comments(account_id: int, note_id: str,
             (account_profiles_service._direct_request_ua(identity)
              if app_runtime.browser is not None and identity is not None
              else app_runtime.cfg.engine.user_agent),
-            timeout=app_runtime.cfg.engine.request_timeout_seconds, proxy=proxy)
+            timeout=app_runtime.cfg.engine.request_timeout_seconds,
+            proxy=proxy,
+            storage_state=state)
         async with client.session_scope():
             # Token refresh and both comment levels share this bounded session.
             tok, src = xsec_token, xsec_source

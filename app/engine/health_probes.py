@@ -328,10 +328,25 @@ class HealthProbeMixin:
                             "next_allowed_at": decision.next_allowed_at}
                 await self._verify_proxy_region(aid, proxy, identity.timezone_id)
 
-                if platform == "xhs" and self.cfg.engine.xhs_read_mode == "browser":
-                    if not self._xhs_browser_reads_enabled():
+                xhs_wants_browser = (
+                    platform == "xhs"
+                    and (
+                        self.cfg.engine.xhs_read_mode == "browser"
+                        or self._xhs_browser_reads_enabled(identity)
+                        or (
+                            bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
+                            and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+                        )
+                    )
+                )
+                if xhs_wants_browser:
+                    if not self._xhs_browser_reads_enabled(identity):
                         return {"ok": False, "indeterminate": True,
                                 "error": "浏览器读取能力未就绪，已跳过账号探测"}
+                    is_bitbrowser = (
+                        callable(getattr(self.browser, "effective_browser_backend", None))
+                        and self.browser.effective_browser_backend(identity) == "bitbrowser"
+                    )
                     try:
                         cookies = json.loads(state or "{}").get("cookies", [])
                         has_web_session = any(
@@ -339,17 +354,38 @@ class HealthProbeMixin:
                             for cookie in cookies if isinstance(cookie, dict))
                     except (ValueError, TypeError, AttributeError):
                         has_web_session = False
-                    if creator_state and not has_web_session:
-                        return {"ok": False, "indeterminate": True,
-                                "error": "仅有创作者登录态，请在账号浏览器中确认；未启动直连探测"}
-                    u, err = await fetch_xhs_self_profile(self.browser, identity)
-                    if u:
-                        if await self._sync_browser_session_state(
-                            aid, "xhs", identity, state,
-                            scope="read", note="小红书浏览器登录态已同步",
-                        ):
-                            cookie_refreshed = True
-                            keepalive_notes.append("小红书浏览器登录态已同步")
+                    if creator_state and not has_web_session and not is_bitbrowser:
+                        from app.browser import fetch_xhs_creator_profile
+                        u, err = await fetch_xhs_creator_profile(self.browser, identity)
+                        if u:
+                            if await self._sync_browser_session_state(
+                                aid, "xhs", identity, state,
+                                expected_creator_state=creator_state,
+                                scope="creator", note="小红书创作者浏览器登录态已同步",
+                            ):
+                                cookie_refreshed = True
+                                keepalive_notes.append("小红书创作者浏览器登录态已同步")
+                    else:
+                        u, err = await fetch_xhs_self_profile(self.browser, identity)
+                        if not u and is_bitbrowser and creator_state and err == "logged_out":
+                            from app.browser import fetch_xhs_creator_profile
+                            u, err = await fetch_xhs_creator_profile(self.browser, identity)
+                            if u:
+                                if await self._sync_browser_session_state(
+                                    aid, "xhs", identity, state,
+                                    expected_creator_state=creator_state,
+                                    scope="creator", note="小红书比特浏览器创作者态已同步",
+                                ):
+                                    cookie_refreshed = True
+                                    keepalive_notes.append("小红书比特浏览器创作者态已同步")
+                        elif u:
+                            if await self._sync_browser_session_state(
+                                aid, "xhs", identity, state,
+                                expected_creator_state=creator_state,
+                                scope="read", note="小红书浏览器登录态已同步",
+                            ):
+                                cookie_refreshed = True
+                                keepalive_notes.append("小红书浏览器登录态已同步")
 
                 elif platform == "douyin":
                     # Login health follows the account-profile transport, not
@@ -411,6 +447,7 @@ class HealthProbeMixin:
                 elif platform == "xhs":
                     xhs_ua = self._direct_request_ua(identity)
                     creator_ok: bool | None = None
+                    creator_err: object = ""
                     web_ok: bool | None = None
                     web_data: dict = {}
                     web_err: object = ""
@@ -423,11 +460,13 @@ class HealthProbeMixin:
                     except (ValueError, TypeError, AttributeError):
                         has_web_session = False
 
+                    creator_risk_hit = False
                     if creator_state:
-                        chk, _cerr, c_state, c_changed = await creator_check_with_state(
-                            creator_state, proxy=proxy, user_agent=xhs_ua
+                        chk, cerr, c_state, c_changed = await creator_check_with_state(
+                            creator_state, proxy=proxy, preserve_error=True, user_agent=xhs_ua
                         )
                         creator_ok = chk
+                        creator_err = cerr or ""
                         if chk is True and self._sync_api_session_state(
                             aid, "xhs", c_state, c_changed,
                             expected_creator_state=creator_state,
@@ -436,8 +475,12 @@ class HealthProbeMixin:
                         ):
                             cookie_refreshed = True
                             keepalive_notes.append("创作者 Cookie 已同步")
+                        elif chk is None and creator_err:
+                            c_cat, _ = classify_platform_error(creator_err)
+                            if c_cat == RiskCategory.RISK:
+                                creator_risk_hit = True
 
-                    if has_web_session or not creator_state:
+                    if (has_web_session or not creator_state) and not creator_risk_hit:
                         client = self._xhs_client(identity, state, proxy)
                         if client is None:
                             web_ok = False
@@ -472,10 +515,13 @@ class HealthProbeMixin:
                     checked_results = [
                         res for probed, res in (
                             (bool(creator_state), creator_ok),
-                            (bool(has_web_session or not creator_state), web_ok),
+                            (bool((has_web_session or not creator_state) and not creator_risk_hit), web_ok),
                         )
                         if probed
                     ]
+                    if creator_risk_hit:
+                        self.risk.record_failure(aid, OperationKind.READ_LIGHT, creator_err)
+                        return {"ok": False, "error": str(creator_err)}
                     if web_ok is True:
                         u, err = web_data, ""
                         if creator_ok is False:
@@ -488,6 +534,11 @@ class HealthProbeMixin:
                         if isinstance(web_err, XhsApiError):
                             self.risk.record_failure(aid, OperationKind.READ_LIGHT, web_err)
                             return {"ok": False, "error": str(web_err)}
+                        if creator_err:
+                            c_cat, _ = classify_platform_error(creator_err)
+                            if c_cat in {RiskCategory.RISK, RiskCategory.NETWORK}:
+                                self.risk.record_failure(aid, OperationKind.READ_LIGHT, creator_err)
+                                return {"ok": False, "error": str(creator_err)}
                         return {"ok": False, "indeterminate": True}
                     else:
                         u, err = {}, "logged_out"
@@ -1423,10 +1474,11 @@ class HealthProbeMixin:
                 )
             }
             shipinhao_ids = {account.id for account in rows if account.id and account.platform == "shipinhao"}
-            # X (Twitter) 支持独立降频保活间隔（默认 4 小时），避免每 30 分钟机械心跳触发风控；
+            # X (Twitter) 与小红书支持独立降频保活间隔（默认 4 小时），避免每 30 分钟机械心跳触发风控；
             # 开启夜间静默时跳过自动后台探活，同时跳过近期刚发帖/活跃过的账号；
             # 任何平台连续保活失败、代理异常或处于风险/网络冷却期时均按退避策略延后自动探活。
             tw_interval = int(getattr(self.cfg.engine, "twitter_keepalive_interval_seconds", 14400) or 0)
+            xhs_interval = int(getattr(self.cfg.engine, "xhs_keepalive_interval_seconds", 14400) or 0)
             quiet_on = bool(getattr(self.cfg.engine, "quiet_hours_enabled", False))
             throttled_deferred_ids: set[int] = set(risk_cooling_ids)
             for account in rows:
@@ -1438,12 +1490,13 @@ class HealthProbeMixin:
                 if self._keepalive_failure_backoff_until(session, account, now_utc, interval) is not None:
                     throttled_deferred_ids.add(account.id)
                     continue
-                if account.platform != "twitter":
+                if account.platform not in {"twitter", "xhs"}:
                     continue
                 if quiet_on and not self.risk._in_active_window(account, now_utc):
                     throttled_deferred_ids.add(account.id)
                     continue
-                if account.id in priority_ids or tw_interval <= 0:
+                pf_interval = tw_interval if account.platform == "twitter" else xhs_interval
+                if account.id in priority_ids or pf_interval <= 0:
                     continue
                 last_ka = getattr(account, "last_keepalive_at", None)
                 last_act = getattr(account, "last_active_at", None)
@@ -1451,7 +1504,7 @@ class HealthProbeMixin:
                     last_ka = last_act
                 if last_ka is not None:
                     elapsed_ka = (now_utc - last_ka).total_seconds()
-                    if elapsed_ka < float(tw_interval) * random.uniform(0.85, 1.25):
+                    if elapsed_ka < float(pf_interval) * random.uniform(0.85, 1.25):
                         throttled_deferred_ids.add(account.id)
 
         eligible = {probe[0] for probe in probes}

@@ -12,13 +12,13 @@ Object.defineProperty(window, "location", {
   configurable: true,
   writable: true,
   value: {
-  href: "https://www.xiaohongshu.com/search_result/?keyword=test777&source=web_search_result_note&type=51",
+  href: "https://www.xiaohongshu.com/explore",
   origin: "https://www.xiaohongshu.com",
   protocol: "https:",
   host: "www.xiaohongshu.com",
   hostname: "www.xiaohongshu.com",
-  pathname: "/search_result/",
-  search: "?keyword=test777&source=web_search_result_note&type=51",
+  pathname: "/explore",
+  search: "",
   hash: "",
   },
 });
@@ -28,9 +28,9 @@ Object.defineProperties(NavigatorUAData.prototype, {
   brands: {
     get() {
       return [
-        { brand: "Google Chrome", version: "147" },
-        { brand: "Not.A/Brand", version: "8" },
-        { brand: "Chromium", version: "147" },
+        { brand: "Chromium", version: "146" },
+        { brand: "Google Chrome", version: "146" },
+        { brand: "Not:A-Brand", version: "24" },
       ];
     },
   },
@@ -47,7 +47,7 @@ NavigatorUAData.prototype.getHighEntropyValues = function getHighEntropyValues(k
     model: "",
     platform: "Windows",
     platformVersion: "15.0.0",
-    uaFullVersion: "147.0.0.0",
+    uaFullVersion: "146.0.0.0",
     wow64: false,
   };
   const requested = Array.isArray(keys) ? keys : Object.keys(values);
@@ -62,15 +62,15 @@ Object.defineProperty(window, "navigator", {
   configurable: true,
   writable: true,
   value: {
-  userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
-  appVersion: "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
+  userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+  appVersion: "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
   appName: "Netscape",
   platform: "Win32",
-  language: "en",
-  languages: ["en", "zh-CN", "zh", "zh-TW", "ja"],
-  hardwareConcurrency: 20,
-  deviceMemory: 32,
-  maxTouchPoints: 256,
+  language: "zh-CN",
+  languages: ["zh-CN", "zh"],
+  hardwareConcurrency: 8,
+  deviceMemory: 8,
+  maxTouchPoints: 0,
   cookieEnabled: true,
   webdriver: false,
   vendor: "Google Inc.",
@@ -179,7 +179,7 @@ function makeElement(tagName) {
 window.document = {
   cookie: "",
   referrer: "https://www.xiaohongshu.com/",
-  title: "小红书搜索",
+  title: "小红书 - 你的生活兴趣社区",
   domain: "xiaohongshu.com",
   URL: window.location.href,
   documentElement: makeElement("html"),

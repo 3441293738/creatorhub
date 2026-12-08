@@ -190,28 +190,30 @@ class XhsInteractionPolicy:
         if target_page is None or not hasattr(target_page, "keyboard"):
             raise RuntimeError("长文本输入缺少活动页面")
         content = str(text)
-        # Type opening prefix with real keydown/keyup events, then insert natural
-        # clause chunks with human review pauses rather than 1000 chars in 0ms.
-        head_len = min(len(content), int(self.rng.randint(8, 16)))
+        # 变化前缀长度与分段字数，混合思考停顿，避免形成固定字数切片指纹
+        head_len = min(len(content), int(self.rng.randint(5, 18)))
         for ch in content[:head_len]:
-            hold_ms = int(self.rng.triangular(24, 72, 40))
+            hold_ms = int(self.rng.triangular(22, 82, 44))
             await locator.press_sequentially(ch, delay=hold_ms)
-            await self._pause(0.04, 0.12)
+            await self._pause(0.04, 0.14)
         if len(content) > head_len:
-            await self._pause(0.16, 0.38)
+            await self._pause(0.18, 0.48)
             rest = content[head_len:]
             pos = 0
             while pos < len(rest):
-                step = int(self.rng.randint(42, 96))
+                step = int(self.rng.triangular(18, 86, 46))
                 end = min(len(rest), pos + step)
-                for idx in range(end - 1, pos + 14, -1):
+                for idx in range(end - 1, pos + 10, -1):
                     if rest[idx] in "\n。！？；，,!?;":
                         end = idx + 1
                         break
                 await target_page.keyboard.insert_text(rest[pos:end])
                 pos = end
                 if pos < len(rest):
-                    await self._pause(0.14, 0.42)
+                    if self.rng.random() < 0.22:
+                        await self._pause(0.45, 0.95)
+                    else:
+                        await self._pause(0.16, 0.48)
         await self._pause(0.08, 0.18)
         await self._verify_text(locator, content)
         await self.reading_pause(content_length=len(content))

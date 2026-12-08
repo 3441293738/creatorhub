@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlmodel import select
 
 from app import runtime as app_runtime
-from app.browser import fetch_bili_self_profile, fetch_channels_self_profile, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
+from app.browser import fetch_bili_self_profile, fetch_channels_self_profile, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_creator_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
 from app.models import AccountStatSnapshot, AccountWork, DouyinAccount, FollowEdge
@@ -37,13 +37,28 @@ from app.services.session_keepalive import (
 from app.transport_matrix import douyin_client_environment, resolve_transport
 
 
-def _xhs_browser_reads_enabled() -> bool:
-    """Whether the configured browser implementation supports page reads."""
-    return bool(
-        app_runtime.cfg.engine.xhs_read_mode == "browser"
-        and app_runtime.browser is not None
-        and callable(getattr(app_runtime.browser, "visible_page", None))
-    )
+def _xhs_browser_reads_enabled(identity_or_account=None) -> bool:
+    """Whether XHS reads for this account should use the account browser."""
+    if app_runtime.browser is None or not callable(getattr(app_runtime.browser, "visible_page", None)):
+        return False
+    if app_runtime.cfg.engine.xhs_read_mode == "browser":
+        return True
+    if identity_or_account is not None:
+        resolver = getattr(app_runtime.browser, "effective_browser_backend", None)
+        if callable(resolver):
+            try:
+                if resolver(identity_or_account) == "bitbrowser":
+                    return True
+            except Exception:
+                pass
+        elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+            return True
+        if (
+            bool(getattr(app_runtime.cfg.engine, "xhs_publish_role_force_browser", True))
+            and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+        ):
+            return True
+    return False
 
 
 def _direct_request_ua(identity_or_account) -> str:
@@ -301,8 +316,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
     keepalive_note = ""
     cookie_refreshed = False
 
-    # XHS 创作者号:用创作平台「我的信息」拿资料 + 判活(www 接口对创作态拿不到)
-    if platform == "xhs" and creator_state:
+    # XHS 创作者号:非浏览器隔离模式下，用创作平台「我的信息」拿资料 + 判活；
+    # 若已启用浏览器模式或发布主号隔离，跳过裸 HTTP，统一走账号浏览器通道避免双端指纹撕裂。
+    if platform == "xhs" and creator_state and not _xhs_browser_reads_enabled(a0):
         from app.platforms.xhs import creator_profile, creator_check_with_state
         xhs_ua = _direct_request_ua(identity) if identity is not None else (a0.ua or app_runtime.cfg.engine.user_agent)
         profile_error = ""
@@ -384,13 +400,26 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         if platform == "xhs":
             # Default to the account browser so profile checks keep the same
             # UA/TLS/Client-Hints/profile that created the login cookies.
-            if _xhs_browser_reads_enabled():
-                u, err = await fetch_xhs_self_profile(app_runtime.browser, identity)
-                if u and await _sync_browser_state(
-                    "xhs", identity, state, scope="read", note="小红书浏览器登录态已同步"
-                ):
-                    cookie_refreshed = True
-                    keepalive_note = "小红书浏览器登录态已同步"
+            if _xhs_browser_reads_enabled(a0):
+                has_web_session = bool(state) and has_required_auth_cookies(
+                    "xhs", state, scope="read"
+                )
+                if not has_web_session and creator_state:
+                    u, err = await fetch_xhs_creator_profile(app_runtime.browser, identity)
+                    if u and await _sync_browser_state(
+                        "xhs", identity, state, creator_state,
+                        scope="creator", note="小红书创作者浏览器登录态已同步"
+                    ):
+                        cookie_refreshed = True
+                        keepalive_note = "小红书创作者浏览器登录态已同步"
+                else:
+                    u, err = await fetch_xhs_self_profile(app_runtime.browser, identity)
+                    if u and await _sync_browser_state(
+                        "xhs", identity, state, creator_state,
+                        scope="read", note="小红书浏览器登录态已同步"
+                    ):
+                        cookie_refreshed = True
+                        keepalive_note = "小红书浏览器登录态已同步"
             else:
                 u, err = await _xhs_profile(
                     state, proxy, detailed=detailed,

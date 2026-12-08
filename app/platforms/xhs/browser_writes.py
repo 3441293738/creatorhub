@@ -212,19 +212,20 @@ async def _click_closed_shadow_publish_button(page: Any) -> None:
                 px, py = tx, ty
             await session.send("Input.dispatchMouseEvent", {
                 "type": "mouseMoved", "x": round(px, 2), "y": round(py, 2),
+                "buttons": 0,
             })
-            await DEFAULT_HUMAN_ENGINE.pause(0.006, 0.018)
+            await DEFAULT_HUMAN_ENGINE.pause(0.008, 0.022)
 
         DEFAULT_HUMAN_ENGINE._set_cursor(page, (tx, ty))
-        await DEFAULT_HUMAN_ENGINE.pause(0.090, 0.220)
+        await DEFAULT_HUMAN_ENGINE.pause(0.140, 0.320)
         await session.send("Input.dispatchMouseEvent", {
             "type": "mousePressed", "x": tx, "y": ty,
-            "button": "left", "clickCount": 1,
+            "button": "left", "buttons": 1, "clickCount": 1,
         })
-        await DEFAULT_HUMAN_ENGINE.pause(0.055, 0.135)
+        await DEFAULT_HUMAN_ENGINE.pause(0.065, 0.145)
         await session.send("Input.dispatchMouseEvent", {
             "type": "mouseReleased", "x": tx, "y": ty,
-            "button": "left", "clickCount": 1,
+            "button": "left", "buttons": 0, "clickCount": 1,
         })
     finally:
         with suppress(Exception):
@@ -1183,10 +1184,25 @@ async def publish_xhs_browser(
 
     try:
         await _notify_stage(on_stage, "正在打开小红书发布页并上传媒体…")
-        async with mgr.visible_page(
-                identity, url=_publish_url(media_type)) as page:
+        async with mgr.visible_page(identity) as page:
+            cur_url = str(getattr(page, "url", "") or "").lower()
+            creator_home = "https://creator.xiaohongshu.com/new/home"
+            if "creator.xiaohongshu.com" not in cur_url:
+                # 先经过创作者中心首页建立自然 Referer 链路，避免空来源冷跳 from=tab_switch
+                await page.goto(
+                    creator_home, wait_until="domcontentloaded", timeout=30_000)
+                if "login" in page.url or "passport" in page.url:
+                    return XhsWriteOutcome("failed", error="logged_out:创作平台未登录")
+                await interaction.pause(1.2, 2.3)
+            await page.goto(
+                _publish_url(media_type),
+                wait_until="domcontentloaded",
+                timeout=30_000,
+                referer=creator_home,
+            )
             if "login" in page.url or "passport" in page.url:
                 return XhsWriteOutcome("failed", error="logged_out:创作平台未登录")
+            await interaction.pause(0.8, 1.5)
 
             file_input, _ = await _wait_for_present(
                 page, "publish.file", interaction)
@@ -1272,6 +1288,8 @@ async def publish_xhs_browser(
                 page.on("response", on_response)
             except Exception:
                 pass
+            # 发布前模拟人工核对预览停顿，避免刚填完最后一个控件毫秒级点击提交
+            await interaction.pause(1.8, 3.6)
             try:
                 await interaction.click_visible(
                     _SubmitLocator(publish_button, submitted, on_submit))
@@ -1288,9 +1306,11 @@ async def publish_xhs_browser(
                 await _consume_publish_responses(evidence)
                 accepted_note_id = str(evidence.get("note_id") or "").strip()
                 if save_as_draft and evidence["accepted"] and not evidence["business_rejected"]:
+                    await interaction.pause(1.2, 2.2)
                     return XhsWriteOutcome("success", result=PUBLISH_MANAGER_URL)
                 if (evidence["accepted"] and accepted_note_id
                         and not evidence["business_rejected"]):
+                    await interaction.pause(1.8, 3.2)
                     return XhsWriteOutcome(
                         "success",
                         result=f"https://www.xiaohongshu.com/explore/{accepted_note_id}",
@@ -1386,7 +1406,8 @@ _XHS_NOTE_UNAVAILABLE_KW = (
 )
 _XHS_COMMENT_RISK_KW = (
     "请求太频繁", "请求频繁", "操作频繁", "访问频繁",
-    "一分钟后再试", "安全验证", "扫码验证身份", "滑块验证",
+    "一分钟后再试", "安全验证", "安全限制", "扫码验证身份",
+    "滑块验证", "人机验证", "账号异常", "网络连接异常",
 )
 
 
@@ -1394,7 +1415,11 @@ async def _xhs_comment_page_error(
         page: Any, *, allow_body_scan: bool = False) -> str:
     """Detect explicit auth, risk, closed-comment or unavailable-note states."""
     current_url = str(getattr(page, "url", "") or "").lower()
-    if "/website-login/captcha" in current_url or "error_code=300012" in current_url:
+    if any(marker in current_url for marker in (
+        "/website-login/captcha", "/website-login/error", "redcaptcha",
+        "error_code=300011", "error_code=300012",
+        "error_code=300013", "error_code=300015",
+    )):
         return "captcha:小红书要求安全验证"
     if "login" in current_url or "passport" in current_url:
         return "logged_out:账号未登录"
@@ -1817,6 +1842,16 @@ async def comment_xhs_browser(
             if ready_err:
                 return XhsWriteOutcome("failed", error=ready_err)
 
+            # 评论前模拟阅读笔记内容与轻微浏览滚动，避免打开页面零停留直接写评论
+            await interaction.pause(2.0, 4.2)
+            with suppress(Exception):
+                await interaction.scroll_step(
+                    page,
+                    distance=int(interaction.rng.randint(140, 320)),
+                    settle=False,
+                )
+                await interaction.pause(0.5, 1.1)
+
             if target_comment_id:
                 target = await _find_reply_target(
                     page, target_comment_id, target_text)
@@ -1896,6 +1931,7 @@ async def comment_xhs_browser(
                 page.on("response", on_response)
             except Exception:
                 pass
+            await interaction.pause(0.6, 1.4)
             try:
                 await interaction.click_visible(
                     _SubmitLocator(send, submitted, on_submit))
@@ -1908,6 +1944,7 @@ async def comment_xhs_browser(
             for _ in range(max(4, min(60, timeout_seconds * 2))):
                 if await _consume_comment_responses(evidence):
                     if evidence["accepted"] and not evidence["business_rejected"]:
+                        await interaction.pause(1.2, 2.4)
                         return XhsWriteOutcome(
                             "success", result=evidence["comment_id"] or "ok")
                 if existing_rendered is not None:

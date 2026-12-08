@@ -58,7 +58,7 @@ class CommentWatchPlatformsMixin:
             known = set(s.exec(select(CommentRecord.comment_id)
                                .where(CommentRecord.watch_id == watch_id)
                                .where(CommentRecord.aweme_id == note_id)).all())
-        if self._xhs_browser_reads_enabled():
+        if self._xhs_browser_reads_enabled(identity):
             raw, error = await fetch_xhs_comments(
                 self.browser, identity, note_id, known,
                 xsec_token=xsec_token, xsec_source="pc_feed",
@@ -86,7 +86,7 @@ class CommentWatchPlatformsMixin:
             first_scan, proxy=""):
         settings = self._comment_watch_settings(watch_id)
         client = None
-        browser_reads = self._xhs_browser_reads_enabled()
+        browser_reads = self._xhs_browser_reads_enabled(identity)
         if browser_reads:
             briefs_raw, author, error = await fetch_xhs_notes(
                 self.browser, identity, user_id, set(),

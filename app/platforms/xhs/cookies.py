@@ -103,14 +103,15 @@ def has_creator_cookies(storage_state_json: str) -> bool:
                for name, value in _snapshot_cookies(storage_state_json).items())
 
 
-def extract_b1_from_state(storage_state_json: str) -> str:
-    """Extract first-party XHS `b1` environment fingerprint from `origins[].localStorage`."""
+def extract_sign_meta_from_state(storage_state_json: str) -> dict[str, object]:
+    """Extract first-party XHS `b1`, `dsllt` and `sc` from `origins[].localStorage`."""
+    meta: dict[str, object] = {"b1": "", "dsllt": "", "sc": None}
     try:
         state = json.loads(storage_state_json or "{}") if isinstance(storage_state_json, str) else storage_state_json
     except (TypeError, ValueError):
-        return ""
+        return meta
     if not isinstance(state, dict) or not isinstance(state.get("origins"), list):
-        return ""
+        return meta
     valid_origins = []
     for entry in state.get("origins", []):
         if not isinstance(entry, dict):
@@ -133,9 +134,26 @@ def extract_b1_from_state(storage_state_json: str) -> str:
         ls = entry.get("localStorage")
         if not isinstance(ls, list):
             continue
+        kv: dict[str, str] = {}
         for pair in ls:
-            if isinstance(pair, dict) and pair.get("name") == "b1":
-                val = str(pair.get("value") or "").strip()
-                if val:
-                    return val
-    return ""
+            if isinstance(pair, dict) and pair.get("name"):
+                kv[str(pair["name"])] = str(pair.get("value") or "")
+        if not meta["b1"] and kv.get("b1"):
+            val = kv["b1"].strip()
+            if val:
+                meta["b1"] = val
+        if not meta["dsllt"]:
+            cand = (kv.get("dsllt") or kv.get("dslPair") or "").strip()
+            if cand and cand != "0":
+                meta["dsllt"] = cand
+        if meta["sc"] is None and "sc" in kv:
+            try:
+                meta["sc"] = int(float(kv["sc"]))
+            except (TypeError, ValueError):
+                pass
+    return meta
+
+
+def extract_b1_from_state(storage_state_json: str) -> str:
+    """Extract first-party XHS `b1` environment fingerprint from `origins[].localStorage`."""
+    return str(extract_sign_meta_from_state(storage_state_json).get("b1") or "")

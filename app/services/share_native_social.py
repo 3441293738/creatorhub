@@ -640,11 +640,13 @@ async def _xhs_native_share(
     proxy: str,
 ) -> dict | None:
     """Read XHS note metadata in the selected account browser, then fetch CDN media."""
-    if account_id is None or not account_profiles_service._xhs_browser_reads_enabled():
+    if account_id is None:
         return None
     with get_session() as session:
         account = session.get(DouyinAccount, account_id)
         if not account or account.platform != "xhs":
+            return None
+        if not account_profiles_service._xhs_browser_reads_enabled(account):
             return None
         identity = app_runtime.browser.identity_for(account)
 

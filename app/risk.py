@@ -169,12 +169,18 @@ def classify_platform_error(
 
     risk_markers = (
         "风控", "频控", "访问频繁", "操作频繁", "环境异常", "验证码", "验证",
-        "限流", "安全验证", "设备异常", "账号异常", "账号已停用", "账号已被停用",
+        "限流", "安全验证", "安全限制", "设备异常", "账号异常", "异常访问",
+        "网络连接异常", "账号已停用", "账号已被停用",
         "已被冻结", "已被封禁", "限制只读", "疑似自动化", "不真实行为",
         "滑块", "人机验证",
-        "risk", "captcha", "security verification", "human verification", "verifycenter",
-        "website-login/captcha", "rate limit", "rate_limit", "too frequent", "http 429",
-        "http 403", "status_code=8", "verification_required", "checkpoint_required",
+        "risk", "captcha", "redcaptcha", "captcha-verify",
+        "security verification", "human verification", "verifycenter",
+        "website-login/captcha", "website-login/error",
+        "rate limit", "rate_limit", "too frequent",
+        "http 429", "http 403", "http 406", "http 461", "http 471",
+        "http_406", "http_461", "http_471",
+        "300011", "300012", "300013", "300015", "300031", "-510001",
+        "status_code=8", "verification_required", "checkpoint_required",
         "challenge_required", "feedback_required", "accounts/suspended",
         "account_suspended", "account/suspended", "account/access",
         "user_is_suspended", "__coig_ufac",
@@ -281,9 +287,11 @@ class RiskController:
         return any(marker in text for marker in (
             "verification_required", "checkpoint_required", "challenge_required",
             "accounts/suspended", "account_suspended", "account/suspended", "account/access",
-            "user_is_suspended", "__coig_ufac", "账号已被停用", "账号已停用",
-            "已被冻结", "已被封禁", "限制只读", "疑似自动化", "不真实行为",
+            "user_is_suspended", "__coig_ufac", "账号已被停用", "账号已停用", "账号异常",
+            "安全限制", "已被冻结", "已被封禁", "限制只读", "疑似自动化", "不真实行为",
             "inauthentic", "looks like it might be automated", "code_226", "code_326", "code_64",
+            "website-login/captcha", "website-login/error", "redcaptcha",
+            "300011", "300012", "http 461", "http 471", "http_461", "http_471",
             "captcha", "人机验证", "安全验证", "二次验证", "滑块", "验证码", "设备验证",
             "verifycenter", "security verification", "human verification"))
 
@@ -321,9 +329,7 @@ class RiskController:
     def _apply_network_group_circuit_breaker(
             self, session, account: DouyinAccount,
             *, now: datetime) -> datetime | None:
-        """Pause native accounts sharing an exit after distinct accounts hit risk."""
-        if getattr(account, "identity_mode", "legacy") != "native":
-            return None
+        """Pause accounts sharing an exit after distinct accounts hit risk."""
         threshold = max(0, int(getattr(
             self.policy, "network_group_risk_accounts", 0)))
         if threshold < 2:
@@ -336,23 +342,21 @@ class RiskController:
             RiskEvent.outcome == RiskCategory.RISK.value,
             RiskEvent.occurred_at >= now - timedelta(seconds=window),
         )).all())
-        native_ids = {
+        affected_ids = {
             account_id for account_id in recent_ids
-            if (lambda row: row is not None and row.identity_mode == "native")(
-                session.get(DouyinAccount, account_id))
+            if session.get(DouyinAccount, account_id) is not None
         }
-        if len(native_ids) < threshold:
+        if len(affected_ids) < threshold:
             return None
 
         cooldown = max(1, int(getattr(
             self.policy, "network_group_cooldown_seconds", 7200)))
         until = now + timedelta(seconds=cooldown)
         reason = (
-            f"共享网络出口在 {window} 秒内有 {len(native_ids)} 个账号"
+            f"共享网络出口在 {window} 秒内有 {len(affected_ids)} 个账号"
             "命中平台风险，已触发出口组熔断")
         for target in session.exec(select(DouyinAccount)).all():
-            if target.identity_mode != "native" \
-                    or network_key(target.proxy, getattr(target, "exit_ip", "")) != key:
+            if network_key(target.proxy, getattr(target, "exit_ip", "")) != key:
                 continue
             target_state = self._state(session, target.id)
             target_state.risk_level = max(1, target_state.risk_level)

@@ -32,8 +32,10 @@ class EngineSettingsPatch(BaseModel):
     max_live_contexts: int | None = Field(None, ge=1, le=32)
     resident_browser_sessions: bool | None = None
     browser_session_idle_seconds: int | None = Field(None, ge=0, le=86400)
+    browser_force_headed: bool | None = None
 
     xhs_read_mode: Literal["browser", "api"] | None = None
+    xhs_publish_role_force_browser: bool | None = None
     rednote_read_mode: Literal["browser", "hybrid", "api"] | None = None
     douyin_read_mode: Literal["hybrid", "api", "browser"] | None = None
     tiktok_read_mode: Literal["auto", "native", "browser"] | None = None
@@ -90,6 +92,7 @@ class EngineSettingsPatch(BaseModel):
     keepalive_cookie_sync_enabled: bool | None = None
     bilibili_auto_cookie_refresh: bool | None = None
     shipinhao_keepalive_interval_seconds: int | None = Field(None, ge=0, le=86400)
+    xhs_keepalive_interval_seconds: int | None = Field(None, ge=0, le=86400)
     twitter_keepalive_interval_seconds: int | None = Field(None, ge=0, le=86400)
     keepalive_notify_on_invalid: bool | None = None
     danmaku_probe_step_seconds: float | None = Field(None, ge=0.1, le=60)

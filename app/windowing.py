@@ -168,3 +168,50 @@ def bring_window_to_front(snapshot: WindowSnapshot, class_names: Iterable[str],
     except Exception:
         pass
     return False
+
+
+def send_window_to_back(
+    snapshot: WindowSnapshot,
+    class_names: Iterable[str],
+    title_hint: str = "",
+    timeout: float = 1.0,
+) -> bool:
+    """Place a newly opened background window at HWND_BOTTOM without minimizing.
+
+    Keeping ``windowState == normal`` preserves real viewport dimensions and
+    avoids ``document.visibilityState === 'hidden'`` while preventing desktop
+    focus theft.
+    """
+    if sys.platform != "win32":
+        return False
+    api = _win32_api()
+    if not api:
+        return False
+    _, user32, _, _ = api
+    wanted = title_hint.strip().casefold()
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    try:
+        while time.monotonic() < deadline:
+            windows = _visible_windows(class_names)
+            new_handles = [
+                hwnd for hwnd, _ in windows if hwnd not in snapshot.handles
+            ]
+            if not new_handles and wanted:
+                new_handles = [
+                    hwnd for hwnd, title in windows
+                    if wanted in title.casefold()
+                ]
+            if new_handles:
+                moved = False
+                for hwnd in new_handles:
+                    # HWND_BOTTOM == 1
+                    if user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, flags):
+                        moved = True
+                if snapshot.foreground and snapshot.foreground not in new_handles:
+                    user32.SetForegroundWindow(snapshot.foreground)
+                return moved
+            time.sleep(0.06)
+    except Exception:
+        pass
+    return False

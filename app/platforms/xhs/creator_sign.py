@@ -235,18 +235,83 @@ def _crc32_signed(data: str | bytes) -> int:
     return u - 0x100000000 if (u & 0x80000000) else u
 
 
+_SYNTH_B1_CACHE: dict[str, tuple[float, str]] = {}
+_SYNTH_B1_LOCK = threading.Lock()
+_SYNTH_B1_TTL_SECONDS = 3600.0
+
+
+def synthesize_xhs_b1(
+    a1: str,
+    *,
+    user_agent: str = "",
+    cookies: dict | None = None,
+    locale: str = "zh-CN",
+    timezone: str = "Asia/Shanghai",
+) -> str:
+    """Synthesize a per-account XHS-coherent ``b1`` when browser localStorage lacks one.
+
+    Avoids falling back to the shared static ``fff`` fingerprint embedded in legacy JS bundles.
+    """
+    clean_a1 = str(a1 or "").strip()
+    ua = str(user_agent or "").strip()
+    cache_key = f"{clean_a1}:{locale}:{ua[:48]}"
+    now = time.time()
+    with _SYNTH_B1_LOCK:
+        cached = _SYNTH_B1_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _SYNTH_B1_TTL_SECONDS and cached[1]:
+            return cached[1]
+    try:
+        from xhshow.config import CryptoConfig
+        from xhshow.generators.fingerprint import FingerprintGenerator
+
+        cfg = CryptoConfig()
+        eff_ua = ua or cfg.PUBLIC_USERAGENT
+        x2 = x2_for_ua(eff_ua)
+        cfg = cfg.with_overrides(
+            PUBLIC_USERAGENT=eff_ua,
+            SIGNATURE_DATA_TEMPLATE={**cfg.SIGNATURE_DATA_TEMPLATE, "x2": x2},
+            SIGNATURE_XSCOMMON_TEMPLATE={**cfg.SIGNATURE_XSCOMMON_TEMPLATE, "x2": x2},
+        )
+        gen = FingerprintGenerator(cfg)
+        cookie_map = dict(cookies or {})
+        if clean_a1 and "a1" not in cookie_map:
+            cookie_map["a1"] = clean_a1
+        fp = gen.generate(cookies=cookie_map, user_agent=eff_ua)
+        fp["x1"] = eff_ua
+        fp["x3"] = str(locale or "zh-CN")
+        fp["x12"] = str(timezone or "Asia/Shanghai")
+        fp["x66"] = {
+            "referer": "https://www.xiaohongshu.com/",
+            "location": "https://www.xiaohongshu.com/explore",
+            "frame": 0,
+        }
+        b1_val = str(gen.generate_b1(fp) or "").strip()
+        if b1_val:
+            with _SYNTH_B1_LOCK:
+                if len(_SYNTH_B1_CACHE) > 256:
+                    _SYNTH_B1_CACHE.clear()
+                _SYNTH_B1_CACHE[cache_key] = (now, b1_val)
+            return b1_val
+    except Exception:
+        pass
+    return ""
+
+
 def _rewrite_xs_and_common(
     xs: str,
     xt: int | str,
     xs_common: str,
     *,
+    a1: str = "",
     b1: str = "",
     user_agent: str = "",
+    sign_count: int | None = None,
+    dsl_pair: str = "",
 ) -> tuple[str, int | str, str]:
     x2 = x2_for_ua(user_agent)
     clean_b1 = str(b1 or "").strip()
-    if x2 == "Windows" and not clean_b1:
-        return xs, xt, xs_common
+    if not clean_b1 and a1:
+        clean_b1 = synthesize_xhs_b1(a1, user_agent=user_agent)
     if x2 != "Windows" and isinstance(xs, str) and xs.startswith("XYS_"):
         try:
             xs_obj = json.loads(_decode_custom_b64(xs[4:]))
@@ -265,6 +330,10 @@ def _rewrite_xs_and_common(
                 common_obj["x8"] = clean_b1
             if common_obj.get("x7"):
                 common_obj["x7"] = xs
+            if sign_count is not None and not isinstance(sign_count, bool):
+                common_obj["x10"] = int(sign_count)
+            if dsl_pair:
+                common_obj["x12"] = str(dsl_pair)
             eff_b1 = str(common_obj.get("x8") or "")
             if common_obj.get("x6") not in ("", None):
                 md5_hex = hashlib.md5(
@@ -288,11 +357,15 @@ def generate_xs_xs_common(
     *,
     b1: str = "",
     user_agent: str = "",
+    sign_count: int | None = None,
+    dsl_pair: str = "",
 ) -> tuple:
     ret = _worker("xhs_creator_260411.js").call(
         "get_request_headers_params", api, data, a1)
     return _rewrite_xs_and_common(
-        ret["xs"], ret["xt"], ret["xs_common"], b1=b1, user_agent=user_agent
+        ret["xs"], ret["xt"], ret["xs_common"],
+        a1=a1, b1=b1, user_agent=user_agent,
+        sign_count=sign_count, dsl_pair=dsl_pair,
     )
 
 
@@ -304,17 +377,22 @@ def generate_xsc_main(
     *,
     b1: str = "",
     user_agent: str = "",
+    sign_count: int | None = None,
+    dsl_pair: str = "",
 ) -> dict:
     """网页主签名(xhs_main_260411.js,带 method)。用于 www/edith 的带参 GET 等。
     api 传"路径?query"(splice_str 结果),data='',method='GET'。"""
     ret = _worker("xhs_main_260411.js").call(
         "get_request_headers_params", api, data, a1, method)
     xs, xt, xs_common = _rewrite_xs_and_common(
-        ret["xs"], ret["xt"], ret["xs_common"], b1=b1, user_agent=user_agent
+        ret["xs"], ret["xt"], ret["xs_common"],
+        a1=a1, b1=b1, user_agent=user_agent,
+        sign_count=sign_count, dsl_pair=dsl_pair,
     )
     return {
         "x-s": xs, "x-t": str(xt), "x-s-common": xs_common,
         "x-b3-traceid": gen_b3_traceid(), "x-xray-traceid": gen_xray_traceid(),
+        "x-mns": "unload",
     }
 
 
@@ -345,13 +423,17 @@ def generate_xsc(
     *,
     b1: str = "",
     user_agent: str = "",
+    sign_count: int | None = None,
+    dsl_pair: str = "",
 ) -> dict:
     xs, xt, xs_common = generate_xs_xs_common(
-        a1, api, data, b1=b1, user_agent=user_agent
+        a1, api, data, b1=b1, user_agent=user_agent,
+        sign_count=sign_count, dsl_pair=dsl_pair,
     )
     return {
         "x-s": xs, "x-t": str(xt), "x-s-common": xs_common,
         "x-b3-traceid": gen_b3_traceid(), "x-xray-traceid": gen_xray_traceid(),
+        "x-mns": "unload",
     }
 
 

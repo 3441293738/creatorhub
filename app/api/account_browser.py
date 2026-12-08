@@ -394,9 +394,10 @@ async def open_account_browser(
         await startup_guard.__aenter__()
         startup_entered = True
         ctx = await app_runtime.browser.open_headed(identity)
-        if cookies:
+        if cookies and app_runtime.browser.effective_browser_backend(identity) != "bitbrowser":
             try:
-                # 仅补齐磁盘中缺失的登录 Cookie，绝不用旧数据库快照覆盖浏览器已轮换的新 Cookie
+                # 仅补齐磁盘中缺失的登录 Cookie，绝不用旧数据库快照覆盖浏览器已轮换的新 Cookie；
+                # 比特浏览器由外部指纹浏览器托管登录态，不从 DB 回写。
                 await app_runtime.browser._bridge_identity_cookies(
                     ctx, identity, assume_empty=False, overwrite=False
                 )
@@ -409,7 +410,7 @@ async def open_account_browser(
             check_page = await check_opener(
                 identity, context=ctx, force=True, bring_to_front=True)
             if check_page is None:
-                raise RuntimeError("环境检测仅适用于 Fingerprint Chromium")
+                raise RuntimeError("环境检测仅适用于 Fingerprint Chromium 或比特浏览器环境")
             page = check_page
             check_opened = True
         else:

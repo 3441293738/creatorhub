@@ -230,7 +230,9 @@ class CollectionDiscoverMixin:
                     break
                 if not raw_items or stagnant >= max(1, int(job.stagnant_pages or 1)):
                     break
-                await self._xhs_gap(0.6)
+                await self._xhs_gap(
+                    max(2.0, float(self.cfg.engine.xhs_item_gap_seconds or 2.5))
+                )
         except Exception as exc:
             return _sort_xhs_search_items(
                 list(found.values()), job.search_sort), f"小红书搜索失败: {exc}"

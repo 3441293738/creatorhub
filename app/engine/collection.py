@@ -55,11 +55,27 @@ class KeywordCollector(
             0.0, float(self.cfg.engine.xhs_request_jitter or 0.0)))
         await asyncio.sleep(base * random.uniform(1.0, 1.0 + jitter))
 
-    def _xhs_browser_reads_enabled(self) -> bool:
-        return bool(
-            self.cfg.engine.xhs_read_mode == "browser"
-            and callable(getattr(self.browser, "visible_page", None))
-        )
+    def _xhs_browser_reads_enabled(self, identity_or_account=None) -> bool:
+        if not callable(getattr(self.browser, "visible_page", None)):
+            return False
+        if self.cfg.engine.xhs_read_mode == "browser":
+            return True
+        if identity_or_account is not None:
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    if resolver(identity_or_account) == "bitbrowser":
+                        return True
+                except Exception:
+                    pass
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+                return True
+            if (
+                bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
+                and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+            ):
+                return True
+        return False
 
     def _rednote_read_mode(self) -> str:
         mode = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").lower()
@@ -330,7 +346,7 @@ class KeywordCollector(
                     timeout=self.cfg.engine.request_timeout_seconds, proxy=proxy,
                     storage_state=dy_state,
                     **douyin_client_environment(identity))
-        elif job.platform == "xhs" and not self._xhs_browser_reads_enabled():
+        elif job.platform == "xhs" and not self._xhs_browser_reads_enabled(account or identity):
             cookie = cookie_str_from_state(account.storage_state)
             if not has_a1(cookie):
                 raise RuntimeError("小红书登录态缺少 a1，请重新扫码登录")
@@ -548,7 +564,7 @@ class KeywordCollector(
                              yt_client: YouTubeClient | None = None,
                              context=None, identity=None) -> dict:
 
-        browser_reads = self._xhs_browser_reads_enabled()
+        browser_reads = self._xhs_browser_reads_enabled(account or identity)
         title_label = (
             ("、".join(keywords[:3]) + (f" 等 {len(keywords)} 词" if len(keywords) > 3 else ""))
             if job.source_type == "keyword"

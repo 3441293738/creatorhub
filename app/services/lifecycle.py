@@ -15,6 +15,7 @@ from app.account_merge import (
     cleanup_orphan_profiles,
     reconcile_platform_accounts,
 )
+from app.bitbrowser_settings import get_bitbrowser_config
 from app.browser import BrowserManager
 from app.channels_settings import load_persisted_channels_settings
 from app.douyin_cli_settings import load_persisted_douyin_cli_settings
@@ -146,6 +147,7 @@ async def lifespan(app: FastAPI):
             (item["runtime_id"] for item in runtime_specs
              if item.get("is_default") and item.get("enabled")), ""
         )
+        bitbrowser_cfg = get_bitbrowser_config(app_runtime.cfg)
         app_runtime.browser = BrowserManager(
             app_runtime.cfg.engine.user_agent, app_runtime.cfg.engine.profiles_dir,
             app_runtime.cfg.engine.max_live_contexts, native_ua_callback=login_sessions_service._persist_native_ua,
@@ -159,6 +161,7 @@ async def lifespan(app: FastAPI):
             native_write_proxy_max_age_seconds=app_runtime.cfg.engine.native_write_proxy_max_age_seconds,
             browser_exit_probe_url=app_runtime.cfg.engine.browser_exit_probe_url,
             browser_backend=app_runtime.cfg.engine.browser_backend,
+            force_headed=app_runtime.cfg.engine.browser_force_headed,
             fingerprint_chromium_path=(
                 "" if runtime_specs else app_runtime.cfg.engine.fingerprint_chromium_path),
             fingerprint_chromium_allow_headless=(
@@ -167,6 +170,9 @@ async def lifespan(app: FastAPI):
                 app_runtime.cfg.engine.fingerprint_chromium_platform),
             fingerprint_chromium_runtimes=runtime_specs,
             fingerprint_default_runtime_id=default_runtime_id,
+            bitbrowser_api_url=bitbrowser_cfg["api_url"],
+            bitbrowser_api_key=bitbrowser_cfg["api_key"],
+            bitbrowser_close_on_idle=bitbrowser_cfg["close_on_idle"],
             douyin_read_session_callback=login_sessions_service._persist_douyin_read_session,
         )
         await app_runtime.browser.start()
