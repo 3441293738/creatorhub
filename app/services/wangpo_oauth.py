@@ -1,4 +1,4 @@
-"""王婆 X OAuth2 无密桥接；token 仅存在于调用栈内存，绝不落库或写日志。"""
+"""王婆 X OAuth2 无密桥接；各槽位独立，token 仅存在于调用栈内存。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -15,8 +15,12 @@ from sqlmodel import select
 from app.db import get_session
 from app.models import DouyinAccount, MatrixGroup
 
-OAUTH_STATE_JSON = '{"managed_by":"wangpo-oauth2"}'
-OAUTH_SERVICE = "wangpo-autopilot.x.oauth"
+DEFAULT_OAUTH_ACCOUNT = "default"
+OAUTH_ACCOUNTS = ("default", "x-en")
+OAUTH_ALIASES = {
+    "default": "X 中文主号 (default)",
+    "x-en": "X 英文区专号 (x-en)",
+}
 OAUTH_GROUP = "芝诺造物 Zeno"
 X_ME_URL = "https://api.x.com/2/users/me?user.fields=public_metrics,profile_image_url,description"
 AUTH_ROOTS = (
@@ -33,20 +37,44 @@ class OAuthAuthError(OAuthSyncError):
     pass
 
 
-def is_wangpo_oauth_state(*values) -> bool:
+def oauth_state_json(oauth_account: str = DEFAULT_OAUTH_ACCOUNT) -> str:
+    return json.dumps({
+        "managed_by": "wangpo-oauth2",
+        "oauth_account": str(oauth_account or DEFAULT_OAUTH_ACCOUNT).strip() or DEFAULT_OAUTH_ACCOUNT,
+    }, ensure_ascii=False)
+
+
+OAUTH_STATE_JSON = oauth_state_json()
+
+
+def _state_dict(value) -> dict:
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return {}
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def extract_oauth_account(*values, default: str = DEFAULT_OAUTH_ACCOUNT) -> str:
     for value in values:
-        if isinstance(value, dict):
-            if value.get("managed_by") == "wangpo-oauth2":
-                return True
-            continue
-        if not isinstance(value, str) or not value.strip():
-            continue
-        try:
-            if json.loads(value).get("managed_by") == "wangpo-oauth2":
-                return True
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-    return False
+        account = _state_dict(value).get("oauth_account")
+        if isinstance(account, str) and account.strip():
+            return account.strip()
+    return str(default or DEFAULT_OAUTH_ACCOUNT).strip() or DEFAULT_OAUTH_ACCOUNT
+
+
+def configured_oauth_accounts() -> tuple[str, ...]:
+    raw = os.environ.get("WANGPO_OAUTH_ACCOUNTS", "")
+    candidates = raw.replace(",", " ").split() if raw.strip() else OAUTH_ACCOUNTS
+    return tuple(dict.fromkeys(account for value in candidates if (account := value.strip())))
+
+
+def is_wangpo_oauth_state(*values) -> bool:
+    return any(_state_dict(value).get("managed_by") == "wangpo-oauth2" for value in values)
 
 
 def is_wangpo_oauth_account(account) -> bool:
@@ -74,23 +102,43 @@ def _load_wangpo_auth():
     raise OAuthSyncError("oauth_module_unavailable")
 
 
-async def _valid_access_token() -> str:
-    auth = _load_wangpo_auth()
+def _keychain_store(auth):
     try:
-        store = auth.KeychainStore()
+        return auth.KeychainStore()
     except TypeError:
-        store = auth.KeychainStore("wangpo-autopilot")
-    result = store.ensure_valid_token(OAUTH_SERVICE)
-    if inspect.isawaitable(result):
-        result = await result
-    token = result.get("access_token") if isinstance(result, dict) else result
+        return auth.KeychainStore("wangpo-autopilot")
+
+
+async def _has_stored_token(oauth_account: str, auth, store) -> bool:
+    try:
+        present = auth.has_stored_token(oauth_account, keychain=store)
+        if inspect.isawaitable(present):
+            present = await present
+    except Exception as exc:
+        raise OAuthSyncError("oauth_keychain_unavailable") from exc
+    return bool(present)
+
+
+async def _valid_access_token(oauth_account: str = DEFAULT_OAUTH_ACCOUNT) -> str:
+    oauth_account = extract_oauth_account({"oauth_account": oauth_account})
+    auth = _load_wangpo_auth()
+    store = _keychain_store(auth)
+    if not await _has_stored_token(oauth_account, auth, store):
+        raise OAuthAuthError("oauth_token_missing")
+    try:
+        result = auth.ensure_valid_token(account=oauth_account, keychain=store)
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception as exc:
+        raise OAuthAuthError("oauth_reauthorization_required") from exc
+    token = result.get("access_token") if isinstance(result, dict) else getattr(result, "access_token", result)
     if not isinstance(token, str) or not token.strip():
         raise OAuthAuthError("oauth_token_missing")
     return token.strip()
 
 
-async def fetch_x_public_profile() -> dict:
-    token = await _valid_access_token()
+async def fetch_x_public_profile(oauth_account: str = DEFAULT_OAUTH_ACCOUNT) -> dict:
+    token = await _valid_access_token(oauth_account)
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.get(
@@ -105,9 +153,9 @@ async def fetch_x_public_profile() -> dict:
         raise OAuthSyncError("oauth_request_failed")
     try:
         user = response.json().get("data") or {}
-    except ValueError as exc:
+    except (TypeError, ValueError, AttributeError) as exc:
         raise OAuthSyncError("oauth_response_invalid") from exc
-    if not all(user.get(key) for key in ("id", "username", "name")):
+    if not isinstance(user, dict) or not all(user.get(key) for key in ("id", "username", "name")):
         raise OAuthSyncError("oauth_response_invalid")
     metrics = user.get("public_metrics") or {}
     return {
@@ -122,7 +170,8 @@ async def fetch_x_public_profile() -> dict:
     }
 
 
-def upsert_x_public_profile(user: dict) -> DouyinAccount:
+def upsert_x_public_profile(user: dict, oauth_account: str = DEFAULT_OAUTH_ACCOUNT) -> DouyinAccount:
+    oauth_account = extract_oauth_account({"oauth_account": oauth_account})
     now = datetime.utcnow()
     with get_session() as session:
         group = session.exec(select(MatrixGroup).where(MatrixGroup.name == OAUTH_GROUP)).first()
@@ -142,25 +191,25 @@ def upsert_x_public_profile(user: dict) -> DouyinAccount:
             account = DouyinAccount(platform="twitter", uid=user["uid"], douyin_id=user["douyin_id"])
         for field in ("uid", "douyin_id", "sec_uid", "nickname", "avatar", "follower_count", "following_count", "aweme_count"):
             setattr(account, field, user[field])
+        if not (account.alias or "").strip():
+            account.alias = OAUTH_ALIASES.get(oauth_account, f"X ({oauth_account})")
         if not account.group_name:
             account.group_name = OAUTH_GROUP
         account.cookie = ""
-        account.storage_state = OAUTH_STATE_JSON
-        account.creator_storage_state = OAUTH_STATE_JSON
+        account.storage_state = oauth_state_json(oauth_account)
+        account.creator_storage_state = account.storage_state
         account.status = "active"
         account.last_active_at = now
         account.last_keepalive_at = now
         account.last_cookie_refresh_at = now
-        account.keepalive_note = "X OAuth2 官方直连有效"
+        account.keepalive_note = f"X OAuth2 官方直连有效 ({oauth_account})"
         session.add(account)
         session.commit()
         session.refresh(account)
         return account
 
 
-async def sync_x_account() -> dict:
-    user = await fetch_x_public_profile()
-    account = upsert_x_public_profile(user)
+def _sync_result(account: DouyinAccount, oauth_account: str) -> dict:
     return {
         "ok": True,
         "account_id": account.id,
@@ -168,7 +217,38 @@ async def sync_x_account() -> dict:
         "douyin_id": account.douyin_id,
         "group_name": account.group_name,
         "login_type": "oauth2",
+        "oauth_account": oauth_account,
     }
+
+
+async def sync_x_account(account: str | None = None) -> dict:
+    slots = (extract_oauth_account({"oauth_account": account}),) if account is not None else configured_oauth_accounts()
+    auth = _load_wangpo_auth()
+    store = _keychain_store(auth)
+    synced: list[dict] = []
+    skipped: list[str] = []
+    failures: list[dict] = []
+    first_error: OAuthSyncError | None = None
+    for oauth_account in slots:
+        if not await _has_stored_token(oauth_account, auth, store):
+            skipped.append(oauth_account)
+            continue
+        try:
+            user = await fetch_x_public_profile(oauth_account)
+            row = upsert_x_public_profile(user, oauth_account)
+            synced.append(_sync_result(row, oauth_account))
+        except OAuthSyncError as exc:
+            if account is not None:
+                raise
+            first_error = first_error or exc
+            failures.append({"oauth_account": oauth_account, "error": str(exc)})
+    if not synced:
+        if account is not None:
+            raise OAuthAuthError("oauth_token_missing")
+        if first_error is not None:
+            raise first_error
+        return {"ok": False, "synced": [], "skipped": skipped}
+    return {**synced[0], "synced": synced, "skipped": skipped, "errors": failures}
 
 
 async def refresh_oauth_account(account_id: int) -> DouyinAccount:
@@ -176,15 +256,16 @@ async def refresh_oauth_account(account_id: int) -> DouyinAccount:
         account = session.get(DouyinAccount, account_id)
         if not is_wangpo_oauth_account(account):
             raise OAuthSyncError("oauth_account_mismatch")
-    user = await fetch_x_public_profile()
-    return upsert_x_public_profile(user)
+        oauth_account = extract_oauth_account(account.storage_state, account.creator_storage_state)
+    user = await fetch_x_public_profile(oauth_account)
+    return upsert_x_public_profile(user, oauth_account)
 
 
 async def maybe_sync_x_account_at_startup() -> bool:
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("CI") or os.environ.get("WANGPOHUB_DISABLE_X_SYNC") == "1":
         return False
     try:
-        await sync_x_account()
-        return True
+        result = await sync_x_account()
+        return bool(result.get("synced"))
     except Exception:
         return False

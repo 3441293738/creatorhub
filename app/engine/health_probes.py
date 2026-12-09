@@ -52,7 +52,7 @@ from app.services.session_keepalive import (
     persist_refreshed_session,
 )
 from app.transport_matrix import douyin_client_environment, resolve_transport
-from app.services.wangpo_oauth import OAuthAuthError, OAuthSyncError, fetch_x_public_profile, is_wangpo_oauth_state
+from app.services.wangpo_oauth import OAuthAuthError, OAuthSyncError, extract_oauth_account, fetch_x_public_profile, is_wangpo_oauth_state
 
 _PLATFORM_LABELS = {
     "douyin": "抖音",
@@ -332,8 +332,9 @@ class HealthProbeMixin:
                 await self._verify_proxy_region(aid, proxy, identity.timezone_id)
 
                 if platform == "twitter" and is_wangpo_oauth_state(state, creator_state):
+                    oauth_acct = extract_oauth_account(state, creator_state)
                     try:
-                        u, err = await fetch_x_public_profile(), ""
+                        u, err = await fetch_x_public_profile(oauth_acct), ""
                     except OAuthAuthError:
                         u, err = {}, "logged_out:oauth_reauthorization_required"
                     except OAuthSyncError as exc:
