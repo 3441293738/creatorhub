@@ -52,7 +52,7 @@
   .brand { display:flex; align-items:center; gap:11px; flex:0 0 calc(var(--sidebar-w) - 20px); min-width:0; }
   .brand-mark {
     display:grid; place-items:center; width:34px; height:34px; border-radius:10px;
-    background:linear-gradient(135deg,var(--acc),#ff6a85); color:#fff;
+    background:linear-gradient(135deg,#8AB8D0,#A66332); color:#fff;
     box-shadow:0 4px 14px -4px var(--acc-ring);
   }
   .brand-mark svg { width:19px; height:19px; }
@@ -11642,3 +11642,32 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+
+/* ── WangpoHub Autopilot: X queue, spend and metric snapshots ── */
+.wangpo-hero {
+  display:flex; align-items:center; justify-content:space-between; gap:20px;
+  padding:22px 24px; margin-bottom:18px;
+  background:linear-gradient(125deg,color-mix(in srgb,#A66332 8%,var(--surface)),color-mix(in srgb,#8AB8D0 10%,var(--surface)));
+}
+.wangpo-hero h2 { margin:4px 0 6px; font-size:22px; letter-spacing:-.4px; }
+.wangpo-hero p { max-width:680px; font-size:12.5px; }
+.wangpo-hero-actions { display:flex; align-items:center; gap:10px; flex:0 0 auto; }
+.wangpo-stats { margin-bottom:18px; }
+.wangpo-grid { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(250px,.75fr); gap:18px; align-items:start; margin-bottom:18px; }
+.wangpo-side { min-width:0; }
+.wangpo-spend { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:6px 0 16px; border-bottom:1px solid var(--line-soft); }
+.wangpo-spend span { color:var(--mut); font-size:12px; }
+.wangpo-spend strong { color:#A66332; font:650 24px/1.1 var(--mono); }
+.wangpo-summary { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:16px 0; }
+.wangpo-summary>div { padding:11px 12px; border:1px solid var(--line-soft); border-radius:10px; background:var(--surface-2); }
+.wangpo-summary b { display:block; font:650 19px/1.2 var(--mono); }
+.wangpo-summary span { display:block; margin-top:3px; color:var(--mut); font-size:11px; }
+.wangpo-details { border-top:1px solid var(--line-soft); padding-top:12px; }
+.wangpo-details summary { cursor:pointer; color:var(--mut); font-size:12px; font-weight:600; }
+.wangpo-details>div { margin-top:10px; display:grid; gap:7px; }
+.wangpo-variant { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 8px; padding:8px 0; border-bottom:1px solid var(--line-soft); font-size:12px; }
+.wangpo-variant small { grid-column:1/-1; color:var(--mut); }
+.wangpo-cell-sub { display:block; margin-top:3px; color:var(--mut); font-size:10.5px; }
+@media(max-width:980px){ .wangpo-grid{grid-template-columns:1fr} }
+@media(max-width:640px){ .wangpo-hero{align-items:flex-start;flex-direction:column}.wangpo-hero-actions{width:100%;justify-content:space-between} }

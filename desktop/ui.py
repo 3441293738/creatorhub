@@ -10,14 +10,14 @@ from desktop.installer_assets import render_brand_icon
 COLORS = {
     "bg": "#f4f5f8", "surface": "#ffffff", "fg": "#2c313c",
     "strong": "#14161c", "muted": "#525866", "line": "#dcdfe6",
-    "soft": "#eef0f5", "accent": "#d9244e", "hover": "#bf1b41",
+    "soft": "#eef0f5", "accent": "#A66332", "hover": "#875126",
     "success": "#0d8a4e", "success_bg": "#eaf6f0",
     "warning": "#b45309", "warning_bg": "#fef5e7",
 }
 
 
 def brand_image(size=64):
-    """Rasterize the CreatorHub prism-play brand mark for titlebar/tray/EXE icons."""
+    """Rasterize the WangpoHub prism-play brand mark for titlebar/tray/EXE icons."""
     return render_brand_icon(size, dark=False)
 
 
@@ -108,7 +108,7 @@ class LauncherView:
     def __init__(self, owner, version):
         self.owner = owner
         root = owner.root
-        root.title("CreatorHub · 启动管理器")
+        root.title("WangpoHub · 王婆中枢")
         root.geometry("840x670")
         root.minsize(780, 650)
         configure_styles(root)
@@ -125,12 +125,12 @@ class LauncherView:
         mark = tk.Canvas(header, width=48, height=48, bg=COLORS["bg"], highlightthickness=0)
         mark.grid(row=0, column=0, rowspan=2, padx=(0, 14))
         # Same magnifier mark as frontend/brand.svg, with Web brand accents.
-        mark.create_oval(5, 5, 35, 35, outline="#25c9ce", width=3)
+        mark.create_oval(5, 5, 35, 35, outline="#8AB8D0", width=3)
         mark.create_oval(9, 5, 39, 35, outline=COLORS["accent"], width=3)
         mark.create_oval(18, 15, 29, 26, outline=COLORS["accent"], width=2)
         mark.create_line(34, 32, 44, 43, fill=COLORS["accent"], width=3)
-        ttk.Label(header, text="CreatorHub", style="Title.TLabel").grid(row=0, column=1, sticky="w")
-        ttk.Label(header, text="启动管理器  /  你的本地内容工作台", style="Subtitle.TLabel").grid(row=1, column=1, sticky="w")
+        ttk.Label(header, text="WangpoHub", style="Title.TLabel").grid(row=0, column=1, sticky="w")
+        ttk.Label(header, text="王婆中枢  /  你的统一桌面工作台", style="Subtitle.TLabel").grid(row=1, column=1, sticky="w")
         ttk.Label(header, text=f"桌面版 {version}", style="Idle.TLabel").grid(row=0, column=2, rowspan=2)
 
         service = Card(page)
@@ -191,6 +191,7 @@ class LauncherView:
     def phase(self, phase, url=None):
         text, style = {
             "starting": ("●  启动中", "Busy"), "ready": ("●  运行中", "Ready"),
+            "attached": ("●  已附着", "Ready"),
             "error": ("●  需要处理", "Error"), "stopping": ("●  停止中", "Busy"),
         }[phase]
         self.badge.configure(text=text, style=f"{style}.TLabel")

@@ -1,7 +1,7 @@
-"""Deterministic brand graphics for desktop executables and Inno Setup wizard.
+"""Deterministic WangpoHub brand graphics for desktop executables and installers.
 
-Renders CreatorHub's prism-play mark using fast Pillow primitives only (no SVG
-or Cairo runtime), including multi-DPI wizard bitmaps for 100%-200% displays.
+Renders the prism-play mark using fast Pillow primitives only (no SVG or Cairo
+runtime), including multi-DPI wizard bitmaps for 100%-200% displays.
 """
 from __future__ import annotations
 
@@ -42,12 +42,11 @@ def _diagonal_gradient(width: int, height: int, top_c: tuple[int, int, int], bot
 
 
 def _ring_color(t: float, *, dark: bool = False) -> tuple[int, int, int]:
-    cyan = (37, 244, 238) if dark else (6, 182, 212)
-    blue = (94, 162, 255) if dark else (79, 124, 255)
-    rose = (254, 44, 85)
+    ice = (138, 184, 208)
+    caramel = (166, 99, 50)
     if t <= 0.5:
-        return _lerp_color(cyan, blue, t / 0.5)
-    return _lerp_color(blue, rose, (t - 0.5) / 0.5)
+        return _lerp_color(ice, caramel, t / 0.5)
+    return _lerp_color(caramel, ice, (t - 0.5) / 0.5)
 
 
 def _draw_rounded_triangle(draw, points: list[tuple[float, float]], radius: float, fill: tuple[int, int, int, int]):
@@ -82,7 +81,7 @@ def _draw_rounded_triangle(draw, points: list[tuple[float, float]], radius: floa
 
 
 def _draw_prism_glyph(image, cx: float, cy: float, scale: float, *, dark: bool = False):
-    """Draw the CreatorHub C-arc, play core and accent beacon centered at (cx, cy)."""
+    """Draw the WangpoHub C-arc, play core and accent beacon centered at (cx, cy)."""
     from PIL import Image, ImageDraw
 
     draw = ImageDraw.Draw(image)
@@ -112,13 +111,13 @@ def _draw_prism_glyph(image, cx: float, cy: float, scale: float, *, dark: bool =
             ov_draw,
             [(x - 4.0 * scale, y) for x, y in tri_base],
             corner_r,
-            (37, 244, 238, 92),
+            (138, 184, 208, 92),
         )
         _draw_rounded_triangle(
             ov_draw,
             [(x + 4.0 * scale, y) for x, y in tri_base],
             corner_r,
-            (254, 44, 85, 92),
+            (166, 99, 50, 92),
         )
         image.alpha_composite(overlay)
         draw = ImageDraw.Draw(image)
@@ -130,13 +129,13 @@ def _draw_prism_glyph(image, cx: float, cy: float, scale: float, *, dark: bool =
     dot_y = cy
     outer_r = 15.0 * scale
     inner_r = 6.2 * scale
-    beacon = (37, 244, 238, 255) if dark else (254, 44, 85, 255)
+    beacon = (138, 184, 208, 255) if dark else (166, 99, 50, 255)
     draw.ellipse((dot_x - outer_r, dot_y - outer_r, dot_x + outer_r, dot_y + outer_r), fill=beacon)
     draw.ellipse((dot_x - inner_r, dot_y - inner_r, dot_x + inner_r, dot_y + inner_r), fill=(255, 255, 255, 255))
 
 
 def render_brand_icon(size: int = 256, *, dark: bool = False):
-    """Render an RGBA CreatorHub squircle icon at the requested pixel size."""
+    """Render an RGBA WangpoHub squircle icon at the requested pixel size."""
     from PIL import Image, ImageDraw
 
     canvas_size = max(512, min(1024, size * 4)) if size <= 256 else size * 2
@@ -226,9 +225,9 @@ def render_wizard_banner_bmp(width: int, height: int):
         )
 
     for angle_deg, factor, color in (
-        (-56, 0.60, (37, 244, 238, 190)),
-        (132, 0.60, (94, 162, 255, 180)),
-        (68, 0.76, (254, 44, 85, 185)),
+        (-56, 0.60, (138, 184, 208, 190)),
+        (132, 0.60, (166, 99, 50, 180)),
+        (68, 0.76, (138, 184, 208, 185)),
     ):
         ang = math.radians(angle_deg)
         nx = cx + w * factor * math.cos(ang)
@@ -243,7 +242,7 @@ def render_wizard_banner_bmp(width: int, height: int):
     start_x = (w - total_w) // 2
     seg_gap = max(4, int(round(w * 0.025)))
     seg_w = (total_w - seg_gap * 2) // 3
-    for idx, col in enumerate(((37, 244, 238, 175), (94, 162, 255, 165), (254, 44, 85, 175))):
+    for idx, col in enumerate(((138, 184, 208, 175), (166, 99, 50, 165), (138, 184, 208, 175))):
         x0 = start_x + idx * (seg_w + seg_gap)
         draw.rounded_rectangle((x0, bar_y, x0 + seg_w, bar_y + bar_h), radius=bar_h // 2, fill=col)
 
@@ -281,7 +280,7 @@ def write_installer_assets(output_dir: Path) -> dict[str, Path]:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Generate CreatorHub Windows icon and Inno Setup wizard bitmaps.")
+    parser = argparse.ArgumentParser(description="Generate WangpoHub Windows icon and Inno Setup wizard bitmaps.")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "build" / "windows")
     args = parser.parse_args(argv)
     paths = write_installer_assets(args.output_dir)

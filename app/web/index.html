@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CreatorHub</title>
+<title>WangpoHub</title>
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f5f5f7">
 <script src="/static/appearance.js"></script>
@@ -64,7 +64,7 @@
   .brand { display:flex; align-items:center; gap:11px; flex:0 0 calc(var(--sidebar-w) - 20px); min-width:0; }
   .brand-mark {
     display:grid; place-items:center; width:34px; height:34px; border-radius:10px;
-    background:linear-gradient(135deg,var(--acc),#ff6a85); color:#fff;
+    background:linear-gradient(135deg,#8AB8D0,#A66332); color:#fff;
     box-shadow:0 4px 14px -4px var(--acc-ring);
   }
   .brand-mark svg { width:19px; height:19px; }
@@ -11654,6 +11654,35 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+
+/* ── WangpoHub Autopilot: X queue, spend and metric snapshots ── */
+.wangpo-hero {
+  display:flex; align-items:center; justify-content:space-between; gap:20px;
+  padding:22px 24px; margin-bottom:18px;
+  background:linear-gradient(125deg,color-mix(in srgb,#A66332 8%,var(--surface)),color-mix(in srgb,#8AB8D0 10%,var(--surface)));
+}
+.wangpo-hero h2 { margin:4px 0 6px; font-size:22px; letter-spacing:-.4px; }
+.wangpo-hero p { max-width:680px; font-size:12.5px; }
+.wangpo-hero-actions { display:flex; align-items:center; gap:10px; flex:0 0 auto; }
+.wangpo-stats { margin-bottom:18px; }
+.wangpo-grid { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(250px,.75fr); gap:18px; align-items:start; margin-bottom:18px; }
+.wangpo-side { min-width:0; }
+.wangpo-spend { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:6px 0 16px; border-bottom:1px solid var(--line-soft); }
+.wangpo-spend span { color:var(--mut); font-size:12px; }
+.wangpo-spend strong { color:#A66332; font:650 24px/1.1 var(--mono); }
+.wangpo-summary { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:16px 0; }
+.wangpo-summary>div { padding:11px 12px; border:1px solid var(--line-soft); border-radius:10px; background:var(--surface-2); }
+.wangpo-summary b { display:block; font:650 19px/1.2 var(--mono); }
+.wangpo-summary span { display:block; margin-top:3px; color:var(--mut); font-size:11px; }
+.wangpo-details { border-top:1px solid var(--line-soft); padding-top:12px; }
+.wangpo-details summary { cursor:pointer; color:var(--mut); font-size:12px; font-weight:600; }
+.wangpo-details>div { margin-top:10px; display:grid; gap:7px; }
+.wangpo-variant { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 8px; padding:8px 0; border-bottom:1px solid var(--line-soft); font-size:12px; }
+.wangpo-variant small { grid-column:1/-1; color:var(--mut); }
+.wangpo-cell-sub { display:block; margin-top:3px; color:var(--mut); font-size:10.5px; }
+@media(max-width:980px){ .wangpo-grid{grid-template-columns:1fr} }
+@media(max-width:640px){ .wangpo-hero{align-items:flex-start;flex-direction:column}.wangpo-hero-actions{width:100%;justify-content:space-between} }
 </style>
 <link rel="stylesheet" href="/static/appearance.css">
 <link rel="stylesheet" href="/static/workbench.css">
@@ -11746,8 +11775,8 @@
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"><svg><use href="#i-brand"/></svg></span>
       <div class="brand-copy">
-        <h1>CreatorHub<span class="badge-lite">LITE</span></h1>
-        <span class="brand-sub">多平台内容工作台</span>
+        <h1>WangpoHub<span class="badge-lite">王婆中枢</span></h1>
+        <span class="brand-sub">统一桌面中枢</span>
       </div>
     </div>
     <div class="pswitch-host" id="pswitch-host">
@@ -11803,6 +11832,7 @@
   <div class="sidebar-mobile-head"><b>工作台导航</b><button class="ghost" id="nav-close" type="button" aria-label="关闭导航"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <nav class="nav" aria-label="主导航">
     <button class="navitem" data-tab="overview" onclick="switchTab('overview', true)"><svg><use href="#i-overview"/></svg><span class="nav-label">指挥概览</span></button>
+    <button class="navitem" data-tab="wangpo" onclick="switchTab('wangpo', true)"><svg><use href="#i-automation"/></svg><span class="nav-label">王婆 Autopilot</span></button>
     <button class="navitem" data-tab="media-hub" onclick="switchTab('media-hub', true)"><svg><use href="#i-image"/></svg><span class="nav-label">汇总预览库</span></button>
     <button class="navitem" data-tab="remix-studio" onclick="switchTab('remix-studio', true)"><svg><use href="#i-film"/></svg><span class="nav-label">视频二创</span></button>
     <button class="navitem" data-tab="accounts" onclick="switchTab('accounts', true)"><svg><use href="#i-card"/></svg><span class="nav-label">账号矩阵</span><span class="nav-badge" id="tb-acc">0</span></button>
@@ -12343,6 +12373,52 @@
     </div>
   </section>
 
+  <section data-panel="wangpo" id="wangpo-overview" aria-busy="false">
+    <div class="card wangpo-hero">
+      <div>
+        <span class="eyebrow">X OFFICIAL API · READ ONLY</span>
+        <h2>王婆 Autopilot</h2>
+        <p class="mut">从排期到原生 Article / 推文回执，再到 API 花费与互动快照。这里只读汇总，不展示凭据或正文。</p>
+      </div>
+      <div class="wangpo-hero-actions">
+        <span class="pill bare" id="wangpo-connection">读取中</span>
+        <button type="button" class="ghost sm" onclick="refreshWangpoOverview()"><svg><use href="#i-refresh"/></svg>刷新</button>
+      </div>
+    </div>
+
+    <div class="empty" id="wangpo-empty" hidden>
+      <div class="empty-ic"><svg><use href="#i-inbox"/></svg></div>
+      <div class="empty-t">尚未发现 Autopilot 数据</div>
+      <div class="empty-sub" id="wangpo-empty-detail">启动 wangpo-autopilot 后，这里会自动汇总 X 队列与战报。</div>
+    </div>
+
+    <div id="wangpo-content" hidden>
+      <section class="stats wangpo-stats" aria-label="Autopilot 核心指标">
+        <div class="stat"><span class="stat-ic a"><svg><use href="#i-clock"/></svg></span><div><div class="stat-v" id="wangpo-stat-queue">0</div><div class="stat-l">当前 API 排期</div></div></div>
+        <div class="stat"><span class="stat-ic b"><svg><use href="#i-send"/></svg></span><div><div class="stat-v" id="wangpo-stat-published">0</div><div class="stat-l">累计已发 Article / 推文</div></div></div>
+        <div class="stat"><span class="stat-ic c"><svg><use href="#i-bolt"/></svg></span><div><div class="stat-v" id="wangpo-stat-spend">$0.0000</div><div class="stat-l">今日 API 花费</div></div></div>
+        <div class="stat"><span class="stat-ic d"><svg><use href="#i-eye"/></svg></span><div><div class="stat-v" id="wangpo-stat-impressions">0</div><div class="stat-l">最近快照曝光</div></div></div>
+      </section>
+
+      <div class="wangpo-grid">
+        <div class="card">
+          <div class="card-head"><span class="card-ic"><svg><use href="#i-list"/></svg></span><h2>X 官方 API 排期与发布 <span class="sub">当前核心信息 → 状态 → 细节</span></h2></div>
+          <div class="table-wrap"><table aria-label="Autopilot 排期与发布状态"><thead><tr><th>母稿 / 目标</th><th>形态</th><th>状态</th><th>排期 / 发布时间</th><th>平台回执</th></tr></thead><tbody id="wangpo-targets"></tbody></table></div>
+        </div>
+        <aside class="card wangpo-side">
+          <div class="card-head"><span class="card-ic"><svg><use href="#i-bolt"/></svg></span><h2>花费与母稿 <span class="sub">当日 / 累计</span></h2></div>
+          <div class="wangpo-spend"><span>累计 API 花费</span><strong id="wangpo-spend-total">$0.0000</strong></div>
+          <div id="wangpo-campaign-summary" class="wangpo-summary"></div>
+          <details class="wangpo-details"><summary>查看母稿与变体状态</summary><div id="wangpo-variants"></div></details>
+        </aside>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="card-ic"><svg><use href="#i-heart-up"/></svg></span><h2>最近互动快照 <span class="sub">按采集时间倒序</span></h2></div>
+        <div class="table-wrap"><table aria-label="Autopilot 最近互动快照"><thead><tr><th>Post / Target</th><th>点赞</th><th>回复</th><th>转发</th><th>曝光</th><th>快照时间</th></tr></thead><tbody id="wangpo-metrics"></tbody></table></div>
+      </div>
+    </div>
+  </section>
   <section data-panel="risk-control">
     <div class="risk-stats" aria-label="风控状态统计">
       <div class="risk-stat" data-tone="success"><b id="risk-stat-normal">—</b><span>正常账号</span></div>

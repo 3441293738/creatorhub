@@ -60,8 +60,11 @@ def main():
     parser.add_argument("--arch", required=True, choices=("arm64", "x86_64"))
     parser.add_argument("--identity", default=os.environ.get("MACOS_SIGNING_IDENTITY", ""))
     parser.add_argument("--notary-profile", default="")
+    parser.add_argument("--app-only", action="store_true")
     args = parser.parse_args()
     version_key(args.version)
+    if args.app_only and args.notary_profile:
+        raise SystemExit("--app-only cannot be combined with --notary-profile")
     if sys.platform != "darwin" or platform.machine().lower() != args.arch:
         raise SystemExit("Run on macOS with a Python interpreter matching --arch")
     if args.notary_profile and not args.identity:
@@ -72,7 +75,7 @@ def main():
     output = ROOT / "dist" / f"macos-{args.arch}"
     staging.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
-    brand_image(1024).save(staging / "CreatorHub.icns")
+    brand_image(1024).save(staging / "WangpoHub.icns")
     build_guide(staging / "desktop-guide")
     (staging / "desktop-version.txt").write_text(args.version, encoding="utf-8")
     (staging / "build-runtime.json").write_text(json.dumps({
@@ -80,10 +83,10 @@ def main():
         "pyinstaller": package_version("pyinstaller"), "update_protocol": 1,
     }, sort_keys=True), encoding="utf-8")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
-               "--name", "CreatorHub", "--icon", str(staging / "CreatorHub.icns"),
+               "--name", "WangpoHub", "--icon", str(staging / "WangpoHub.icns"),
                "--distpath", str(output), "--workpath", str(staging / "work"), "--specpath", str(staging),
                "--paths", str(ROOT), "--target-arch", args.arch,
-               "--osx-bundle-identifier", "io.github.creatorhub.desktop"]
+               "--osx-bundle-identifier", "io.github.wangpohub.desktop"]
     command += dependency_options("macos")
     for source, destination in ((ROOT / "config.example.yaml", "."), (ROOT / "LICENSE", "."), node_module_data(ROOT),
             (ROOT / "desktop/web", "desktop/web"), (staging / "desktop-version.txt", "."),
@@ -91,15 +94,20 @@ def main():
         command += ["--add-data", f"{source}:{destination}"]
     command += [str(ROOT / "desktop/launcher.py")]
     subprocess.run(command, cwd=ROOT, check=True)
-    bundle = output / "CreatorHub.app"
+    bundle = output / "WangpoHub.app"
     plist_path = bundle / "Contents/Info.plist"
     with plist_path.open("rb") as stream:
         info = plistlib.load(stream)
-    info.update(CFBundleShortVersionString=args.version, CFBundleVersion=args.version,
-                NSHighResolutionCapable=True, LSMinimumSystemVersion="13.0")
+    info.update(CFBundleName="WangpoHub", CFBundleDisplayName="WangpoHub",
+                CFBundleExecutable="WangpoHub", CFBundleShortVersionString=args.version,
+                CFBundleVersion=args.version, NSHighResolutionCapable=True,
+                LSMinimumSystemVersion="13.0")
     with plist_path.open("wb") as stream:
         plistlib.dump(info, stream)
     sign_bundle(bundle, args.identity or "-")
+    if args.app_only:
+        print(f"Built: {bundle}")
+        return
     if args.notary_profile:
         archive = staging / "notarization.zip"
         subprocess.run(["ditto", "-c", "-k", "--keepParent", str(bundle), str(archive)], check=True)
@@ -110,12 +118,12 @@ def main():
     # Build the disk-image source without mutating a previously published bundle.
     import tempfile
     verified = bool(args.identity and args.notary_profile)
-    prefix = "CreatorHub-Setup" if verified else "CreatorHub-UNTESTED"
+    prefix = "WangpoHub-Setup" if verified else "WangpoHub-UNTESTED"
     dmg = output / f"{prefix}-{args.version}-macos-{args.arch}.dmg"
     with tempfile.TemporaryDirectory(prefix="dmg-", dir=staging) as temp:
-        shutil.copytree(bundle, Path(temp) / "CreatorHub.app", symlinks=True)
+        shutil.copytree(bundle, Path(temp) / "WangpoHub.app", symlinks=True)
         (Path(temp) / "Applications").symlink_to("/Applications", target_is_directory=True)
-        subprocess.run(["hdiutil", "create", "-volname", "CreatorHub", "-srcfolder", temp,
+        subprocess.run(["hdiutil", "create", "-volname", "WangpoHub", "-srcfolder", temp,
                         "-format", "UDZO", "-ov", str(dmg)], check=True)
     if args.identity:
         subprocess.run(["codesign", "--sign", args.identity, "--timestamp", str(dmg)], check=True)

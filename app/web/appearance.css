@@ -1,5 +1,4 @@
-/* Reference: https://3441293738.github.io/creatorhub/.
-   Keep the original red/cyan and warm-red identities; appearance owns luminance.
+/* WangpoHub caramel suede × glacier mist blue; appearance owns luminance.
    Exact brand colors are decorative. Text/actions use readable tonal variants. */
 :root {
   color-scheme: light;
@@ -9,14 +8,14 @@
   --control-bg:#fafafb; --control-bg-hover:#f2f2f5;
   --line:#d6d6dc; --line-soft:#e7e7eb; --control-line:#898992;
   --fg:#333338; --fg-strong:#1d1d1f; --mut:#616169; --mut-2:#65656d;
-  --brand:#fe2c55; --brand-secondary:#25f4ee;
-  --brand-mark:linear-gradient(135deg,#25f4ee 0 46%,#fe2c55 54% 100%);
-  --brand-shadow:0 4px 14px -4px rgba(254,44,85,.35);
-  --acc:#c71f46; --acc-hover:#c3163e; --acc-solid:#d91c45; --on-accent:#ffffff;
+  --brand:#A66332; --brand-secondary:#8AB8D0;
+  --brand-mark:linear-gradient(135deg,#8AB8D0 0 46%,#A66332 54% 100%);
+  --brand-shadow:0 4px 14px -4px rgba(166,99,50,.35);
+  --acc:#A66332; --acc-hover:#875126; --acc-solid:#A66332; --on-accent:#ffffff;
   --acc-soft:color-mix(in srgb,var(--acc) 8%,transparent);
   --acc-ring:color-mix(in srgb,var(--acc) 28%,transparent);
   --info:#076c8e; --success:#07733f; --warn:#925600; --danger:#be2440;
-  --chart-secondary:#007078;
+  --chart-secondary:#8AB8D0;
   --info-soft:color-mix(in srgb,var(--info) 8%,transparent);
   --success-soft:color-mix(in srgb,var(--success) 9%,transparent);
   --warn-soft:color-mix(in srgb,var(--warn) 9%,transparent);
@@ -51,11 +50,11 @@
   --control-bg:#151a24; --control-bg-hover:#1b222d;
   --line:#414954; --line-soft:#28303d; --control-line:#858590;
   --fg:#e7eaf0; --fg-strong:#f6f8fb; --mut:#b6b6bf; --mut-2:#afafb8;
-  --acc:#ff6687; --acc-hover:#c3163e; --acc-solid:#d91c45;
+  --acc:#D69A6A; --acc-hover:#A66332; --acc-solid:#A66332;
   --acc-soft:color-mix(in srgb,var(--acc) 12%,transparent);
   --acc-ring:color-mix(in srgb,var(--acc) 32%,transparent);
   --info:#78d7f6; --success:#67dda9; --warn:#f6cd75; --danger:#ff91a3;
-  --chart-secondary:#25f4ee;
+  --chart-secondary:#8AB8D0;
   --info-soft:color-mix(in srgb,var(--info) 12%,transparent);
   --success-soft:color-mix(in srgb,var(--success) 12%,transparent);
   --warn-soft:color-mix(in srgb,var(--warn) 12%,transparent);

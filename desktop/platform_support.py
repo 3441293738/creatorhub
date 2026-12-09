@@ -6,12 +6,21 @@ import subprocess
 import sys
 
 
+SHARED_CREATORHUB_HOME = Path("/Users/zone/Documents/CGK混打/creatorhub")
+
+
 def default_home():
+    for name in ("WANGPOHUB_HOME", "CREATORHUB_DESKTOP_HOME"):
+        override = os.environ.get(name)
+        if override:
+            return Path(override).expanduser()
+    if (SHARED_CREATORHUB_HOME / "data" / "creatorhub.db").is_file():
+        return SHARED_CREATORHUB_HOME
     if sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".local" / "share")))
-    return base / "CreatorHub" / "user-data"
+    return base / "WangpoHub" / "user-data"
 
 
 def webview_options():

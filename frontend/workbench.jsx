@@ -319,7 +319,7 @@ function PublishPreview({ revision, contextVersion }) {
 const readFailures = new Map();
 const latestReads = new Map();
 let readSerial = 0;
-const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], "remix-studio": ["/api/remix"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
+const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], wangpo: ["/api/wangpo/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], "remix-studio": ["/api/remix"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
   monitors: ["/api/monitors", "/api/contents"], comments: ["/api/comment-watches", "/api/comments"], danmaku: ["/api/danmaku"],
   collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
   settings: ["/api/settings", "/api/transcripts/settings", "/api/remix/settings", "/api/channels/protocol"], notifications: ["/api/notifications"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"] };

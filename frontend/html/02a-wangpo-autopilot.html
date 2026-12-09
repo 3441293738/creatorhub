@@ -1,0 +1,46 @@
+  <section data-panel="wangpo" id="wangpo-overview" aria-busy="false">
+    <div class="card wangpo-hero">
+      <div>
+        <span class="eyebrow">X OFFICIAL API · READ ONLY</span>
+        <h2>王婆 Autopilot</h2>
+        <p class="mut">从排期到原生 Article / 推文回执，再到 API 花费与互动快照。这里只读汇总，不展示凭据或正文。</p>
+      </div>
+      <div class="wangpo-hero-actions">
+        <span class="pill bare" id="wangpo-connection">读取中</span>
+        <button type="button" class="ghost sm" onclick="refreshWangpoOverview()"><svg><use href="#i-refresh"/></svg>刷新</button>
+      </div>
+    </div>
+
+    <div class="empty" id="wangpo-empty" hidden>
+      <div class="empty-ic"><svg><use href="#i-inbox"/></svg></div>
+      <div class="empty-t">尚未发现 Autopilot 数据</div>
+      <div class="empty-sub" id="wangpo-empty-detail">启动 wangpo-autopilot 后，这里会自动汇总 X 队列与战报。</div>
+    </div>
+
+    <div id="wangpo-content" hidden>
+      <section class="stats wangpo-stats" aria-label="Autopilot 核心指标">
+        <div class="stat"><span class="stat-ic a"><svg><use href="#i-clock"/></svg></span><div><div class="stat-v" id="wangpo-stat-queue">0</div><div class="stat-l">当前 API 排期</div></div></div>
+        <div class="stat"><span class="stat-ic b"><svg><use href="#i-send"/></svg></span><div><div class="stat-v" id="wangpo-stat-published">0</div><div class="stat-l">累计已发 Article / 推文</div></div></div>
+        <div class="stat"><span class="stat-ic c"><svg><use href="#i-bolt"/></svg></span><div><div class="stat-v" id="wangpo-stat-spend">$0.0000</div><div class="stat-l">今日 API 花费</div></div></div>
+        <div class="stat"><span class="stat-ic d"><svg><use href="#i-eye"/></svg></span><div><div class="stat-v" id="wangpo-stat-impressions">0</div><div class="stat-l">最近快照曝光</div></div></div>
+      </section>
+
+      <div class="wangpo-grid">
+        <div class="card">
+          <div class="card-head"><span class="card-ic"><svg><use href="#i-list"/></svg></span><h2>X 官方 API 排期与发布 <span class="sub">当前核心信息 → 状态 → 细节</span></h2></div>
+          <div class="table-wrap"><table aria-label="Autopilot 排期与发布状态"><thead><tr><th>母稿 / 目标</th><th>形态</th><th>状态</th><th>排期 / 发布时间</th><th>平台回执</th></tr></thead><tbody id="wangpo-targets"></tbody></table></div>
+        </div>
+        <aside class="card wangpo-side">
+          <div class="card-head"><span class="card-ic"><svg><use href="#i-bolt"/></svg></span><h2>花费与母稿 <span class="sub">当日 / 累计</span></h2></div>
+          <div class="wangpo-spend"><span>累计 API 花费</span><strong id="wangpo-spend-total">$0.0000</strong></div>
+          <div id="wangpo-campaign-summary" class="wangpo-summary"></div>
+          <details class="wangpo-details"><summary>查看母稿与变体状态</summary><div id="wangpo-variants"></div></details>
+        </aside>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="card-ic"><svg><use href="#i-heart-up"/></svg></span><h2>最近互动快照 <span class="sub">按采集时间倒序</span></h2></div>
+        <div class="table-wrap"><table aria-label="Autopilot 最近互动快照"><thead><tr><th>Post / Target</th><th>点赞</th><th>回复</th><th>转发</th><th>曝光</th><th>快照时间</th></tr></thead><tbody id="wangpo-metrics"></tbody></table></div>
+      </div>
+    </div>
+  </section>

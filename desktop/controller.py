@@ -23,10 +23,18 @@ from app.processes import child_options, terminate_owned
 from app.browser.runtime_install import read_status
 
 
+DEFAULT_WORKBENCH_URL = "http://127.0.0.1:8000"
+DEFAULT_HEALTH_URL = DEFAULT_WORKBENCH_URL + "/health"
+
+
 class Controller:
-    def __init__(self, home: Path, *, install_browser=True):
+    def __init__(self, home: Path, *, install_browser=True, health_url=DEFAULT_HEALTH_URL,
+                 workbench_url=DEFAULT_WORKBENCH_URL, health_opener=None):
         self.home = home
         self.install_browser = install_browser
+        self.health_url = health_url
+        self.workbench_url = workbench_url
+        self.health_opener = health_opener
         self.lock = threading.RLock()
         self.process = None
         self.worker = None
@@ -121,6 +129,39 @@ class Controller:
         with self.lock:
             self.phase, self.detail = phase, detail
 
+    def external_health_ok(self):
+        opener = self.health_opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(self.health_url, timeout=2) as response:
+                return response.status == 200
+        except (OSError, ValueError):
+            return False
+
+    def attach_external(self, *, open_window=None):
+        if not self.external_health_ok():
+            return None
+        with self.lock:
+            self.process = None
+            self.worker = None
+            self.url = self.workbench_url
+            self.started_at = time.monotonic()
+            self.phase = "attached"
+            self.detail = "已附着到现有工作台；关闭桌面壳不会停止后台服务。"
+            self.event("已附着到现有工作台", "使用同一套账号数据，无需启动第二套服务。", "success")
+            should_open = self.preferences["open_on_ready"] if open_window is None else open_window
+        if should_open:
+            webbrowser.open(self.workbench_url)
+        return self.workbench_url
+
+    def open_panel(self):
+        with self.lock:
+            url = self.url if self.phase in {"ready", "attached"} else None
+        if url:
+            webbrowser.open(url)
+            return
+        if not self.attach_external(open_window=True):
+            raise ValueError("本地服务尚未就绪，请先启动或等待连接恢复。")
+
     def start(self):
         with self.lock:
             if self.installing_update:
@@ -129,6 +170,8 @@ class Controller:
                 return
             if self.process and self.process.poll() is None:
                 raise ValueError("上一次服务尚未退出，请先停止服务再重试。")
+            if self.attach_external():
+                return
             self.cancel.clear()
             (self.home / "runtime" / "browser-component.json").unlink(missing_ok=True)
             self.url = None
@@ -238,6 +281,14 @@ class Controller:
                 self.updates.cancel_download()
             self.close_requested = False
             self.exiting = exiting
+            if self.phase == "attached":
+                self.started_at, self.url = None, None
+                self.phase = "stopped"
+                self.detail = "已断开桌面附着；外部后台服务未停止。"
+                self.event("已断开桌面附着", "外部后台服务继续运行。", "success")
+                if exiting and self.exit_window:
+                    self.exit_window()
+                return
             alive = self.worker and self.worker.is_alive()
             if alive:
                 self.phase = "stopping"
@@ -443,11 +494,7 @@ class Controller:
         elif name == "dismiss_close":
             self.close_requested = False
         elif name == "open_panel":
-            with self.lock:
-                url = self.url if self.phase == "ready" else None
-            if not url:
-                raise ValueError("本地服务尚未就绪，请先启动或等待连接恢复。")
-            webbrowser.open(url)
+            self.open_panel()
         elif name in {"open_data", "open_logs"}:
             open_folder(self.home if name == "open_data" else self.home / "logs")
         elif name == "open_install":

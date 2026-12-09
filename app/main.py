@@ -1,4 +1,4 @@
-"""CreatorHub ASGI 服务入口：负责中间件、生命周期、静态资源与子路由装配。"""
+"""WangpoHub ASGI 服务入口：负责中间件、生命周期、静态资源与子路由装配。"""
 from __future__ import annotations
 
 import mimetypes
@@ -52,7 +52,7 @@ def _ensure_standard_mime_types() -> None:
 def create_app() -> FastAPI:
     """装配本地 FastAPI 应用实例（导入阶段不启动浏览器或后台协程）。"""
     _ensure_standard_mime_types()
-    application = FastAPI(title="CreatorHub", lifespan=lifespan)
+    application = FastAPI(title="WangpoHub", lifespan=lifespan)
     application.add_middleware(LocalAccessMiddleware)
     application.add_middleware(RequestLoggingMiddleware, cfg_getter=lambda: runtime.cfg)
     register_routes(application)

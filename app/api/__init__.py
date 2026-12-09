@@ -39,6 +39,7 @@ from . import announcements
 from . import transcripts
 from . import remix
 from . import pages
+from . import wangpo
 
 
 async def _agent_create_collection(payload: dict, request: Request):
@@ -90,6 +91,7 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(transcripts.router)
     app.include_router(remix.router)
     app.include_router(pages.router)
+    app.include_router(wangpo.router)
     app.include_router(
         create_agent_router(
             {

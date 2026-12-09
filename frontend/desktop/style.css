@@ -56,8 +56,8 @@
   --bg: #f4f5f8;
   --subtle-bg: #eef0f5;
   --ambient-glow:
-    radial-gradient(780px circle at 15% -6%, rgba(217, 36, 78, 0.055), transparent 62%),
-    radial-gradient(680px circle at 88% 2%, rgba(13, 148, 136, 0.045), transparent 58%);
+    radial-gradient(780px circle at 15% -6%, rgba(166, 99, 50, 0.055), transparent 62%),
+    radial-gradient(680px circle at 88% 2%, rgba(138, 184, 208, 0.045), transparent 58%);
 
   /* Layer 2: Solid content surfaces */
   --surface: #ffffff;
@@ -84,9 +84,9 @@
   --fg: #14161c;
   --muted: #525866;
   --faint: #6c7383;
-  --accent: #d9244e;
-  --accent-hover: #bf1b41;
-  --accent-soft: rgba(217, 36, 78, 0.09);
+  --accent: #A66332;
+  --accent-hover: #875126;
+  --accent-soft: rgba(166, 99, 50, 0.09);
   --on-accent: #ffffff;
   --success: #0d8a4e;
   --success-bg: rgba(13, 138, 78, 0.10);
@@ -96,8 +96,8 @@
   --danger-bg: rgba(200, 30, 58, 0.10);
   --shadow: 0 20px 52px -12px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.06);
   --scrim: rgba(15, 23, 42, 0.36);
-  --focus: #d9244e;
-  --cyan: #0d9488;
+  --focus: #A66332;
+  --cyan: #8AB8D0;
   --radius: 12px;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   font-synthesis: none;
@@ -109,8 +109,8 @@
   --bg: #0d0e12;
   --subtle-bg: #1c1f29;
   --ambient-glow:
-    radial-gradient(780px circle at 15% -6%, rgba(244, 63, 94, 0.075), transparent 62%),
-    radial-gradient(680px circle at 88% 2%, rgba(45, 212, 191, 0.05), transparent 58%);
+    radial-gradient(780px circle at 15% -6%, rgba(214, 154, 106, 0.075), transparent 62%),
+    radial-gradient(680px circle at 88% 2%, rgba(138, 184, 208, 0.05), transparent 58%);
 
   /* Layer 2: Solid graphite content cards */
   --surface: #161820;
@@ -136,9 +136,9 @@
   --fg: #f1f3f8;
   --muted: #9ba3b4;
   --faint: #788093;
-  --accent: #f43f5e;
-  --accent-hover: #fb5673;
-  --accent-soft: rgba(244, 63, 94, 0.15);
+  --accent: #D69A6A;
+  --accent-hover: #A66332;
+  --accent-soft: rgba(214, 154, 106, 0.15);
   --on-accent: #ffffff;
   --success: #34d399;
   --success-bg: rgba(52, 211, 153, 0.14);
@@ -148,8 +148,8 @@
   --danger-bg: rgba(251, 113, 133, 0.15);
   --shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.64), 0 4px 16px rgba(0, 0, 0, 0.40);
   --scrim: rgba(6, 7, 11, 0.60);
-  --focus: #f43f5e;
-  --cyan: #2dd4bf;
+  --focus: #D69A6A;
+  --cyan: #8AB8D0;
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
