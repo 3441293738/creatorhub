@@ -112,6 +112,20 @@ export function MatrixBatchPublisher({ ctx }) {
     return groups.filter(g => used.has(g.name));
   }, [groups, scopedAccounts, ctx.globalMode]);
 
+  const selectedAccounts = useMemo(
+    () => scopedAccounts.filter(a => selectedAccIds.has(a.id)),
+    [scopedAccounts, selectedAccIds]
+  );
+
+  const selectedPlatforms = useMemo(
+    () => [...new Set(selectedAccounts.map(a => a.platform))],
+    [selectedAccounts]
+  );
+  const draftOnly = !ctx.globalMode && ctx.platform === "wechat_mp";
+  const wechatSelected = selectedPlatforms.includes("wechat_mp");
+  const effectivePublishAction = wechatSelected ? "draft" : publishAction;
+  const crawlerSelectedCount = selectedAccounts.filter(a => a.account_role === "crawler").length;
+
   useEffect(() => {
     if (videoOnlyPlatform && mediaType !== "video") {
       setMediaType("video");
@@ -234,21 +248,6 @@ export function MatrixBatchPublisher({ ctx }) {
       return null;
     });
   };
-
-  const selectedAccounts = useMemo(
-    () => scopedAccounts.filter(a => selectedAccIds.has(a.id)),
-    [scopedAccounts, selectedAccIds]
-  );
-
-  const selectedPlatforms = useMemo(
-    () => [...new Set(selectedAccounts.map(a => a.platform))],
-    [selectedAccounts]
-  );
-  const draftOnly = !ctx.globalMode && ctx.platform === "wechat_mp";
-  const wechatSelected = selectedPlatforms.includes("wechat_mp");
-  const effectivePublishAction = wechatSelected ? "draft" : publishAction;
-
-  const crawlerSelectedCount = selectedAccounts.filter(a => a.account_role === "crawler").length;
 
   const submitBatch = async (e, { saveAsDraft = false } = {}) => {
     if (e?.preventDefault) e.preventDefault();
