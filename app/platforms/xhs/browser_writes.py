@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import math
 import random
+import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,7 +39,7 @@ from ...browser.xhs_selectors import (
 
 PUBLISH_URL = "https://creator.xiaohongshu.com/publish/publish?source=official"
 PUBLISH_MANAGER_URL = "https://creator.xiaohongshu.com/new/note-manager"
-_SUCCESS_TEXTS = ("发布成功", "发布完成")
+_SUCCESS_TEXTS = ("发布成功", "发布完成", "发布笔记成功", "笔记发布成功")
 _DRAFT_SUCCESS_TEXTS = ("暂存成功", "已暂存", "草稿保存成功", "已保存到草稿箱", "已存入草稿箱", "保存草稿成功")
 
 
@@ -474,6 +475,16 @@ class _SubmitLocator:
         return await self._locator.click(*args, **kwargs)
 
 
+async def _prepare_publish_button(page: Any, publish_button: Any) -> None:
+    with suppress(Exception):
+        await page.keyboard.press("Escape")
+    try:
+        await publish_button.scroll_into_view_if_needed(timeout=2500)
+    except Exception:
+        with suppress(Exception):
+            await publish_button.evaluate("el => el.scrollIntoView({block: 'center', inline: 'center'})")
+
+
 def _publish_response_handler(evidence: dict, submitted: dict, *, save_as_draft: bool = False):
     def on_response(response):
         try:
@@ -484,7 +495,7 @@ def _publish_response_handler(evidence: dict, submitted: dict, *, save_as_draft:
             markers = (
                 ("/draft", "/save_draft", "/note/draft", "/web_api/sns/v2/note")
                 if save_as_draft
-                else ("/publish", "/note/create", "/web_api/sns/v2/note")
+                else ("/publish", "/note/create", "/web_api/sns/v2/note", "/api/galaxy/creator/", "/sns/v1/note", "/sns/v2/note")
             )
             if submitted["clicked"] and method == "POST" and any(
                     marker in url.lower() for marker in markers):
@@ -1111,6 +1122,14 @@ async def _visible_success(page: Any, *, save_as_draft: bool = False) -> bool:
     return False
 
 
+def _title_match_prefix(title: str) -> str:
+    text = " ".join(unicodedata.normalize("NFKC", str(title or "")).split())
+    while text.endswith("...") or text.endswith("…"):
+        text = text[:-3] if text.endswith("...") else text[:-1]
+        text = text.rstrip()
+    return text[:12]
+
+
 async def _confirm_published_title(page: Any, title: str, interaction: Any,
                                    *, attempts: int = 40,
                                    reload_every: int = 10) -> bool:
@@ -1129,6 +1148,7 @@ async def _confirm_published_title(page: Any, title: str, interaction: Any,
     except Exception:
         return False
     interval = max(1, int(reload_every or 10))
+    prefix = _title_match_prefix(title)
     for index in range(max(1, attempts)):
         try:
             match = page.get_by_text(title, exact=True).first
@@ -1136,6 +1156,13 @@ async def _confirm_published_title(page: Any, title: str, interaction: Any,
                 return True
         except Exception:
             pass
+        if prefix:
+            try:
+                match = page.get_by_text(prefix, exact=False).first
+                if await match.count() and await match.is_visible():
+                    return True
+            except Exception:
+                pass
         if index + 1 < attempts:
             await interaction.pause(0.6, 1.0)
             # Let the Vue SPA finish its note-list fetch past skeleton cards
@@ -1283,6 +1310,7 @@ async def publish_xhs_browser(
                     publish_button, interaction,
                     attempts=max(4, min(120, timeout_seconds * 2))):
                 return XhsWriteOutcome("failed", error=f"「{action_label}」按钮一直不可用，请检查页面提示")
+            await _prepare_publish_button(page, publish_button)
 
             try:
                 page.on("response", on_response)

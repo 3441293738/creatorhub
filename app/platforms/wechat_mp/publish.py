@@ -86,15 +86,62 @@ async def _fill_editor(page, selectors: tuple[str, ...], value: str, *, last_mat
                 await page.keyboard.insert_text(value)
             return True
         except Exception:
-            continue
+            try:
+                await _dismiss_editor_guide(page)
+                await locator.evaluate("el => el.focus()")
+                await page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
+                await page.keyboard.insert_text(value)
+                return True
+            except Exception:
+                continue
     return False
 
 
 async def _dismiss_editor_guide(page) -> None:
+    selectors = (
+        'button:has-text("我知道了")',
+        'button:has-text("知道了")',
+        'button:has-text("跳过")',
+        'button:has-text("完成")',
+        'div[weui="true"][data-transfer="true"] button',
+        'div[weui="true"][data-transfer="true"] [role="button"]',
+        '.weui-desktop-popover__close',
+        '.weui-desktop-dialog__close_btn',
+    )
+    for _ in range(5):
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        clicked = False
+        for selector in selectors:
+            try:
+                button = page.locator(selector).first
+                if await button.count() and await button.is_visible():
+                    await DEFAULT_HUMAN_ENGINE.click_locator(button, page=page, timeout=2500)
+                    clicked = True
+                    break
+            except Exception:
+                continue
+        if not clicked:
+            break
     try:
-        button = page.locator('button:has-text("我知道了")').first
-        if await button.count() and await button.is_visible():
-            await DEFAULT_HUMAN_ENGINE.click_locator(button, page=page, timeout=2500)
+        await page.evaluate("""() => {
+          const overlays = document.querySelectorAll('div[weui="true"][data-transfer="true"]');
+          for (const overlay of overlays) {
+            const hasEditor = Boolean(overlay.querySelector('.ProseMirror'));
+            const text = String(overlay.innerText || '');
+            const hasConfirmation = /保存为草稿|保存草稿|确定|确认/.test(text);
+            const hasDialog = overlay.matches('.weui-desktop-dialog,[role="dialog"]')
+              || Boolean(overlay.querySelector('.weui-desktop-dialog,[role="dialog"]'));
+            const guideImage = overlay.querySelector('img[src*="res.wx.qq.com/op_res/"], [src*="res.wx.qq.com/op_res/"]');
+            const guideClass = /popover|guide|intro|driver|shepherd|joyride/i.test(String(overlay.className || ''));
+            if ((guideImage || guideClass) && !hasEditor && !hasConfirmation && !hasDialog) {
+              overlay.style.pointerEvents = 'none';
+              overlay.style.display = 'none';
+            }
+          }
+        }""")
     except Exception:
         pass
 
@@ -172,10 +219,13 @@ async def publish_wechat_mp(
         if not await file_input.count():
             return False, "", "未找到微信公众号配图上传控件"
         await file_input.set_input_files([str(path) for path in paths])
+        await _dismiss_editor_guide(page)
         await _notify(on_stage, "正在填写标题与正文…")
+        await _dismiss_editor_guide(page)
         title_ok = await _fill_editor(page, ('textarea#title[name="title"]', '.js_title', 'input[name="title"]', '#title', 'input[placeholder*="标题"]'), final_title)
         if not title_ok:
             title_ok = await _fill_editor(page, ('.ProseMirror[contenteditable="true"]',), final_title)
+        await _dismiss_editor_guide(page)
         body_candidates = await _visible_editors(page, ('.ProseMirror[contenteditable="true"]',))
         if body_candidates:
             await DEFAULT_HUMAN_ENGINE.click_locator(body_candidates[-1], page=page, timeout=2500)

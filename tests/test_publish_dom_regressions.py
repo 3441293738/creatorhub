@@ -334,7 +334,8 @@ def test_wechat_composer_uses_visible_title_body_and_meta_select_all(tmp_path, m
     assert error == ""
     assert "appmsg_list" in result_url
     assert page.insertions == [("title-prosemirror", "公开测试标题"), ("body-prosemirror", "公开测试正文")]
-    assert page.presses == ["Meta+A", "Meta+A"]
+    assert page.presses.count("Meta+A") == 2
+    assert page.presses.count("Escape") >= 1
     assert page.active == "save"
 
 

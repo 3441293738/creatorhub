@@ -79,16 +79,12 @@ SELECTOR_GROUPS: Mapping[str, tuple[SelectorCandidate, ...]] = MappingProxyType(
         _css("body_textarea", "textarea"),
     ),
     "publish.submit": (
-        # The new action control is a custom element whose real button lives
-        # in a closed shadow root. The caller clicks its inner node via CDP.
         _css("publish_web_component", "xhs-publish-btn"),
-        _css("publish_button", 'button:has-text("发布")'),
-        _css("publish_submit_button", "div.submit button"),
-        _css(
-            "publish_page_red_button",
-            ".publish-page-publish-btn button.bg-red",
-        ),
-        _css("publish_page_button", ".publish-page-publish-btn button"),
+        _css("publish_page_red_button", ".publish-page-publish-btn button.bg-red"),
+        _css("publish_page_button", '.publish-page-publish-btn button:has-text("发布"):not(:has-text("暂存")):not(:has-text("笔记"))'),
+        _css("publish_submit_red_button", "div.submit button.bg-red"),
+        _css("publish_submit_button", 'div.submit button:has-text("发布"):not(:has-text("暂存"))'),
+        _css("publish_button", 'button:text-is("发布")'),
         _text("publish_note_text", "发布笔记"),
     ),
     "publish.draft": (
