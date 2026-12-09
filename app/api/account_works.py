@@ -71,6 +71,8 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
         acc = s.get(DouyinAccount, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
+        if acc.platform == "wechat_mp":
+            raise HTTPException(422, "微信公众号暂不支持作品同步，请到公众号后台草稿箱核对内容")
         if acc.status == "invalid":
             raise HTTPException(400, "账号登录态已失效")
         if app_runtime.engine._proxy_bad(acc):

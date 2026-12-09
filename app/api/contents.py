@@ -441,7 +441,7 @@ async def _repost_content(cid: int, body: RepostIn, target_platform: str, reques
             if target_platform == "rednote":
                 if not (acc.creator_storage_state or acc.storage_state):
                     raise HTTPException(400, "请先在账号页完成登录")
-            elif target_platform in ("douyin", "shipinhao", "kuaishou", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
+            elif target_platform in ("douyin", "shipinhao", "kuaishou", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"):
                 if not (acc.creator_storage_state or acc.storage_state or acc.cookie):
                     raise HTTPException(400, "请先在账号页完成登录")
             elif not (acc.creator_storage_state or has_creator_cookies(acc.storage_state)):
@@ -532,3 +532,9 @@ async def repost_to_facebook(cid: int, body: RepostIn, request: Request = None):
 async def repost_to_youtube(cid: int, body: RepostIn, request: Request = None):
     """把一条已下载视频作品转成 YouTube 发布任务。"""
     return await _repost_content(cid, body, "youtube", request)
+
+
+@router.post("/api/contents/{cid}/repost-wechat_mp")
+async def repost_to_wechat_mp(cid: int, body: RepostIn, request: Request = None):
+    """把一条已下载图集转成微信公众号草稿任务。"""
+    return await _repost_content(cid, body, "wechat_mp", request)

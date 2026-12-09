@@ -104,3 +104,18 @@ async function refreshWangpoOverview() {
     if (serial === WANGPO_OVERVIEW_SERIAL) $("wangpo-overview").setAttribute("aria-busy", "false");
   }
 }
+
+
+async function syncWangpoXAccount() {
+  const button = $("wangpo-sync-x") || evtBtn();
+  await withBusy(button, "同步中", async () => {
+    try {
+      const result = await api("/api/wangpo/sync-x-account", { method: "POST" });
+      toast(`已同步 X 账号「${result.nickname}」到 ${result.group_name}`, "ok");
+      await Promise.allSettled([refreshWangpoOverview(), refreshAccounts()]);
+      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    } catch (error) {
+      toast(error.message || "X OAuth2 同步失败", "err");
+    }
+  });
+}

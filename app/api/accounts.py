@@ -35,6 +35,7 @@ from app.services import login_flows as login_flows_service
 from app.services import login_sessions as login_sessions_service
 from app.services import proxies as proxies_service
 from app.services.session_keepalive import inspect_session_expiry
+from app.services.wangpo_oauth import is_wangpo_oauth_account
 from app.transport_matrix import resolve_transport
 
 router = APIRouter()
@@ -195,8 +196,9 @@ async def list_accounts(platform: str | None = None):
                     environment = None
                     environment_check = None
             has_creator = (
-                bool(a.creator_storage_state)
-                or (a.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube")
+                is_wangpo_oauth_account(a)
+                or bool(a.creator_storage_state)
+                or (a.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube", "wechat_mp")
                     and bool(a.storage_state))
                 or (a.platform == "xhs" and has_creator_cookies(a.storage_state))
             )
@@ -205,7 +207,7 @@ async def list_accounts(platform: str | None = None):
                 if a.platform == "xhs"
                 else rednote_has_web_session(a.storage_state)
                 if a.platform == "rednote"
-                else bool(a.storage_state)
+                else is_wangpo_oauth_account(a) or bool(a.storage_state)
             )
             out.append({
                 "id": a.id, "platform": a.platform, "nickname": a.nickname, "status": a.status,
@@ -228,7 +230,7 @@ async def list_accounts(platform: str | None = None):
                 "open_cli_capabilities": dict(cli_meta.get("capabilities") or {}),
                 "kind": "creator" if has_creator else "fetch",
                 "has_storage": has_read_login,
-                "login_type": "cookie" if a.cookie else "scan",
+                "login_type": "oauth2" if is_wangpo_oauth_account(a) else "cookie" if a.cookie else "scan",
                 "monitor_count": used,
                 # 风控隔离画像与非阻断风险提醒
                 "proxy_id": a.proxy_id,
@@ -751,17 +753,19 @@ async def refresh_account_profile(account_id: int):
             if acc and acc.platform == "xhs"
             else rednote_has_web_session(acc.storage_state)
             if acc and acc.platform == "rednote"
-            else bool(acc and acc.storage_state)
+            else is_wangpo_oauth_account(acc) or bool(acc and acc.storage_state)
         )
         has_creator_login = bool(acc and (
-            acc.creator_storage_state
-            or (acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube")
+            is_wangpo_oauth_account(acc)
+            or acc.creator_storage_state
+            or (acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube", "wechat_mp")
                 and acc.storage_state)
             or (acc.platform == "xhs" and has_creator_cookies(acc.storage_state))
         ))
         return {"ok": True, "nickname": acc.nickname, "platform": acc.platform,
                 "douyin_id": acc.douyin_id, "sec_uid": acc.sec_uid,
                 "status": acc.status,
+                "login_type": "oauth2" if is_wangpo_oauth_account(acc) else "cookie" if acc.cookie else "scan",
                 "login_scope": ("creator" if platform in ("xhs", "rednote", "kuaishou") and creator_state and not has_read_login
                                   else "read"),
                 "has_read_login": has_read_login,

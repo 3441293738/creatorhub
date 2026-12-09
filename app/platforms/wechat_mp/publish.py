@@ -1,0 +1,155 @@
+"""微信公众号图文/小绿书编辑与草稿箱投递；绝不自动群发。"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+from pathlib import Path
+
+from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
+from app.browser.identity import Identity
+from app.browser.manager import BrowserManager
+from app.platforms.wechat_mp.login import wechat_mp_compose_url, wechat_mp_draft_url, wechat_mp_session_ready, wechat_mp_token
+
+MAX_WECHAT_MP_TITLE_LEN = 64
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+DRAFT_SUCCESS_TEXTS = ("保存成功", "草稿保存成功", "已保存到草稿箱", "已存入草稿箱")
+
+
+def validate_wechat_mp_publish(media_type: str, files, title: str, desc: str = "") -> tuple[list[Path], str]:
+    if str(media_type or "").lower() != "images":
+        return [], "微信公众号当前仅支持图文/小绿书图片消息，不支持视频发布"
+    if len(str(title or "").strip()) > MAX_WECHAT_MP_TITLE_LEN:
+        return [], f"微信公众号标题最多 {MAX_WECHAT_MP_TITLE_LEN} 字"
+    if not str(title or "").strip() and not str(desc or "").strip():
+        return [], "微信公众号标题或正文不能为空"
+    paths = []
+    for raw in files or []:
+        path = Path(raw)
+        if not path.is_file() or path.stat().st_size <= 0:
+            return [], f"配图不存在或为空: {raw}"
+        if path.suffix.lower() not in IMAGE_EXTENSIONS:
+            return [], f"微信公众号配图仅支持 JPG/PNG/WEBP: {path.name}"
+        paths.append(path)
+    if not paths:
+        return [], "微信公众号图文/小绿书至少需要 1 张配图"
+    return paths, ""
+
+
+async def _notify(callback, value: str) -> None:
+    if callback is None:
+        return
+    result = callback(value)
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _notify_submit(callback) -> None:
+    if callback is None:
+        return
+    result = callback()
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _fill_editor(page, selectors: tuple[str, ...], value: str) -> bool:
+    for selector in selectors:
+        locator = page.locator(selector).first
+        try:
+            if not await locator.count() or not await locator.is_visible():
+                continue
+            tag = await locator.evaluate("el => el.tagName.toLowerCase()")
+            if tag in {"input", "textarea"}:
+                await locator.fill(value)
+            else:
+                await DEFAULT_HUMAN_ENGINE.click_locator(locator, page=page, timeout=4000)
+                await page.keyboard.press("Control+A")
+                await page.keyboard.insert_text(value)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+async def publish_wechat_mp(
+    mgr: BrowserManager,
+    identity: Identity,
+    storage_state_json: str,
+    media_type: str,
+    title: str,
+    desc: str,
+    media_paths,
+    topics: str = "",
+    headed: bool = True,
+    save_as_draft: bool = True,
+    on_submit=None,
+    on_stage=None,
+) -> tuple[bool, str, str]:
+    if not save_as_draft:
+        return False, "", "微信公众号仅支持保存为草稿，已安全停止群发"
+    paths, error = validate_wechat_mp_publish(media_type, media_paths, title, desc)
+    if error:
+        return False, "", error
+    final_title = str(title or "").strip() or str(desc or "").strip().splitlines()[0][:MAX_WECHAT_MP_TITLE_LEN]
+    body = str(desc or "").strip() or final_title
+    ctx = await mgr.open_headed(identity)
+    page = await ctx.new_page()
+    try:
+        await _notify(on_stage, "正在打开微信公众号图文编辑器…")
+        token = ""
+        current_url = ""
+        for _ in range(3):
+            try:
+                cookies = await ctx.cookies()
+                current_url = str(page.url or "")
+                token = token or wechat_mp_token(current_url)
+                if wechat_mp_session_ready(current_url, cookies):
+                    break
+                await page.goto(wechat_mp_compose_url(token), wait_until="domcontentloaded", timeout=45000)
+                await human_wait(page, 1200)
+            except Exception:
+                break
+        if not wechat_mp_session_ready(page.url, await ctx.cookies()):
+            return False, "", "logged_out:微信公众号登录态已失效，请重新扫码登录"
+        token = wechat_mp_token(page.url) or token
+        file_input = page.locator('input[type="file"][accept*="image"], input[type="file"]').first
+        if not await file_input.count():
+            return False, "", "未找到微信公众号配图上传控件"
+        await file_input.set_input_files([str(path) for path in paths])
+        await _notify(on_stage, "正在填写标题与正文…")
+        title_ok = await _fill_editor(page, ('input[name="title"]', '#title', 'input[placeholder*="标题"]'), final_title)
+        body_ok = await _fill_editor(page, ('textarea[name="content"]', '#ueditor_0', 'div[contenteditable="true"]'), body)
+        if not title_ok or not body_ok:
+            return False, "", "微信公众号编辑器缺少标题或正文输入框，未执行草稿保存"
+        await _notify(on_stage, "正在保存到微信公众号草稿箱…")
+        deadline = asyncio.get_running_loop().time() + 30
+        save_button = None
+        while asyncio.get_running_loop().time() < deadline:
+            for selector in ('button:has-text("保存为草稿")', 'button:has-text("保存草稿")', '[role="button"]:has-text("保存为草稿")'):
+                candidate = page.locator(selector).first
+                try:
+                    if await candidate.count() and await candidate.is_visible() and await candidate.is_enabled():
+                        save_button = candidate
+                        break
+                except Exception:
+                    continue
+            if save_button is not None:
+                break
+            await human_wait(page, 500)
+        if save_button is None:
+            return False, "", "未找到「保存为草稿」按钮，未执行群发或其他写操作"
+        await _notify_submit(on_submit)
+        await DEFAULT_HUMAN_ENGINE.click_locator(save_button, page=page, timeout=5000)
+        for _ in range(40):
+            current = str(page.url or "").lower()
+            if "appmsg_list" in current or "draft" in current:
+                return True, wechat_mp_draft_url(wechat_mp_token(current) or token), ""
+            for text in DRAFT_SUCCESS_TEXTS:
+                if await page.get_by_text(text, exact=False).count():
+                    return True, wechat_mp_draft_url(token), ""
+            await human_wait(page, 500)
+        return False, "", "write_uncertain:已点击「保存为草稿」但未捕获成功回执，请到公众号草稿箱核对"
+    finally:
+        try:
+            await page.close()
+        except Exception:
+            pass

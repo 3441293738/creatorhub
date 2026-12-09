@@ -604,7 +604,7 @@ async function refreshAccounts() {
       isKs || a.follower_count ? fmtNum(a.follower_count || 0) + " 粉丝" : null,
       isKs ? fmtNum(a.total_favorited || 0) + " 获赞" : null,
       isKs && ksGender ? "性别 " + ksGender : null,
-      isXhs ? "扫码登录" : (a.login_type === "cookie" ? "Cookie 登录" : "扫码登录"),
+      isXhs ? "扫码登录" : (a.login_type === "oauth2" ? "OAuth2 官方直连" : (a.login_type === "cookie" ? "Cookie 登录" : "扫码登录")),
       ...loginDetails,
       `被 ${a.monitor_count} 个监控使用`,
       `任务 ${Number(task.pending || 0)} 待执行 / ${Number(task.running || 0)} 执行中 / ${Number(task.blocked || 0)} 受阻 / ${Number(task.failed || 0)} 失败`,

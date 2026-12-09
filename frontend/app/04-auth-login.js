@@ -1573,6 +1573,21 @@ async function startYouTubeLogin() {
   } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("YouTube 登录启动失败:" + e.message, "err"); }
 }
 
+// ─── 微信公众号扫码选号登录（后台读取与草稿投递共用） ───
+async function startWechatMpLogin() {
+  const session = await preparePreLoginEnvironment({ platform: "wechat_mp" });
+  if (!session) return;
+  const { browserBackend, proxy, fingerprint } = session;
+  $("cookiebox").style.display = "none";
+  $("qrbox").style.display = "block";
+  $("qrstatus").textContent = "正在打开微信公众号后台…";
+  try {
+    const res = await api(loginStartUrl("/api/login/wechat_mp/start", proxy, browserBackend), loginStartOptions(fingerprint));
+    $("qrstatus").innerHTML = `${ic("i-eye")} <b>微信公众号后台已打开</b>，请使用管理员微信扫码，并在弹窗选择目标公众号。<br>确认后这里会自动同步公众号资料。`;
+    pollLogin(res.task_id);
+  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("微信公众号登录启动失败:" + e.message, "err"); }
+}
+
 // ─── Cookie 登录 ───
 function toggleCookie() {
   $("qrbox").style.display = "none";

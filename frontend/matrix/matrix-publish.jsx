@@ -117,7 +117,12 @@ export function MatrixBatchPublisher({ ctx }) {
       setMediaType("video");
       setUploadedFiles([]);
     }
-  }, [videoOnlyPlatform, mediaType]);
+    if (draftOnly && mediaType !== "images") {
+      setMediaType("images");
+      setUploadedFiles([]);
+    }
+    if (wechatSelected) setPublishAction("draft");
+  }, [videoOnlyPlatform, draftOnly, wechatSelected, mediaType]);
 
   useEffect(() => {
     if (ctx.globalMode || !accounts.length) return;
@@ -239,6 +244,9 @@ export function MatrixBatchPublisher({ ctx }) {
     () => [...new Set(selectedAccounts.map(a => a.platform))],
     [selectedAccounts]
   );
+  const draftOnly = !ctx.globalMode && ctx.platform === "wechat_mp";
+  const wechatSelected = selectedPlatforms.includes("wechat_mp");
+  const effectivePublishAction = wechatSelected ? "draft" : publishAction;
 
   const crawlerSelectedCount = selectedAccounts.filter(a => a.account_role === "crawler").length;
 
@@ -299,7 +307,7 @@ export function MatrixBatchPublisher({ ctx }) {
           media_type: mediaType,
           media_paths: uploadedFiles.map(f => f.path),
           cover_path: coverFile?.path || "",
-          publish_action: publishAction,
+          publish_action: effectivePublishAction,
           save_as_draft: Boolean(saveAsDraft),
           title,
           desc,
@@ -315,7 +323,7 @@ export function MatrixBatchPublisher({ ctx }) {
       });
       const kindLabel = saveAsDraft
         ? "本地草稿"
-        : (publishAction === "draft" ? "平台草稿推送任务" : "跨账号发布任务");
+        : (effectivePublishAction === "draft" ? "平台草稿推送任务" : "跨账号发布任务");
       matrixToast(
         `已成功创建 ${res.created_count} 条${kindLabel}${res.skipped_count ? `（跳过 ${res.skipped_count} 个不满足条件的账号）` : ""}`,
         "ok",
@@ -394,7 +402,8 @@ export function MatrixBatchPublisher({ ctx }) {
               const checked = selectedAccIds.has(acc.id);
               const disabled = acc.status === "invalid"
                 || (acc.platform === "xhs" && !acc.has_creator)
-                || (mediaType === "images" && (acc.platform === "tiktok" || acc.platform === "youtube"));
+                || (mediaType === "images" && (acc.platform === "tiktok" || acc.platform === "youtube"))
+                || (mediaType === "video" && acc.platform === "wechat_mp");
               return (
                 <label
                   key={acc.id}
@@ -429,11 +438,13 @@ export function MatrixBatchPublisher({ ctx }) {
                 value={mediaType}
                 onChange={val => { setMediaType(val); setUploadedFiles([]); }}
                 ariaLabel="素材载体类型"
-                options={videoOnlyPlatform ? [
+                options={draftOnly || wechatSelected ? [
+                  { value: "images", label: "图文 / 小绿书图片消息（仅保存草稿）", icon: "image" },
+                ] : videoOnlyPlatform ? [
                   { value: "video", label: `视频（${pfName} 仅支持视频）`, icon: "film" },
                 ] : [
                   { value: "video", label: ctx.globalMode ? "短视频（单视频全平台通用）" : "视频", icon: "film" },
-                  { value: "images", label: ctx.globalMode ? "图文 / 图集（多图轮播，TikTok / YouTube 除外）" : "图文 / 图集（多图轮播）", icon: "image" },
+                  { value: "images", label: ctx.globalMode ? "图文 / 图集（多图轮播，TikTok / YouTube / 公众号除外）" : "图文 / 图集（多图轮播）", icon: "image" },
                 ]}
               />
             </div>
@@ -516,7 +527,9 @@ export function MatrixBatchPublisher({ ctx }) {
                 value={publishAction}
                 onChange={setPublishAction}
                 ariaLabel="各平台执行动作"
-                options={[
+                options={wechatSelected ? [
+                  { value: "draft", label: "保存到公众号草稿箱（绝不群发）", icon: "edit" },
+                ] : [
                   { value: "publish", label: "直接发布作品", icon: "send" },
                   { value: "draft", label: "暂存到各平台草稿箱（不直接公开）", icon: "edit" },
                 ]}

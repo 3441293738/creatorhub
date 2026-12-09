@@ -140,6 +140,13 @@ body.pf-youtube {
   --brand-shadow:0 4px 14px -4px rgba(255,0,0,.34);
   --acc:#d91f1f; --acc-solid:#d91f1f; --acc-hover:#b31616;
 }
+body.pf-wechat_mp {
+  --brand:#07C160; --brand-secondary:#07a654;
+  --brand-mark:linear-gradient(135deg,#07C160,#4fd68f);
+  --brand-shadow:0 4px 14px -4px rgba(7,193,96,.38);
+  --acc:#087843; --acc-solid:#087843; --acc-hover:#066237;
+}
+:root[data-theme="dark"] body.pf-wechat_mp { --acc:#64dca1; }
 :root[data-theme="dark"] body.pf-xhs {
   --acc:#ff758a; --chart-secondary:#78d7f6;
   --bg:#171214; --bg-grad:#1b1518;

@@ -18,6 +18,7 @@ from app.platforms.rednote import has_web_session as rednote_has_web_session
 from app.risk import OperationKind
 from app.services import account_profiles as account_profiles_service
 from app.services import login_sessions as login_sessions_service
+from app.platforms.wechat_mp import wechat_mp_session_ready, wechat_mp_token
 
 router = APIRouter()
 log = logging.getLogger("creatorhub.browser")
@@ -28,7 +29,8 @@ _PLATFORM_HOST = {"douyin": "douyin.com", "xhs": "xiaohongshu.com",
                   "kuaishou": "kuaishou.com", "shipinhao": "weixin.qq.com",
                   "tiktok": "tiktok.com", "bilibili": "bilibili.com",
                   "instagram": "instagram.com", "twitter": "x.com",
-                  "facebook": "facebook.com", "youtube": "youtube.com"}
+                  "facebook": "facebook.com", "youtube": "youtube.com",
+                  "wechat_mp": "weixin.qq.com"}
 
 
 _XHS_USER_ME_API = "/api/sns/web/v2/user/me"
@@ -174,6 +176,16 @@ async def _opened_page_login_state(page, platform: str,
         except Exception:
             pass
         return "unconfirmed"
+    if platform == "wechat_mp":
+        try:
+            cookies = await page.context.cookies("https://mp.weixin.qq.com")
+            if wechat_mp_session_ready(page.url, cookies):
+                return "authenticated"
+            if not wechat_mp_token(current_url):
+                return "logged_out"
+        except Exception:
+            pass
+        return "unconfirmed"
     if platform == "xhs_creator":
         if "passport" in current_url:
             return "logged_out"
@@ -268,7 +280,8 @@ async def open_account_browser(
             "twitter": "https://x.com/home",
             "facebook": "https://www.facebook.com/",
             "youtube": "https://www.youtube.com/",
-            "shipinhao": "https://channels.weixin.qq.com/platform"}.get(
+            "shipinhao": "https://channels.weixin.qq.com/platform",
+            "wechat_mp": "https://mp.weixin.qq.com/"}.get(
                 platform, "https://www.douyin.com/")
     # 传了 url 且属于本平台域名 -> 停在该地址(否则回首页,防被当跳转开任意站)
     tgt = (url or "").strip()

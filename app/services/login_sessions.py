@@ -15,6 +15,7 @@ from app.browser.storage_state import capture_context_storage_state, merge_state
 from app.db import get_session
 from app.models import AccountActionTask, CommentTask, DouyinAccount, PublishTask
 from app.progress_hub import progress_hub
+from app.services.wangpo_oauth import is_wangpo_oauth_state
 from app.windowing import CHROMIUM_WINDOW_CLASSES, bring_window_to_front, capture_window_snapshot
 
 
@@ -121,6 +122,7 @@ def _login_scope_label(platform: str, creator: bool) -> str:
         "twitter": "Twitter",
         "facebook": "Facebook",
         "youtube": "YouTube",
+        "wechat_mp": "微信公众号",
         "douyin": "抖音",
     }.get(platform, platform or "平台")
     return f"{label}创作者" if creator else label
@@ -320,6 +322,8 @@ class _OpenBrowserLease:
                     prev_raw = (
                         account.creator_storage_state if is_creator_scope else account.storage_state
                     ) or ""
+                    if platform == "twitter" and is_wangpo_oauth_state(prev_raw):
+                        return False
                     state_obj = {
                         "cookies": live_state["cookies"],
                         "origins": merge_state_origins(
@@ -343,7 +347,7 @@ class _OpenBrowserLease:
                         account.creator_storage_state = state_json
                     else:
                         account.storage_state = state_json
-                        if platform in {"kuaishou", "shipinhao", "bilibili", "instagram", "twitter", "facebook", "youtube"}:
+                        if platform in {"kuaishou", "shipinhao", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"}:
                             account.creator_storage_state = state_json
                     account.last_keepalive_at = now_utc
                     account.last_cookie_refresh_at = now_utc

@@ -1578,7 +1578,7 @@ async function refreshOverviewChart() {
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="近 7 天每日新增作品与评论柱状图">${gl}${axt}${bars}${labels}</svg><details class="wb-chart-data"><summary>查看每日数据</summary><table><caption class="sr-only">每日新增作品与评论</caption><thead><tr><th>日期</th><th>作品</th><th>评论</th></tr></thead><tbody>${days.map((day, i) => `<tr><th>${esc(day)}</th><td>${Number(A[i]) || 0}</td><td>${Number(B[i]) || 0}</td></tr>`).join("")}</tbody></table></details>`;
 }
 
-// 03-navigation-platform.js — 十一平台上下文切换、平台差异化表单显隐与工作台标签页导航。
+// 03-navigation-platform.js — 十二平台上下文切换、平台差异化表单显隐与工作台标签页导航。
 // ─── 平台切换(抖音 / 小红书) ───
 
 async function exportMonitorReport(explicitBtn = null) {
@@ -1762,7 +1762,7 @@ async function exportModuleReport(module, full = false, explicitBtn = null) {
 
 let PLATFORM = "douyin";
 let GLOBAL_MODE = true;
-const PF_NAME = { douyin: "抖音", xhs: "小红书", rednote: "海外小红书", kuaishou: "快手", shipinhao: "视频号", tiktok: "TikTok", bilibili: "哔哩哔哩", instagram: "Instagram", twitter: "Twitter", facebook: "Facebook", youtube: "YouTube" };
+const PF_NAME = { douyin: "抖音", xhs: "小红书", rednote: "海外小红书", kuaishou: "快手", shipinhao: "视频号", tiktok: "TikTok", bilibili: "哔哩哔哩", instagram: "Instagram", twitter: "Twitter", facebook: "Facebook", youtube: "YouTube", wechat_mp: "微信公众号" };
 let CURRENT_TAB = "overview";
 const PAGE_META = {
   overview: {
@@ -1854,17 +1854,17 @@ function updatePageContext(name = CURRENT_TAB) {
   if ($("page-title")) $("page-title").textContent = effectiveTitle;
   if ($("page-desc")) $("page-desc").textContent = effectiveDesc;
   if ($("page-platform")) $("page-platform").textContent = showGlobalLabel ? "全平台矩阵" : pfName;
-  if ($("page-kicker")) $("page-kicker").textContent = showGlobalLabel ? "跨 11 大平台全局视角" : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
+  if ($("page-kicker")) $("page-kicker").textContent = showGlobalLabel ? "跨 12 大平台全局视角" : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
   document.title = `${effectiveTitle} · ${showGlobalLabel ? "全平台" : (PF_NAME[PLATFORM] || "")} | WangpoHub`;
   globalThis.CreatorHubWorkbench?.navigate?.();
 }
 // 是否支持「发布」面板
-function pfHasPublish(pf) { return ["xhs", "rednote", "kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(pf); }
+function pfHasPublish(pf) { return ["xhs", "rednote", "kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(pf); }
 // 视频号只有「本账号」数据(助手接口本账号),不支持监控他人作品/评论
 function pfIsChannels(pf) { return pf === "shipinhao"; }
 function switchPlatform(pf) {
   const wantGlobal = pf === "all";
-  if (!wantGlobal && !["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(pf)) pf = "douyin";
+  if (!wantGlobal && !["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(pf)) pf = "douyin";
   if (!wantGlobal) globalThis.CreatorHubWorkbench?.platformChanging?.(pf);
   GLOBAL_MODE = wantGlobal;
   if (!wantGlobal) PLATFORM = pf;
@@ -1927,6 +1927,7 @@ function applyPlatformUI() {
   document.body.classList.toggle("pf-twitter", !GLOBAL_MODE && PLATFORM === "twitter");
   document.body.classList.toggle("pf-facebook", !GLOBAL_MODE && PLATFORM === "facebook");
   document.body.classList.toggle("pf-youtube", !GLOBAL_MODE && PLATFORM === "youtube");
+  document.body.classList.toggle("pf-wechat_mp", !GLOBAL_MODE && PLATFORM === "wechat_mp");
   // 视频号:只有本账号数据,隐藏「监控他人作品/评论」相关入口(.notsh-only)
   document.body.classList.toggle("pf-channels", !GLOBAL_MODE && pfIsChannels(PLATFORM));
   if (!["douyin", "bilibili"].includes(PLATFORM) && CURRENT_TAB === "danmaku") switchTab("overview");
@@ -1963,6 +1964,8 @@ function applyPlatformUI() {
   document.querySelectorAll(".fb-hide").forEach(e => e.classList.toggle("hidden", PLATFORM === "facebook"));
   document.querySelectorAll(".yt-only").forEach(e => e.classList.toggle("hidden", PLATFORM !== "youtube"));
   document.querySelectorAll(".yt-hide").forEach(e => e.classList.toggle("hidden", PLATFORM === "youtube"));
+  document.querySelectorAll(".mp-only").forEach(e => e.classList.toggle("hidden", PLATFORM !== "wechat_mp"));
+  document.querySelectorAll(".mp-hide").forEach(e => e.classList.toggle("hidden", PLATFORM === "wechat_mp"));
   document.querySelectorAll(".danmaku-only").forEach(e => e.classList.toggle("hidden", !["douyin", "bilibili"].includes(PLATFORM)));
   document.querySelectorAll(".notsh-only").forEach(e => {
     const allowOnChannels = pfIsChannels(PLATFORM) && (
@@ -1970,7 +1973,7 @@ function applyPlatformUI() {
       || e.dataset?.tab === "comments"
       || (e.classList.contains("quick-action") && (e.getAttribute("onclick") || "").includes("'monitors'"))
     );
-    const hideByPlatform = (e.classList.contains("tk-hide") && PLATFORM === "tiktok") || (e.classList.contains("bili-hide") && PLATFORM === "bilibili") || (e.classList.contains("rn-hide") && PLATFORM === "rednote") || (e.classList.contains("yt-hide") && PLATFORM === "youtube");
+    const hideByPlatform = PLATFORM === "wechat_mp" || (e.classList.contains("tk-hide") && PLATFORM === "tiktok") || (e.classList.contains("bili-hide") && PLATFORM === "bilibili") || (e.classList.contains("rn-hide") && PLATFORM === "rednote") || (e.classList.contains("yt-hide") && PLATFORM === "youtube");
     e.classList.toggle("hidden", hideByPlatform || (pfIsChannels(PLATFORM) && !allowOnChannels));
   });
   document.querySelectorAll(".collect-only").forEach(e => e.classList.toggle(
@@ -1989,16 +1992,16 @@ function applyPlatformUI() {
   // 发布面板入口
   document.querySelectorAll(".pub-only").forEach(e => e.classList.toggle("hidden", !GLOBAL_MODE && !pfHasPublish(PLATFORM)));
   // 发布面板文案随平台切换
-  const ks = PLATFORM === "kuaishou", dy = PLATFORM === "douyin", sph = PLATFORM === "shipinhao", tk = PLATFORM === "tiktok", bili = PLATFORM === "bilibili", rn = PLATFORM === "rednote", ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook", yt = PLATFORM === "youtube";
+  const ks = PLATFORM === "kuaishou", dy = PLATFORM === "douyin", sph = PLATFORM === "shipinhao", tk = PLATFORM === "tiktok", bili = PLATFORM === "bilibili", rn = PLATFORM === "rednote", ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook", yt = PLATFORM === "youtube", mp = PLATFORM === "wechat_mp";
   const pubType = $("pub-type");
   if (pubType) {
     const before = pubType.value;
     if (tk || yt) pubType.innerHTML = '<option value="video">视频</option>';
-    else if (![...pubType.options].some(o => o.value === "images")) {
+    else if (mp) pubType.innerHTML = '<option value="images">图文 / 小绿书图片消息</option>';
+    else if (![...pubType.options].some(o => o.value === "images") || pubType.options.length !== 2) {
       pubType.innerHTML = '<option value="images">图文（图集）</option><option value="video">视频</option>';
-      pubType.value = before === "video" ? "video" : "images";
     }
-    if (tk || yt) pubType.value = "video";
+    pubType.value = (tk || yt) ? "video" : (before === "video" && !mp ? "video" : "images");
     if (pubType.value !== before) onPubType();
   }
   const pubSub = $("pub-head-sub");
@@ -2011,14 +2014,15 @@ function applyPlatformUI() {
     : tw ? "发布纯文本 / 图集（最多 4 图） / 视频推文到 X (Twitter)"
     : fb ? "发布纯文本 / 图集（最多 20 图） / 视频到 Facebook 个人主页、公共主页、群组或 Story"
     : yt ? "通过 YouTube Studio 上传常规视频或 Shorts（支持品牌频道切换、标签/播单/缩略图与首评）"
+    : mp ? "上传图文 / 小绿书图片消息到微信公众号后台，仅保存为草稿"
     : rn ? "上传图集 / 视频到海外小红书 creator.rednote.com"
     : "上传图集 / 视频到小红书(实验性)";
-  if ($("pub-head-lead")) $("pub-head-lead").textContent = tw ? "发布推文" : fb ? "发布帖子" : yt ? "上传视频" : (ks || dy || sph || tk || bili || ig) ? "发布作品" : "发布笔记";
-  const titleCap = fb ? 5000 : tw ? ($("pub-tw-long")?.value === "1" ? 4000 : 280) : ig ? 2200 : yt ? 100 : bili ? 80 : rn ? 40 : dy ? 30 : sph ? 16 : 20;
+  if ($("pub-head-lead")) $("pub-head-lead").textContent = mp ? "保存图文草稿" : tw ? "发布推文" : fb ? "发布帖子" : yt ? "上传视频" : (ks || dy || sph || tk || bili || ig) ? "发布作品" : "发布笔记";
+  const titleCap = fb ? 5000 : tw ? ($("pub-tw-long")?.value === "1" ? 4000 : 280) : ig ? 2200 : yt ? 100 : bili ? 80 : mp ? 64 : rn ? 40 : dy ? 30 : sph ? 16 : 20;
   if ($("pub-title-label-text")) $("pub-title-label-text").textContent = fb ? `首行标题（可选，正文与话题合并 ≤${titleCap} 字）` : tw ? `推文首行标题（可选，合并总重 ≤${titleCap}）` : yt ? `视频标题（必填，≤${titleCap} 字符）` : rn ? "标题(≤20 汉字 / 40 英文字符)" : `标题(≤${titleCap} 字)`;
   if ($("pub-title")) {
     $("pub-title").maxLength = titleCap;
-    $("pub-title").placeholder = fb ? "帖子首行标题（可选，正文与话题会自动合并，可纯文本发布）" : tw ? "推文首行（可选，直接填正文也可；URL 固定计 23 权重）" : yt ? "填写 YouTube 视频标题（最多 100 字符，Shorts 形态会自动追加 #Shorts）" : ig ? "Caption 首行标题（可选，正文与话题自动合并）" : bili ? "填写视频稿件标题（图文动态可选）" : tk ? "视频说明的首行标题" : (ks || dy || sph) ? "给作品起个标题" : "给笔记起个标题";
+    $("pub-title").placeholder = fb ? "帖子首行标题（可选，正文与话题会自动合并，可纯文本发布）" : tw ? "推文首行（可选，直接填正文也可；URL 固定计 23 权重）" : yt ? "填写 YouTube 视频标题（最多 100 字符，Shorts 形态会自动追加 #Shorts）" : ig ? "Caption 首行标题（可选，正文与话题自动合并）" : bili ? "填写视频稿件标题（图文动态可选）" : mp ? "填写公众号图文或小绿书标题" : tk ? "视频说明的首行标题" : (ks || dy || sph) ? "给作品起个标题" : "给笔记起个标题";
   }
   if ($("pub-dy-opts")) $("pub-dy-opts").classList.toggle("hidden", !["douyin", "xhs", "rednote", "kuaishou"].includes(PLATFORM));
   if (bili) { onBiliCopyrightChange(); if ($("pub-acc")?.value) loadBiliPartitions($("pub-acc").value); }
@@ -2040,6 +2044,8 @@ function applyPlatformUI() {
     ? "支持纯文本、最多 20 张图片或单个视频，可发布到个人动态、公共主页（自动通过 i_user 切换身份并在完成后恢复）、Facebook 群组或 Story，支持可见范围与发布后自动首评。提交只执行一次；若显示“结果待确认”，请先到 facebook.com 主页核对。"
     : yt
     ? "通过账号独立的可见浏览器窗口在 YouTube Studio 上传单个视频或 Shorts，支持切换品牌频道、设置标题/简介/Tags/播放列表/缩略图/儿童向声明/公开·不公开·私享·即时首映及发布后自动追加首评。提交只执行一次；若显示“结果待确认”，请先到 studio.youtube.com 核对。"
+    : mp
+    ? "通过账号独立的持久浏览器进入公众号后台，填写标题、正文并上传配图后只点击「保存为草稿」，绝不自动群发。若显示“结果待确认”，请先到公众号草稿箱核对。"
     : rn
     ? "发布通过海外小红书 creator.rednote.com 独立可见浏览器窗口完成（拦截 webapi.rednote.com/web_api/sns/v2/note 确认），不混用国内小红书会话。提交只点击一次；若显示“结果待确认”，请先到平台核对。"
     : "发布通过账号独立的可见 Chrome 页面完成。提交只点击一次；若显示“结果待确认”，请先到小红书核对，系统不会自动重发。";
@@ -2135,7 +2141,8 @@ function applyPlatformUI() {
   if (!GLOBAL_MODE && PLATFORM === "rednote" && ["following", "fans", "dm"].includes(HUB_TAB)) switchHubTab("myworks");
   if (!GLOBAL_MODE && PLATFORM === "youtube" && ["fans", "dm"].includes(HUB_TAB)) switchHubTab("myworks");
   if (!GLOBAL_MODE && !["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(PLATFORM) && CURRENT_TAB === "collections") switchTab("overview");
-  // 不支持发布的平台:若正停在该面板则回到总览(当前十一平台均支持,兜底保留)
+  if (!GLOBAL_MODE && PLATFORM === "wechat_mp" && ["monitors", "collections", "comments", "danmaku", "autocomment", "hub", "share-download"].includes(CURRENT_TAB)) switchTab("accounts");
+  // 不支持发布的平台:若正停在该面板则回到总览(当前十二平台均支持,兜底保留)
   if (!GLOBAL_MODE && !pfHasPublish(PLATFORM)) {
     const pub = document.querySelector('[data-panel="publish"]');
     if (pub && pub.style.display !== "none") switchTab("overview");
@@ -2946,6 +2953,21 @@ async function refreshWangpoOverview() {
   } finally {
     if (serial === WANGPO_OVERVIEW_SERIAL) $("wangpo-overview").setAttribute("aria-busy", "false");
   }
+}
+
+
+async function syncWangpoXAccount() {
+  const button = $("wangpo-sync-x") || evtBtn();
+  await withBusy(button, "同步中", async () => {
+    try {
+      const result = await api("/api/wangpo/sync-x-account", { method: "POST" });
+      toast(`已同步 X 账号「${result.nickname}」到 ${result.group_name}`, "ok");
+      await Promise.allSettled([refreshWangpoOverview(), refreshAccounts()]);
+      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    } catch (error) {
+      toast(error.message || "X OAuth2 同步失败", "err");
+    }
+  });
 }
 
 // 04-auth-login.js — 多平台浏览器扫码登录、预登录指纹选择与 Cookie/Token 凭证导入。
@@ -4523,6 +4545,21 @@ async function startYouTubeLogin() {
   } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("YouTube 登录启动失败:" + e.message, "err"); }
 }
 
+// ─── 微信公众号扫码选号登录（后台读取与草稿投递共用） ───
+async function startWechatMpLogin() {
+  const session = await preparePreLoginEnvironment({ platform: "wechat_mp" });
+  if (!session) return;
+  const { browserBackend, proxy, fingerprint } = session;
+  $("cookiebox").style.display = "none";
+  $("qrbox").style.display = "block";
+  $("qrstatus").textContent = "正在打开微信公众号后台…";
+  try {
+    const res = await api(loginStartUrl("/api/login/wechat_mp/start", proxy, browserBackend), loginStartOptions(fingerprint));
+    $("qrstatus").innerHTML = `${ic("i-eye")} <b>微信公众号后台已打开</b>，请使用管理员微信扫码，并在弹窗选择目标公众号。<br>确认后这里会自动同步公众号资料。`;
+    pollLogin(res.task_id);
+  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("微信公众号登录启动失败:" + e.message, "err"); }
+}
+
 // ─── Cookie 登录 ───
 function toggleCookie() {
   $("qrbox").style.display = "none";
@@ -5152,7 +5189,7 @@ async function refreshAccounts() {
       isKs || a.follower_count ? fmtNum(a.follower_count || 0) + " 粉丝" : null,
       isKs ? fmtNum(a.total_favorited || 0) + " 获赞" : null,
       isKs && ksGender ? "性别 " + ksGender : null,
-      isXhs ? "扫码登录" : (a.login_type === "cookie" ? "Cookie 登录" : "扫码登录"),
+      isXhs ? "扫码登录" : (a.login_type === "oauth2" ? "OAuth2 官方直连" : (a.login_type === "cookie" ? "Cookie 登录" : "扫码登录")),
       ...loginDetails,
       `被 ${a.monitor_count} 个监控使用`,
       `任务 ${Number(task.pending || 0)} 待执行 / ${Number(task.running || 0)} 执行中 / ${Number(task.blocked || 0)} 受阻 / ${Number(task.failed || 0)} 失败`,
@@ -6797,6 +6834,12 @@ function openHubAccountBrowser() {
 // 从「账号」面板或跨平台矩阵跳转查看该账号的本账号数据(作品/关注/粉丝/私信)
 function openAccountHub(id) {
   const targetAcc = typeof findAnyAccount === "function" ? findAnyAccount(id) : null;
+  if (targetAcc?.platform === "wechat_mp") {
+    if (GLOBAL_MODE || PLATFORM !== "wechat_mp") switchPlatform("wechat_mp");
+    switchTab("accounts", true);
+    toast("公众号支持资料刷新、保活、开浏览器与图文草稿；草稿箱请在账号后台核对。", "info", 4500);
+    return;
+  }
   if (targetAcc && targetAcc.platform && (GLOBAL_MODE || targetAcc.platform !== PLATFORM)) {
     GLOBAL_MODE = false;
     PLATFORM = targetAcc.platform;
@@ -11820,7 +11863,7 @@ function filterShareAccounts() {
   const old = sel.value;
   const platform = shareAccountPlatform();
   const hasDetectedLink = !!SHARE_LINKS.length;
-  const knownAccountPlatform = ["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(platform);
+  const knownAccountPlatform = ["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(platform);
   const rows = knownAccountPlatform
     ? SHARE_ACCOUNTS.filter(a => a.platform === platform)
     : [];
@@ -12663,7 +12706,7 @@ async function testChannel(id) {
 async function toggleChannel(id, enabled) { try { await api("/api/notifications/" + id, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) }); refreshChannels(); } catch (e) { toast("操作失败:" + e.message, "err"); } }
 async function delChannel(id) { if (await uiConfirm({ title: "删除渠道", message: "删除该通知渠道?", okText: "删除", danger: true })) { try { await api("/api/notifications/" + id, { method: "DELETE" }); toast("渠道已删除", "ok"); refreshChannels(); } catch (e) { toast("删除失败:" + e.message, "err"); } } }
 
-// 12-collections.js — 十一平台关键词采集任务管理、结果筛选与报表导出。
+// 12-collections.js — 多平台关键词采集任务管理、结果筛选与报表导出。
 // ═══════════ 关键词采集 ═══════════
 function parseCollectionKeywords(raw) {
   const seen = new Set();
@@ -16662,6 +16705,12 @@ function syncPublishPlatformFields() {
     if ($("pub-ig-share-feed-wrap")) $("pub-ig-share-feed-wrap").style.display = (igKind === "auto" || igKind === "reels") ? "" : "none";
     if ($("pub-ig-comment-wrap")) $("pub-ig-comment-wrap").style.display = igKind === "story" ? "none" : "";
   }
+  if ($("pub-action")) {
+    if (PLATFORM === "wechat_mp") $("pub-action").innerHTML = '<option value="draft">保存到公众号草稿箱（绝不群发）</option>';
+    else if ($("pub-action").options.length !== 2) $("pub-action").innerHTML = '<option value="publish">直接发布作品</option><option value="draft">暂存到平台草稿箱（上传并填表后存草稿，不公开）</option>';
+    if (PLATFORM === "wechat_mp") $("pub-action").value = "draft";
+    $("pub-action")._csSync?.();
+  }
   onPubActionChange();
 }
 async function loadBiliPartitions(accountId) {
@@ -16746,9 +16795,13 @@ function updatePubCoverHelp() {
 function onPubActionChange() {
   const action = $("pub-action")?.value || "publish";
   const lbl = $("pub-submit-label");
-  if (lbl) lbl.textContent = action === "draft" ? "加入平台草稿队列" : "加入发布队列";
+  if (lbl) lbl.textContent = PLATFORM === "wechat_mp" ? "加入公众号草稿队列" : action === "draft" ? "加入平台草稿队列" : "加入发布队列";
   const help = $("pub-action-help");
   if (!help) return;
+  if (PLATFORM === "wechat_mp") {
+    help.textContent = "只会填写图文或图片消息并保存到公众号草稿箱，不会自动群发；请由管理员在后台核对并确认后续发布。";
+    return;
+  }
   const mediaType = $("pub-type")?.value || "images";
   if (action === "draft") {
     if (PLATFORM === "bilibili" && mediaType === "images") {
@@ -17221,7 +17274,7 @@ async function editPublish(id) {
         },
       } : {}),
     });
-    const editCap = task.platform === "facebook" ? 5000 : task.platform === "twitter" ? (task.tw_options?.long_text ? 4000 : 280) : task.platform === "instagram" ? 2200 : task.platform === "youtube" ? 100 : task.platform === "bilibili" ? 80 : task.platform === "rednote" ? 40 : task.platform === "douyin" ? 30 : task.platform === "shipinhao" ? 16 : 20;
+    const editCap = task.platform === "facebook" ? 5000 : task.platform === "twitter" ? (task.tw_options?.long_text ? 4000 : 280) : task.platform === "instagram" ? 2200 : task.platform === "youtube" ? 100 : task.platform === "wechat_mp" ? 64 : task.platform === "bilibili" ? 80 : task.platform === "rednote" ? 40 : task.platform === "douyin" ? 30 : task.platform === "shipinhao" ? 16 : 20;
     const showVisOpts = ["douyin", "xhs", "rednote", "kuaishou"].includes(task.platform);
     const mediaAccept = task.media_type === "video"
       ? (task.platform === "instagram" ? "video/*,image/*" : "video/*")
@@ -17241,8 +17294,8 @@ async function editPublish(id) {
           <input type="datetime-local" id="ep-when" aria-label="定时发布（留空=尽快发）"></div>
         <div><label class="field" for="ep-action">提交模式</label>
           <select id="ep-action">
-            <option value="publish">直接发布作品</option>
-            <option value="draft">暂存到平台草稿箱</option>
+            ${task.platform === "wechat_mp" ? "" : '<option value="publish">直接发布作品</option>'}
+            <option value="draft">${task.platform === "wechat_mp" ? "保存到公众号草稿箱（绝不群发）" : "暂存到平台草稿箱"}</option>
           </select></div>
       </div>
       <div>
@@ -17515,7 +17568,9 @@ async function openPubInBrowser(accountId, url, platform = "shipinhao", publishA
       : platform === "shipinhao" ? "视频号管理页" : `${pfLabel}创作页`);
   toast("正在用该账号浏览器打开" + pageName + "…", "info", 5000);
   try {
-    await api("/api/accounts/" + accountId + "/open-browser?url=" + encodeURIComponent(url || ""), { method: "POST" });
+    const targetUrl = url || (platform === "wechat_mp" && isDraft
+      ? "https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_list&action=list&lang=zh_CN" : "");
+    await api("/api/accounts/" + accountId + "/open-browser?url=" + encodeURIComponent(targetUrl), { method: "POST" });
   } catch (e) { toast("打开失败:" + e.message, "err"); }
 }
 async function runPublish(id, closeOpenBrowser = false) {
@@ -17754,6 +17809,8 @@ async function pickRepostTarget(id) {
   if (!rec || rec.media_type === "video") {
     options.push({ value: "tiktok", label: "TikTok" });
     options.push({ value: "youtube", label: "YouTube" });
+  } else {
+    options.push({ value: "wechat_mp", label: "微信公众号（仅保存草稿）" });
   }
   const target = await uiSelect({
     title: "转发作品",
@@ -17791,7 +17848,7 @@ function renderRpCover() {
   box.innerHTML = `<span class="fp-chip"><img src="${rpCoverPreviewUrl}" alt="自定义封面"><span title="${esc(rpCoverFile.name)}">${esc(rpCoverFile.name)}</span><button type="button" onclick="rpClearCover()" aria-label="移除封面">${ic("i-x")}</button></span>`;
 }
 function onRpActionChange() {
-  const action = $("rp-action")?.value || "publish";
+  const action = REPOST_TARGET === "wechat_mp" ? "draft" : ($("rp-action")?.value || "publish");
   const btn = $("rp-submit");
   if (btn && !btn.disabled) {
     btn.innerHTML = `<svg aria-hidden="true"><use href="#i-send"/></svg>${action === "draft" ? "推送至平台草稿" : "确认推送"}`;
@@ -17853,8 +17910,10 @@ async function openRepost(id, target) {
                   ? "请先在 Twitter 账号页完成登录"
                   : target === "facebook"
                     ? "请先在 Facebook 账号页完成登录"
-                  : target === "youtube"
-                    ? "请先在 YouTube 账号页完成登录"
+                  : target === "wechat_mp"
+                    ? "请先在微信公众号账号页完成扫码选号登录"
+                    : target === "youtube"
+                      ? "请先在 YouTube 账号页完成登录"
                 : "请先在抖音账号页完成登录(扫码/创作者/Cookie)";
     toast(loginHint, "err");
     return;
@@ -17870,9 +17929,10 @@ async function openRepost(id, target) {
   const isTw = target === "twitter";
   const isFb = target === "facebook";
   const isYt = target === "youtube";
-  const cap = isFb ? 5000 : isTw ? 280 : isIg ? 2200 : isYt ? 100 : isBili ? 80 : isRn ? 40 : isDy ? 30 : isChannels ? 16 : 20;
-  const pname = isDy ? "抖音" : isChannels ? "视频号" : isKs ? "快手" : isTk ? "TikTok" : isBili ? "哔哩哔哩" : isIg ? "Instagram" : isTw ? "Twitter" : isFb ? "Facebook" : isYt ? "YouTube" : isRn ? "海外小红书" : "小红书";
-  $("rp-head").textContent = "发" + pname + " · 编辑后推送";
+  const isMp = target === "wechat_mp";
+  const cap = isFb ? 5000 : isTw ? 280 : isIg ? 2200 : isYt ? 100 : isMp ? 64 : isBili ? 80 : isRn ? 40 : isDy ? 30 : isChannels ? 16 : 20;
+  const pname = isDy ? "抖音" : isChannels ? "视频号" : isKs ? "快手" : isTk ? "TikTok" : isBili ? "哔哩哔哩" : isIg ? "Instagram" : isTw ? "Twitter" : isFb ? "Facebook" : isYt ? "YouTube" : isMp ? "微信公众号" : isRn ? "海外小红书" : "小红书";
+  $("rp-head").textContent = (isMp ? "保存" : "发") + pname + (isMp ? "草稿 · 编辑后推送" : " · 编辑后推送");
   $("rp-title-label").textContent = `标题(≤${cap} 字)`;
   $("rp-title").maxLength = cap;
   $("rp-title").placeholder = target === "xhs" ? "给笔记起个标题" : "给作品起个标题";
@@ -17882,9 +17942,14 @@ async function openRepost(id, target) {
   $("rp-desc").value = desc;
   $("rp-topics").value = "";
   $("rp-when").value = ""; dtSyncAll();
-  if ($("rp-action")) { $("rp-action").value = "publish"; $("rp-action")._csSync?.(); }
+  if ($("rp-action")) {
+    if (isMp) $("rp-action").innerHTML = '<option value="draft">保存到公众号草稿箱（绝不群发）</option>';
+    else if ($("rp-action").options.length !== 2) $("rp-action").innerHTML = '<option value="publish">直接发布作品</option><option value="draft">暂存到平台草稿箱</option>';
+    $("rp-action").value = isMp ? "draft" : "publish";
+    $("rp-action")._csSync?.();
+  }
   rpClearCover();
-  $("rp-msg").textContent = "确认后加入发布队列";
+  $("rp-msg").textContent = isMp ? "确认后只加入公众号草稿队列，绝不自动群发" : "确认后加入发布队列";
   $("rp-msg").dataset.tone = "neutral";
   $("rp-msg").setAttribute("role", "status");
   $("rp-src").textContent = rec ? `来源:${rec.media_type === "images" ? "图集" : "视频"} · ${esc((rec.desc || "(无描述)").slice(0, 30))}` : "";
@@ -18001,7 +18066,7 @@ async function submitRepost(opts = {}) {
   $("rp-msg").dataset.tone = "neutral"; $("rp-msg").setAttribute("role", "status");
   $("rp-msg").textContent = rpCoverFile ? "上传自定义封面…" : "提交中…";
   $("rp-msg").focus({ preventScroll: true });
-  const publishAction = $("rp-action")?.value === "draft" ? "draft" : "publish";
+  const publishAction = REPOST_TARGET === "wechat_mp" ? "draft" : ($("rp-action")?.value === "draft" ? "draft" : "publish");
   const body = {
     account_id: accId,
     title: $("rp-title").value.trim(),
@@ -18024,6 +18089,7 @@ async function submitRepost(opts = {}) {
     : REPOST_TARGET === "twitter" ? "Twitter"
     : REPOST_TARGET === "facebook" ? "Facebook"
     : REPOST_TARGET === "youtube" ? "YouTube"
+    : REPOST_TARGET === "wechat_mp" ? "微信公众号"
     : REPOST_TARGET === "rednote" ? "海外小红书" : "小红书";
   try {
     body.scheduled_at = scheduleToApi(body.scheduled_at);
@@ -19915,7 +19981,7 @@ $("collection-content-list").innerHTML = collectionResultSkeleton(4);
 $("queue-table").innerHTML = skeleton(9);
 
 // restore last-selected platform & global mode BEFORE restoring tab so global-mode tab guards apply cleanly
-PLATFORM = (() => { try { const p = localStorage.getItem("dym-pf"); return ["xhs", "rednote", "douyin", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(p) ? p : "douyin"; } catch (e) { return "douyin"; } })();
+PLATFORM = (() => { try { const p = localStorage.getItem("dym-pf"); return ["xhs", "rednote", "douyin", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(p) ? p : "douyin"; } catch (e) { return "douyin"; } })();
 GLOBAL_MODE = (() => { try { const g = localStorage.getItem("dym-global"); return g === null ? true : g === "1"; } catch (e) { return true; } })();
 if ($("queue-platform") && GLOBAL_MODE) $("queue-platform").value = "all";
 
@@ -20024,6 +20090,7 @@ function launchPlatformLogin(pf, mode = "main") {
   if (pf === "twitter") return startTwitterLogin();
   if (pf === "facebook") return startFacebookLogin();
   if (pf === "youtube") return startYouTubeLogin();
+  if (pf === "wechat_mp") return startWechatMpLogin();
   return creator ? startCreatorLogin() : startLogin();
 }
 

@@ -171,7 +171,7 @@ def _account_risk_view(account: DouyinAccount, now: datetime, *,
             "douyin": "抖音号", "xhs": "小红书号", "rednote": "Rednote ID",
             "kuaishou": "快手号", "shipinhao": "视频号",
             "bilibili": "B站 UID", "tiktok": "TikTok",
-            "instagram": "Instagram", "twitter": "Twitter @", "facebook": "Facebook", "youtube": "YouTube @",
+            "instagram": "Instagram", "twitter": "Twitter @", "facebook": "Facebook", "youtube": "YouTube @", "wechat_mp": "微信号",
         }.get(account.platform, "账号 ID")
     else:
         platform_account_id = account.sec_uid

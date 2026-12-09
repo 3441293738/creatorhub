@@ -1,4 +1,4 @@
-// 12-collections.js — 十一平台关键词采集任务管理、结果筛选与报表导出。
+// 12-collections.js — 多平台关键词采集任务管理、结果筛选与报表导出。
 // ═══════════ 关键词采集 ═══════════
 function parseCollectionKeywords(raw) {
   const seen = new Set();

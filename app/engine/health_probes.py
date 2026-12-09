@@ -25,6 +25,7 @@ from app.platforms.douyin import (
 )
 from app.platforms.facebook import FacebookClient, build_facebook_storage_state
 from app.platforms.youtube import YouTubeClient
+from app.platforms.wechat_mp import fetch_wechat_mp_profile
 from app.platforms.instagram import InstagramClient
 from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
 from app.platforms.rednote import (
@@ -51,6 +52,7 @@ from app.services.session_keepalive import (
     persist_refreshed_session,
 )
 from app.transport_matrix import douyin_client_environment, resolve_transport
+from app.services.wangpo_oauth import OAuthAuthError, OAuthSyncError, fetch_x_public_profile, is_wangpo_oauth_state
 
 _PLATFORM_LABELS = {
     "douyin": "抖音",
@@ -64,6 +66,7 @@ _PLATFORM_LABELS = {
     "twitter": "X (Twitter)",
     "facebook": "Facebook",
     "youtube": "YouTube",
+    "wechat_mp": "微信公众号",
 }
 
 
@@ -328,9 +331,15 @@ class HealthProbeMixin:
                             "next_allowed_at": decision.next_allowed_at}
                 await self._verify_proxy_region(aid, proxy, identity.timezone_id)
 
-                xhs_wants_browser = (
-                    platform == "xhs"
-                    and (
+                if platform == "twitter" and is_wangpo_oauth_state(state, creator_state):
+                    try:
+                        u, err = await fetch_x_public_profile(), ""
+                    except OAuthAuthError:
+                        u, err = {}, "logged_out:oauth_reauthorization_required"
+                    except OAuthSyncError as exc:
+                        u, err = {}, str(exc)
+                elif platform == "xhs":
+                    xhs_wants_browser = (
                         self.cfg.engine.xhs_read_mode == "browser"
                         or self._xhs_browser_reads_enabled(identity)
                         or (
@@ -338,9 +347,7 @@ class HealthProbeMixin:
                             and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
                         )
                     )
-                )
-                if xhs_wants_browser:
-                    if not self._xhs_browser_reads_enabled(identity):
+                    if xhs_wants_browser and not self._xhs_browser_reads_enabled(identity):
                         return {"ok": False, "indeterminate": True,
                                 "error": "浏览器读取能力未就绪，已跳过账号探测"}
                     is_bitbrowser = (
@@ -591,6 +598,16 @@ class HealthProbeMixin:
                             elif cerr:
                                 err = cerr
 
+                elif platform == "wechat_mp":
+                    u, err = await fetch_wechat_mp_profile(self.browser, identity)
+                    if u:
+                        if await self._sync_browser_session_state(
+                            aid, "wechat_mp", identity, state,
+                            expected_creator_state=creator_state,
+                            scope="read", note="微信公众号会话已保活同步",
+                        ):
+                            cookie_refreshed = True
+                            keepalive_notes.append("微信公众号会话 Cookie 已同步")
                 elif platform == "shipinhao":
                     u, err = await fetch_channels_self_profile(self.browser, identity)
                     if u:
@@ -1071,6 +1088,8 @@ class HealthProbeMixin:
                         "total_favorited": int(u.get("total_favorited") or 0),
                         "has_stats": bool(u.get("has_stats", False)),
                     }
+                elif platform == "wechat_mp":
+                    parsed = dict(u)
                 elif platform in {"bilibili", "instagram", "twitter", "facebook", "youtube"}:
                     parsed = dict(u)
                 else:

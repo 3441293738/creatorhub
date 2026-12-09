@@ -48,6 +48,8 @@ def _validated_collection_input(body: KeywordCollectionIn) \
         -> tuple[str, list[str], str, str, dict]:
     """校验创建/编辑共用的关键词采集配置并返回规范化值。"""
     platform = body.platform.strip().lower()
+    if platform == "wechat_mp":
+        raise HTTPException(422, "微信公众号当前仅支持账号资料、登录保活和图文/小绿书保存草稿，不支持关键词采集")
     if platform not in {"douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"}:
         raise HTTPException(400, "关键词采集仅支持抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、Twitter、Facebook 或 YouTube")
     source_type = body.source_type.strip().lower() or "keyword"

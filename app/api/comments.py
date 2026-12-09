@@ -163,6 +163,8 @@ async def _prefetch_douyin_video_meta(aweme_id: str, account_id: int | None) -> 
 
 @router.post("/api/comment-watches")
 async def add_watch(body: WatchIn):
+    if body.platform == "wechat_mp":
+        raise HTTPException(422, "微信公众号暂不支持评论监控，请使用账号资料、登录保活或图文草稿功能")
     platform = body.platform if body.platform in ("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube") else "douyin"
     aweme_id = sec_uid = xsec_token = ""
     title = ""

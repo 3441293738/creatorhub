@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from app.db import get_session
 from app.models import DouyinAccount
+from app.services.wangpo_oauth import is_wangpo_oauth_state
 
 log = logging.getLogger("creatorhub.keepalive")
 
@@ -38,6 +39,7 @@ PLATFORM_DEFAULT_DOMAIN: dict[str, str] = {
     "twitter": ".x.com",
     "facebook": ".facebook.com",
     "youtube": ".youtube.com",
+    "wechat_mp": ".weixin.qq.com",
 }
 
 PLATFORM_ALLOWED_ROOTS: dict[str, tuple[str, ...]] = {
@@ -52,6 +54,7 @@ PLATFORM_ALLOWED_ROOTS: dict[str, tuple[str, ...]] = {
     "twitter": ("x.com", "twitter.com"),
     "facebook": ("facebook.com", "messenger.com", "fb.com"),
     "youtube": ("youtube.com", "google.com", "youtu.be"),
+    "wechat_mp": ("weixin.qq.com", "qq.com"),
 }
 
 # 各平台核心登录凭据 Cookie（用于防止误删核心凭据、以及估算会话临期状态）
@@ -74,6 +77,7 @@ PLATFORM_CORE_COOKIES: dict[str, tuple[str, ...]] = {
     "twitter": ("auth_token", "ct0", "twid"),
     "facebook": ("c_user", "xs", "datr", "sb"),
     "youtube": ("SID", "SAPISID", "__Secure-3PSID", "__Secure-3PAPISID", "LOGIN_INFO"),
+    "wechat_mp": ("slave_sid", "slave_user", "bizuin"),
 }
 
 XHS_CREATOR_CORE_COOKIES: tuple[str, ...] = (
@@ -99,7 +103,7 @@ KUAISHOU_CREATOR_CORE_COOKIES: tuple[str, ...] = (
 )
 
 _COOKIE_FIELDS = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
-_DUAL_SYNC_CREATOR_PLATFORMS = {"kuaishou", "shipinhao", "bilibili", "instagram", "twitter", "facebook", "youtube"}
+_DUAL_SYNC_CREATOR_PLATFORMS = {"kuaishou", "shipinhao", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"}
 
 
 def _clean_domain(domain: Any) -> str:
@@ -228,8 +232,10 @@ def has_required_auth_cookies(
     scope: str = "read",
 ) -> bool:
     """确认快照中仍包含平台的核心登录凭据，避免把访客态误覆盖进数据库。"""
-    parsed = _parse_state_dict(state)
     pf = str(platform or "").strip().lower()
+    if pf == "twitter" and is_wangpo_oauth_state(state):
+        return True
+    parsed = _parse_state_dict(state)
     now = time.time()
     active_map: dict[str, str] = {}
     active_cookies: list[Mapping[str, Any]] = []
@@ -294,6 +300,8 @@ def has_required_auth_cookies(
             active_map.get(k)
             for k in ("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard", "passport_auth_status")
         )
+    if pf == "wechat_mp":
+        return bool(active_map.get("slave_sid") or active_map.get("slave_user") or active_map.get("bizuin"))
     return True
 
 
@@ -835,6 +843,16 @@ def inspect_session_expiry(
     """评估账号当前持久化登录态的有效期健康度，供接口展示与临期优先调度使用。"""
     pf = str(platform or "").strip().lower()
     raw = storage_state or creator_storage_state
+    if pf == "twitter" and is_wangpo_oauth_state(raw):
+        return {
+            "core_cookie_count": 1,
+            "session_only": False,
+            "earliest_expiry_at": None,
+            "expires_in_hours": None,
+            "expiring_soon": False,
+            "has_refresh_token": True,
+            "managed_by": "wangpo-oauth2",
+        }
     state = _parse_state_dict(raw)
     now = time.time()
     core_names = set(PLATFORM_CORE_COOKIES.get(pf, ()))

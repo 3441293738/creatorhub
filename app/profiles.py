@@ -22,7 +22,7 @@ from .models import DouyinAccount, ProxyPool
 
 _proxy_reservation_lock = threading.RLock()
 _proxy_reservations: dict[str, str] = {}
-DOMESTIC_PLATFORMS = {"douyin", "xhs", "kuaishou", "shipinhao", "bilibili"}
+DOMESTIC_PLATFORMS = {"douyin", "xhs", "kuaishou", "shipinhao", "bilibili", "wechat_mp"}
 OVERSEAS_PLATFORMS = {"tiktok", "rednote", "instagram", "twitter", "facebook", "youtube"}
 
 

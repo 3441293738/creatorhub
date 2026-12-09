@@ -32,6 +32,7 @@ from app.services import browser_runtimes as browser_runtimes_service
 from app.services import login_sessions as login_sessions_service
 from app.services import metadata as metadata_service
 from app.services import share_downloads as share_downloads_service
+from app.services.wangpo_oauth import maybe_sync_x_account_at_startup
 from app.services import watch_records as watch_records_service
 
 log = logging.getLogger("creatorhub.startup")
@@ -185,6 +186,8 @@ async def lifespan(app: FastAPI):
         if recovered:
             log.warning("启动时检测到 %d 条上次中断的写/采集任务，已按安全边界标记待核对或待恢复", recovered)
         app_runtime.engine.start()
+        if await maybe_sync_x_account_at_startup():
+            startup_notes.append("同步 X OAuth2 官方账号")
 
         from app.engine.im_receiver import ImReceiverManager
         app_runtime.im_receiver = ImReceiverManager(app_runtime.browser)

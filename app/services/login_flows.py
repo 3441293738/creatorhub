@@ -1,4 +1,4 @@
-"""十一平台交互式扫码/窗口登录流程编排与指纹前置校验。"""
+"""十二平台交互式扫码/窗口登录流程编排与指纹前置校验。"""
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -25,6 +25,7 @@ from app.models import DouyinAccount
 from app.platforms.rednote import parse_rednote_self_user
 from app.platforms.tiktok import parse_tiktok_app_context
 from app.platforms.xhs import parse_self_user as parse_xhs_self_user
+from app.platforms.wechat_mp import interactive_wechat_mp_login
 from app.profiles import (
     DOMESTIC_PLATFORMS,
     OVERSEAS_PLATFORMS,
@@ -77,6 +78,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
           else "Twitter账号" if platform == "twitter"
           else "Facebook账号" if platform == "facebook"
           else "YouTube账号" if platform == "youtube"
+          else "微信公众号" if platform == "wechat_mp"
           else "TikTok账号" if platform == "tiktok"
           else "创作者账号" if creator else "扫码账号")
     try:
@@ -329,6 +331,10 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_youtube_login(
                     app_runtime.browser, identity, **reauth_options)
+            elif platform == "wechat_mp":
+                reauth_options = {"force_reauth": True} if account_id else {}
+                ok, state_json, nickname = await interactive_wechat_mp_login(
+                    app_runtime.browser, identity, timeout_seconds=900, **reauth_options)
             elif creator:
                 reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_creator_login(
@@ -374,6 +380,10 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         "following_count": parsed.get("following_count", 0),
                         "aweme_count": parsed.get("video_count", 0),
                     }
+            elif platform == "wechat_mp":
+                raw_observed = getattr(identity, "observed_login_profile", {}) or {}
+                if isinstance(raw_observed, dict):
+                    observed_profile = dict(raw_observed)
             with get_session() as s:
                 if account_id:
                     acc = s.get(DouyinAccount, acc_id)
@@ -439,8 +449,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         geo_lat=new_fields.get("geo_lat", 0.0),
                         geo_lon=new_fields.get("geo_lon", 0.0))
                     s.add(acc); s.commit(); s.refresh(acc); acc_id = acc.id
-                if platform == "shipinhao":
-                    # 视频号一套登录态即读取又发布,两处都写
+                if platform in {"shipinhao", "wechat_mp"}:
                     acc.storage_state = state_json
                     acc.creator_storage_state = state_json
                 elif platform in {"bilibili", "instagram", "twitter", "facebook", "youtube"}:

@@ -23,6 +23,7 @@ from app.platforms.kuaishou import MANAGE_URL as KS_MANAGE_URL
 from app.platforms.rednote import weighted_truncate
 from app.platforms.twitter import validate_twitter_publish_files
 from app.platforms.youtube import validate_youtube_publish_files
+from app.platforms.wechat_mp import validate_wechat_mp_publish
 from app.platforms.xhs import has_creator_cookies
 from app.progress_hub import progress_hub, run_in_io_pool
 from app.scheduling import utc_iso
@@ -282,7 +283,7 @@ async def list_publish(platform: str | None = None):
 
 
 def _publish_title_cap(platform: str) -> int:
-    return {"douyin": 30, "shipinhao": 16, "bilibili": 80, "instagram": 2200, "twitter": 4000, "facebook": 5000, "youtube": 100}.get(str(platform or "").lower(), 20)
+    return {"douyin": 30, "shipinhao": 16, "bilibili": 80, "instagram": 2200, "twitter": 4000, "facebook": 5000, "youtube": 100, "wechat_mp": 64}.get(str(platform or "").lower(), 20)
 
 
 def _validate_non_xhs_publish_files(platform: str, media_type: str,
@@ -306,6 +307,11 @@ def _validate_non_xhs_publish_files(platform: str, media_type: str,
         checked, fb_err = validate_facebook_publish_files(media_type, paths)
         if fb_err:
             raise HTTPException(422, fb_err)
+        return [str(p) for p in checked]
+    if platform == "wechat_mp":
+        checked, mp_err = validate_wechat_mp_publish(media_type, paths, "", "draft")
+        if mp_err:
+            raise HTTPException(422, mp_err)
         return [str(p) for p in checked]
     if platform == "youtube":
         checked, yt_thumb, yt_err = validate_youtube_publish_files(media_type, paths)
@@ -341,15 +347,15 @@ async def add_publish(body: PublishIn, request: Request = None):
                 raise HTTPException(400, "media_type 须为 images 或 video")
             acc = s.get(DouyinAccount, body.account_id)
             if not acc or acc.platform not in (
-                    "xhs", "rednote", "kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
+                    "xhs", "rednote", "kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"):
                 raise HTTPException(
-                    400, "请选择一个已登录的抖音 / 小红书 / 海外小红书 / 快手 / 视频号 / TikTok / 哔哩哔哩 / Instagram / Twitter / Facebook / YouTube 账号")
+                    400, "请选择一个已登录且支持发布的平台账号（含微信公众号）")
             if str(acc.account_role or "hybrid").strip().lower() == "crawler":
                 raise HTTPException(
                     400,
                     "该账号角色设为「仅采集号 (crawler)」，已物理禁止执行作品发布以隔离主号风控；请改选「发布主号 (publish)」或「混合号 (hybrid)」",
                 )
-            publish_action = _norm_publish_action(body.publish_action)
+            publish_action = "draft" if acc.platform == "wechat_mp" else _norm_publish_action(body.publish_action)
             save_as_draft = bool(body.save_as_draft)
             bili_opts = dict(body.bili_options or {})
             yt_opts = dict(body.yt_options or {})
@@ -375,12 +381,12 @@ async def add_publish(body: PublishIn, request: Request = None):
             pname = {"kuaishou": "快手", "douyin": "抖音",
                      "shipinhao": "视频号", "tiktok": "TikTok",
                      "bilibili": "哔哩哔哩", "rednote": "海外小红书", "instagram": "Instagram",
-                     "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube"}.get(
+                     "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube", "wechat_mp": "微信公众号"}.get(
                          acc.platform, "小红书")
             if acc.platform == "rednote":
                 if not (acc.creator_storage_state or acc.storage_state):
                     raise HTTPException(400, f"该{pname}账号不可发布:请先在账号页完成登录")
-            elif acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
+            elif acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"):
                 if not (acc.creator_storage_state or acc.storage_state or acc.cookie):
                     raise HTTPException(400, f"该{pname}账号不可发布:请先在账号页完成登录")
             elif not (acc.creator_storage_state or has_creator_cookies(acc.storage_state)):
@@ -455,7 +461,7 @@ async def update_publish(tid: int, body: PublishUpdate):
         if body.location is not None:
             t.location = body.location.strip()[:60]
         if body.publish_action is not None:
-            t.publish_action = _norm_publish_action(body.publish_action)
+            t.publish_action = "draft" if t.platform == "wechat_mp" else _norm_publish_action(body.publish_action)
         if body.visibility is not None:
             allowed_vis = ("public", "friends", "unlisted", "private") if t.platform == "youtube" else ("public", "friends", "private")
             if body.visibility not in allowed_vis:
@@ -679,7 +685,7 @@ async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bo
 
 _VALID_PUBLISH_PLATFORMS = {
     "xhs", "rednote", "kuaishou", "douyin", "shipinhao",
-    "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube",
+    "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp",
 }
 _PROTECTED_PUBLISH_STATUSES = {"publishing", "uncertain"}
 _PUBLISH_CLEAR_SCOPES = {

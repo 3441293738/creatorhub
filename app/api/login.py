@@ -372,6 +372,23 @@ async def login_youtube_start(proxy: str = "auto", browser_backend: str = "defau
     )
 
 
+@router.post("/api/login/wechat_mp/start")
+async def login_wechat_mp_start(proxy: str = "auto", browser_backend: str = "default",
+                                browser_runtime_id: str = "",
+                                external_profile_id: str = "",
+                                external_profile_name: str = "",
+                                fingerprint: dict[str, Any] | None = None):
+    return await _start_platform_login(
+        platform="wechat_mp", creator=False,
+        hint="已打开微信公众号后台，请用管理员微信扫码并选择目标公众号",
+        proxy=proxy, browser_backend=browser_backend,
+        browser_runtime_id=browser_runtime_id,
+        external_profile_id=external_profile_id,
+        external_profile_name=external_profile_name,
+        fingerprint=fingerprint,
+    )
+
+
 @router.get("/api/login/browser/poll")
 async def login_browser_poll(task_id: str):
     info = app_runtime.login_tasks.get(task_id)
@@ -392,7 +409,9 @@ class CookieIn(BaseModel):
 @router.post("/api/login/cookie")
 async def login_cookie(body: CookieIn):
     """Cookie / Token 粘贴兜底登录:转成浏览器登录态（Twitter 支持 auth_token，Facebook 支持 c_user/xs，YouTube 支持 SAPISID/SID Cookie 字符串或 JSON Cookie）。"""
-    platform = body.platform if body.platform in ("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube") else "douyin"
+    if body.platform == "wechat_mp":
+        raise HTTPException(422, "微信公众号请使用扫码选号登录，不支持 Cookie 粘贴导入")
+    platform = body.platform if body.platform in ("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp") else "douyin"
     if platform == "youtube":
         cookie_raw = (body.cookie or "").strip()
         yt_cookies, yt_hint = parse_youtube_credential_input(cookie_raw)

@@ -20,6 +20,7 @@ from app.platforms.channels import parse_self_user as parse_channels_self_user
 from app.platforms.douyin import DouyinClient, cookie_from_state as douyin_cookie_from_state, parse_self_user
 from app.platforms.facebook import FacebookClient, build_facebook_storage_state, cookie_str_from_state as facebook_cookie_str_from_state
 from app.platforms.youtube import YouTubeClient
+from app.platforms.wechat_mp import fetch_wechat_mp_profile
 from app.platforms.instagram import InstagramClient
 from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
 from app.platforms.rednote import RednoteApiClient, parse_rednote_self_user, cookie_str_from_state as rednote_cookie_str_from_state, rednote_creator_profile, has_a1 as rednote_has_a1
@@ -35,6 +36,7 @@ from app.services.session_keepalive import (
     persist_refreshed_session,
 )
 from app.transport_matrix import douyin_client_environment, resolve_transport
+from app.services.wangpo_oauth import OAuthAuthError, OAuthSyncError, is_wangpo_oauth_account, refresh_oauth_account
 
 
 def _xhs_browser_reads_enabled(identity_or_account=None) -> bool:
@@ -242,7 +244,23 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                           if callable(getattr(app_runtime.browser, "identity_for", None))
                           else None))
 
-    if platform not in {"douyin", "bilibili", "instagram", "twitter", "facebook", "youtube", "tiktok"} and app_runtime.browser is None:
+    if is_wangpo_oauth_account(a0):
+        try:
+            await refresh_oauth_account(account_id)
+            return _done("ok")
+        except OAuthAuthError:
+            with get_session() as s:
+                acc = s.get(DouyinAccount, account_id)
+                if acc:
+                    acc.status = "invalid"
+                    acc.keepalive_note = "X OAuth2 授权已失效，请重新授权"
+                    s.add(acc)
+                    s.commit()
+            return _done("invalid", "oauth_reauthorization_required")
+        except OAuthSyncError as exc:
+            return _done("error", str(exc))
+
+    if platform not in {"douyin", "bilibili", "instagram", "twitter", "facebook", "youtube", "tiktok", "wechat_mp"} and app_runtime.browser is None:
         return _done("error", "browser_unavailable")
 
     async def _sync_browser_state(
@@ -465,6 +483,14 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                             keepalive_note = "快手创作者登录态有效（主站已过期；仅发布可用）"
                     elif cerr:
                         err = cerr
+        elif platform == "wechat_mp":
+            u, err = await fetch_wechat_mp_profile(app_runtime.browser, identity)
+            if u and await _sync_browser_state(
+                "wechat_mp", identity, state, creator_state,
+                scope="read", note="微信公众号会话已保活同步"
+            ):
+                cookie_refreshed = True
+                keepalive_note = "微信公众号会话 Cookie 已同步"
         elif platform == "shipinhao":
             # 视频号扫码授权后，服务端会话偶尔要数秒才在新页面中生效。
             # 单次打开被重定向到登录页不能立即把刚添加的账号判为失效。
@@ -932,6 +958,8 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     "total_favorited": int(u.get("total_favorited") or 0),
                     "has_stats": bool(u.get("has_stats", False)),
                 }
+            elif platform == "wechat_mp":
+                p = dict(u)
             elif platform in {"bilibili", "instagram", "twitter", "facebook", "youtube"}:
                 p = dict(u)
                 if platform == "twitter" and locals().get("tw_enriched_state") and not cookie_refreshed:

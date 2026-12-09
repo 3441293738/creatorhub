@@ -62,6 +62,12 @@ function openHubAccountBrowser() {
 // 从「账号」面板或跨平台矩阵跳转查看该账号的本账号数据(作品/关注/粉丝/私信)
 function openAccountHub(id) {
   const targetAcc = typeof findAnyAccount === "function" ? findAnyAccount(id) : null;
+  if (targetAcc?.platform === "wechat_mp") {
+    if (GLOBAL_MODE || PLATFORM !== "wechat_mp") switchPlatform("wechat_mp");
+    switchTab("accounts", true);
+    toast("公众号支持资料刷新、保活、开浏览器与图文草稿；草稿箱请在账号后台核对。", "info", 4500);
+    return;
+  }
   if (targetAcc && targetAcc.platform && (GLOBAL_MODE || targetAcc.platform !== PLATFORM)) {
     GLOBAL_MODE = false;
     PLATFORM = targetAcc.platform;

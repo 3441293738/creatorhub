@@ -63,6 +63,7 @@ from app.services import metadata as metadata_service
 from app.services import proxies as proxies_service
 from app.services import share_downloads as share_downloads_service
 from app.services import thumb_cache
+from app.services.wangpo_oauth import is_wangpo_oauth_account
 
 router = APIRouter()
 
@@ -78,6 +79,7 @@ ALL_PLATFORMS: tuple[str, ...] = (
     "twitter",
     "facebook",
     "youtube",
+    "wechat_mp",
 )
 
 GROUP_COLORS = {"blue", "rose", "emerald", "amber", "violet", "cyan", "slate"}
@@ -107,9 +109,10 @@ def _account_display_name(acc: DouyinAccount | None, fallback_id: int | None = N
 
 def _account_login_flags(acc: DouyinAccount) -> tuple[bool, bool]:
     has_creator = (
-        bool(acc.creator_storage_state)
+        is_wangpo_oauth_account(acc)
+        or bool(acc.creator_storage_state)
         or (
-            acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube")
+            acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube", "wechat_mp")
             and bool(acc.storage_state)
         )
         or (acc.platform == "xhs" and has_creator_cookies(acc.storage_state))
@@ -119,7 +122,7 @@ def _account_login_flags(acc: DouyinAccount) -> tuple[bool, bool]:
         if acc.platform == "xhs"
         else rednote_has_web_session(acc.storage_state)
         if acc.platform == "rednote"
-        else bool(acc.storage_state)
+        else is_wangpo_oauth_account(acc) or bool(acc.storage_state)
     )
     return has_read_login, has_creator
 
@@ -785,7 +788,7 @@ async def list_matrix_accounts(platform: str = ""):
                 "has_read_login": has_read,
                 "open_cli_authorized": bool(cli_meta.get("logged_in")),
                 "open_cli_open_id": str(cli_meta.get("open_id") or ""),
-                "login_type": "cookie" if acc.cookie else "scan",
+                "login_type": "oauth2" if is_wangpo_oauth_account(acc) else "cookie" if acc.cookie else "scan",
                 "follower_count": int(acc.follower_count or 0) or fan_counts.get(aid, 0),
                 "following_count": int(acc.following_count or 0) or following_counts.get(aid, 0),
                 "aweme_count": max(int(acc.aweme_count or 0), work_counts_map.get(aid, 0)),
@@ -2703,7 +2706,7 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
                 topics=eff_topics,
                 location=(body.location or "").strip()[:60],
                 cover_path=eff_cover,
-                publish_action=publish_action,
+                publish_action="draft" if acc.platform == "wechat_mp" else publish_action,
                 status="draft" if save_as_draft else "pending",
                 visibility=eff_vis,
                 media_json=json.dumps(paths),

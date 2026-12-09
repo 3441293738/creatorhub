@@ -126,6 +126,8 @@ async def add_monitor(body: TargetIn, request: Request = None):
         replay = replay_if_exists(session, request=request, scope="monitor", body=body)
         if replay is not None:
             return replay
+    if body.platform == "wechat_mp":
+        raise HTTPException(422, "微信公众号暂不支持主页作品监控，请使用账号资料、登录保活或图文草稿功能")
     platform = body.platform if body.platform in ("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube") else "douyin"
     if str(body.target_kind or "creator").strip().lower() != "creator":
         raise HTTPException(400, "主页作品监控仅支持监控创作者主页；按关键词搜索请使用「关键词采集」")

@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import sqlite3
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+
+from app.services.wangpo_oauth import OAuthAuthError, OAuthSyncError, sync_x_account
 
 router = APIRouter()
 
@@ -120,6 +122,18 @@ def _spend(connection: sqlite3.Connection) -> tuple[float, float]:
         f'THEN "{amount_column}" ELSE 0.0 END), 0.0) FROM "api_spend_ledger"'
     ).fetchone()
     return float(row[0]), float(row[1])
+
+
+@router.post("/api/wangpo/sync-x-account")
+async def wangpo_sync_x_account() -> dict:
+    try:
+        return await sync_x_account()
+    except OAuthAuthError as exc:
+        raise HTTPException(401, "X OAuth2 授权已失效，请在 wangpo-autopilot 重新授权") from exc
+    except OAuthSyncError as exc:
+        raise HTTPException(503, f"X OAuth2 同步暂不可用：{exc}") from exc
+    except Exception as exc:
+        raise HTTPException(503, "X OAuth2 同步暂不可用，请稍后重试") from exc
 
 
 @router.get("/api/wangpo/overview")

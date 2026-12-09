@@ -32,6 +32,7 @@ from app.platforms.channels import publish_channels
 from app.platforms.douyin import publish_douyin
 from app.platforms.facebook import MAX_FACEBOOK_IMAGES, publish_facebook
 from app.platforms.youtube import MAX_YOUTUBE_TITLE_LEN, publish_youtube
+from app.platforms.wechat_mp import publish_wechat_mp
 from app.platforms.instagram import publish_instagram
 from app.platforms.kuaishou import publish_kuaishou
 from app.platforms.rednote import publish_rednote, weighted_truncate
@@ -116,6 +117,8 @@ class PublishJobMixin:
                     files = files[:1]
                 elif rec.media_type != "video" and len(files) > MAX_FACEBOOK_IMAGES:
                     raise ValueError(f"Facebook 图集发布单次最多支持 {MAX_FACEBOOK_IMAGES} 张图片，请先勾选最多 {MAX_FACEBOOK_IMAGES} 张图片")
+            if target_platform == "wechat_mp" and rec.media_type == "video":
+                raise ValueError("微信公众号当前仅支持图文/小绿书图片消息，不支持视频发布")
             if target_platform == "youtube":
                 if rec.media_type != "video":
                     raise ValueError("YouTube 仅支持视频或 Shorts 发布，暂不支持纯图集作品")
@@ -131,12 +134,12 @@ class PublishJobMixin:
             elif target_platform == "twitter":
                 t_title = trim_to_twitter_limit(raw_title.strip(), limit=280)
             else:
-                title_cap = {"douyin": 30, "shipinhao": 16, "bilibili": 80, "instagram": 2200, "facebook": 5000, "youtube": MAX_YOUTUBE_TITLE_LEN}.get(target_platform, 20)
+                title_cap = {"douyin": 30, "shipinhao": 16, "bilibili": 80, "instagram": 2200, "facebook": 5000, "youtube": MAX_YOUTUBE_TITLE_LEN, "wechat_mp": 64}.get(target_platform, 20)
                 t_title = raw_title[:title_cap]
             t_desc = desc if desc is not None else (rec.desc or "")
             t_topics = topics if topics is not None else ""
             eff_cover = str(cover_path or "").strip()
-            eff_action = "draft" if str(publish_action or "publish").strip().lower() == "draft" else "publish"
+            eff_action = "draft" if target_platform == "wechat_mp" or str(publish_action or "publish").strip().lower() == "draft" else "publish"
             yt_opts = {"thumbnail_path": eff_cover} if (target_platform == "youtube" and eff_cover) else {}
             bili_opts = {"cover": eff_cover} if (target_platform == "bilibili" and eff_cover) else {}
             task = PublishTask(
@@ -743,6 +746,16 @@ class PublishJobMixin:
                 allow_comment=allow_comment, fb_options=fb_options,
                 cover_path=cover_path, save_as_draft=save_to_platform_draft,
                 headed=True, channel="browser")
+
+        if platform == "wechat_mp":
+            if not state:
+                return await self._finish_publish(
+                    task_id, False, "", "该账号未完成微信公众号扫码登录，请先在账号页登录",
+                    platform="wechat_mp")
+            return await self._run_browser_publish(
+                task_id, "wechat_mp", publish_wechat_mp,
+                self.browser, identity, state, media_type, title, desc, files,
+                topics=topics, headed=True, save_as_draft=True)
 
         if platform == "youtube":
             if not state:
