@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import sqlite3
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
@@ -344,3 +345,24 @@ def test_ensure_token_errors_are_normalized_without_raw_details(isolated_db, mon
         asyncio.run(wangpo_oauth.fetch_x_public_profile("default"))
 
     assert "raw-token-detail" not in str(error.value)
+
+
+def test_load_wangpo_auth_registers_module_for_dataclasses(tmp_path, monkeypatch):
+    package = tmp_path / "wangpo"
+    package.mkdir()
+    (package / "auth.py").write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "from typing import Optional\n\n"
+        "@dataclass(frozen=True)\n"
+        "class StoredToken:\n"
+        "    access_token: Optional[str] = None\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(wangpo_oauth, "AUTH_ROOTS", (tmp_path,))
+    monkeypatch.setattr(sys, "modules", sys.modules.copy())
+
+    loaded = wangpo_oauth._load_wangpo_auth()
+
+    assert sys.modules[loaded.__name__] is loaded
+    assert loaded.StoredToken("public-fixture").access_token == "public-fixture"

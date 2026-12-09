@@ -6,6 +6,7 @@ import importlib.util
 import inspect
 import json
 import os
+import sys
 from pathlib import Path
 
 import httpx
@@ -97,6 +98,7 @@ def _load_wangpo_auth():
         if spec is None or spec.loader is None:
             continue
         module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         return module
     raise OAuthSyncError("oauth_module_unavailable")
