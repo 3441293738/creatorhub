@@ -169,6 +169,8 @@ def serialize_project(proj: RemixProject, *, include_spec: bool = True) -> dict[
             data["spec"] = validated.model_dump(mode="json")
         except Exception:
             data["spec"] = spec_obj
+        cg_raw = _safe_json_loads(getattr(proj, "canvas_graph_json", "{}") or "{}", {})
+        data["canvas_graph"] = cg_raw if isinstance(cg_raw, dict) else {}
     return data
 
 
@@ -225,6 +227,11 @@ def recover_interrupted_remix_jobs() -> int:
             recovered += 1
         if recovered:
             session.commit()
+    try:
+        from .mediagen import recover_interrupted_mediagen_tasks
+        recovered += recover_interrupted_mediagen_tasks()
+    except Exception:
+        pass
     return recovered
 
 

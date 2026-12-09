@@ -60,6 +60,7 @@ export function RemixSettingsForm({
   onSaved,
   onClose = null,
   promptReason = "",
+  initialFocus = "",
   onSwitchOriginalAndRender = null,
   onOpenBrandKits = null,
   onOpenRecipes = null,
@@ -105,6 +106,21 @@ export function RemixSettingsForm({
   const [vcDeletingId, setVcDeletingId] = useState("");
   const vcFileRef = useRef(null);
 
+  // AI 生图 / 生视频多渠道状态（即梦 / 可灵 / MiniMax H3 / 聚合中转）
+  const [mgChannels, setMgChannels] = useState([]);
+  const [mgDefVideoId, setMgDefVideoId] = useState("");
+  const [mgDefImageId, setMgDefImageId] = useState("");
+  const [mgActiveId, setMgActiveId] = useState("");
+  const [mgTestingId, setMgTestingId] = useState("");
+  const [mgTestMap, setMgTestMap] = useState({});
+  const [mgCustomModelIds, setMgCustomModelIds] = useState({});
+  const mgSectionRef = useRef(null);
+
+  // 分页渐进式设置标签页（避免长滚动墙一次堆出几十个配置项）
+  const [activeTab, setActiveTab] = useState(() => (
+    promptReason === "render_needs_tts" ? "tts" : (initialFocus === "mediagen" ? "mediagen" : "mediagen")
+  ));
+
   const syncFromSettings = useCallback((cfg, forceReset = false) => {
     if (!cfg) return;
     if (!forceReset && dirtyRef.current) return;
@@ -144,6 +160,19 @@ export function RemixSettingsForm({
     setHwAccel(cfg.hw_accel || "auto");
     setJianyingDir(cfg.jianying_drafts_dir || cfg.jianying_detected_dir || "");
     setOutputDir(cfg.output_dir || "media/remix");
+    const rawMg = Array.isArray(cfg.mediagen_channels) ? cfg.mediagen_channels : [];
+    setMgChannels(rawMg.map(c => ({
+      ...c,
+      _apiKey: "",
+      _secretKey: "",
+      _clearKey: false,
+      _clearSecret: false,
+      _showKey: false,
+      _showSecret: false,
+    })));
+    setMgDefVideoId(cfg.mediagen_default_video_channel_id || "");
+    setMgDefImageId(cfg.mediagen_default_image_channel_id || "");
+    setMgActiveId(prev => (rawMg.some(c => c.id === prev) ? prev : (rawMg[0]?.id || "")));
     dirtyRef.current = false;
     setDirty(false);
   }, []);
@@ -162,6 +191,9 @@ export function RemixSettingsForm({
       settings.hw_accel,
       settings.jianying_drafts_dir,
       settings.output_dir,
+      settings.mediagen_default_video_channel_id,
+      settings.mediagen_default_image_channel_id,
+      (settings.mediagen_channels || []).map(c => `${c.id}:${c.enabled}:${c.base_url}:${c.api_key_set}:${c.default_video_model}`).join("|"),
     ]);
     const force = isModal && lastSyncKeyRef.current !== `modal:${sig}`;
     if (force || !lastSyncKeyRef.current) {
@@ -174,6 +206,15 @@ export function RemixSettingsForm({
       lastSyncKeyRef.current = sig;
     }
   }, [active, isModal, settings, syncFromSettings]);
+
+  useEffect(() => {
+    if (!active) return;
+    if (promptReason === "render_needs_tts") {
+      setActiveTab("tts");
+    } else if (initialFocus === "mediagen") {
+      setActiveTab("mediagen");
+    }
+  }, [active, initialFocus, promptReason]);
 
   const markDirty = () => {
     dirtyRef.current = true;
@@ -232,13 +273,128 @@ export function RemixSettingsForm({
     }
   };
 
+  const mgPresets = settings?.mediagen_presets || {};
+
+  const serializeMgChannelForApi = ch => ({
+    id: ch.id,
+    name: (ch.name || "").trim() || ch.id,
+    enabled: ch.enabled !== false,
+    provider_type: ch.provider_type || "minimax_h3",
+    capabilities: Array.isArray(ch.capabilities) && ch.capabilities.length ? ch.capabilities : ["video", "image"],
+    base_url: (ch.base_url || "").trim(),
+    api_key: ch._clearKey ? "" : (ch._apiKey || "").trim(),
+    secret_key: ch._clearSecret ? "" : (ch._secretKey || "").trim(),
+    clear_api_key: Boolean(ch._clearKey),
+    clear_secret_key: Boolean(ch._clearSecret),
+    default_video_model: (ch.default_video_model || "").trim(),
+    default_image_model: (ch.default_image_model || "").trim(),
+    api_variant: (ch.api_variant || "auto").trim() || "auto",
+    submit_path: (ch.submit_path || "").trim(),
+    poll_path: (ch.poll_path || "").trim(),
+    proxy_mode: ch.proxy_mode || "direct",
+    proxy_url: ch.proxy_mode === "custom" ? (ch.proxy_url || "").trim() : "",
+    timeout_seconds: Math.max(30, Math.min(1200, Number(ch.timeout_seconds || 360))),
+    default_resolution: (ch.default_resolution || "").trim(),
+    default_duration: Math.max(2, Math.min(30, Number(ch.default_duration || 5))),
+    default_generate_audio: Boolean(ch.default_generate_audio),
+  });
+
+  const addMgPresetChannel = provType => {
+    const preset = mgPresets[provType] || {};
+    const baseIds = {
+      volcengine_jimeng: "jimeng_visual",
+      minimax_h3: "minimax_h3",
+      volcengine_ark: "jimeng_ark",
+      kling: "kling_official",
+      openai_compatible: "relay_video",
+    };
+    const seedId = baseIds[provType] || provType;
+    let uid = seedId;
+    let n = 2;
+    while (mgChannels.some(c => c.id === uid)) {
+      uid = `${seedId}_${n}`;
+      n += 1;
+    }
+    const newCh = {
+      id: uid,
+      name: preset.label || provType,
+      enabled: true,
+      provider_type: provType,
+      capabilities: ["video", "image"],
+      base_url: preset.default_base_url || "",
+      api_key_set: false,
+      secret_key_set: false,
+      default_video_model: preset.video_models?.[0]?.id || "",
+      default_image_model: preset.image_models?.[0]?.id || "",
+      api_variant: "auto",
+      submit_path: "",
+      poll_path: "",
+      proxy_mode: "direct",
+      proxy_url: "",
+      timeout_seconds: 360,
+      default_resolution: preset.resolutions?.[0] || "",
+      default_duration: 5,
+      default_generate_audio: provType === "minimax_h3" || provType === "volcengine_ark",
+      _apiKey: "",
+      _secretKey: "",
+      _clearKey: false,
+      _clearSecret: false,
+      _showKey: false,
+      _showSecret: false,
+    };
+    markDirty();
+    setMgChannels(prev => [...prev, newCh]);
+    setMgActiveId(uid);
+    if (!mgDefVideoId) setMgDefVideoId(uid);
+    if (!mgDefImageId) setMgDefImageId(uid);
+  };
+
+  const patchMgChannel = (cid, updater) => {
+    markDirty();
+    setMgChannels(prev => prev.map(c => (c.id === cid ? updater({ ...c }) : c)));
+  };
+
+  const removeMgChannel = cid => {
+    markDirty();
+    setMgChannels(prev => {
+      const next = prev.filter(c => c.id !== cid);
+      if (mgActiveId === cid) setMgActiveId(next[0]?.id || "");
+      return next;
+    });
+    if (mgDefVideoId === cid) setMgDefVideoId("");
+    if (mgDefImageId === cid) setMgDefImageId("");
+  };
+
+  const handleTestMgChannel = async ch => {
+    setMgTestingId(ch.id);
+    setMgTestMap(prev => ({ ...prev, [ch.id]: null }));
+    try {
+      const res = await matrixApi("/api/remix/mediagen/test-channel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: serializeMgChannelForApi(ch) }),
+      });
+      setMgTestMap(prev => ({ ...prev, [ch.id]: res }));
+      if (res.ok) {
+        matrixToast(res.message || "连通正常", "ok", 3200);
+      } else {
+        matrixToast(res.error || "检测失败", "err", 4800);
+      }
+    } catch (e) {
+      setMgTestMap(prev => ({ ...prev, [ch.id]: { ok: false, error: e.message } }));
+      matrixToast("检测失败：" + e.message, "err", 4500);
+    } finally {
+      setMgTestingId("");
+    }
+  };
+
   const buildPayload = () => {
     const base = settings ? { ...settings } : {};
     [
       "tts_api_key_set", "ffmpeg_ready", "hw_encoders", "selected_encoder",
       "system_proxy_detected", "jianying_detected_dir", "fonts", "recipes",
       "all_brand_kits", "safe_zones", "editing_styles", "ai_channels",
-      "transcript_tts_reusable", "resolved",
+      "transcript_tts_reusable", "resolved", "mediagen_presets",
     ].forEach(k => delete base[k]);
 
     const ttsEnabled = scene !== "no_tts";
@@ -290,6 +446,9 @@ export function RemixSettingsForm({
       hw_accel: hwAccel,
       jianying_drafts_dir: jianyingDir.trim(),
       output_dir: (outputDir || "media/remix").trim() || "media/remix",
+      mediagen_channels: mgChannels.map(serializeMgChannelForApi),
+      mediagen_default_video_channel_id: mgDefVideoId || "",
+      mediagen_default_image_channel_id: mgDefImageId || "",
     };
   };
 
@@ -600,10 +759,70 @@ export function RemixSettingsForm({
         </div>
       )}
 
-      {/* 第一步：配音合成方案 */}
+      {/* 顶部清爽分类导航：按需切换，一次只看一类核心设置 */}
+      <div className="rx-setup-tabs" role="tablist" aria-label="引擎设置分类">
+        {(() => {
+          const readyMgCount = mgChannels.filter(c => {
+            const hasAk = Boolean(c.api_key_set || c._apiKey?.trim());
+            const hasSk = Boolean(c.secret_key_set || c._secretKey?.trim());
+            return Boolean(
+              c.enabled && c.base_url && (
+                /127\.0\.0\.1|localhost/.test(c.base_url) ||
+                (c.provider_type === "volcengine_jimeng" ? (hasAk && hasSk) : hasAk)
+              )
+            );
+          }).length;
+          return [
+          {
+            id: "mediagen",
+            icon: "film",
+            label: "AI 视频 / 生图",
+            badge: readyMgCount > 0 ? `${readyMgCount} 路就绪` : "",
+            ok: readyMgCount > 0,
+          },
+          {
+            id: "tts",
+            icon: "megaphone",
+            label: "AI 配音",
+            badge: scene === "no_tts" ? "原声" : "已开",
+            ok: scene !== "no_tts",
+          },
+          {
+            id: "director",
+            icon: "sparkles",
+            label: "AI 导演",
+            badge: curCh ? "共享" : "",
+            ok: Boolean(curCh),
+          },
+          {
+            id: "render",
+            icon: "settings",
+            label: "渲染与剪映",
+            badge: (settings?.selected_encoder || "").replace(/^h264_/i, "").toUpperCase(),
+            ok: true,
+          },
+        ];
+        })().map(t => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === t.id}
+            className={`rx-setup-tab-btn ${activeTab === t.id ? "active" : ""}`}
+            onClick={() => setActiveTab(t.id)}
+          >
+            <Icon name={t.icon} />
+            <span>{t.label}</span>
+            {t.badge && <em className={t.ok ? "is-ok" : ""}>{t.badge}</em>}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB: AI 配音 (TTS) */}
+      {activeTab === "tts" && (
       <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "10px" } : undefined}>
         <div className="ac-section-title">
-          <span>第一步：选择配音合成方案（点选卡片自动填好最佳参数，原声重制免填 Key）</span>
+          <span>配音合成方案（默认原声重制免填 Key，需要 AI 换声配音再选择渠道）</span>
           {isModal && trReuse.available && scene !== "reuse_transcript" && (
             <button type="button" className="ghost sm" onClick={() => selectScenePreset("reuse_transcript")}>
               <Icon name="sparkles" />
@@ -1050,11 +1269,13 @@ export function RemixSettingsForm({
           </div>
         )}
       </div>
+      )}
 
-      {/* 第二步：AI 导演与复刻拆解模型 */}
-      <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "8px" } : undefined}>
+      {/* TAB: AI 导演与复刻拆解模型 */}
+      {activeTab === "director" && (
+      <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "10px" } : undefined}>
         <div className="ac-section-title">
-          <span>第二步：选择 AI 导演改写、爆款复刻与翻译模型（复用全局共享模型渠道）</span>
+          <span>AI 导演改写、爆款复刻与翻译模型（默认自动复用全局共享渠道，一般无需调整）</span>
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
             {onRefreshSettings && (
               <button type="button" className="ghost sm" disabled={refreshingChannels} onClick={handleRefreshChannels}>
@@ -1125,12 +1346,463 @@ export function RemixSettingsForm({
             />
           </div>
         )}
-      </div>
 
-      {/* 第三步：本地 GPU 硬件编码、剪映联动与资产维护 */}
-      <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "8px" } : undefined}>
+        <details className="collection-advanced">
+          <summary>高级选项：独立指定视觉分析模型（选封面 / 主体居中 / 水印识别）</summary>
+          <div className="collection-advanced-body">
+            <div className="form-field" style={{ margin: 0 }}>
+              <label>视觉模型 ID（留空默认复用上方对话模型）</label>
+              <input
+                value={vlmModel}
+                onChange={e => { markDirty(); setVlmModel(e.target.value); }}
+                placeholder="例如：gpt-4o-mini / qwen-vl-max"
+              />
+            </div>
+          </div>
+        </details>
+      </div>
+      )}
+
+      {/* TAB: AI 生图 / 生视频多渠道 API（极简 3 步填完，高级参数按需展开） */}
+      {activeTab === "mediagen" && (
+      <div
+        ref={mgSectionRef}
+        className={isModal ? "stack" : "ac-section-box"}
+        style={isModal ? { gap: "12px" } : undefined}
+      >
+        <div className="rx-mg-add-bar">
+          <span className="rx-mg-add-lbl">添加渠道：</span>
+          <div className="rx-mg-add-pills">
+            {[
+              { type: "volcengine_jimeng", label: "即梦视觉 (AK/SK)" },
+              { type: "minimax_h3", label: "MiniMax H3" },
+              { type: "volcengine_ark", label: "火山方舟" },
+              { type: "kling", label: "可灵 Kling" },
+              { type: "openai_compatible", label: "聚合中转" },
+            ].map(item => (
+              <button
+                key={item.type}
+                type="button"
+                className="ghost sm rx-compact-btn rx-mg-preset-pill"
+                onClick={() => addMgPresetChannel(item.type)}
+              >
+                <Icon name="plus" />
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {mgChannels.length > 0 ? (
+          <div className="rx-mg-ch-list">
+            {mgChannels.map(ch => {
+              const preset = mgPresets[ch.provider_type] || {};
+              const isOpen = mgActiveId === ch.id;
+              const hasAk = Boolean(ch.api_key_set || ch._apiKey?.trim());
+              const hasSk = Boolean(ch.secret_key_set || ch._secretKey?.trim());
+              const isReady = Boolean(
+                ch.enabled && ch.base_url && (
+                  /127\.0\.0\.1|localhost/.test(ch.base_url) ||
+                  (ch.provider_type === "volcengine_jimeng" ? (hasAk && hasSk) : hasAk)
+                )
+              );
+              const testRes = mgTestMap[ch.id];
+              const isDefV = mgDefVideoId === ch.id;
+              const isDefI = mgDefImageId === ch.id;
+              const presetVModels = preset.video_models || [];
+              const isCustomVModel = Boolean(mgCustomModelIds[ch.id]) || (Boolean(ch.default_video_model) && !presetVModels.some(m => m.id === ch.default_video_model));
+              const needsSecret = ch.provider_type === "volcengine_jimeng" || ch.provider_type === "kling";
+              return (
+                <div key={ch.id} className={`rx-mg-ch-card ${isOpen ? "is-open" : ""}`}>
+                  <div className="rx-mg-ch-head" onClick={() => setMgActiveId(isOpen ? "" : ch.id)}>
+                    <div className="rx-mg-ch-meta">
+                      <span className={`rx-mini-dot ${isReady ? "is-ok" : ""}`} />
+                      <b>{ch.name || ch.id}</b>
+                      {ch.default_video_model && <span className="rx-meta-chip is-accent">{ch.default_video_model}</span>}
+                      {isDefV && <span className="rx-meta-chip is-gold">默认主力</span>}
+                      {!isReady && <span className="rx-meta-chip">待填密钥</span>}
+                    </div>
+                    <div className="rx-mg-ch-acts" onClick={e => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="ghost sm rx-compact-btn"
+                        disabled={mgTestingId === ch.id}
+                        onClick={() => handleTestMgChannel(ch)}
+                        title="只做鉴权连通校验，不发起生视频、不扣费"
+                      >
+                        <Icon name="bolt" />
+                        <span>{mgTestingId === ch.id ? "检测中…" : "测通"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost sm rx-compact-btn"
+                        onClick={() => setMgActiveId(isOpen ? "" : ch.id)}
+                      >
+                        <span>{isOpen ? "收起" : "配置"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost sm danger rx-compact-btn"
+                        onClick={() => removeMgChannel(ch.id)}
+                        title="删除此渠道"
+                      >
+                        <Icon name="trash" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {testRes && (
+                    <div className={`rx-mg-test-inline ${testRes.ok ? "ok" : "err"}`}>
+                      <b>{testRes.ok ? "✓" : "✗"}</b>
+                      <span>{testRes.message || testRes.error}</span>
+                      {testRes.latency_ms ? <em>{testRes.latency_ms}ms</em> : null}
+                    </div>
+                  )}
+
+                  {isOpen && (
+                    <div className="rx-mg-ch-body stack" style={{ gap: "10px" }}>
+                      {/* 核心必填区：一眼看清只要填 2~3 项即可出片 */}
+                      {ch.provider_type === "openai_compatible" && (
+                        <div className="form-field" style={{ margin: 0 }}>
+                          <label>中转站接口地址（Base URL）</label>
+                          <input
+                            value={ch.base_url || ""}
+                            onChange={e => patchMgChannel(ch.id, d => { d.base_url = e.target.value; return d; })}
+                            placeholder="例如：https://api.your-relay.com/v1"
+                          />
+                        </div>
+                      )}
+
+                      <div className="form-grid" style={{ margin: 0 }}>
+                        <div className="form-field" style={{ margin: 0 }}>
+                          <label>
+                            {ch.provider_type === "volcengine_jimeng"
+                              ? "Access Key ID (AKLT...)"
+                              : ch.provider_type === "kling"
+                                ? "Access Key（或中转 Token）"
+                                : "API Key"}
+                            {ch.api_key_set && !ch._clearKey && <span className="rx-key-saved-tag">已保存</span>}
+                          </label>
+                          <div className="input-affix">
+                            <input
+                              type={ch._showKey ? "text" : "password"}
+                              value={ch._apiKey || ""}
+                              onChange={e => patchMgChannel(ch.id, d => { d._apiKey = e.target.value; d._clearKey = false; return d; })}
+                              placeholder={ch.api_key_set ? "已安全保存（留空保持不变）" : "粘贴密钥"}
+                              autoComplete="new-password"
+                            />
+                            <button
+                              type="button"
+                              className="input-action"
+                              onClick={() => patchMgChannel(ch.id, d => { d._showKey = !d._showKey; return d; })}
+                              aria-label="切换密钥可见性"
+                            >
+                              <Icon name={ch._showKey ? "eye-off" : "eye"} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {needsSecret ? (
+                          <div className="form-field" style={{ margin: 0 }}>
+                            <label>
+                              {ch.provider_type === "volcengine_jimeng" ? "Secret Access Key" : "Secret Key（中转可留空）"}
+                              {ch.secret_key_set && !ch._clearSecret && <span className="rx-key-saved-tag">已保存</span>}
+                            </label>
+                            <div className="input-affix">
+                              <input
+                                type={ch._showSecret ? "text" : "password"}
+                                value={ch._secretKey || ""}
+                                onChange={e => patchMgChannel(ch.id, d => { d._secretKey = e.target.value; d._clearSecret = false; return d; })}
+                                placeholder={ch.secret_key_set ? "已安全保存（留空保持不变）" : "粘贴 Secret Key"}
+                                autoComplete="new-password"
+                              />
+                              <button
+                                type="button"
+                                className="input-action"
+                                onClick={() => patchMgChannel(ch.id, d => { d._showSecret = !d._showSecret; return d; })}
+                                aria-label="切换 Secret Key 可见性"
+                              >
+                                <Icon name={ch._showSecret ? "eye-off" : "eye"} />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="form-field" style={{ margin: 0 }}>
+                            <label>默认视频模型</label>
+                            <SelectBox
+                              full
+                              value={isCustomVModel ? "__custom__" : (ch.default_video_model || "")}
+                              onChange={val => {
+                                if (val === "__custom__") {
+                                  setMgCustomModelIds(prev => ({ ...prev, [ch.id]: true }));
+                                } else {
+                                  setMgCustomModelIds(prev => ({ ...prev, [ch.id]: false }));
+                                  patchMgChannel(ch.id, d => { d.default_video_model = val; return d; });
+                                }
+                              }}
+                              options={[
+                                ...presetVModels.map(m => ({ value: m.id, label: m.label })),
+                                { value: "__custom__", label: "手动输入自定义模型 ID…" },
+                              ]}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {needsSecret && (
+                        <div className="form-grid" style={{ margin: 0 }}>
+                          <div className="form-field" style={{ margin: 0 }}>
+                            <label>默认视频模型</label>
+                            <SelectBox
+                              full
+                              value={isCustomVModel ? "__custom__" : (ch.default_video_model || "")}
+                              onChange={val => {
+                                if (val === "__custom__") {
+                                  setMgCustomModelIds(prev => ({ ...prev, [ch.id]: true }));
+                                } else {
+                                  setMgCustomModelIds(prev => ({ ...prev, [ch.id]: false }));
+                                  patchMgChannel(ch.id, d => { d.default_video_model = val; return d; });
+                                }
+                              }}
+                              options={[
+                                ...presetVModels.map(m => ({ value: m.id, label: m.label })),
+                                { value: "__custom__", label: "手动输入自定义模型 ID…" },
+                              ]}
+                            />
+                          </div>
+                          {isCustomVModel ? (
+                            <div className="form-field" style={{ margin: 0 }}>
+                              <label>自定义模型 ID</label>
+                              <input
+                                value={ch.default_video_model || ""}
+                                onChange={e => patchMgChannel(ch.id, d => { d.default_video_model = e.target.value; return d; })}
+                                placeholder="例如：jimeng_t2v_v30 / kling-v3"
+                              />
+                            </div>
+                          ) : (
+                            <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "flex-end", gap: "8px", paddingBottom: "2px" }}>
+                              <button
+                                type="button"
+                                className={`ghost sm rx-compact-btn ${isDefV ? "is-on" : ""}`}
+                                onClick={() => { markDirty(); setMgDefVideoId(ch.id); }}
+                              >
+                                <span>{isDefV ? "✓ 默认生视频渠道" : "设为默认视频"}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {!needsSecret && isCustomVModel && (
+                        <div className="form-field" style={{ margin: 0 }}>
+                          <label>手动输入自定义视频模型 ID</label>
+                          <input
+                            value={ch.default_video_model || ""}
+                            onChange={e => patchMgChannel(ch.id, d => { d.default_video_model = e.target.value; return d; })}
+                            placeholder="例如：MiniMax-H3 / doubao-seedance-2-0-260128 / sora-2"
+                          />
+                        </div>
+                      )}
+
+                      {/* 折叠低频高级选项，保持主配置区清爽易读 */}
+                      <details className="rx-mg-adv-details">
+                        <summary>高级参数（生图模型 / 接口地址 / 默认画质时长 / 代理 / 自定义路径）</summary>
+                        <div className="stack" style={{ gap: "9px", paddingTop: "10px" }}>
+                          <div className="form-grid" style={{ margin: 0 }}>
+                            <div className="form-field" style={{ margin: 0 }}>
+                              <label>渠道显示名称</label>
+                              <input
+                                value={ch.name || ""}
+                                onChange={e => patchMgChannel(ch.id, d => { d.name = e.target.value; return d; })}
+                                placeholder="例如：即梦主力通道"
+                              />
+                            </div>
+                            <div className="form-field" style={{ margin: 0 }}>
+                              <label>默认生图模型（关键帧 / 垫图）</label>
+                              <input
+                                value={ch.default_image_model || ""}
+                                onChange={e => patchMgChannel(ch.id, d => { d.default_image_model = e.target.value; return d; })}
+                                placeholder="如 jimeng_t2i_v30 / image-01"
+                              />
+                            </div>
+                          </div>
+
+                          {ch.provider_type !== "openai_compatible" && (
+                            <div className="form-field" style={{ margin: 0 }}>
+                              <div className="rx-field-head">
+                                <label style={{ whiteSpace: "nowrap" }}>API Base URL</label>
+                                {Array.isArray(preset.alt_base_urls) && preset.alt_base_urls.length > 1 && (
+                                  <div style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap" }}>
+                                    {preset.alt_base_urls.map(u => (
+                                      <button
+                                        key={u}
+                                        type="button"
+                                        className="rx-text-action"
+                                        onClick={() => patchMgChannel(ch.id, d => { d.base_url = u; return d; })}
+                                      >
+                                        {u.replace(/^https?:\/\//, "").split("/")[0]}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                              <input
+                                value={ch.base_url || ""}
+                                onChange={e => patchMgChannel(ch.id, d => { d.base_url = e.target.value; return d; })}
+                                placeholder={preset.default_base_url || "https://..."}
+                              />
+                            </div>
+                          )}
+
+                          <div className="form-grid" style={{ margin: 0 }}>
+                            <div className="form-field" style={{ margin: 0 }}>
+                              <label>默认画质 / 时长 / 协议模式</label>
+                              <div style={{ display: "grid", gridTemplateColumns: "1fr 82px 1fr", gap: "6px" }}>
+                                <SelectBox
+                                  full
+                                  value={ch.default_resolution || ""}
+                                  onChange={val => patchMgChannel(ch.id, d => { d.default_resolution = val; return d; })}
+                                  options={[
+                                    { value: "", label: "默认画质" },
+                                    ...(preset.resolutions || ["720P", "768P", "1080P", "2K", "pro", "std"]).map(r => ({ value: r, label: r })),
+                                  ]}
+                                />
+                                <SelectBox
+                                  full
+                                  value={String(ch.default_duration || 5)}
+                                  onChange={val => patchMgChannel(ch.id, d => { d.default_duration = Number(val); return d; })}
+                                  options={[4, 5, 6, 8, 10, 12, 15].map(s => ({ value: String(s), label: `${s}s` }))}
+                                />
+                                <SelectBox
+                                  full
+                                  value={ch.api_variant || "auto"}
+                                  onChange={val => patchMgChannel(ch.id, d => { d.api_variant = val; return d; })}
+                                  options={
+                                    ch.provider_type === "minimax_h3"
+                                      ? [
+                                          { value: "auto", label: "自动 (H3→v2)" },
+                                          { value: "v2", label: "强制 H3 v2" },
+                                          { value: "v1", label: "强制 v1" },
+                                        ]
+                                      : ch.provider_type === "openai_compatible"
+                                        ? [
+                                            { value: "auto", label: "自动探测" },
+                                            { value: "videos_generations", label: "/videos/generations" },
+                                            { value: "openai_videos", label: "/v1/videos" },
+                                            { value: "custom", label: "自定义路径…" },
+                                          ]
+                                        : [{ value: "auto", label: "官方标准" }]
+                                  }
+                                />
+                              </div>
+                            </div>
+                            <div className="form-field" style={{ margin: 0 }}>
+                              <label>网络代理</label>
+                              <SelectBox
+                                full
+                                value={ch.proxy_mode || "direct"}
+                                onChange={val => patchMgChannel(ch.id, d => { d.proxy_mode = val; return d; })}
+                                options={[
+                                  { value: "direct", label: "本机直连（国内官方推荐）" },
+                                  { value: "system", label: `跟随系统代理${settings?.system_proxy_detected ? ` (${settings.system_proxy_detected})` : ""}` },
+                                  { value: "custom", label: "自定义代理" },
+                                ]}
+                              />
+                            </div>
+                          </div>
+
+                          {ch.provider_type === "openai_compatible" && ch.api_variant === "custom" && (
+                            <div className="form-grid" style={{ margin: 0 }}>
+                              <div className="form-field" style={{ margin: 0 }}>
+                                <label>自定义提交路径</label>
+                                <input
+                                  value={ch.submit_path || ""}
+                                  onChange={e => patchMgChannel(ch.id, d => { d.submit_path = e.target.value; return d; })}
+                                  placeholder="/v1/videos/generations"
+                                />
+                              </div>
+                              <div className="form-field" style={{ margin: 0 }}>
+                                <label>自定义轮询路径（含 {"{task_id}"}）</label>
+                                <input
+                                  value={ch.poll_path || ""}
+                                  onChange={e => patchMgChannel(ch.id, d => { d.poll_path = e.target.value; return d; })}
+                                  placeholder="/v1/videos/generations/{task_id}"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {ch.proxy_mode === "custom" && (
+                            <div className="form-field" style={{ margin: 0 }}>
+                              <label>自定义代理地址</label>
+                              <input
+                                value={ch.proxy_url || ""}
+                                onChange={e => patchMgChannel(ch.id, d => { d.proxy_url = e.target.value; return d; })}
+                                placeholder="http://127.0.0.1:7890"
+                              />
+                            </div>
+                          )}
+
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+                            <div style={{ display: "flex", gap: "14px", flexWrap: "wrap" }}>
+                              <label className="rx-inline-switch">
+                                <input
+                                  type="checkbox"
+                                  checked={ch.enabled !== false}
+                                  onChange={e => patchMgChannel(ch.id, d => { d.enabled = e.target.checked; return d; })}
+                                />
+                                <span>启用渠道</span>
+                              </label>
+                              {preset.supports_audio !== false && (
+                                <label className="rx-inline-switch">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(ch.default_generate_audio)}
+                                    onChange={e => patchMgChannel(ch.id, d => { d.default_generate_audio = e.target.checked; return d; })}
+                                  />
+                                  <span>默认生成原生音效/对白</span>
+                                </label>
+                              )}
+                            </div>
+                            <div style={{ display: "flex", gap: "6px" }}>
+                              <button
+                                type="button"
+                                className={`ghost sm rx-compact-btn ${isDefV ? "is-on" : ""}`}
+                                onClick={() => { markDirty(); setMgDefVideoId(ch.id); }}
+                              >
+                                <span>{isDefV ? "✓ 默认生视频" : "设为默认视频"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={`ghost sm rx-compact-btn ${isDefI ? "is-on" : ""}`}
+                                onClick={() => { markDirty(); setMgDefImageId(ch.id); }}
+                              >
+                                <span>{isDefI ? "✓ 默认生图" : "设为默认生图"}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </details>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rx-mg-empty-guide">
+            <b>三步接入 AI 视频生成（即梦 / 可灵 / MiniMax H3 / 聚合中转）</b>
+            <p>① 点击上方任一平台按钮添加渠道 → ② 填入 API Key（即梦视觉/可灵填 AK & SK）并选默认模型 → ③ 点「测通」后保存，即可在分镜台本与 API 画布中一键生成视频。</p>
+          </div>
+        )}
+      </div>
+      )}
+
+      {/* TAB: 本地 GPU 硬件编码、剪映联动与资产维护 */}
+      {activeTab === "render" && (
+      <div className={isModal ? "stack" : "ac-section-box"} style={isModal ? { gap: "10px" } : undefined}>
         <div className="ac-section-title">
-          <span>第三步：本地 GPU 硬件加速、剪映草稿联动与资产维护（已探测：{hwList.join(" / ")}）</span>
+          <span>本地 GPU 硬件加速、剪映草稿联动与目录维护（已探测：{hwList.join(" / ")}）</span>
           {!isModal && (
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
               {onOpenBrandKits && (
@@ -1188,38 +1860,19 @@ export function RemixSettingsForm({
               )}
             </div>
           </div>
+          <div className="form-field" style={{ margin: 0 }}>
+            <label>二创成片默认输出目录</label>
+            <input
+              value={outputDir}
+              onChange={e => { markDirty(); setOutputDir(e.target.value); }}
+              placeholder="media/remix"
+            />
+          </div>
         </div>
       </div>
-
-      {!isModal && (
-        <details className="collection-advanced">
-          <summary>高级选项（成片归档目录 / 智能选封与去水印视觉模型覆盖，一般无需修改）</summary>
-          <div className="collection-advanced-body stack">
-            <div className="form-grid">
-              <div className="form-field" style={{ margin: 0 }}>
-                <label>二创成片默认输出目录</label>
-                <input
-                  value={outputDir}
-                  onChange={e => { markDirty(); setOutputDir(e.target.value); }}
-                  placeholder="media/remix"
-                />
-                <div className="field-help">所有成片、5 秒预演样片与剪映工程包归档位置（相对项目根目录或绝对路径）。</div>
-              </div>
-              <div className="form-field" style={{ margin: 0 }}>
-                <label>AI 选封面帧 / 主体居中 / 水印识别 视觉模型覆盖（可选）</label>
-                <input
-                  value={vlmModel}
-                  onChange={e => { markDirty(); setVlmModel(e.target.value); }}
-                  placeholder="留空默认复用第二步 AI 导演所选多模态模型"
-                />
-                <div className="field-help">仅在第二步使用纯文本模型（如 deepseek-chat）但仍需画面视觉分析时单独指定（如 gpt-4o-mini）。</div>
-              </div>
-            </div>
-          </div>
-        </details>
       )}
 
-      {testResult && (
+      {testResult && activeTab === "tts" && (
         <div className={`rx-test-banner ${testResult.ok ? "ok" : "err"}`} role="status">
           <div>
             <b>{testResult.ok ? "✓ 连通正常" : "✗ 检测未通过"}</b>
@@ -1257,7 +1910,7 @@ export function RemixSettingsForm({
   return (
     <form className="mx-modal-card rx-setup-modal" onSubmit={handleSave}>
       <div className="mx-modal-head">
-        <h3><Icon name="film" /> 视频二创配音与引擎极速配置</h3>
+        <h3><Icon name="settings" /> 视频二创引擎配置中心</h3>
         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
           <button
             type="button"
@@ -1279,10 +1932,16 @@ export function RemixSettingsForm({
       {formBody}
 
       <div className="mx-modal-foot">
-        <button type="button" className="ghost" disabled={testing || saving} onClick={handleAudition}>
-          <Icon name="play" />
-          <span>{testing ? "正在合成试听…" : (scene === "no_tts" ? "检查环境状态" : "合成一句并当场试听")}</span>
-        </button>
+        {activeTab === "tts" ? (
+          <button type="button" className="ghost" disabled={testing || saving} onClick={handleAudition}>
+            <Icon name="play" />
+            <span>{testing ? "正在合成试听…" : (scene === "no_tts" ? "检查环境状态" : "合成一句试听")}</span>
+          </button>
+        ) : (
+          <span className="mut" style={{ fontSize: "12px" }}>
+            {activeTab === "mediagen" ? "点击渠道右上角「测通」免扣费验证 Key，最后点右侧保存" : "修改后点击右侧保存即全局生效"}
+          </span>
+        )}
         <div style={{ display: "flex", gap: "8px", marginLeft: "auto" }}>
           <button type="button" className="ghost" disabled={saving} onClick={onClose}>取消</button>
           <button type="submit" disabled={saving}>
@@ -1307,6 +1966,7 @@ export function RemixQuickSetupModal({
   settings,
   onSaved,
   promptReason = "",
+  initialFocus = "",
   onSwitchOriginalAndRender = null,
 }) {
   useEffect(() => {
@@ -1337,6 +1997,7 @@ export function RemixQuickSetupModal({
         onSaved={onSaved}
         onClose={onClose}
         promptReason={promptReason}
+        initialFocus={initialFocus}
         onSwitchOriginalAndRender={onSwitchOriginalAndRender}
       />
     </div>,

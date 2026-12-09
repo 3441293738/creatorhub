@@ -17,7 +17,7 @@ from sqlmodel import select
 
 from app.agent.privacy import redact
 from app.db import get_session
-from app.models import ContentTranscript, RemixJob, RemixProject
+from app.models import ContentTranscript, RemixGenTask, RemixJob, RemixProject
 from app.progress_hub import progress_hub, run_in_io_pool, run_in_media_pool
 from app.services import contents as contents_service
 from app.services import share_downloads as share_downloads_service
@@ -31,6 +31,7 @@ from ..remix.config import (
     VIDEO_EXTS,
     BrandKit,
     CustomVoiceItem,
+    MediaGenChannelUpdate,
     RemixRecipe,
     RemixSettingsUpdate,
     all_brand_kits,
@@ -38,6 +39,7 @@ from ..remix.config import (
     find_recipe,
     get_remix_settings,
     public_remix_settings,
+    resolve_runtime_mediagen_channel,
     resolve_runtime_tts,
     save_remix_settings,
     validate_local_media_path,
@@ -483,6 +485,12 @@ def _resolve_project_primary_source(proj: RemixProject, scene_id: str = "") -> P
         sc = next((s for s in spec.scenes if s.id == scene_id), None)
         if sc and sc.visual.source_path:
             candidate_raw = sc.visual.source_path
+    if not candidate_raw:
+        # 优先取第一段真实视频/图片（跳过 0 素材占位种子图），确保回写 AI 视频后左侧舞台直接播放真实画面
+        for sc in spec.scenes:
+            if sc.visual.source_path and "replicated_seeds" not in str(sc.visual.source_path).replace("\\", "/"):
+                candidate_raw = sc.visual.source_path
+                break
     if not candidate_raw:
         for sc in spec.scenes:
             if sc.visual.source_path:
@@ -2182,3 +2190,465 @@ async def fission_project_hooks_endpoint(project_id: int, body: FissionHooksIn |
         ],
         "created_projects": created_projects,
     }
+
+
+# ─────────────────── AI 生图 / 生视频多渠道 API（即梦 / 可灵 / MiniMax H3 / 聚合中转）与节点画布 ───────────────────
+
+class MediaGenTestChannelIn(BaseModel):
+    channel_id: str = ""
+    channel: MediaGenChannelUpdate | None = None
+
+
+@router.post("/api/remix/mediagen/test-channel")
+async def test_mediagen_channel_endpoint(body: MediaGenTestChannelIn):
+    from ..remix.mediagen import test_mediagen_channel
+
+    try:
+        ch = resolve_runtime_mediagen_channel(
+            body.channel_id,
+            draft_channel=body.channel,
+        )
+    except ValidationError as exc:
+        raise _validation_http_error(exc) from None
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    return await test_mediagen_channel(ch)
+
+
+class MediaGenOptimizePromptIn(BaseModel):
+    shot_guide: str = ""
+    narration_text: str = ""
+    role: str = ""
+    style_hint: str = ""
+    provider_type: str = "minimax_h3"
+    kind: str = "video"
+    has_ref_image: bool = False
+    aspect_ratio: str = "9:16"
+    duration_sec: int = PydanticField(default=5, ge=2, le=30)
+
+
+@router.post("/api/remix/mediagen/optimize-prompt")
+async def optimize_mediagen_prompt_endpoint(body: MediaGenOptimizePromptIn):
+    from ..remix.mediagen import optimize_mediagen_prompt
+
+    eff_kind = "image" if body.kind == "image" else "video"
+    res = await optimize_mediagen_prompt(
+        shot_guide=body.shot_guide,
+        narration_text=body.narration_text,
+        role=body.role,
+        style_hint=body.style_hint,
+        provider_type=body.provider_type,
+        kind=eff_kind,  # type: ignore[arg-type]
+        has_ref_image=body.has_ref_image,
+        aspect_ratio=body.aspect_ratio,
+        duration_sec=body.duration_sec,
+    )
+    return {"ok": True, **res}
+
+
+@router.post("/api/remix/mediagen/upload-ref")
+async def upload_mediagen_ref_endpoint(
+    file: UploadFile = File(...),
+    role: str = Form("image_ref"),
+):
+    """上传角色参考图、首尾帧图或 H3 多模态参考视频/音频到本地受信任目录。"""
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in ALLOWED_MEDIA_EXTS:
+        raise HTTPException(400, f"不支持的参考素材格式：{file.filename or ext}")
+    ref_dir = REMIX_UPLOAD_DIR / "refs"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"ref_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{ext}"
+    dest = ref_dir / safe_name
+    total = 0
+    try:
+        with dest.open("wb") as out_fh:
+            while chunk := await file.read(1 << 20):
+                total += len(chunk)
+                if total > 128 * 1024 * 1024:
+                    raise HTTPException(413, "单个参考素材不能超过 128 MB")
+                await run_in_io_pool(_write_chunk, out_fh, chunk)
+        if total <= 0:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(400, "上传的文件内容为空")
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+    resolved = str(dest.resolve())
+    inferred_role = role
+    if ext in VIDEO_EXTS:
+        inferred_role = "video_ref"
+    elif ext in AUDIO_EXTS:
+        inferred_role = "audio_ref"
+    elif role not in {"first_frame", "last_frame", "image_ref", "subject_ref"}:
+        inferred_role = "image_ref"
+
+    return {
+        "ok": True,
+        "role": inferred_role,
+        "path": resolved,
+        "name": file.filename or safe_name,
+        "preview_url": f"/api/remix/mediagen/ref-media?path={quote(resolved)}",
+    }
+
+
+@router.get("/api/remix/mediagen/ref-media")
+async def get_mediagen_ref_media_endpoint(path: str = Query(..., min_length=1)):
+    try:
+        valid = validate_local_media_path(path, allowed_exts=ALLOWED_MEDIA_EXTS, label="参考素材")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return FileResponse(str(valid), headers={"Cache-Control": "private, max-age=3600"})
+
+
+class ExtractTailIn(BaseModel):
+    video_path: str = PydanticField(min_length=1, max_length=1024)
+
+
+@router.post("/api/remix/mediagen/extract-tail")
+async def extract_mediagen_tail_endpoint(body: ExtractTailIn):
+    from ..remix.mediagen import MediaGenError, extract_tail_frame_for_video
+
+    try:
+        tail_p = await extract_tail_frame_for_video(body.video_path)
+    except (ValueError, MediaGenError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    resolved = str(tail_p.resolve())
+    return {
+        "ok": True,
+        "path": resolved,
+        "preview_url": f"/api/remix/mediagen/ref-media?path={quote(resolved)}",
+    }
+
+
+class MediaGenSubmitIn(BaseModel):
+    project_id: int = 0
+    scene_id: str = ""
+    node_id: str = ""
+    kind: str = "video"          # video | image
+    channel_id: str = ""
+    model: str = ""
+    prompt: str = PydanticField(min_length=1, max_length=2500)
+    negative_prompt: str = PydanticField(default="", max_length=800)
+    aspect_ratio: str = "9:16"
+    duration_sec: int = PydanticField(default=5, ge=2, le=30)
+    resolution: str = ""
+    generate_audio: bool = False
+    ref_inputs: list[dict[str, Any]] = PydanticField(default_factory=list, max_length=12)
+    force_regenerate: bool = False
+    auto_apply_scene: bool = False
+
+
+@router.post("/api/remix/mediagen/generate", status_code=202)
+async def submit_mediagen_task_endpoint(body: MediaGenSubmitIn):
+    from ..remix.mediagen import MediaGenError, enqueue_mediagen_task
+
+    eff_kind = "image" if body.kind == "image" else "video"
+    try:
+        task = await enqueue_mediagen_task(
+            project_id=body.project_id,
+            scene_id=body.scene_id,
+            node_id=body.node_id,
+            kind=eff_kind,  # type: ignore[arg-type]
+            channel_id=body.channel_id,
+            model=body.model,
+            prompt=body.prompt,
+            negative_prompt=body.negative_prompt,
+            aspect_ratio=body.aspect_ratio,
+            duration_sec=body.duration_sec,
+            resolution=body.resolution,
+            generate_audio=body.generate_audio,
+            ref_inputs=body.ref_inputs,
+            force_regenerate=body.force_regenerate,
+            auto_apply_scene=body.auto_apply_scene,
+        )
+        return {"ok": True, "task": task}
+    except (ValueError, MediaGenError) as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+class BatchSceneGenIn(BaseModel):
+    scene_ids: list[str] = PydanticField(default_factory=list, max_length=24)
+    kind: str = "video"
+    channel_id: str = ""
+    model: str = ""
+    duration_sec: int = PydanticField(default=5, ge=2, le=30)
+    resolution: str = ""
+    generate_audio: bool = False
+    style_hint: str = ""
+    optimize_prompts: bool = True
+    ref_inputs: list[dict[str, Any]] = PydanticField(default_factory=list, max_length=12)
+    auto_apply_scene: bool = True
+    force_regenerate: bool = False
+
+
+@router.post("/api/remix/projects/{project_id:int}/mediagen/batch", status_code=202)
+async def batch_project_mediagen_endpoint(project_id: int, body: BatchSceneGenIn):
+    """用户显式确认后，批量为选定分镜发起 AI 生视频/生图任务并自动回填分镜。"""
+    from ..remix.mediagen import MediaGenError, enqueue_mediagen_task, optimize_mediagen_prompt
+
+    with get_session() as session:
+        proj = session.get(RemixProject, project_id)
+        if not proj:
+            raise HTTPException(404, "二创工程不存在")
+        spec = RemixSpec.model_validate_json(proj.spec_json or "{}")
+
+    eff_kind = "image" if body.kind == "image" else "video"
+    try:
+        ch = resolve_runtime_mediagen_channel(body.channel_id, kind=eff_kind)  # type: ignore[arg-type]
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+    selected_set = set(body.scene_ids or [])
+    target_scenes = [
+        sc for sc in spec.scenes
+        if sc.enabled and (not selected_set or sc.id in selected_set)
+    ][:16]
+    if not target_scenes:
+        raise HTTPException(400, "没有可生成的启用分镜")
+
+    created_tasks: list[dict[str, Any]] = []
+    for sc in target_scenes:
+        span_sec = max(4, min(15, int(round(max(2.0, sc.visual.end_sec - sc.visual.start_sec)))))
+        eff_dur = body.duration_sec or span_sec
+        base_prompt = (sc.visual.gen_meta or {}).get("prompt") or sc.visual.shot_guide or sc.narration.text or sc.label
+        if body.optimize_prompts:
+            opt = await optimize_mediagen_prompt(
+                shot_guide=sc.visual.shot_guide,
+                narration_text=sc.narration.text,
+                role=sc.label,
+                style_hint=body.style_hint,
+                provider_type=ch.provider_type,
+                kind=eff_kind,  # type: ignore[arg-type]
+                has_ref_image=bool(body.ref_inputs),
+                aspect_ratio=spec.canvas.aspect,
+                duration_sec=eff_dur,
+            )
+            prompt_txt = opt.get("prompt") or base_prompt
+        else:
+            prompt_txt = f"{base_prompt}。{body.style_hint}".strip("。") if body.style_hint else base_prompt
+
+        try:
+            task = await enqueue_mediagen_task(
+                project_id=project_id,
+                scene_id=sc.id,
+                kind=eff_kind,  # type: ignore[arg-type]
+                channel_id=ch.id,
+                model=body.model,
+                prompt=prompt_txt,
+                aspect_ratio=spec.canvas.aspect,
+                duration_sec=eff_dur,
+                resolution=body.resolution,
+                generate_audio=body.generate_audio,
+                ref_inputs=body.ref_inputs,
+                force_regenerate=body.force_regenerate,
+                auto_apply_scene=body.auto_apply_scene,
+            )
+            created_tasks.append(task)
+        except (ValueError, MediaGenError) as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    return {"ok": True, "count": len(created_tasks), "tasks": created_tasks}
+
+
+@router.get("/api/remix/mediagen/tasks")
+async def list_mediagen_tasks_endpoint(
+    project_id: int = Query(default=0, ge=0),
+    scene_id: str = "",
+    node_id: str = "",
+    kind: str = "",
+    limit: int = Query(default=60, ge=1, le=200),
+):
+    from ..remix.mediagen import serialize_gen_task
+
+    with get_session() as session:
+        stmt = select(RemixGenTask)
+        if project_id > 0:
+            stmt = stmt.where(RemixGenTask.project_id == project_id)
+        if scene_id.strip():
+            stmt = stmt.where(RemixGenTask.scene_id == scene_id.strip())
+        if node_id.strip():
+            stmt = stmt.where(RemixGenTask.node_id == node_id.strip())
+        if kind.strip() in {"video", "image"}:
+            stmt = stmt.where(RemixGenTask.kind == kind.strip())
+        rows = list(session.exec(stmt.order_by(RemixGenTask.id.desc()).limit(limit)).all())
+    return {"items": [serialize_gen_task(r) for r in rows]}
+
+
+@router.get("/api/remix/mediagen/tasks/{task_id:int}")
+async def get_mediagen_task_endpoint(task_id: int):
+    from ..remix.mediagen import serialize_gen_task
+
+    with get_session() as session:
+        row = session.get(RemixGenTask, task_id)
+        if not row:
+            raise HTTPException(404, "生成任务不存在")
+        return serialize_gen_task(row)
+
+
+@router.post("/api/remix/mediagen/tasks/{task_id:int}/cancel")
+async def cancel_mediagen_task_endpoint(task_id: int):
+    from ..remix.mediagen import cancel_mediagen_task
+
+    try:
+        return {"ok": True, "task": cancel_mediagen_task(task_id)}
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
+@router.post("/api/remix/mediagen/tasks/{task_id:int}/refresh")
+async def refresh_mediagen_task_endpoint(task_id: int, auto_apply_scene: bool = Query(default=False)):
+    from ..remix.mediagen import MediaGenError, refresh_mediagen_task
+
+    try:
+        task = await refresh_mediagen_task(task_id, auto_apply_scene=auto_apply_scene)
+        return {"ok": True, "task": task}
+    except (ValueError, MediaGenError) as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+class ApplyGenTaskIn(BaseModel):
+    project_id: int
+    scene_id: str = PydanticField(min_length=1, max_length=64)
+    use_native_audio: bool | None = None
+
+
+@router.post("/api/remix/mediagen/tasks/{task_id:int}/apply")
+async def apply_mediagen_task_endpoint(task_id: int, body: ApplyGenTaskIn):
+    from ..remix.mediagen import apply_gentask_to_scene
+
+    try:
+        proj = apply_gentask_to_scene(
+            project_id=body.project_id,
+            scene_id=body.scene_id,
+            task_id=task_id,
+            use_native_audio=body.use_native_audio,
+        )
+        return {"ok": True, "project": proj}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.delete("/api/remix/mediagen/tasks/{task_id:int}")
+async def delete_mediagen_task_endpoint(task_id: int, clean_files: bool = Query(default=False)):
+    with get_session() as session:
+        row = session.get(RemixGenTask, task_id)
+        if not row:
+            raise HTTPException(404, "生成任务不存在")
+        paths = [row.output_path, row.thumb_path, row.tail_frame_path] if clean_files else []
+        session.delete(row)
+        session.commit()
+    if clean_files:
+        for p_str in paths:
+            if not p_str:
+                continue
+            try:
+                p = Path(p_str)
+                if p.is_file() and "generated" in str(p).replace("\\", "/"):
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return {"ok": True, "deleted": task_id}
+
+
+@router.get("/api/remix/mediagen/tasks/{task_id:int}/media")
+async def stream_mediagen_task_media_endpoint(task_id: int):
+    with get_session() as session:
+        row = session.get(RemixGenTask, task_id)
+        if not row or not row.output_path:
+            raise HTTPException(404, "生成文件不存在")
+        p = Path(row.output_path)
+    if not p.is_file():
+        raise HTTPException(404, "本地生成文件已移除")
+    return FileResponse(str(p), headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/remix/mediagen/tasks/{task_id:int}/thumb")
+async def stream_mediagen_task_thumb_endpoint(task_id: int):
+    with get_session() as session:
+        row = session.get(RemixGenTask, task_id)
+        if not row:
+            raise HTTPException(404, "生成任务不存在")
+        target = row.thumb_path or (row.output_path if row.kind == "image" else "")
+    if not target or not Path(target).is_file():
+        raise HTTPException(404, "缩略图不存在")
+    return FileResponse(str(target), headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/remix/mediagen/tasks/{task_id:int}/tail-frame")
+async def stream_mediagen_task_tail_endpoint(task_id: int):
+    with get_session() as session:
+        row = session.get(RemixGenTask, task_id)
+        if not row or not row.tail_frame_path:
+            raise HTTPException(404, "尾帧图不存在")
+        target = row.tail_frame_path
+    if not Path(target).is_file():
+        raise HTTPException(404, "本地尾帧图不存在")
+    return FileResponse(str(target), headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/remix/projects/{project_id:int}/canvas")
+async def get_project_canvas_endpoint(project_id: int, rebuild: bool = Query(default=False)):
+    from ..remix.mediagen import build_default_canvas_graph_from_spec, serialize_gen_task
+
+    with get_session() as session:
+        proj = session.get(RemixProject, project_id)
+        if not proj:
+            raise HTTPException(404, "二创工程不存在")
+        spec = RemixSpec.model_validate_json(proj.spec_json or "{}")
+        tasks = list(
+            session.exec(
+                select(RemixGenTask)
+                .where(RemixGenTask.project_id == project_id)
+                .order_by(RemixGenTask.id.desc())
+                .limit(120)
+            ).all()
+        )
+        saved_graph = {}
+        if not rebuild and getattr(proj, "canvas_graph_json", ""):
+            try:
+                parsed = json.loads(proj.canvas_graph_json or "{}")
+                if isinstance(parsed, dict) and isinstance(parsed.get("nodes"), list) and parsed["nodes"]:
+                    saved_graph = parsed
+            except Exception:
+                saved_graph = {}
+        if not saved_graph:
+            saved_graph = build_default_canvas_graph_from_spec(proj, spec, tasks)
+            proj.canvas_graph_json = json.dumps(saved_graph, ensure_ascii=False)
+            proj.updated_at = datetime.utcnow()
+            session.add(proj)
+            session.commit()
+    return {
+        "ok": True,
+        "graph": saved_graph,
+        "tasks": [serialize_gen_task(t) for t in tasks],
+    }
+
+
+class SaveCanvasGraphIn(BaseModel):
+    graph: dict[str, Any] = PydanticField(default_factory=dict)
+
+
+@router.put("/api/remix/projects/{project_id:int}/canvas")
+async def save_project_canvas_endpoint(project_id: int, body: SaveCanvasGraphIn):
+    with get_session() as session:
+        proj = session.get(RemixProject, project_id)
+        if not proj:
+            raise HTTPException(404, "二创工程不存在")
+        proj.canvas_graph_json = json.dumps(body.graph or {}, ensure_ascii=False)
+        proj.updated_at = datetime.utcnow()
+        session.add(proj)
+        session.commit()
+    return {"ok": True}
+
+
+@router.post("/api/remix/projects/{project_id:int}/canvas/sync-to-spec")
+async def sync_project_canvas_to_spec_endpoint(project_id: int, body: SaveCanvasGraphIn):
+    from ..remix.mediagen import sync_canvas_graph_to_spec
+
+    try:
+        return sync_canvas_graph_to_spec(project_id=project_id, graph=body.graph)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None

@@ -285,6 +285,7 @@ class SceneVisualSpec(BaseModel):
     card_title: str = Field(default="", max_length=120)
     card_body: str = Field(default="", max_length=400)
     shot_guide: str = Field(default="", max_length=240)
+    gen_meta: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("source_path", "card_title", "card_body", "shot_guide")
     @classmethod

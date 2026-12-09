@@ -7,6 +7,7 @@ import { RemixStoryboard } from "./remix-storyboard";
 import { RemixCompareModal } from "./remix-compare-modal";
 import { RemixReplicateModal } from "./remix-replicate-modal";
 import { RemixToolkitModal } from "./remix-toolkit-modal";
+import { RemixCanvas } from "./remix-canvas";
 import {
   RemixQuickSetupModal,
   RemixMediaPickerModal,
@@ -94,6 +95,7 @@ export function VideoRemixStudio({ ctx }) {
   // Modals & pending render resume
   const [setupOpen, setSetupOpen] = useState(false);
   const [setupReason, setSetupReason] = useState("");
+  const [setupFocus, setSetupFocus] = useState("");
   const [pendingRenderKind, setPendingRenderKind] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerTargetScene, setPickerTargetScene] = useState(""); // "" = 新建工程 | "__all__" = 批量铺入全片 | "sc_xx" = 替换单段
@@ -1269,9 +1271,11 @@ export function VideoRemixStudio({ ctx }) {
   }, [projects, homeQuery]);
 
   const isEditing = Boolean(project && spec);
+  const mgReadyCount = Number(settings?.resolved?.mediagen?.ready_count || 0);
+  const engineReady = Boolean(settings?.resolved?.tts?.ready || mgReadyCount > 0);
 
   return (
-    <div className="rx-studio-shell">
+    <div className={`rx-studio-shell ${isEditing && viewLevel === "canvas" ? "is-canvas-mode" : ""}`}>
       {/* Structured Studio Command Bar */}
       <div className="rx-topbar" role="region" aria-label="视频二创主控栏">
         <div className="rx-topbar-row1">
@@ -1342,13 +1346,14 @@ export function VideoRemixStudio({ ctx }) {
           </div>
 
           {isEditing ? (
-            <div className="rx-level-seg" role="tablist" aria-label="编辑视图切换">
+            <div key="editing-tabs" className="rx-level-seg" role="tablist" aria-label="编辑视图切换">
               <button
                 type="button"
                 role="tab"
                 aria-selected={viewLevel === "l1"}
                 className={viewLevel === "l1" ? "active" : ""}
                 onClick={() => setViewLevel("l1")}
+                title="切换到版式配方、标题栏、字幕样式与全局音频设置"
               >
                 <span>版式与配方</span>
               </button>
@@ -1358,12 +1363,24 @@ export function VideoRemixStudio({ ctx }) {
                 aria-selected={viewLevel === "l2"}
                 className={viewLevel === "l2" ? "active" : ""}
                 onClick={() => setViewLevel("l2")}
+                title="切换到逐镜台本、画面替换、单镜 AI 生片与字幕导入导出"
               >
                 <span>分镜台本 ({spec.scenes?.length || 0})</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewLevel === "canvas"}
+                className={viewLevel === "canvas" ? "active" : ""}
+                onClick={() => setViewLevel("canvas")}
+                title="即梦 / 可灵 / MiniMax H3 无限节点工作流画布：自由连线首尾帧、角色参考图、多模型并行抽卡并一键回写合成"
+              >
+                <Icon name="network" />
+                <span>API 画布</span>
+              </button>
             </div>
           ) : (
-            <div className="rx-topbar-right">
+            <div key="home-actions" className="rx-topbar-right">
               <button
                 type="button"
                 className="ghost sm rx-compact-btn"
@@ -1381,17 +1398,17 @@ export function VideoRemixStudio({ ctx }) {
                   setPendingRenderKind("");
                   setSetupOpen(true);
                 }}
-                title="配置多渠道 TTS 配音、AI 导演模型与 GPU 硬件加速"
+                title="配置 AI 视频/生图（即梦 / 可灵 / MiniMax H3）、AI 配音、导演脚本与渲染加速"
               >
-                <span className={`rx-mini-dot ${settings?.resolved?.tts?.ready ? "is-ok" : ""}`} />
+                <span className={`rx-mini-dot ${engineReady ? "is-ok" : ""}`} />
                 <Icon name="settings" />
-                <span>{settings?.resolved?.tts?.ready ? "配音就绪" : "引擎设置"}</span>
+                <span>{mgReadyCount > 0 ? `引擎设置 (${mgReadyCount}路视频)` : "引擎设置"}</span>
               </button>
             </div>
           )}
         </div>
 
-        {isEditing && (
+        {isEditing && viewLevel !== "canvas" && (
           <div className="rx-topbar-row2">
             <div className="rx-topbar-utils">
               <button
@@ -1430,11 +1447,11 @@ export function VideoRemixStudio({ ctx }) {
                   setPendingRenderKind("");
                   setSetupOpen(true);
                 }}
-                title="配置多渠道 TTS 配音、AI 导演模型与 GPU 硬件加速"
+                title="配置 AI 视频/生图（即梦 / 可灵 / MiniMax H3）、AI 配音、导演脚本与渲染加速"
               >
-                <span className={`rx-mini-dot ${settings?.resolved?.tts?.ready ? "is-ok" : ""}`} />
+                <span className={`rx-mini-dot ${engineReady ? "is-ok" : ""}`} />
                 <Icon name="settings" />
-                <span>{settings?.resolved?.tts?.ready ? "配音就绪" : "引擎设置"}</span>
+                <span>{mgReadyCount > 0 ? `引擎 (${mgReadyCount}路视频)` : "引擎设置"}</span>
               </button>
             </div>
 
@@ -1700,6 +1717,25 @@ export function VideoRemixStudio({ ctx }) {
             </section>
           )}
         </div>
+      ) : viewLevel === "canvas" ? (
+        <RemixCanvas
+          projectId={project.id}
+          projectTitle={spec.project_title}
+          spec={spec}
+          settings={settings}
+          onOpenSettings={() => {
+            setSetupReason("");
+            setPendingRenderKind("");
+            setSetupFocus("mediagen");
+            setSetupOpen(true);
+          }}
+          onProjectSynced={syncProjectState}
+          onSyncAndRender={(syncedProj, renderKind) => {
+            syncProjectState(syncedProj);
+            setViewLevel("l2");
+            triggerRender(renderKind, syncedProj?.spec || null);
+          }}
+        />
       ) : (
         /* Main Two/Three-Column Studio Body */
         <div className="rx-main-grid">
@@ -2578,6 +2614,7 @@ export function VideoRemixStudio({ ctx }) {
                   scenes={spec.scenes || []}
                   bilingual={Boolean(spec.subtitles?.bilingual)}
                   activeSceneId={activeSceneId}
+                  settings={settings}
                   onSelectScene={setActiveSceneId}
                   onSeekTo={seekStageVideo}
                   onUpdateScenes={nextScenes => updateSpec(d => { d.scenes = nextScenes; return d; })}
@@ -2586,6 +2623,13 @@ export function VideoRemixStudio({ ctx }) {
                     setPickerTargetScene(target || "__all__");
                     setPickerOpen(true);
                   }}
+                  onOpenMediaGenSettings={() => {
+                    setSetupReason("");
+                    setPendingRenderKind("");
+                    setSetupFocus("mediagen");
+                    setSetupOpen(true);
+                  }}
+                  onOpenCanvas={() => setViewLevel("canvas")}
                 />
               )}
             </div>
@@ -2654,10 +2698,12 @@ export function VideoRemixStudio({ ctx }) {
         onClose={() => {
           setSetupOpen(false);
           setSetupReason("");
+          setSetupFocus("");
           setPendingRenderKind("");
         }}
         settings={settings}
         promptReason={setupReason}
+        initialFocus={setupFocus}
         onSwitchOriginalAndRender={handleSwitchOriginalAndRender}
         onSaved={handleSetupSaved}
       />
@@ -2738,11 +2784,11 @@ export function VideoRemixStudio({ ctx }) {
         initialRef={replicateRef}
         defaultPlatform={ctx.globalMode ? "douyin" : (ctx.platform || "douyin")}
         ttsReady={Boolean(settings?.resolved?.tts?.ready)}
-        onProjectCreated={async newProj => {
+        onProjectCreated={async (newProj, opts) => {
           await loadSettingsAndList();
           if (newProj?.id) {
             await loadProjectDetail(newProj.id);
-            setViewLevel("l2");
+            setViewLevel(opts?.openCanvas ? "canvas" : "l2");
           }
         }}
       />

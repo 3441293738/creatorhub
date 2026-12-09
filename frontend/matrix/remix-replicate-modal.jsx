@@ -683,7 +683,7 @@ export function RemixReplicateModal({
     }
   };
 
-  const handleCreateProject = async () => {
+  const handleCreateProject = async ({ openCanvas = false } = {}) => {
     if (!plan?.beats?.length) return;
     setCreatingProj(true);
     try {
@@ -703,13 +703,15 @@ export function RemixReplicateModal({
       });
       if (res.project) {
         matrixToast(
-          res.pure_card_mode
-            ? "已创建 100% 原创「动态观点卡 / 待跟拍」复刻工程！可直接渲染字卡成片或逐镜拖入实拍片段"
-            : `已用你的 ${res.assets_used} 个自有素材自动配轨生成 100% 原创复刻工程！`,
+          openCanvas
+            ? `已按 ${plan.beats.length} 段复刻分镜构建「无限 API 画布」，可直接连线调即梦 / 可灵 / H3 批量生片！`
+            : res.pure_card_mode
+              ? "已创建 100% 原创「动态观点卡 / 待跟拍」复刻工程！可直接渲染字卡成片或逐镜 AI 生片/拖入实拍"
+              : `已用你的 ${res.assets_used} 个自有素材自动配轨生成 100% 原创复刻工程！`,
           "ok",
           4800
         );
-        onProjectCreated?.(res.project);
+        onProjectCreated?.(res.project, { openCanvas });
         onClose?.();
       }
     } catch (e) {
@@ -1272,9 +1274,9 @@ export function RemixReplicateModal({
                 </div>
               ) : (
                 <div className="rx-rep-zero-hint">
-                  <b>💡 手头暂时还没拍好视频素材？也可以直接生成！</b>
+                  <b>💡 没拍实拍素材？支持「AI 生视频画布」无人全自动出片！</b>
                   <p>
-                    不传素材时，系统会自动把 {plan.beats?.length || 0} 段复刻脚本渲染为 <strong>「2x 杂志级渐变金句海报视频」</strong>（自动隐藏多余顶底栏与重复字幕，带章节进度指示条），既可直接出片也可后续逐段拖入实拍镜头替换。
+                    不传素材时，既可直接点击右下角 <strong>「进入 API 无限画布（即梦 / 可灵 / H3）」</strong> 把 {plan.beats?.length || 0} 段复刻分镜一键连线铺成节点工作流直接生成原创视频，也可先生成 <strong>「2x 杂志级金句海报工程」</strong> 后续逐镜 AI 替换或实拍。
                   </p>
                 </div>
               )}
@@ -1351,16 +1353,32 @@ export function RemixReplicateModal({
                 <button type="button" className="ghost" disabled={creatingProj} onClick={() => setStep(2)}>
                   <Icon name="prev" /><span>返回上一步</span>
                 </button>
-                <button type="button" disabled={creatingProj || uploadingAssets} onClick={handleCreateProject}>
-                  <Icon name="sparkles" />
-                  <span>
-                    {creatingProj
-                      ? "正在自动铺轨组装工程…"
-                      : ownAssets.length > 0
-                        ? `用 ${ownAssets.length} 个自有素材生成复刻工程`
-                        : "先生成动态观点卡 / 待跟拍复刻工程"}
-                  </span>
-                </button>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={creatingProj || uploadingAssets}
+                    onClick={() => handleCreateProject({ openCanvas: false })}
+                  >
+                    <Icon name="film" />
+                    <span>
+                      {creatingProj
+                        ? "正在组装工程…"
+                        : ownAssets.length > 0
+                          ? `用 ${ownAssets.length} 个自有素材创建工程`
+                          : "生成分镜工程（字卡/待跟拍）"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={creatingProj || uploadingAssets}
+                    onClick={() => handleCreateProject({ openCanvas: true })}
+                    title="将全部复刻分镜自动编排为即梦/可灵/MiniMax H3 节点画布，一键批量生片并回写渲染"
+                  >
+                    <Icon name="network" />
+                    <span>创建并进入 API 无限画布</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

@@ -16,6 +16,7 @@
     transcript: { label: "文案提取", tab: "media-hub" },
     transcript_batch: { label: "批量提文案", tab: "media-hub" },
     remix: { label: "视频二创", tab: "remix-studio" },
+    remix_gen: { label: "AI 生成画面", tab: "remix-studio" },
     remix_variant: { label: "多号变体", tab: "publish" },
     runtime: { label: "系统组件", tab: "accounts" },
     task: { label: "后台任务", tab: "queue" },
@@ -428,7 +429,7 @@
     if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !["share-download", "accounts", "queue", "media-hub", "remix-studio"].includes(targetTab)) {
       if (typeof switchPlatform === "function") switchPlatform(task.platform);
     }
-    if (task.category === "remix" && task.extra?.project_id) {
+    if ((task.category === "remix" || task.category === "remix_gen") && task.extra?.project_id) {
       const pid = Number(task.extra.project_id);
       window.__chRemixProjectId = pid;
       if (typeof switchTab === "function") switchTab("remix-studio", true);

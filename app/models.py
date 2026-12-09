@@ -1058,6 +1058,7 @@ class RemixProject(SQLModel, table=True):
     brand_kit_id: str = "default"
     spec_json: str = "{}"
     spec_hash: str = Field(default="", index=True)
+    canvas_graph_json: str = "{}"
     cover_preview_path: str = ""
     last_output_path: str = ""
     last_output_kind: str = ""                               # video | carousel | jianying_draft
@@ -1081,6 +1082,52 @@ class RemixJob(SQLModel, table=True):
     encoder_used: str = ""
     usage_json: str = "{}"
     error: str = ""
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RemixGenTask(SQLModel, table=True):
+    """AI 生图 / 生视频（即梦 / 可灵 / MiniMax H3 / 聚合中转）异步任务与抽卡版本表。"""
+    __table_args__ = (
+        Index("ix_remixgentask_proj_scene", "project_id", "scene_id", "id"),
+        Index("ix_remixgentask_proj_node", "project_id", "node_id", "id"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    project_id: int = Field(default=0, index=True)
+    scene_id: str = Field(default="", index=True)
+    node_id: str = Field(default="", index=True)
+    kind: str = Field(default="video", index=True)             # video | image
+    provider_id: str = Field(default="", index=True)
+    provider_type: str = Field(default="minimax_h3", index=True)  # volcengine_ark | kling | minimax_h3 | openai_compatible
+    model: str = ""
+    mode: str = "t2v"                                          # t2v | i2v | first_last_frame | multimodal_ref | t2i | i2i
+    prompt: str = ""
+    negative_prompt: str = ""
+    aspect_ratio: str = "9:16"
+    duration_sec: int = 5
+    resolution: str = ""
+    generate_audio: bool = False
+    ref_inputs_json: str = "[]"
+    cache_key: str = Field(default="", index=True)
+    upstream_task_id: str = Field(default="", index=True)
+    upstream_poll_url: str = ""
+    status: str = Field(default="queued", index=True)          # queued | submitting | running | downloading | completed | failed | canceled
+    progress_pct: float = 0.0
+    stage_label: str = ""
+    output_path: str = ""
+    thumb_path: str = ""
+    tail_frame_path: str = ""
+    remote_url: str = ""
+    has_audio: bool = False
+    actual_duration_sec: float = 0.0
+    width: int = 0
+    height: int = 0
+    cached: bool = False
+    error: str = ""
+    usage_json: str = "{}"
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None

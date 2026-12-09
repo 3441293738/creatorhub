@@ -278,6 +278,229 @@ class CustomVoiceItem(BaseModel):
     created_at: str = Field(default="", max_length=40)
 
 
+MediaGenProviderLiteral = Literal[
+    "volcengine_jimeng",
+    "volcengine_ark",
+    "kling",
+    "minimax_h3",
+    "openai_compatible",
+]
+
+
+MEDIAGEN_PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
+    "volcengine_jimeng": {
+        "provider_type": "volcengine_jimeng",
+        "label": "即梦 AI 视觉官方 (AK/SK)",
+        "badge": "官方直连 · 720P/1080P",
+        "description": "火山引擎智能视觉即梦 AI 官方接口（visual.volcengineapi.com，AK/SK V4 签名），支持即梦 3.0 720P / 1080P / Pro 视频与即梦 3.0 生图。",
+        "default_base_url": "https://visual.volcengineapi.com",
+        "alt_base_urls": ["https://visual.volcengineapi.com"],
+        "auth_mode": "volc_v4",
+        "video_models": [
+            {"id": "jimeng_t2v_v30", "label": "即梦 3.0 720P（最省 · 文生/图生自动适配）"},
+            {"id": "jimeng_t2v_v30_1080p", "label": "即梦 3.0 1080P（高清 · 文生/图生自动适配）"},
+            {"id": "jimeng_ti2v_v30_pro", "label": "即梦 3.0 Pro 1080P（旗舰文图生视频）"},
+            {"id": "jimeng_i2v_first_v30", "label": "即梦 3.0 720P 首帧图生视频"},
+            {"id": "jimeng_i2v_first_tail_v30", "label": "即梦 3.0 720P 首尾帧图生视频"},
+        ],
+        "image_models": [
+            {"id": "jimeng_t2i_v30", "label": "即梦 3.0 文生图 (jimeng_t2i_v30)"},
+            {"id": "jimeng_high_aes_general_v30l_zt2i", "label": "即梦 3.0 通用美学文生图"},
+        ],
+        "resolutions": ["720P", "1080P"],
+        "durations": [5, 10],
+        "supports_audio": False,
+        "supports_last_frame": True,
+        "supports_multimodal_ref": False,
+    },
+    "minimax_h3": {
+        "provider_type": "minimax_h3",
+        "label": "MiniMax 海螺视频 H3",
+        "badge": "音画同构 · 12素材参考",
+        "description": "MiniMax 官方海螺 H3（支持文生/首尾帧/多模态参考与原生音效）及 Hailuo 2.3/02、image-01 生图。",
+        "default_base_url": "https://api.minimaxi.com",
+        "alt_base_urls": ["https://api.minimaxi.com", "https://api.minimax.io", "https://api.minimax.chat"],
+        "auth_mode": "bearer",
+        "video_models": [
+            {"id": "MiniMax-H3", "label": "MiniMax-H3（旗舰 · 768P/2K · 音画同构）"},
+            {"id": "MiniMax-H3-Highspeed", "label": "MiniMax-H3-Highspeed（极速版）"},
+            {"id": "MiniMax-H3-Lite", "label": "MiniMax-H3-Lite（高性价比轻量）"},
+            {"id": "MiniMax-Hailuo-2.3", "label": "MiniMax-Hailuo-2.3（v1 经典高画质）"},
+            {"id": "MiniMax-Hailuo-02", "label": "MiniMax-Hailuo-02（v1 稳定版）"},
+        ],
+        "image_models": [
+            {"id": "image-01", "label": "MiniMax image-01（支持主体参考）"},
+            {"id": "image-01-live", "label": "MiniMax image-01-live"},
+        ],
+        "resolutions": ["768P", "2K", "1080P"],
+        "durations": [5, 6, 8, 10, 12, 15],
+        "supports_audio": True,
+        "supports_last_frame": True,
+        "supports_multimodal_ref": True,
+    },
+    "volcengine_ark": {
+        "provider_type": "volcengine_ark",
+        "label": "即梦 / 火山方舟 Seedance",
+        "badge": "中文指令极强 · 音画同步",
+        "description": "字节火山方舟 Ark 官方接口（Seedance 2.5 / 2.0 视频与 Seedream 生图），支持首尾帧与多图参考。",
+        "default_base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "alt_base_urls": ["https://ark.cn-beijing.volces.com/api/v3", "https://ark.ap-southeast.bytepluses.com/api/v3"],
+        "auth_mode": "bearer",
+        "video_models": [
+            {"id": "doubao-seedance-2-0-260128", "label": "Seedance 2.0（旗舰 · 支持音画同步）"},
+            {"id": "doubao-seedance-2-0-fast-260128", "label": "Seedance 2.0 Fast（极速出片）"},
+            {"id": "doubao-seedance-2-5-260628", "label": "Seedance 2.5（长镜头升级版）"},
+            {"id": "doubao-seedance-1-5-pro-251215", "label": "Seedance 1.5 Pro"},
+            {"id": "doubao-seedance-1-0-pro-250528", "label": "Seedance 1.0 Pro"},
+        ],
+        "image_models": [
+            {"id": "doubao-seedream-4-5-251128", "label": "Seedream 4.5（即梦级中文排版/生图）"},
+            {"id": "doubao-seedream-3-0-t2i-250415", "label": "Seedream 3.0"},
+        ],
+        "resolutions": ["720p", "1080p", "480p"],
+        "durations": [4, 5, 8, 10, 12, 15],
+        "supports_audio": True,
+        "supports_last_frame": True,
+        "supports_multimodal_ref": True,
+    },
+    "kling": {
+        "provider_type": "kling",
+        "label": "可灵 Kling AI 官方",
+        "badge": "大片运镜 · 物理一致",
+        "description": "快手可灵官方开放平台（自动用 AK/SK 签发 HS256 JWT，也兼容单 Bearer 中转），擅长大运镜与首尾帧衔接。",
+        "default_base_url": "https://api-beijing.klingai.com",
+        "alt_base_urls": ["https://api-beijing.klingai.com", "https://api.klingai.com"],
+        "auth_mode": "ak_sk_jwt",
+        "video_models": [
+            {"id": "kling-v3", "label": "Kling v3（最新旗舰 · 音画升级）"},
+            {"id": "kling-v2-6", "label": "Kling v2.6（原生音效与高动态）"},
+            {"id": "kling-v2-5-turbo", "label": "Kling v2.5 Turbo（高性价比快出）"},
+            {"id": "kling-v2-1-master", "label": "Kling v2.1 Master（电影质感）"},
+            {"id": "kling-v1-6", "label": "Kling v1.6（稳定经典）"},
+        ],
+        "image_models": [
+            {"id": "kling-v2", "label": "Kling Image v2"},
+            {"id": "kling-v1-5", "label": "Kling Image v1.5"},
+        ],
+        "resolutions": ["pro", "std"],
+        "durations": [5, 10],
+        "supports_audio": True,
+        "supports_last_frame": True,
+        "supports_multimodal_ref": False,
+    },
+    "openai_compatible": {
+        "provider_type": "openai_compatible",
+        "label": "聚合中转 / 兼容 API 网关",
+        "badge": "一 Key 通调全模型",
+        "description": "兼容 New-API / DMXAPI / AiHubMix / ToAPIs / OpenAI Videos 等聚合中转，一个 Key 调即梦、可灵、H3、Sora、Veo、Wan。",
+        "default_base_url": "https://api.openai.com/v1",
+        "alt_base_urls": [],
+        "auth_mode": "bearer",
+        "video_models": [
+            {"id": "MiniMax-H3", "label": "MiniMax-H3（中转）"},
+            {"id": "doubao-seedance-2-0-260128", "label": "Seedance 2.0（即梦中转）"},
+            {"id": "kling-v3", "label": "Kling v3（可灵中转）"},
+            {"id": "sora-2", "label": "Sora 2（中转）"},
+            {"id": "veo-3", "label": "Veo 3（中转）"},
+            {"id": "wan2.6-t2v", "label": "通义万相 Wan 2.6（中转）"},
+        ],
+        "image_models": [
+            {"id": "gpt-image-1", "label": "gpt-image-1"},
+            {"id": "doubao-seedream-4-5-251128", "label": "Seedream 4.5（中转）"},
+            {"id": "flux-kontext-pro", "label": "Flux Kontext Pro（中转）"},
+        ],
+        "resolutions": ["1080p", "720p", "2K"],
+        "durations": [4, 5, 6, 8, 10, 15],
+        "supports_audio": True,
+        "supports_last_frame": True,
+        "supports_multimodal_ref": True,
+    },
+}
+
+
+class MediaGenChannel(BaseModel):
+    """AI 生图 / 生视频外部 API 渠道配置（即梦 / 可灵 / MiniMax H3 / 聚合中转）。"""
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=80)
+    enabled: bool = True
+    provider_type: MediaGenProviderLiteral = "minimax_h3"
+    capabilities: list[Literal["video", "image"]] = Field(default_factory=lambda: ["video", "image"])
+    base_url: str = Field(default="", max_length=500)
+    api_key: str = Field(default="", max_length=4096)
+    secret_key: str = Field(default="", max_length=4096)  # 可灵 SecretKey（可选）
+    default_video_model: str = Field(default="", max_length=160)
+    default_image_model: str = Field(default="", max_length=160)
+    api_variant: str = Field(default="auto", max_length=48)  # auto | v2 | v1 | videos_generations | openai_videos | custom
+    submit_path: str = Field(default="", max_length=240)
+    poll_path: str = Field(default="", max_length=240)
+    proxy_mode: Literal["direct", "system", "custom"] = "direct"
+    proxy_url: str = Field(default="", max_length=500)
+    timeout_seconds: int = Field(default=360, ge=30, le=1200)
+    default_resolution: str = Field(default="", max_length=32)
+    default_duration: int = Field(default=5, ge=2, le=30)
+    default_generate_audio: bool = False
+
+    @field_validator(
+        "name",
+        "default_video_model",
+        "default_image_model",
+        "api_variant",
+        "submit_path",
+        "poll_path",
+        "default_resolution",
+    )
+    @classmethod
+    def clean_txt(cls, value: str) -> str:
+        val = (value or "").strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in val):
+            raise ValueError("AI 生图/生视频渠道配置包含非法控制字符")
+        return val
+
+    @field_validator("api_key", "secret_key")
+    @classmethod
+    def clean_keys(cls, value: str) -> str:
+        val = (value or "").strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in val):
+            raise ValueError("AI 生图/生视频 API 密钥包含非法控制字符")
+        return val
+
+    @field_validator("base_url")
+    @classmethod
+    def clean_base(cls, value: str) -> str:
+        return _validate_http_url(value, allow_socks=False, label="AI 视频/图像接口地址")
+
+    @field_validator("proxy_url")
+    @classmethod
+    def clean_proxy(cls, value: str) -> str:
+        return _validate_http_url(value, allow_socks=True, label="AI 视频/图像代理地址")
+
+    @model_validator(mode="after")
+    def fill_defaults(self):
+        preset = MEDIAGEN_PROVIDER_PRESETS.get(self.provider_type) or {}
+        if not self.base_url:
+            self.base_url = str(preset.get("default_base_url") or "")
+        if not self.capabilities:
+            self.capabilities = ["video", "image"]
+        if not self.default_video_model:
+            v_models = preset.get("video_models") or []
+            if v_models:
+                self.default_video_model = str(v_models[0]["id"])
+        if not self.default_image_model:
+            i_models = preset.get("image_models") or []
+            if i_models:
+                self.default_image_model = str(i_models[0]["id"])
+        if self.proxy_mode == "custom" and not self.proxy_url:
+            raise ValueError(f"渠道「{self.name}」选择自定义代理时请填写代理地址")
+        return self
+
+
+class MediaGenChannelUpdate(MediaGenChannel):
+    clear_api_key: bool = False
+    clear_secret_key: bool = False
+
+
 class RemixSettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -321,6 +544,11 @@ class RemixSettings(BaseModel):
     min_free_disk_mb: int = Field(default=512, ge=128, le=65536)
     jianying_drafts_dir: str = Field(default="", max_length=500)
 
+    # ── AI 生图 / 生视频多渠道配置（即梦 / 可灵 / MiniMax H3 / 聚合中转） ──
+    mediagen_channels: list[MediaGenChannel] = Field(default_factory=list, max_length=20)
+    mediagen_default_video_channel_id: str = Field(default="", max_length=64)
+    mediagen_default_image_channel_id: str = Field(default="", max_length=64)
+
     # ── 自定义配方、品牌套件、复刻音色与本地素材库 ──
     custom_recipes: list[RemixRecipe] = Field(default_factory=list, max_length=30)
     brand_kits: list[BrandKit] = Field(default_factory=list, max_length=20)
@@ -337,6 +565,8 @@ class RemixSettings(BaseModel):
         "director_model",
         "vlm_channel_id",
         "vlm_model",
+        "mediagen_default_video_channel_id",
+        "mediagen_default_image_channel_id",
         "output_dir",
         "cache_dir",
         "jianying_drafts_dir",
@@ -408,6 +638,7 @@ class RemixSettings(BaseModel):
 
 class RemixSettingsUpdate(RemixSettings):
     clear_tts_api_key: bool = False
+    mediagen_channels: list[MediaGenChannelUpdate] | None = None
 
 
 def get_remix_settings() -> RemixSettings:
@@ -475,11 +706,63 @@ def _resolve_tts_key(body: RemixSettingsUpdate, old: RemixSettings) -> str:
     return old.tts_api_key
 
 
+def _resolve_mediagen_channels(
+    incoming: list[MediaGenChannelUpdate] | None,
+    old_channels: list[MediaGenChannel],
+) -> list[MediaGenChannel]:
+    """保留未修改渠道的已保存密钥；更改接口地址或服务商类型时禁止静默复用旧密钥。"""
+    if incoming is None:
+        return list(old_channels)
+    old_by_id = {c.id: c for c in old_channels}
+    seen: set[str] = set()
+    resolved: list[MediaGenChannel] = []
+    for item in incoming[:20]:
+        if item.id in seen:
+            raise ValueError(f"AI 视频/图像渠道 ID 重复: {item.id}")
+        seen.add(item.id)
+        prev = old_by_id.get(item.id)
+        raw = item.model_dump(exclude={"clear_api_key", "clear_secret_key"})
+
+        host_changed = bool(
+            prev
+            and (
+                (item.base_url.rstrip("/").lower(), item.provider_type)
+                != (prev.base_url.rstrip("/").lower(), prev.provider_type)
+            )
+        )
+        if item.clear_api_key:
+            raw["api_key"] = ""
+        elif item.api_key:
+            raw["api_key"] = item.api_key
+        elif prev and prev.api_key:
+            if host_changed and item.enabled:
+                raise ValueError(f"渠道「{item.name}」更换接口地址或服务商类型时，请重新填写 API Key（或勾选清除旧密钥）")
+            raw["api_key"] = prev.api_key
+        else:
+            raw["api_key"] = ""
+
+        if item.clear_secret_key:
+            raw["secret_key"] = ""
+        elif item.secret_key:
+            raw["secret_key"] = item.secret_key
+        elif prev and prev.secret_key:
+            if host_changed and item.enabled:
+                raw["secret_key"] = ""
+            else:
+                raw["secret_key"] = prev.secret_key
+        else:
+            raw["secret_key"] = ""
+
+        resolved.append(MediaGenChannel(**raw))
+    return resolved
+
+
 def save_remix_settings(body: RemixSettingsUpdate) -> RemixSettings:
     with _settings_lock:
         old = get_remix_settings()
-        values = body.model_dump(exclude={"clear_tts_api_key"})
+        values = body.model_dump(exclude={"clear_tts_api_key", "mediagen_channels"})
         values["tts_api_key"] = _resolve_tts_key(body, old)
+        values["mediagen_channels"] = _resolve_mediagen_channels(body.mediagen_channels, old.mediagen_channels)
         cfg = RemixSettings(**values)
 
         for cid, label in (
@@ -805,8 +1088,9 @@ def resolve_runtime_tts(
     """解析单次 TTS 语音合成所需的完整连接参数（含密钥，仅内部运行时使用）。"""
     if draft is not None:
         saved = cfg or get_remix_settings()
-        values = draft.model_dump(exclude={"clear_tts_api_key"})
+        values = draft.model_dump(exclude={"clear_tts_api_key", "mediagen_channels"})
         values["tts_api_key"] = _resolve_tts_key(draft, saved)
+        values["mediagen_channels"] = _resolve_mediagen_channels(draft.mediagen_channels, saved.mediagen_channels)
         eff_cfg = RemixSettings(**values)
     else:
         eff_cfg = cfg or get_remix_settings()
@@ -929,6 +1213,70 @@ def resolve_runtime_vlm(cfg: RemixSettings | None = None) -> dict[str, Any] | No
     )
 
 
+def _is_mediagen_channel_ready(ch: MediaGenChannel) -> bool:
+    if not (ch.enabled and ch.base_url):
+        return False
+    host = (urlsplit(ch.base_url).hostname or "").lower()
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    if ch.provider_type == "volcengine_jimeng":
+        return bool(ch.api_key and ch.secret_key)
+    return bool(ch.api_key)
+
+
+def resolve_runtime_mediagen_channel(
+    channel_id: str = "",
+    *,
+    kind: Literal["video", "image"] = "video",
+    cfg: RemixSettings | None = None,
+    draft_channel: MediaGenChannelUpdate | None = None,
+) -> MediaGenChannel:
+    """解析单次 AI 生图/生视频运行时渠道（含明文密钥，仅内部运行时使用）。"""
+    cfg = cfg or get_remix_settings()
+    if draft_channel is not None:
+        resolved_list = _resolve_mediagen_channels([draft_channel], cfg.mediagen_channels)
+        if not resolved_list:
+            raise ValueError("AI 生图/生视频渠道配置无效")
+        return resolved_list[0]
+
+    target_id = (channel_id or "").strip()
+    if not target_id:
+        target_id = (
+            cfg.mediagen_default_image_channel_id
+            if kind == "image"
+            else cfg.mediagen_default_video_channel_id
+        ).strip()
+
+    if target_id:
+        matched = next((c for c in cfg.mediagen_channels if c.id == target_id), None)
+        if matched is None:
+            raise ValueError(f"指定的 AI 生图/生视频渠道不存在：{target_id}")
+        if not matched.enabled:
+            raise ValueError(f"渠道「{matched.name}」当前未启用，请在引擎设置中开启")
+        if not _is_mediagen_channel_ready(matched):
+            raise ValueError(f"渠道「{matched.name}」尚未填写 API Key，请先在引擎设置中配置")
+        return matched
+
+    for ch in cfg.mediagen_channels:
+        if _is_mediagen_channel_ready(ch) and kind in ch.capabilities:
+            return ch
+    for ch in cfg.mediagen_channels:
+        if _is_mediagen_channel_ready(ch):
+            return ch
+    raise ValueError("尚未配置可用的 AI 生图/生视频 API 渠道（支持即梦 / 可灵 / MiniMax H3 / 聚合中转），请先点击「引擎设置」添加渠道")
+
+
+def serialize_public_mediagen_channel(ch: MediaGenChannel) -> dict[str, Any]:
+    raw = ch.model_dump(exclude={"api_key", "secret_key"}, mode="json")
+    raw["api_key_set"] = bool(ch.api_key)
+    raw["secret_key_set"] = bool(ch.secret_key)
+    raw["ready"] = _is_mediagen_channel_ready(ch)
+    preset = MEDIAGEN_PROVIDER_PRESETS.get(ch.provider_type) or {}
+    raw["provider_label"] = str(preset.get("label") or ch.provider_type)
+    raw["auth_mode"] = str(preset.get("auth_mode") or "bearer")
+    return raw
+
+
 def public_remix_settings(cfg: RemixSettings | None = None) -> dict[str, Any]:
     """返回前端安全配置视图（绝不回显明文密钥）。"""
     from .probe import detect_hw_encoders, select_video_encoder
@@ -960,8 +1308,13 @@ def public_remix_settings(cfg: RemixSettings | None = None) -> dict[str, Any]:
     )
     tts_ready = bool(cfg.tts_enabled and tts_credentials_ready)
 
-    data = cfg.model_dump(exclude={"tts_api_key"}, mode="json")
+    data = cfg.model_dump(exclude={"tts_api_key", "mediagen_channels"}, mode="json")
     data["tts_api_key_set"] = bool(cfg.tts_api_key)
+    public_mg = [serialize_public_mediagen_channel(c) for c in cfg.mediagen_channels]
+    ready_video_chs = [c for c in public_mg if c["ready"] and "video" in (c.get("capabilities") or [])]
+    ready_image_chs = [c for c in public_mg if c["ready"] and "image" in (c.get("capabilities") or [])]
+    data["mediagen_channels"] = public_mg
+    data["mediagen_presets"] = MEDIAGEN_PROVIDER_PRESETS
     data["ffmpeg_ready"] = bool(find_ffmpeg())
     data["hw_encoders"] = hw_list
     data["selected_encoder"] = selected_enc
@@ -996,6 +1349,19 @@ def public_remix_settings(cfg: RemixSettings | None = None) -> dict[str, Any]:
                 f"{director_route['source_label']} · {director_route['model']}"
                 if director_route
                 else "未检测到共享对话模型（可在极速配置或右下角 AI 助手选择渠道）"
+            ),
+        },
+        "mediagen": {
+            "ready": bool(ready_video_chs or ready_image_chs),
+            "video_ready": bool(ready_video_chs),
+            "image_ready": bool(ready_image_chs),
+            "ready_count": len([c for c in public_mg if c["ready"]]),
+            "default_video_channel_id": cfg.mediagen_default_video_channel_id or (ready_video_chs[0]["id"] if ready_video_chs else ""),
+            "default_image_channel_id": cfg.mediagen_default_image_channel_id or (ready_image_chs[0]["id"] if ready_image_chs else ""),
+            "label": (
+                f"已就绪 {len(ready_video_chs)} 个视频 / {len(ready_image_chs)} 个生图渠道"
+                if (ready_video_chs or ready_image_chs)
+                else "未配置 AI 生视频渠道（支持即梦 / 可灵 / MiniMax H3 / 聚合中转）"
             ),
         },
     }
