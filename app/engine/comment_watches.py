@@ -18,13 +18,151 @@ from app.platforms.douyin import (
     parse_comment,
     parse_creator_comment,
 )
+from app.platforms.douyin.extract import pick_douyin_cover
+from app.platforms.douyin.web_session import context_key, validated_detail_context
 from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment, parse_ks_feed, parse_self_user as parse_ks_self_user
 from app.platforms.rednote import RednoteApiError
 from app.platforms.tiktok import TikTokNativeClient, parse_tiktok_aweme, parse_tiktok_comment
 from app.platforms.tiktok.urls import video_url as tiktok_video_url
 from app.platforms.xhs import XhsApiError
 from app.risk import OperationKind, RiskCategory, classify_platform_error
+from app.settings import get_setting
 from app.transport_matrix import douyin_client_environment
+
+
+_DOUYIN_GENERIC_TITLES = frozenset({
+    "抖音",
+    "抖音短视频",
+    "抖音-记录美好生活",
+    "抖音-记录美好生活的视频平台",
+})
+_DOUYIN_BLOCKED_TITLE_MARKERS = ("验证码", "安全验证", "人机验证")
+
+
+def is_placeholder_watch_title(
+    title: str | None,
+    platform: str,
+    kind: str = "",
+    aweme_id: str = "",
+    sec_uid: str = "",
+) -> bool:
+    """判断评论监控标题是否仍为系统生成的默认占位文案，便于首轮解析后自动回填真实标题。"""
+    t = str(title or "").strip()
+    if not t:
+        return True
+    if (aweme_id and t == aweme_id) or (sec_uid and t == sec_uid):
+        return True
+    pf = str(platform or "").strip().lower()
+    if pf == "douyin":
+        return t.startswith("视频 ")
+    if pf in {"xhs", "rednote"}:
+        return t.startswith("笔记 ")
+    if pf == "kuaishou":
+        return t.startswith("作品 ")
+    if pf == "shipinhao":
+        return t.startswith("视频号作品 ")
+    if pf == "tiktok":
+        return (bool(aweme_id) and t.endswith(f" 视频 {aweme_id}")) or t.startswith("视频 ")
+    if pf == "bilibili":
+        return t.startswith(("B站稿件 ", "UP主 "))
+    if pf == "instagram":
+        return t.startswith("IG ") or (kind == "user" and bool(sec_uid) and t == f"@{sec_uid}")
+    if pf == "twitter":
+        return (
+            t.startswith(("推文 ", "X 用户 "))
+            or (bool(aweme_id) and f" 推文 {aweme_id}" in t)
+            or (kind == "user" and bool(sec_uid) and t == f"@{sec_uid}")
+        )
+    if pf == "facebook":
+        return t.startswith("FB ") or t.startswith(("http://", "https://"))
+    if pf == "youtube":
+        return t.startswith("YT ") or t.startswith(("http://", "https://"))
+    return False
+
+
+def _first_http_url(urls) -> str:
+    if isinstance(urls, str):
+        return urls.strip() if urls.strip().startswith(("http://", "https://")) else ""
+    for item in (urls or []):
+        if isinstance(item, str) and item.strip().startswith(("http://", "https://")):
+            return item.strip()
+    return ""
+
+
+def _clean_douyin_dom_title(raw: str) -> str:
+    text = " ".join(str(raw or "").split())
+    for suffix in (" - 抖音", " - Douyin", "_抖音", "｜抖音", "| 抖音"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+    if not text or text in _DOUYIN_GENERIC_TITLES:
+        return ""
+    if any(marker in text for marker in _DOUYIN_BLOCKED_TITLE_MARKERS):
+        return ""
+    return text
+
+
+def format_douyin_video_watch_meta(
+    detail: dict | None,
+    *,
+    dom_meta: dict | None = None,
+) -> tuple[str, str, str]:
+    """从抖音作品详情 JSON（或页面 DOM 兜底）提取 (展示标题, 头像/封面 URL, 作品描述)。"""
+    author_name = ""
+    desc = ""
+    avatar = ""
+
+    if isinstance(detail, dict):
+        author = detail.get("author") if isinstance(detail.get("author"), dict) else {}
+        author_name = " ".join(str(author.get("nickname") or "").split())
+        desc = " ".join(str(detail.get("desc") or detail.get("preview_title") or "").split())
+        for key in ("avatar_thumb", "avatar_medium", "avatar_larger"):
+            obj = author.get(key)
+            if isinstance(obj, dict):
+                avatar = _first_http_url(obj.get("url_list"))
+                if avatar:
+                    break
+        if not avatar:
+            avatar = pick_douyin_cover(detail.get("video")) or ""
+        if not avatar and isinstance(detail.get("images"), list):
+            for img in detail.get("images") or []:
+                if isinstance(img, dict):
+                    avatar = _first_http_url(img.get("url_list"))
+                    if avatar:
+                        break
+
+    if isinstance(dom_meta, dict):
+        if not author_name:
+            cand_author = " ".join(str(dom_meta.get("author_name") or "").split()).lstrip("@").strip()
+            if cand_author and not any(m in cand_author for m in _DOUYIN_BLOCKED_TITLE_MARKERS):
+                author_name = cand_author
+        if not desc:
+            cand_desc = _clean_douyin_dom_title(dom_meta.get("desc") or "")
+            if not cand_desc:
+                cand_desc = _clean_douyin_dom_title(dom_meta.get("title") or "")
+            desc = cand_desc
+        if not avatar:
+            avatar = _first_http_url(dom_meta.get("avatar") or "")
+
+    clean_desc = desc[:36]
+    if author_name and clean_desc:
+        display_title = f"{author_name} · {clean_desc}"
+    else:
+        display_title = clean_desc or author_name
+    return display_title, avatar, desc[:80]
+
+
+def douyin_video_author_payload(
+    detail: dict | None,
+    *,
+    dom_meta: dict | None = None,
+) -> tuple[dict | None, str]:
+    display_title, avatar, work_desc = format_douyin_video_watch_meta(detail, dom_meta=dom_meta)
+    if not display_title and not avatar:
+        return None, ""
+    return {
+        "nickname": display_title,
+        "avatar_thumb": {"url_list": [avatar] if avatar else []},
+    }, work_desc
 
 
 class CommentWatchMixin:
@@ -67,14 +205,17 @@ class CommentWatchMixin:
             platform = w.platform
             kind, mode = w.kind, w.mode
             aweme_id, sec_uid = w.aweme_id, w.sec_uid
+            account_id = w.account_id
             xsec_token = w.xsec_token or ""
             name = w.title or aweme_id or (sec_uid[:12] if sec_uid else "watch")
+            need_meta = is_placeholder_watch_title(w.title, platform, kind, aweme_id, sec_uid) or not w.avatar
             state = creator_state = proxy = ""
             ua = self.cfg.engine.user_agent
             identity = None
             has_creator = False
-            if w.account_id:
-                acc = s.get(DouyinAccount, w.account_id)
+            douyin_detail_context = None
+            if account_id:
+                acc = s.get(DouyinAccount, account_id)
                 if acc:
                     if platform == "tiktok" and (
                             acc.platform != "tiktok" or acc.status != "active"):
@@ -109,7 +250,10 @@ class CommentWatchMixin:
                         else None
                     )
                     ua = self._direct_request_ua(identity if identity is not None else acc)
-            if identity is None and not w.account_id:
+                    if platform == "douyin" and state:
+                        douyin_detail_context = validated_detail_context(
+                            get_setting(context_key(account_id), ""), acc, state, ua)
+            if identity is None and not account_id:
                 identity, anon_px = self._anon_identity_proxy(platform, session=s)
                 proxy = proxy or anon_px
             if platform == "tiktok" and not w.account_id:
@@ -162,6 +306,8 @@ class CommentWatchMixin:
                     cookie, ua,
                     timeout=self.cfg.engine.request_timeout_seconds,
                     proxy=proxy,
+                    storage_state=state,
+                    detail_context=douyin_detail_context,
                     **douyin_client_environment(identity))
 
         error = ""
@@ -257,11 +403,12 @@ class CommentWatchMixin:
             elif kind == "user":
                 total_new, author = await self._cw_user_public(
                     watch_id, identity, sec_uid, name, first_scan,
-                    api_client=api_client, watch_account_id=w.account_id)
+                    api_client=api_client, watch_account_id=account_id)
             else:  # video
                 total_new, author = await self._cw_video(
                     watch_id, identity, aweme_id, name, first_scan,
-                    api_client=api_client, watch_account_id=w.account_id)
+                    api_client=api_client, watch_account_id=account_id,
+                    resolve_meta=need_meta)
         except (XhsApiError, RednoteApiError) as e:
             error = e
         except Exception as e:
@@ -277,12 +424,8 @@ class CommentWatchMixin:
                 w.last_scan_at = datetime.utcnow()
                 w.last_error = str(error or "")
                 if author:
-                    if (
-                        not w.title
-                        or (w.platform == "instagram" and w.title.startswith("IG "))
-                        or (w.platform == "twitter" and w.title.startswith("推文 "))
-                        or (w.platform == "facebook" and w.title.startswith("FB "))
-                        or (w.platform == "youtube" and w.title.startswith("YT "))
+                    if is_placeholder_watch_title(
+                        w.title, w.platform, w.kind, w.aweme_id, w.sec_uid
                     ):
                         w.title = author.get("nickname") or w.title
                     ava = (author.get("avatar_thumb") or {}).get("url_list") or []
@@ -326,7 +469,8 @@ class CommentWatchMixin:
             }
 
     async def _cw_video(self, watch_id, identity, aweme_id, name, first_scan,
-                        api_client=None, work_desc="", watch_account_id: int | None = None):
+                        api_client=None, work_desc="", watch_account_id: int | None = None,
+                        resolve_meta: bool = False):
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
         with get_session() as s:
@@ -335,18 +479,28 @@ class CommentWatchMixin:
                                .where(CommentRecord.aweme_id == aweme_id)).all())
 
         raw, err = [], ""
+        author_meta = None
         if api_client is not None and cfg.douyin_read_mode in {"api", "hybrid"}:
             try:
                 async with api_client.session_scope():
                     raw = await api_client.fetch_all_comments(aweme_id)
+                    comments_err = api_client.last_error or ""
+                    if resolve_meta and (raw or not comments_err):
+                        try:
+                            detail = await api_client.fetch_video_detail(aweme_id)
+                            author_meta, detail_desc = douyin_video_author_payload(detail)
+                            if detail_desc and not work_desc:
+                                work_desc = detail_desc
+                        except Exception as meta_exc:
+                            log.debug("抖音评论监控(视频=%s) 详情元数据获取失败: %s", aweme_id, meta_exc)
                 fresh = [c for c in (parse_comment(rc) for rc in raw)
                          if c and c["comment_id"] not in known]
                 # 非空响应即使全部是已知评论也代表 API 成功，不应重复打开浏览器。
-                if raw or not api_client.last_error:
+                if raw or not comments_err:
                     return (await self._ingest(
                         watch_id, aweme_id, fresh, name, work_desc or name,
-                        first_scan), None)
-                err = api_client.last_error or "empty_response"
+                        first_scan), author_meta)
+                err = comments_err or "empty_response"
                 if cfg.douyin_read_mode == "api":
                     raise RuntimeError(f"douyin_api_comments:{err}")
                 log.debug("抖音评论监控(视频=%s) API 空响应(%s)，回退浏览器", aweme_id, err)
@@ -357,17 +511,24 @@ class CommentWatchMixin:
                     raise
         elif cfg.douyin_read_mode == "api":
             raise RuntimeError("douyin_api_comments:no_cookie")
+        meta_out = {} if resolve_meta else None
         raw, browser_err = await fetch_comments(
             self.browser, identity, aweme_id, known,
             max_scrolls=settings["max_scrolls"],
-            block_media=cfg.block_media_resources)
+            block_media=cfg.block_media_resources,
+            meta_out=meta_out)
+        if meta_out:
+            author_meta, detail_desc = douyin_video_author_payload(
+                meta_out.get("detail"), dom_meta=meta_out.get("dom_meta"))
+            if detail_desc and not work_desc:
+                work_desc = detail_desc
         err = browser_err or err
         if err:
             log.info("评论监控(视频)%s: %s", aweme_id, err)
         fresh = [c for c in (parse_comment(rc) for rc in raw) if c]
         n = await self._ingest(watch_id, aweme_id, fresh, name,
                                work_desc or name, first_scan)
-        return n, None
+        return n, author_meta
 
     async def _cw_user_public(self, watch_id, identity, sec_uid, name, first_scan,
                               api_client=None, watch_account_id: int | None = None):
@@ -509,8 +670,12 @@ class CommentWatchMixin:
                                 w.aweme_id = resolved_oid
                                 if resolved_nid:
                                     w.xsec_token = resolved_nid
-                                if aw_detail and not w.title:
+                                if aw_detail and is_placeholder_watch_title(
+                                    w.title, w.platform, w.kind, w.aweme_id, w.sec_uid
+                                ):
                                     w.title = aw_detail.desc[:40] or aw_detail.author_name or w.title
+                                if aw_detail and not w.avatar:
+                                    w.avatar = aw_detail.avatar or aw_detail.cover or w.avatar
                                 s.add(w)
                                 s.commit()
                     elif read_mode == "protocol" or not state:

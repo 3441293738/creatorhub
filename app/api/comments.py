@@ -90,11 +90,83 @@ async def list_watches(platform: str | None = None):
         return [dict(_watch_dict(w), comment_count=counts.get(w.id, 0)) for w in watches]
 
 
+async def _prefetch_douyin_video_meta(aweme_id: str, account_id: int | None) -> tuple[str, str]:
+    """新建抖音单条视频评论监控时，若已绑定有效账号且允许 API 读取，尽力即时解析标题与头像。"""
+    if not aweme_id or not account_id or app_runtime.engine is None:
+        return "", ""
+    if app_runtime.cfg.engine.douyin_read_mode not in {"api", "hybrid"}:
+        return "", ""
+    try:
+        from app.engine.comment_watches import format_douyin_video_watch_meta
+        from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state
+        from app.platforms.douyin.web_session import context_key, validated_detail_context
+        from app.risk import OperationKind, RiskCategory, classify_platform_error
+        from app.services import account_profiles as account_profiles_service
+        from app.services import login_sessions as login_sessions_service
+        from app.settings import get_setting
+        from app.transport_matrix import douyin_client_environment
+
+        if await login_sessions_service.has_active_open_browser(account_id):
+            return "", ""
+        with get_session() as s:
+            acc = s.get(DouyinAccount, account_id)
+            if not acc or acc.platform != "douyin" or acc.status != "active":
+                return "", ""
+            if app_runtime.engine._proxy_bad(acc):
+                return "", ""
+            state = acc.storage_state or acc.creator_storage_state or ""
+            cookie = dy_cookie_from_state(state) or acc.cookie or ""
+            if not cookie:
+                return "", ""
+            proxy = acc.proxy or ""
+            ua = account_profiles_service._direct_request_ua(acc)
+            api_context = validated_detail_context(
+                get_setting(context_key(account_id), ""), acc, state, ua
+            )
+            env = douyin_client_environment(acc)
+
+        async def _read_detail():
+            client = DouyinClient(
+                cookie,
+                ua,
+                timeout=min(10, int(app_runtime.cfg.engine.request_timeout_seconds or 15)),
+                proxy=proxy,
+                storage_state=state,
+                detail_context=api_context,
+                **env,
+            )
+            async with client.session_scope():
+                detail = await client.fetch_video_detail(aweme_id)
+            if detail:
+                return detail, ""
+            err_code = str(client.last_error or "")
+            cat, _ = classify_platform_error(err_code)
+            if cat in {RiskCategory.RISK, RiskCategory.AUTH}:
+                return {}, err_code
+            return {}, "empty"
+
+        detail, err = await account_profiles_service._run_account_read(
+            account_id,
+            OperationKind.READ_LIGHT,
+            f"cw-meta:{account_id}:{aweme_id}",
+            _read_detail,
+            empty_result={},
+            interactive_read=True,
+        )
+        if not err and isinstance(detail, dict) and detail:
+            display_title, avatar_url, _ = format_douyin_video_watch_meta(detail)
+            return display_title, avatar_url
+    except Exception:
+        return "", ""
+    return "", ""
+
+
 @router.post("/api/comment-watches")
 async def add_watch(body: WatchIn):
     platform = body.platform if body.platform in ("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube") else "douyin"
     aweme_id = sec_uid = xsec_token = ""
     title = ""
+    avatar = ""
     target_input = metadata_service._clean_platform_target_input(body.url_or_id, platform)
 
     if not 1 <= body.interval_seconds <= 86400:
@@ -433,9 +505,29 @@ async def add_watch(body: WatchIn):
                          .where(CommentWatch.mode == mode)).first()
         if dup:
             raise HTTPException(409, "已存在相同的评论监控")
+
+    if platform == "douyin" and kind == "video" and body.account_id:
+        prefetched_title, prefetched_avatar = await _prefetch_douyin_video_meta(
+            aweme_id, body.account_id
+        )
+        if prefetched_title:
+            title = prefetched_title
+        if prefetched_avatar:
+            avatar = prefetched_avatar
+
+    with get_session() as s:
+        if kind == "video":
+            dup = s.exec(select(CommentWatch).where(CommentWatch.platform == platform)
+                         .where(CommentWatch.aweme_id == aweme_id)).first()
+        else:
+            dup = s.exec(select(CommentWatch).where(CommentWatch.platform == platform)
+                         .where(CommentWatch.sec_uid == sec_uid)
+                         .where(CommentWatch.mode == mode)).first()
+        if dup:
+            raise HTTPException(409, "已存在相同的评论监控")
         w = CommentWatch(platform=platform, kind=kind, aweme_id=aweme_id, sec_uid=sec_uid,
                           xsec_token=xsec_token, mode=mode, account_id=body.account_id,
-                          interval_seconds=body.interval_seconds, title=title,
+                          interval_seconds=body.interval_seconds, title=title, avatar=avatar,
                           recent_works=body.recent_works,
                           recent_days=body.recent_days,
                           max_scrolls=body.max_scrolls,

@@ -24,6 +24,7 @@ from .human_interaction import (
 from .identity import Identity
 from .manager import BrowserManager
 from ..platforms.douyin.auth import parse_self_profile_response
+from ..platforms.douyin.detail import extract_aweme_detail
 from ..platforms.douyin.extract import danmaku_key
 
 POST_API = "aweme/v1/web/aweme/post"
@@ -766,22 +767,98 @@ _FIND_COMMENT_SCROLL_BOX_JS = """
 """
 
 
+# 只读提取抖音作品详情页内嵌状态与 DOM 标题/作者兜底（不发任何额外网络请求）
+_VIDEO_META_SNAPSHOT_JS = """(awemeId) => {
+  const roots = [window._ROUTER_DATA, window.__INITIAL_STATE__];
+  const render = document.getElementById('RENDER_DATA');
+  if (render && render.textContent) {
+    try { roots.push(JSON.parse(render.textContent)); }
+    catch (_) { try { roots.push(JSON.parse(decodeURIComponent(render.textContent))); } catch (_) {} }
+  }
+  const seen = new WeakSet();
+  let count = 0;
+  const visit = (value, depth = 0) => {
+    if (!value || typeof value !== 'object' || depth > 12 || count++ > 5000 || seen.has(value)) return null;
+    seen.add(value);
+    if (String(value.aweme_id || '') === awemeId && (value.video || value.images || value.desc || value.author)) {
+      return value;
+    }
+    for (const child of Object.values(value).slice(0, 200)) {
+      const found = visit(child, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  const title = (document.title || '').trim();
+  const bodyText = (document.body?.innerText || '').slice(0, 8000);
+  const verification = /验证码中间页|安全验证|人机验证/.test(title)
+    || /请完成安全验证|拖动滑块|访问过于频繁|完成验证后继续/.test(bodyText);
+  const item = visit(roots);
+  const pickText = (sels) => {
+    for (const sel of sels) {
+      const el = document.querySelector(sel);
+      const t = (el?.textContent || '').trim();
+      if (t) return t;
+    }
+    return '';
+  };
+  const pickMeta = (sels) => {
+    for (const sel of sels) {
+      const el = document.querySelector(sel);
+      const c = (el?.getAttribute('content') || '').trim();
+      if (c) return c;
+    }
+    return '';
+  };
+  const pickImg = (sels) => {
+    for (const sel of sels) {
+      const el = document.querySelector(sel);
+      const src = (el?.getAttribute('src') || el?.getAttribute('data-src') || '').trim();
+      if (src && /^https?:\\/\\//i.test(src)) return src;
+    }
+    return '';
+  };
+  const domDesc = pickText(['[data-e2e="video-desc"]', '[data-e2e="detail-video-info"] h1', 'h1'])
+    || pickMeta(['meta[property="og:title"]', 'meta[name="description"]']);
+  const domAuthor = pickText([
+    '[data-e2e="feed-video-nickname"]',
+    '[data-e2e="user-info"] [data-e2e*="name"]',
+    '[data-e2e="detail-video-info"] a[href*="/user/"]',
+  ]);
+  const domAvatar = pickImg([
+    '[data-e2e="user-info"] img',
+    '[data-e2e="feed-video-avatar"] img',
+    'a[href*="/user/"] img[src*="douyinpic.com"]',
+  ]);
+  return {
+    item,
+    verification,
+    dom: { title, desc: domDesc, author_name: domAuthor, avatar: domAvatar },
+  };
+}"""
+
+
 async def fetch_comments(mgr: BrowserManager, identity: Identity, aweme_id: str,
                          known_cids: Set[str], max_scrolls: int = 6,
                          settle_ms: int = 1600, block_media: bool = True,
                          context=None,
+                         meta_out: Optional[dict] = None,
                          ) -> Tuple[List[dict], str]:
     """打开作品详情页,滚动评论容器翻页,拦截评论列表接口收集评论原始 JSON。
     返回 (新评论原始列表, error)。注意:抖音评论默认按热度排序,非严格时间序,
     只能尽量翻页扫到前若干页的新评论。
+    当传入 meta_out 字典时，顺带捕获同页作品详情或 DOM 标题/作者/头像信息。
     """
     collected: Dict[str, dict] = {}
+    detail_item: Optional[dict] = None
     error = ""
     page = (await context.new_page() if context is not None
             else await mgr.new_page(identity, block_media))
 
     async def on_response(resp):
-        if COMMENT_API in resp.url:
+        nonlocal detail_item
+        url = resp.url or ""
+        if COMMENT_API in url:
             try:
                 data = await resp.json()
             except Exception:
@@ -790,12 +867,59 @@ async def fetch_comments(mgr: BrowserManager, identity: Identity, aweme_id: str,
                 cid = str(c.get("cid") or "")
                 if cid:
                     collected[cid] = c
+            return
+        if meta_out is not None and detail_item is None:
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            if not any(host == b or host.endswith("." + b) for b in ("douyin.com", "iesdouyin.com")):
+                return
+            path = parsed.path.rstrip("/")
+            if path not in {
+                "/aweme/v1/web/aweme/detail",
+                "/aweme/v1/web/aweme/post",
+                "/aweme/v1/web/aweme/feed",
+                "/aweme/v1/web/feed",
+            }:
+                return
+            if path == "/aweme/v1/web/aweme/detail":
+                params = dict(parse_qsl(parsed.query))
+                if params.get("aweme_id") not in (None, aweme_id):
+                    return
+            try:
+                if resp.status != 200:
+                    return
+                data = await resp.json()
+            except Exception:
+                return
+            found = extract_aweme_detail(data, aweme_id)
+            if found:
+                detail_item = found
+
+    async def _capture_page_meta():
+        nonlocal detail_item
+        if meta_out is None or detail_item is not None:
+            return
+        try:
+            snap = await page.evaluate(_VIDEO_META_SNAPSHOT_JS, aweme_id)
+        except Exception:
+            return
+        if not isinstance(snap, dict) or snap.get("verification"):
+            return
+        found = extract_aweme_detail(snap.get("item"), aweme_id)
+        if not found and isinstance(snap.get("item"), dict) and str(snap["item"].get("aweme_id") or "") == str(aweme_id):
+            found = snap["item"]
+        if found:
+            detail_item = found
+        dom = snap.get("dom")
+        if isinstance(dom, dict) and any(str(v or "").strip() for v in dom.values()):
+            meta_out["dom_meta"] = dom
 
     page.on("response", on_response)
     try:
         await page.goto(f"https://www.douyin.com/video/{aweme_id}",
                         wait_until="domcontentloaded", timeout=30000)
         await human_wait(page, settle_ms)
+        await _capture_page_meta()
         stagnant = 0
         for _ in range(max_scrolls):
             before = len(collected)
@@ -807,14 +931,21 @@ async def fetch_comments(mgr: BrowserManager, identity: Identity, aweme_id: str,
                     break
             else:
                 stagnant = 0
+        await _capture_page_meta()
     except Exception as e:
         error = f"打开作品页失败: {e!r}"
     finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
         try:
             await page.close()
         except Exception:
             pass
 
+    if meta_out is not None and detail_item is not None:
+        meta_out["detail"] = detail_item
     if not collected and not error:
         error = "未拦截到评论(可能未登录/评论区未加载/作品无评论)"
     new = [c for cid, c in collected.items() if cid not in known_cids]
