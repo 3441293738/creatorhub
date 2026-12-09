@@ -16608,6 +16608,7 @@ function populatePubAcc() {
 let pubFilesDT = new DataTransfer();
 let pubCoverFile = null;
 let pubCoverPreviewUrl = "";
+let pubCoverMeta = null;
 let PUB_COVER_UPLOAD_CACHE = null;
 
 function updatePubCoverHelp() {
@@ -16655,7 +16656,7 @@ function onPubActionChange() {
   }
 }
 
-function pubSetCover(file) {
+function pubSetCover(file, meta = { source: "upload" }) {
   if (!file) { pubCoverClear(); return; }
   const ext = (file.name || "").split(".").pop().toLowerCase();
   if (!["jpg", "jpeg", "png", "webp"].includes(ext) && !(file.type || "").startsWith("image/")) {
@@ -16663,12 +16664,14 @@ function pubSetCover(file) {
     return;
   }
   pubCoverFile = file;
+  pubCoverMeta = meta || { source: "upload" };
   PUB_COVER_UPLOAD_CACHE = null;
   renderPubCover();
 }
 
 function pubCoverClear() {
   pubCoverFile = null;
+  pubCoverMeta = null;
   PUB_COVER_UPLOAD_CACHE = null;
   const inp = $("pub-cover");
   if (inp) inp.value = "";
@@ -16679,10 +16682,33 @@ function renderPubCover() {
   const box = $("pub-cover-list");
   if (!box) return;
   if (pubCoverPreviewUrl) { URL.revokeObjectURL(pubCoverPreviewUrl); pubCoverPreviewUrl = ""; }
-  if (!pubCoverFile) { box.innerHTML = ""; return; }
+  if (!pubCoverFile) {
+    box.innerHTML = "";
+    globalThis.CreatorHubWorkbench?.previewUpdated?.();
+    return;
+  }
   pubCoverPreviewUrl = URL.createObjectURL(pubCoverFile);
   box.innerHTML = `<span class="fp-chip"><img src="${pubCoverPreviewUrl}" alt="自定义封面"><span title="${esc(pubCoverFile.name)}">${esc(pubCoverFile.name)}</span><button type="button" onclick="pubCoverClear()" aria-label="移除封面">${ic("i-x")}</button></span>`;
+  globalThis.CreatorHubWorkbench?.previewUpdated?.();
 }
+
+globalThis.CreatorHubSinglePublishCover = {
+  getState: () => (pubCoverFile
+    ? {
+        name: pubCoverFile.name,
+        previewUrl: pubCoverPreviewUrl,
+        source: pubCoverMeta?.source || "upload",
+        sec: pubCoverMeta?.sec,
+      }
+    : null),
+  setFrameCover: (file, meta) => {
+    if (meta?.previewUrl && meta.previewUrl.startsWith("blob:")) {
+      try { URL.revokeObjectURL(meta.previewUrl); } catch (_) {}
+    }
+    pubSetCover(file, { source: "video-frame", sec: meta?.sec });
+  },
+  clearCover: () => pubCoverClear(),
+};
 
 function bindPubCoverPicker() {
   const inp = $("pub-cover"), zone = $("pub-cover-drop");
@@ -16740,14 +16766,23 @@ function onPubType() {
   updatePubCoverHelp();
   syncPublishPlatformFields();
 }
-function pubFilesClear() { pubFilesDT = new DataTransfer(); _pubSync(); }
+function pubFilesClear() {
+  pubFilesDT = new DataTransfer();
+  if (pubCoverMeta?.source === "video-frame") pubCoverClear();
+  _pubSync();
+}
 function _pubSync() { const inp = $("pub-files"); if (inp) inp.files = pubFilesDT.files; renderPubFiles(); }
 function pubAddFiles(files) {
   const isVideo = $("pub-type").value === "video";
   const ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook";
   const maxItems = tw ? 4 : ig ? 10 : fb ? 20 : 18;
   for (const f of files) {
-    if (isVideo && !ig) { pubFilesDT = new DataTransfer(); pubFilesDT.items.add(f); break; }
+    if (isVideo && !ig) {
+      pubFilesDT = new DataTransfer();
+      pubFilesDT.items.add(f);
+      if (pubCoverMeta?.source === "video-frame") pubCoverClear();
+      break;
+    }
     if ([...pubFilesDT.files].some(x => x.name === f.name && x.size === f.size)) continue;
     if (pubFilesDT.files.length >= maxItems) break;
     pubFilesDT.items.add(f);
@@ -16757,7 +16792,9 @@ function pubAddFiles(files) {
 function pubRemoveFile(i) {
   const dt = new DataTransfer();
   [...pubFilesDT.files].forEach((f, idx) => { if (idx !== i) dt.items.add(f); });
-  pubFilesDT = dt; _pubSync();
+  pubFilesDT = dt;
+  if (!pubFilesDT.files.length && pubCoverMeta?.source === "video-frame") pubCoverClear();
+  _pubSync();
 }
 let PUB_THUMB_URLS = [];
 function renderPubFiles() {

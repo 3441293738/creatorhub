@@ -6,9 +6,10 @@ from typing import Any
 from urllib.parse import urlsplit
 import asyncio
 import json
+import shutil
 import uuid as _uuid
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field as PydanticField
 from sqlalchemy import func
@@ -55,6 +56,114 @@ async def publish_upload(files: list[UploadFile] = File(...)):
                 await run_in_io_pool(_write_chunk, out, chunk)
         saved.append({"path": str(dest), "name": f.filename})
     return {"files": saved}
+
+
+class PublishExtractCoverIn(BaseModel):
+    video_path: str
+    sec: float = PydanticField(default=0.0, ge=0.0, le=14400.0)
+
+
+def _resolve_publish_video_path(raw_path: str) -> Path:
+    from app.remix.config import VIDEO_EXTS, validate_local_media_path
+
+    try:
+        return validate_local_media_path(raw_path, allowed_exts=VIDEO_EXTS, label="视频素材")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+def _format_cover_frame_name(video_name: str, sec: float) -> str:
+    stem = (Path(video_name).stem or "video").strip()[:48]
+    total_tenths = max(0, int(round(float(sec or 0.0) * 10)))
+    mins, rem_tenths = divmod(total_tenths, 600)
+    secs, tenths = divmod(rem_tenths, 10)
+    return f"{stem}-cover-{mins:02d}m{secs:02d}.{tenths}s.jpg"
+
+
+@router.get("/api/publish/video-info")
+async def get_publish_video_info(path: str = Query(..., min_length=1)):
+    """探测待发布本地视频的时长、分辨率与帧率，供前端时间线选帧使用。"""
+    from app.remix.probe import MediaProbeError, probe_video_info
+
+    src = _resolve_publish_video_path(path)
+    try:
+        info = await run_in_io_pool(probe_video_info, src)
+    except MediaProbeError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {
+        "name": src.name,
+        "duration": float(info.get("duration") or 0.0),
+        "width": int(info.get("width") or 0),
+        "height": int(info.get("height") or 0),
+        "fps": float(info.get("fps") or 30.0),
+        "video_codec": str(info.get("video_codec") or ""),
+    }
+
+
+@router.api_route("/api/publish/video-stream", methods=["GET", "HEAD"])
+async def stream_publish_video(path: str = Query(..., min_length=1)):
+    """按受信任媒体目录白名单内联流式读取待发布视频（自动支持 HTTP Range 拖拽预览）。"""
+    src = _resolve_publish_video_path(path)
+    return FileResponse(
+        src,
+        filename=src.name,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@router.get("/api/publish/video-frame")
+async def get_publish_video_frame(
+    path: str = Query(..., min_length=1),
+    sec: float = Query(default=0.0, ge=0.0, le=14400.0),
+    max_side: int = Query(default=720, ge=160, le=1920),
+):
+    """使用内置 FFmpeg 抽取指定秒数的预览帧（兼容浏览器原生不支持的视频编码）。"""
+    from app.remix.probe import MediaProbeError, extract_video_frame_jpg
+
+    src = _resolve_publish_video_path(path)
+    try:
+        jpg_path = await run_in_io_pool(
+            extract_video_frame_jpg,
+            src,
+            sec=sec,
+            max_side=max_side,
+            cache_dir=(UPLOAD_DIR / ".frame-cache").resolve(),
+        )
+    except MediaProbeError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return FileResponse(
+        jpg_path,
+        media_type="image/jpeg",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@router.post("/api/publish/extract-cover")
+async def extract_publish_cover(body: PublishExtractCoverIn):
+    """从待发布视频指定时间点截取高清 JPG 封面并落盘到 uploads 目录。"""
+    from app.remix.probe import MediaProbeError, extract_video_frame_jpg
+
+    src = _resolve_publish_video_path(body.video_path)
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        cached_jpg = await run_in_io_pool(
+            extract_video_frame_jpg,
+            src,
+            sec=body.sec,
+            max_side=1920,
+            cache_dir=(UPLOAD_DIR / ".frame-cache").resolve(),
+        )
+    except MediaProbeError as exc:
+        raise HTTPException(400, str(exc)) from None
+    dest = UPLOAD_DIR / f"{_uuid.uuid4().hex}.jpg"
+    await run_in_io_pool(shutil.copyfile, cached_jpg, dest)
+    return {
+        "path": str(dest),
+        "name": _format_cover_frame_name(src.name, body.sec),
+        "sec": round(float(body.sec or 0.0), 2),
+    }
 
 
 class PublishIn(BaseModel):

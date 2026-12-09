@@ -7,6 +7,7 @@ import {
   matrixApi,
   matrixToast,
 } from "./constants";
+import { VideoCoverFramePicker, formatCoverTimecode } from "./video-cover-picker";
 
 export function MatrixBatchPublisher({ ctx }) {
   const [accounts, setAccounts] = useState([]);
@@ -14,7 +15,8 @@ export function MatrixBatchPublisher({ ctx }) {
   const [selectedAccIds, setSelectedAccIds] = useState(() => new Set(window.__chPublishPresetAccounts || []));
   const [mediaType, setMediaType] = useState("video");
   const [uploadedFiles, setUploadedFiles] = useState([]); // [{ path, name }]
-  const [coverFile, setCoverFile] = useState(null); // { path, name, previewUrl }
+  const [localVideoFile, setLocalVideoFile] = useState(null); // Browser File for instant 0ms scrubbing
+  const [coverFile, setCoverFile] = useState(null); // { path, name, previewUrl, source, sec }
   const [uploadingCover, setUploadingCover] = useState(false);
   const [publishAction, setPublishAction] = useState("publish"); // publish | draft
   const [uploading, setUploading] = useState(false);
@@ -52,7 +54,17 @@ export function MatrixBatchPublisher({ ctx }) {
       }
       if (preset.media_paths?.length) {
         setMediaType(preset.media_type === "images" ? "images" : "video");
+        setLocalVideoFile(null);
         setUploadedFiles(preset.media_paths.map(p => ({ path: p, name: String(p).split(/[\\/]/).pop() || p })));
+        if (!preset.cover_path) {
+          setCoverFile(prev => {
+            if (prev?.source !== "video-frame") return prev;
+            if (prev.previewUrl && prev.previewUrl.startsWith("blob:")) {
+              try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+            }
+            return null;
+          });
+        }
       }
       if (preset.cover_path) {
         setCoverFile(prev => {
@@ -63,6 +75,7 @@ export function MatrixBatchPublisher({ ctx }) {
             path: preset.cover_path,
             name: String(preset.cover_path).split(/[\\/]/).pop() || "cover.jpg",
             previewUrl: preset.cover_preview_url || "",
+            source: "upload",
           };
         });
       }
@@ -166,9 +179,32 @@ export function MatrixBatchPublisher({ ctx }) {
     setSelectedAccIds(new Set(ids));
   };
 
+  const clearCover = useCallback(() => {
+    setCoverFile(prev => {
+      if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+      }
+      return null;
+    });
+  }, []);
+
+  const clearFrameCoverOnly = useCallback(() => {
+    setCoverFile(prev => {
+      if (prev?.source !== "video-frame") return prev;
+      if (prev.previewUrl && prev.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+      }
+      return null;
+    });
+  }, []);
+
   const handleFileChange = async e => {
     const rawFiles = Array.from(e.target.files || []);
     if (!rawFiles.length) return;
+    if (mediaType === "video") {
+      setLocalVideoFile(rawFiles[0] || null);
+      clearFrameCoverOnly();
+    }
     setUploading(true);
     const totalBytes = rawFiles.reduce((s, f) => s + (f.size || 0), 0);
     setUploadProgress({ loaded: 0, total: totalBytes, percent: 0, speedBps: 0, etaSeconds: null });
@@ -187,6 +223,7 @@ export function MatrixBatchPublisher({ ctx }) {
       setUploadedFiles(prev => (mediaType === "video" ? saved.slice(0, 1) : [...prev, ...saved].slice(0, 18)));
       matrixToast(`已上传准备 ${saved.length} 个素材文件`, "ok");
     } catch (err) {
+      if (mediaType === "video") setLocalVideoFile(null);
       matrixToast("素材上传失败：" + err.message, "err");
     } finally {
       uploadAbortRef.current = null;
@@ -207,10 +244,15 @@ export function MatrixBatchPublisher({ ctx }) {
       const saved = Array.isArray(res.files) ? res.files[0] : null;
       if (!saved?.path) throw new Error("封面上传返回为空");
       setCoverFile(prev => {
-        if (prev?.previewUrl) {
+        if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
           try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
         }
-        return { path: saved.path, name: saved.name || file.name, previewUrl: URL.createObjectURL(file) };
+        return {
+          path: saved.path,
+          name: saved.name || file.name,
+          previewUrl: URL.createObjectURL(file),
+          source: "upload",
+        };
       });
       matrixToast(`已上传自定义封面：${file.name}`, "ok");
     } catch (err) {
@@ -221,14 +263,50 @@ export function MatrixBatchPublisher({ ctx }) {
     }
   };
 
-  const clearCover = () => {
+  const applyExtractedFrameFile = useCallback(async (file, meta) => {
+    setUploadingCover(true);
+    try {
+      const fd = new FormData();
+      fd.append("files", file);
+      const res = await matrixApi("/api/publish/upload", { method: "POST", body: fd });
+      const saved = Array.isArray(res.files) ? res.files[0] : null;
+      if (!saved?.path) throw new Error("封面帧保存返回为空");
+      setCoverFile(prev => {
+        if (prev?.previewUrl && prev.previewUrl !== meta.previewUrl && prev.previewUrl.startsWith("blob:")) {
+          try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+        }
+        return {
+          path: saved.path,
+          name: meta.name || saved.name || file.name,
+          previewUrl: meta.previewUrl,
+          source: "video-frame",
+          sec: meta.sec,
+        };
+      });
+    } catch (err) {
+      if (meta?.previewUrl && meta.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(meta.previewUrl); } catch (_) {}
+      }
+      throw err;
+    } finally {
+      setUploadingCover(false);
+    }
+  }, []);
+
+  const applyServerExtractedFrame = useCallback(async (saved) => {
     setCoverFile(prev => {
-      if (prev?.previewUrl) {
+      if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
         try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
       }
-      return null;
+      return {
+        path: saved.path,
+        name: saved.name || "cover.jpg",
+        previewUrl: saved.previewUrl || "",
+        source: "video-frame",
+        sec: saved.sec,
+      };
     });
-  };
+  }, []);
 
   const selectedAccounts = useMemo(
     () => scopedAccounts.filter(a => selectedAccIds.has(a.id)),
@@ -328,6 +406,7 @@ export function MatrixBatchPublisher({ ctx }) {
       setDesc("");
       setTopics("");
       setUploadedFiles([]);
+      setLocalVideoFile(null);
       clearCover();
       setSourceMeta({ source_platform: "", source_content_id: null });
       if (typeof window.refreshPublish === "function") window.refreshPublish();
@@ -427,7 +506,12 @@ export function MatrixBatchPublisher({ ctx }) {
               <SelectBox
                 full
                 value={mediaType}
-                onChange={val => { setMediaType(val); setUploadedFiles([]); }}
+                onChange={val => {
+                  setMediaType(val);
+                  setUploadedFiles([]);
+                  setLocalVideoFile(null);
+                  clearFrameCoverOnly();
+                }}
                 ariaLabel="素材载体类型"
                 options={videoOnlyPlatform ? [
                   { value: "video", label: `视频（${pfName} 仅支持视频）`, icon: "film" },
@@ -481,7 +565,19 @@ export function MatrixBatchPublisher({ ctx }) {
                 <span key={`${f.path}-${i}`} className="mx-file-pill">
                   <Icon name={mediaType === "video" ? "film" : "image"} />
                   <span>{f.name}</span>
-                  <button type="button" onClick={() => setUploadedFiles(prev => prev.filter((_, idx) => idx !== i))} aria-label="移除"><Icon name="x" /></button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUploadedFiles(prev => prev.filter((_, idx) => idx !== i));
+                      if (mediaType === "video" && i === 0) {
+                        setLocalVideoFile(null);
+                        clearFrameCoverOnly();
+                      }
+                    }}
+                    aria-label="移除"
+                  >
+                    <Icon name="x" />
+                  </button>
                 </span>
               ))}
             </div>
@@ -489,7 +585,7 @@ export function MatrixBatchPublisher({ ctx }) {
 
           <div className="form-grid">
             <div className="form-field">
-              <label>自定义封面（可选，JPG / PNG / WEBP）{uploadingCover ? "（上传中…）" : ""}</label>
+              <label>自定义封面（可选，JPG / PNG / WEBP）{uploadingCover ? "（处理中…）" : ""}</label>
               <label className="mx-file-drop">
                 <input
                   type="file"
@@ -497,9 +593,19 @@ export function MatrixBatchPublisher({ ctx }) {
                   onChange={handleCoverChange}
                 />
                 <Icon name="image" />
-                <span>{uploadingCover ? "正在上传封面图…" : (coverFile ? `更换封面（已选：${coverFile.name}）` : "点击选择自定义封面图（留空用默认/首帧）")}</span>
+                <span>
+                  {uploadingCover
+                    ? "正在保存封面图…"
+                    : coverFile?.source === "video-frame"
+                      ? `改传本地封面图（已选 ${formatCoverTimecode(coverFile.sec)} 视频帧）`
+                      : coverFile
+                        ? `更换封面（已选：${coverFile.name}）`
+                        : (mediaType === "video" && (localVideoFile || uploadedFiles[0]?.path))
+                          ? "上传本地封面图（或下方拖拽时间线选帧）"
+                          : "点击选择自定义封面图（留空用默认/首帧）"}
+                </span>
               </label>
-              {coverFile && (
+              {coverFile && !(mediaType === "video" && (localVideoFile || uploadedFiles[0]?.path) && coverFile.source === "video-frame") && (
                 <div className="mx-uploaded-pills" style={{ marginTop: "6px" }}>
                   <span className="mx-file-pill mx-cover-pill">
                     {coverFile.previewUrl && <img src={coverFile.previewUrl} alt="" />}
@@ -523,6 +629,18 @@ export function MatrixBatchPublisher({ ctx }) {
               />
             </div>
           </div>
+
+          {mediaType === "video" && (localVideoFile || uploadedFiles[0]?.path) && (
+            <VideoCoverFramePicker
+              videoFile={localVideoFile}
+              videoPath={uploadedFiles[0]?.path || ""}
+              videoName={uploadedFiles[0]?.name || localVideoFile?.name || ""}
+              coverState={coverFile}
+              onApplyFrameFile={applyExtractedFrameFile}
+              onApplyServerFrame={applyServerExtractedFrame}
+              onClearCover={clearCover}
+            />
+          )}
 
           <div>
             <label className="field">通用主标题（各平台超出上限将自动安全截断，也可在右侧单独定制）</label>

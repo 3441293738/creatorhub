@@ -12,6 +12,7 @@ import { VideoRemixStudio } from "./matrix/remix-studio";
 import { RemixSettingsPage } from "./matrix/remix-setup-modal";
 import { HubMatrixDashboard } from "./matrix/hub-matrix";
 import { MatrixBatchPublisher } from "./matrix/matrix-publish";
+import { VideoCoverFramePicker } from "./matrix/video-cover-picker";
 
 const $ = id => document.getElementById(id);
 const bridge = window.CreatorHubBridge;
@@ -127,6 +128,7 @@ const remixStudioTarget = $("wb-remix-studio-root");
 const remixSettingsTarget = $("wb-remix-settings-root");
 const hubMatrixTarget = $("wb-hub-matrix-root");
 const matrixPublishTarget = $("wb-matrix-publish-root");
+const singleCoverPickerTarget = $("wb-single-cover-picker-root");
 
 // Existing account actions stay authoritative, including platform conditions.
 const accountToolbar = document.createElement("div");
@@ -302,9 +304,10 @@ function PublishPreview({ revision, contextVersion }) {
     return () => items.forEach(item => URL.revokeObjectURL(item.src));
   }, [revision]);
   const item = media[index];
+  const singleCoverState = globalThis.CreatorHubSinglePublishCover?.getState?.() || null;
   return <><div className="wb-preview-heading"><b>内容预览</b><span className="wb-preview-badge">仅本地预览 · 未发布</span></div>
     <div className="wb-preview-media" ref={preview}>{item ? item.type.startsWith("video/")
-      ? <video key={item.src} src={item.src} controls preload="metadata" aria-label={item.name} />
+      ? <video key={item.src} src={item.src} poster={singleCoverState?.previewUrl || undefined} controls preload="metadata" aria-label={item.name} />
       : <img key={item.src} src={item.src} alt={item.name} />
       : <div className="wb-preview-placeholder"><Icon name="image" /><span>选择素材后在这里预览</span></div>}</div>
     {media.length > 1 && <div className="wb-preview-pagination"><button className="ghost sm" disabled={index === 0} onClick={() => setIndex(index - 1)} aria-label="上一张素材"><Icon name="prev" /></button>
@@ -314,6 +317,29 @@ function PublishPreview({ revision, contextVersion }) {
     <div className="wb-preview-foot"><span>{copy.account}</span><span>{copy.when ? copy.when.replace("T", " ") : "提交后尽快发布"}</span></div>
     <p className="field-help">素材和文案预览；实际排版及发布状态以平台为准。</p>
   </>;
+}
+
+function SinglePublishCoverPickerHost({ revision }) {
+  const isVideoMode = ($("pub-type")?.value || "images") === "video";
+  const files = $("pub-files")?.files;
+  const firstVideo = isVideoMode && files && files.length > 0
+    ? [...files].find(f => (f.type || "").startsWith("video/") || /\.(mp4|mov|webm|mkv|m4v|avi|flv)$/i.test(f.name || ""))
+    : null;
+  const bridgeApi = globalThis.CreatorHubSinglePublishCover;
+  const coverState = bridgeApi?.getState?.() || null;
+  void revision;
+  if (!firstVideo || !bridgeApi) return null;
+  return (
+    <div style={{ marginTop: "8px" }}>
+      <VideoCoverFramePicker
+        videoFile={firstVideo}
+        videoName={firstVideo.name}
+        coverState={coverState}
+        onApplyFrameFile={async (file, meta) => bridgeApi.setFrameCover(file, meta)}
+        onClearCover={() => bridgeApi.clearCover()}
+      />
+    </div>
+  );
 }
 
 const readFailures = new Map();
@@ -503,6 +529,7 @@ function App() {
     {remixSettingsTarget && createPortal(<RemixSettingsPage ctx={ctx} />, remixSettingsTarget)}
     {hubMatrixTarget && createPortal(<HubMatrixDashboard ctx={ctx} />, hubMatrixTarget)}
     {matrixPublishTarget && createPortal(<MatrixBatchPublisher ctx={ctx} />, matrixPublishTarget)}
+    {singleCoverPickerTarget && createPortal(<SinglePublishCoverPickerHost revision={previewVersion} />, singleCoverPickerTarget)}
     {createPortal(<AgentAssistant page={ctx} />, $("agent-root"))}
     {createPortal(<PublishPreview revision={previewVersion} contextVersion={`${ctx.platform}/${accountsVersion}`} />, previewTarget)}
     {rows.map(row => { const slot = row.querySelector("[data-account-menu]");
