@@ -581,6 +581,7 @@ class PublishJobMixin:
                               else None))
             media_type, title, desc, topics = t.media_type, t.title, t.desc, t.topics
             visibility, allow_save = t.visibility, t.allow_save
+            ai_generated = bool(getattr(t, "ai_generated", False))
             allow_comment = getattr(t, "allow_comment", True)
             allow_duet = getattr(t, "allow_duet", True)
             allow_stitch = getattr(t, "allow_stitch", True)
@@ -656,7 +657,7 @@ class PublishJobMixin:
                 task_id, "douyin", publish_douyin,
                 self.browser, identity, state, media_type, title, desc, files,
                 topics=topics, visibility=visibility,
-                allow_save=allow_save, cover_path=cover_path,
+                allow_save=allow_save, ai_generated=ai_generated, cover_path=cover_path,
                 save_as_draft=save_to_platform_draft, headed=True)
 
         if platform == "tiktok":

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import sys
 from pathlib import Path
 
 from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
@@ -51,23 +52,50 @@ async def _notify_submit(callback) -> None:
         await result
 
 
-async def _fill_editor(page, selectors: tuple[str, ...], value: str) -> bool:
+async def _visible_editors(page, selectors: tuple[str, ...]):
+    visible = []
     for selector in selectors:
-        locator = page.locator(selector).first
         try:
-            if not await locator.count() or not await locator.is_visible():
+            locator = page.locator(selector)
+            count = await locator.count()
+        except Exception:
+            continue
+        for index in range(count):
+            candidate = locator.nth(index)
+            try:
+                if await candidate.is_visible():
+                    visible.append(candidate)
+            except Exception:
                 continue
+    return visible
+
+
+async def _fill_editor(page, selectors: tuple[str, ...], value: str, *, last_match: bool = False) -> bool:
+    candidates = await _visible_editors(page, selectors)
+    if last_match:
+        candidates.reverse()
+    for locator in candidates:
+        try:
             tag = await locator.evaluate("el => el.tagName.toLowerCase()")
             if tag in {"input", "textarea"}:
                 await locator.fill(value)
             else:
                 await DEFAULT_HUMAN_ENGINE.click_locator(locator, page=page, timeout=4000)
-                await page.keyboard.press("Control+A")
+                await page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
                 await page.keyboard.insert_text(value)
             return True
         except Exception:
             continue
     return False
+
+
+async def _dismiss_editor_guide(page) -> None:
+    try:
+        button = page.locator('button:has-text("我知道了")').first
+        if await button.count() and await button.is_visible():
+            await DEFAULT_HUMAN_ENGINE.click_locator(button, page=page, timeout=2500)
+    except Exception:
+        pass
 
 
 async def publish_wechat_mp(
@@ -113,13 +141,23 @@ async def publish_wechat_mp(
         if not wechat_mp_session_ready(page.url, await ctx.cookies()):
             return False, "", "logged_out:微信公众号登录态已失效，请重新扫码登录"
         token = wechat_mp_token(page.url) or token
+        await _dismiss_editor_guide(page)
         file_input = page.locator('input[type="file"][accept*="image"], input[type="file"]').first
         if not await file_input.count():
             return False, "", "未找到微信公众号配图上传控件"
         await file_input.set_input_files([str(path) for path in paths])
         await _notify(on_stage, "正在填写标题与正文…")
-        title_ok = await _fill_editor(page, ('input[name="title"]', '#title', 'input[placeholder*="标题"]'), final_title)
-        body_ok = await _fill_editor(page, ('textarea[name="content"]', '#ueditor_0', 'div[contenteditable="true"]'), body)
+        title_ok = await _fill_editor(page, ('textarea#title[name="title"]', '.js_title', 'input[name="title"]', '#title', 'input[placeholder*="标题"]'), final_title)
+        if not title_ok:
+            title_ok = await _fill_editor(page, ('.ProseMirror[contenteditable="true"]',), final_title)
+        body_ok = await _fill_editor(page, (
+            '.ProseMirror[contenteditable="true"]:has-text("从这里开始写正文")',
+            '.ProseMirror[contenteditable="true"][data-placeholder*="从这里开始写正文"]',
+            '.ProseMirror[contenteditable="true"][placeholder*="从这里开始写正文"]',
+            'textarea[name="content"]', '#ueditor_0',
+        ), body)
+        if not body_ok:
+            body_ok = await _fill_editor(page, ('.ProseMirror[contenteditable="true"]:not(.js_title):not(#title)',), body, last_match=True)
         if not title_ok or not body_ok:
             return False, "", "微信公众号编辑器缺少标题或正文输入框，未执行草稿保存"
         await _notify(on_stage, "正在保存到微信公众号草稿箱…")

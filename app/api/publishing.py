@@ -71,6 +71,7 @@ class PublishIn(BaseModel):
     save_as_draft: bool = False           # True=先存为 CreatorHub 本地草稿(不自动入队执行)
     visibility: str = "public"            # 抖音:public | friends | private
     allow_save: bool = True               # 抖音:是否允许他人保存
+    ai_generated: bool = False            # 抖音:是否声明内容由 AI 生成
     allow_comment: bool = True             # TikTok / B站:允许评论
     allow_duet: bool = True                # TikTok:允许 Duet
     allow_stitch: bool = True              # TikTok:允许 Stitch
@@ -95,6 +96,7 @@ class PublishUpdate(BaseModel):
     location: str | None = None
     visibility: str | None = None
     allow_save: bool | None = None
+    ai_generated: bool | None = None
     allow_comment: bool | None = None
     allow_duet: bool | None = None
     allow_stitch: bool | None = None
@@ -226,6 +228,7 @@ def _publish_dict(t: PublishTask) -> dict:
         "publish_action": publish_action,
         "status": t.status, "result_url": result_url,
         "visibility": t.visibility, "allow_save": t.allow_save,
+        "ai_generated": bool(getattr(t, "ai_generated", False)),
         "allow_comment": t.allow_comment, "allow_duet": t.allow_duet,
         "allow_stitch": t.allow_stitch,
         "bili_options": bili_opts if isinstance(bili_opts, dict) else {},
@@ -407,6 +410,7 @@ async def add_publish(body: PublishIn, request: Request = None):
                 publish_action=publish_action,
                 status="draft" if save_as_draft else "pending",
                 visibility=vis, allow_save=bool(body.allow_save),
+                ai_generated=bool(body.ai_generated),
                 allow_comment=bool(body.allow_comment),
                 allow_duet=bool(body.allow_duet),
                 allow_stitch=bool(body.allow_stitch),
@@ -469,6 +473,8 @@ async def update_publish(tid: int, body: PublishUpdate):
             t.visibility = body.visibility
         if body.allow_save is not None:
             t.allow_save = body.allow_save
+        if body.ai_generated is not None:
+            t.ai_generated = body.ai_generated
         if body.allow_comment is not None:
             t.allow_comment = body.allow_comment
         if body.allow_duet is not None:

@@ -341,6 +341,9 @@ def test_mocked_composer_only_clicks_save_draft_once(tmp_path, monkeypatch):
         def first(self):
             return self
 
+        def nth(self, index):
+            return self
+
         async def count(self):
             return 1
 
@@ -394,7 +397,7 @@ def test_mocked_composer_only_clicks_save_draft_once(tmp_path, monkeypatch):
             return self.context
 
     async def click(locator, **kwargs):
-        assert locator.text == "保存为草稿"
+        assert locator.text in {"保存为草稿", "我知道了"}
 
     async def notify_submit():
         submitted.append(True)
@@ -412,7 +415,7 @@ def test_mocked_composer_only_clicks_save_draft_once(tmp_path, monkeypatch):
     assert "appmsg_list" in result_url
     assert submitted == [True]
     assert len(clicks) == 1
-    assert ("input", "公开测试标题") in saved_values
+    assert ("textarea", "公开测试标题") in saved_values
     assert ("textarea", "公开测试正文") in saved_values
 
 

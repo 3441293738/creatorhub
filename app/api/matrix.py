@@ -2555,6 +2555,7 @@ class MatrixPublishOverrideIn(BaseModel):
     topics: str | None = None
     cover_path: str | None = None
     visibility: str = "public"
+    ai_generated: bool | None = None
     bili_options: dict[str, Any] = PydanticField(default_factory=dict)
     ig_options: dict[str, Any] = PydanticField(default_factory=dict)
     tw_options: dict[str, Any] = PydanticField(default_factory=dict)
@@ -2577,6 +2578,7 @@ class MatrixBatchPublishIn(BaseModel):
     stagger_minutes: int = 0                # >0 时每个账号顺延错峰 N 分钟
     source_platform: str = ""
     source_content_id: int | None = None
+    ai_generated: bool = False
     platform_overrides: dict[str, MatrixPublishOverrideIn] = PydanticField(default_factory=dict)
     account_media_overrides: dict[int, list[str]] = PydanticField(default_factory=dict)
     account_cover_overrides: dict[int, str] = PydanticField(default_factory=dict)
@@ -2709,6 +2711,7 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
                 publish_action="draft" if acc.platform == "wechat_mp" else publish_action,
                 status="draft" if save_as_draft else "pending",
                 visibility=eff_vis,
+                ai_generated=bool(ov.ai_generated if (ov and ov.ai_generated is not None) else body.ai_generated),
                 media_json=json.dumps(paths),
                 bili_options_json=json.dumps(bili_opts, ensure_ascii=False),
                 ig_options_json=json.dumps((ov.ig_options if ov else {}) or {}, ensure_ascii=False),

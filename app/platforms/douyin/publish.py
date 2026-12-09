@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable, List, Tuple
@@ -647,7 +648,7 @@ async def _choose_radio(page, label: str) -> bool:
         pass
     # 2) 仅在 Semi 单选组件内、且整项文本恰等于 label 的元素上点(不碰其它任何东西)
     try:
-        radios = page.locator('label.semi-radio, .semi-radio, label[class*="radio"]')
+        radios = page.locator('label.radio-d4zkru, div[class*="container-"] label[class*="radio"], label.semi-radio, .semi-radio, label[class*="radio"]')
         n = await radios.count()
         for i in range(n):
             r = radios.nth(i)
@@ -761,19 +762,58 @@ async def _set_upload_files(page, media_type: str, want: List[str]) -> None:
 
 
 async def _apply_publish_settings(page, visibility: str, allow_save: bool) -> str:
-    """设置「谁可以看」「保存权限」。公开 / 允许为抖音默认值；非默认失败时阻止提交。"""
-    vis_label = {"friends": "好友可见", "private": "仅自己可见"}.get(visibility, "")
-    if vis_label and not await _choose_radio(page, vis_label):
+    """设置「谁可以看」「保存权限」，显式确认请求的权限后再提交。"""
+    vis_label = {"public": "公开", "friends": "好友可见", "private": "仅自己可见"}.get(visibility, "公开")
+    if not await _choose_radio(page, vis_label):
         return f"未能设置抖音可见范围「{vis_label}」，已停止提交以保留你的权限设置"
-    if not allow_save and not await _choose_radio(page, "不允许"):
-        return "未能设置抖音「不允许保存」，已停止提交以保留你的权限设置"
+    save_label = "允许" if allow_save else "不允许"
+    if not await _choose_radio(page, save_label):
+        return f"未能设置抖音「{save_label}保存」，已停止提交以保留你的权限设置"
     return ""
+
+
+async def _apply_ai_declaration(page) -> str:
+    async def click(locator) -> bool:
+        try:
+            if not await locator.count() or not await locator.is_visible():
+                return False
+            await DEFAULT_HUMAN_ENGINE.click_locator(locator, page=page, timeout=2500)
+            return True
+        except Exception:
+            return False
+
+    control = page.locator('div.controlWrapper-Kt_9Xm, div.selectText-XSrMFZ').filter(has_text="自主声明").first
+    if not await click(control):
+        control = page.get_by_text("请选择自主声明", exact=False).first
+        if not await click(control):
+            return "未找到抖音自主声明选择区，已停止提交"
+    await human_wait(page, 300)
+    modal = page.locator('.semi-modal-body').filter(has_text="对作品内容添加声明").first
+    if not await modal.count():
+        return "抖音自主声明弹窗未打开，已停止提交"
+    radio = modal.locator('label.semi-radio').filter(has_text="内容由AI生成").first
+    if not await click(radio):
+        return "未能选择抖音「内容由AI生成」自主声明，已停止提交"
+    confirm = page.locator('.semi-modal footer button:has-text("确定")').first
+    if not await click(confirm):
+        return "未能确认抖音「内容由AI生成」自主声明，已停止提交"
+    return ""
+
+
+def _split_topics(topics: str) -> list[str]:
+    tags = []
+    for part in re.split(r"[，,\s]+", topics or ""):
+        tag = part.strip().lstrip("#").strip()
+        if tag:
+            tags.append(tag)
+    return tags
 
 
 async def publish_douyin(mgr: BrowserManager, identity: Identity,
                          storage_state_json: str, media_type: str, title: str,
                          desc: str, media_paths: List[str], topics: str = "",
                          visibility: str = "public", allow_save: bool = True,
+                         ai_generated: bool = False,
                          cover_path: str = "", save_as_draft: bool = False,
                          headed: bool = True, timeout_seconds: int = 300,
                          upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
@@ -786,7 +826,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
     files = [str(Path(p)) for p in media_paths if p and Path(p).exists()]
     if not files:
         return False, "", "没有可用的本地媒体文件(路径不存在)"
-    tags = [t.strip().lstrip("#") for t in (topics or "").split(",") if t.strip()]
+    tags = _split_topics(topics)
     # 抖音正文 = 简介 + 话题(话题写进正文,发布时自动识别 #)
     body = ((desc or "") + ("\n" + " ".join(f"#{t}" for t in tags) if tags else "")).strip()[:2000]
 
@@ -938,6 +978,11 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             if setting_err:
                 await _dump(page, "settingsfail")
                 return False, "", setting_err
+            if ai_generated:
+                declaration_err = await _apply_ai_declaration(page)
+                if declaration_err:
+                    await _dump(page, "ai_declaration_fail")
+                    return False, "", declaration_err
             await human_wait(page, 600)
 
             upload_wait_ms = (

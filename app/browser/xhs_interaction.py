@@ -6,6 +6,7 @@ import inspect
 import random
 import re
 import sys
+import unicodedata
 from contextlib import asynccontextmanager
 from typing import Any, Awaitable, Callable
 
@@ -220,15 +221,11 @@ class XhsInteractionPolicy:
 
     @staticmethod
     def _normalize_verified_text(value: str, *, multiline: bool) -> str:
-        text = (
-            str(value or "")
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
-            .replace("\xa0", " ")
-        )
+        text = unicodedata.normalize("NFKC", str(value or ""))
+        text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
         if multiline:
-            text = re.sub(r"\n+", "\n", text).strip("\n")
-        return text
+            return re.sub(r"\s+", " ", text).strip()
+        return text.strip()
 
     async def _verify_text(self, locator: Any, expected: str) -> None:
         from_dom = False

@@ -393,6 +393,7 @@ class PublishTask(SQLModel, table=True):
     publish_action: str = "publish"                    # publish(直接发布) | draft(暂存到目标平台草稿箱)
     visibility: str = "public"                         # 抖音:public 公开 | friends 好友可见 | private 仅自己可见
     allow_save: bool = True                            # 抖音:是否允许他人保存(下载)
+    ai_generated: bool = False                         # 抖音:是否声明内容由 AI 生成
     allow_comment: bool = True                         # TikTok:允许评论
     allow_duet: bool = True                            # TikTok:允许 Duet
     allow_stitch: bool = True                          # TikTok:允许 Stitch
