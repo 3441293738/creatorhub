@@ -802,13 +802,13 @@ async def _apply_ai_declaration(page) -> str:
 
     async def modal_visible() -> bool:
         try:
-            return await page.locator('.semi-modal-body:has-text("对作品内容添加声明")').first.is_visible()
+            return await page.locator('.semi-modal:has-text("对作品内容添加声明"), [role="dialog"]:has-text("对作品内容添加声明")').first.is_visible()
         except Exception:
             return False
 
     async def confirm_enabled() -> bool:
         try:
-            button = page.locator('.semi-modal footer button:has-text("确定")').first
+            button = page.locator('.semi-modal:has-text("对作品内容添加声明"), [role="dialog"]:has-text("对作品内容添加声明")').first.locator('button:has-text("确定")').first
             disabled = await button.get_attribute("disabled")
             classes = (await button.get_attribute("class") or "").split()
             return disabled is None and "disabled" not in classes and "semi-button-disabled" not in classes
@@ -828,13 +828,13 @@ async def _apply_ai_declaration(page) -> str:
     if not opened:
         return "抖音自主声明弹窗未打开，已停止提交"
 
-    modal = page.locator('.semi-modal-body:has-text("对作品内容添加声明")').first
-    radio = modal.locator('label.semi-radio:has-text("内容由AI生成")').first
+    modal = page.locator('.semi-modal:has-text("对作品内容添加声明"), [role="dialog"]:has-text("对作品内容添加声明")').first
+    radio = modal.locator('label.semi-radio:has-text("内容由AI生成"), span.semi-radio-addon:has-text("内容由AI生成")').first
     if not await click(radio):
         return "未能选择抖音「内容由AI生成」自主声明，已停止提交"
     if not await _wait_for(page, confirm_enabled, timeout_ms=3000):
         return "抖音自主声明「确定」按钮持续不可用，已停止提交"
-    confirm = page.locator('.semi-modal footer button:has-text("确定")').first
+    confirm = modal.locator('button:has-text("确定")').first
     if not await click(confirm):
         return "未能确认抖音「内容由AI生成」自主声明，已停止提交"
     if not await _wait_for(page, lambda: _negate(modal_visible)):

@@ -124,7 +124,11 @@ def test_douyin_ai_declaration_uses_modal_and_confirm(monkeypatch):
             return None
 
         def locator(self, selector):
-            return self.page.radio
+            if "内容由AI生成" in selector:
+                return self.page.radio
+            if 'button:has-text("确定")' in selector:
+                return self.page.confirm
+            raise AssertionError(selector)
 
         async def get_attribute(self, name):
             if name == "disabled":
@@ -149,9 +153,9 @@ def test_douyin_ai_declaration_uses_modal_and_confirm(monkeypatch):
                 return self.inner
             if "controlWrapper-Kt_9Xm" in selector:
                 return self.wrapper
-            if ".semi-modal-body" in selector:
+            if ".semi-modal" in selector or '[role="dialog"]' in selector:
                 return self.modal
-            if ".semi-modal footer button" in selector:
+            if 'button:has-text("确定")' in selector:
                 return self.confirm
             raise AssertionError(selector)
 
