@@ -30,9 +30,10 @@
           <label class="field" id="pub-cover-label" for="pub-cover">自定义封面（可选，JPG / PNG / WEBP）</label>
           <div class="filepick pub-cover-drop" id="pub-cover-drop">
             <input type="file" id="pub-cover" class="filepick-input" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" aria-label="选择自定义封面图片">
-            <div class="filepick-cta"><svg><use href="#i-image"/></svg><span><b>点击选择</b> 或拖拽自定义封面图到此（留空则使用平台默认/视频首帧）</span></div>
+            <div class="filepick-cta"><svg><use href="#i-image"/></svg><span><b>点击选择</b> 或拖拽自定义封面图到此（视频也可直接在下方拖拽时间线选帧）</span></div>
             <div class="filepick-list" id="pub-cover-list"></div>
           </div>
+          <div id="wb-single-cover-picker-root"></div>
           <div class="field-help" id="pub-cover-help">视频发布时自动上传为自定义封面（全平台适用；图文发布一般以首图为封面）。</div>
         </div>
         <div>
