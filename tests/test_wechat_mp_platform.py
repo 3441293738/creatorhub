@@ -397,7 +397,7 @@ def test_mocked_composer_only_clicks_save_draft_once(tmp_path, monkeypatch):
             return self.context
 
     async def click(locator, **kwargs):
-        assert locator.text in {"保存为草稿", "我知道了"}
+        assert locator.text in {"保存为草稿", "我知道了", ""}
 
     async def notify_submit():
         submitted.append(True)
@@ -428,6 +428,9 @@ def test_composer_without_token_visits_home_before_editor(tmp_path, monkeypatch)
     class Locator:
         def __init__(self):
             self.first = self
+
+        def nth(self, index):
+            return self
 
         async def count(self):
             return 1

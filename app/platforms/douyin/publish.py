@@ -772,32 +772,78 @@ async def _apply_publish_settings(page, visibility: str, allow_save: bool) -> st
     return ""
 
 
+async def _wait_for(page, predicate, timeout_ms: int = 1500) -> bool:
+    deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+    while asyncio.get_running_loop().time() < deadline:
+        if await predicate():
+            return True
+        await human_wait(page, 100)
+    return False
+
+
+async def _dismiss_topic_suggestions(page) -> None:
+    try:
+        await page.keyboard.press("Escape")
+    except Exception:
+        pass
+    await _click_first(page, ["text=基础信息", "text=发布设置"], timeout=1200)
+
+
 async def _apply_ai_declaration(page) -> str:
     async def click(locator) -> bool:
         try:
             if not await locator.count() or not await locator.is_visible():
                 return False
+            await locator.scroll_into_view_if_needed(timeout=2000)
             await DEFAULT_HUMAN_ENGINE.click_locator(locator, page=page, timeout=2500)
             return True
         except Exception:
             return False
 
-    control = page.locator('div.controlWrapper-Kt_9Xm, div.selectText-XSrMFZ').filter(has_text="自主声明").first
-    if not await click(control):
-        control = page.get_by_text("请选择自主声明", exact=False).first
-        if not await click(control):
-            return "未找到抖音自主声明选择区，已停止提交"
-    await human_wait(page, 300)
-    modal = page.locator('.semi-modal-body').filter(has_text="对作品内容添加声明").first
-    if not await modal.count():
+    async def modal_visible() -> bool:
+        try:
+            return await page.locator('.semi-modal-body:has-text("对作品内容添加声明")').first.is_visible()
+        except Exception:
+            return False
+
+    async def confirm_enabled() -> bool:
+        try:
+            button = page.locator('.semi-modal footer button:has-text("确定")').first
+            disabled = await button.get_attribute("disabled")
+            classes = (await button.get_attribute("class") or "").split()
+            return disabled is None and "disabled" not in classes and "semi-button-disabled" not in classes
+        except Exception:
+            return False
+
+    opened = False
+    for attempt in range(3):
+        selector = 'div.selectBox-buZRzi, div.selectText-XSrMFZ' if attempt != 1 else 'div.controlWrapper-Kt_9Xm'
+        control = page.locator(selector).first
+        if not await control.count():
+            control = page.get_by_text("请选择自主声明", exact=False).first
+        await click(control)
+        if await _wait_for(page, modal_visible):
+            opened = True
+            break
+    if not opened:
         return "抖音自主声明弹窗未打开，已停止提交"
-    radio = modal.locator('label.semi-radio').filter(has_text="内容由AI生成").first
+
+    modal = page.locator('.semi-modal-body:has-text("对作品内容添加声明")').first
+    radio = modal.locator('label.semi-radio:has-text("内容由AI生成")').first
     if not await click(radio):
         return "未能选择抖音「内容由AI生成」自主声明，已停止提交"
+    if not await _wait_for(page, confirm_enabled, timeout_ms=3000):
+        return "抖音自主声明「确定」按钮持续不可用，已停止提交"
     confirm = page.locator('.semi-modal footer button:has-text("确定")').first
     if not await click(confirm):
         return "未能确认抖音「内容由AI生成」自主声明，已停止提交"
+    if not await _wait_for(page, lambda: _negate(modal_visible)):
+        return "抖音自主声明弹窗未关闭，已停止提交"
     return ""
+
+
+async def _negate(predicate) -> bool:
+    return not await predicate()
 
 
 def _split_topics(topics: str) -> list[str]:
@@ -971,6 +1017,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
                 if not await _fill_first(page, _DESC_SEL, body):
                     await _dump(page, "nodesc")
                     return False, "", "已进入发布页，但未能填入作品简介(选择器可能改版)"
+                await _dismiss_topic_suggestions(page)
             await human_wait(page, 800)
 
             # 发布设置:谁可以看 / 保存权限(非默认设置失败时阻止提交，防止隐私外泄)
@@ -979,6 +1026,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
                 await _dump(page, "settingsfail")
                 return False, "", setting_err
             if ai_generated:
+                await _dismiss_topic_suggestions(page)
                 declaration_err = await _apply_ai_declaration(page)
                 if declaration_err:
                     await _dump(page, "ai_declaration_fail")

@@ -191,33 +191,68 @@ class XhsInteractionPolicy:
         if target_page is None or not hasattr(target_page, "keyboard"):
             raise RuntimeError("长文本输入缺少活动页面")
         content = str(text)
-        # 变化前缀长度与分段字数，混合思考停顿，避免形成固定字数切片指纹
-        head_len = min(len(content), int(self.rng.randint(5, 18)))
-        for ch in content[:head_len]:
-            hold_ms = int(self.rng.triangular(22, 82, 44))
-            await locator.press_sequentially(ch, delay=hold_ms)
-            await self._pause(0.04, 0.14)
-        if len(content) > head_len:
-            await self._pause(0.18, 0.48)
-            rest = content[head_len:]
-            pos = 0
-            while pos < len(rest):
-                step = int(self.rng.triangular(18, 86, 46))
-                end = min(len(rest), pos + step)
-                for idx in range(end - 1, pos + 10, -1):
-                    if rest[idx] in "\n。！？；，,!?;":
-                        end = idx + 1
-                        break
-                await target_page.keyboard.insert_text(rest[pos:end])
-                pos = end
-                if pos < len(rest):
-                    if self.rng.random() < 0.22:
-                        await self._pause(0.45, 0.95)
-                    else:
-                        await self._pause(0.16, 0.48)
-        await self._pause(0.08, 0.18)
-        await self._verify_text(locator, content)
+        is_contenteditable = False
+        try:
+            is_contenteditable = bool(await locator.evaluate(
+                "el => Boolean(el.isContentEditable || el.closest('[contenteditable=true]'))"))
+        except Exception:
+            pass
+        if is_contenteditable:
+            await self._insert_contenteditable_chunks(locator, target_page, content)
+            await self._pause(0.08, 0.18)
+            try:
+                await self._verify_text(locator, content)
+            except RuntimeError as exc:
+                if str(exc) != "小红书文本输入结果与预期不一致":
+                    raise
+                await self._prepare_input(locator)
+                try:
+                    await locator.fill(content)
+                except Exception:
+                    await target_page.keyboard.insert_text(content)
+                    if "#" in content:
+                        await target_page.keyboard.press("Escape")
+                await self._verify_text(locator, content)
+        else:
+            head_len = min(len(content), int(self.rng.randint(5, 18)))
+            for ch in content[:head_len]:
+                hold_ms = int(self.rng.triangular(22, 82, 44))
+                await locator.press_sequentially(ch, delay=hold_ms)
+                await self._pause(0.04, 0.14)
+            if len(content) > head_len:
+                await self._pause(0.18, 0.48)
+                rest = content[head_len:]
+                pos = 0
+                while pos < len(rest):
+                    step = int(self.rng.triangular(18, 86, 46))
+                    end = min(len(rest), pos + step)
+                    for idx in range(end - 1, pos + 10, -1):
+                        if rest[idx] in "\n。！？；，,!?;":
+                            end = idx + 1
+                            break
+                    await target_page.keyboard.insert_text(rest[pos:end])
+                    pos = end
+                    if pos < len(rest):
+                        if self.rng.random() < 0.22:
+                            await self._pause(0.45, 0.95)
+                        else:
+                            await self._pause(0.16, 0.48)
+            await self._pause(0.08, 0.18)
+            await self._verify_text(locator, content)
         await self.reading_pause(content_length=len(content))
+
+    async def _insert_contenteditable_chunks(self, locator: Any, page: Any, content: str) -> None:
+        normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+        lines = normalized.split("\n")
+        for index, line in enumerate(lines):
+            if line:
+                await page.keyboard.insert_text(line)
+            if "#" in line:
+                await page.keyboard.press("Escape")
+                await self._pause(0.08, 0.16)
+            if index < len(lines) - 1:
+                await page.keyboard.press("Enter")
+                await self._pause(0.04, 0.12)
 
     @staticmethod
     def _normalize_verified_text(value: str, *, multiline: bool) -> str:

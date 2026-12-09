@@ -109,49 +109,83 @@ def test_douyin_public_and_save_permissions_use_actual_radio_labels(monkeypatch)
 
 def test_douyin_ai_declaration_uses_modal_and_confirm(monkeypatch):
     class Control:
-        def __init__(self, name, modal=None):
+        def __init__(self, name, page=None):
             self.name = name
+            self.page = page
             self.first = self
-            self.modal = modal
 
         async def count(self):
             return 1
 
         async def is_visible(self):
-            return True
+            return self.page.modal_open if self.name == "modal" else True
 
-        def filter(self, **kwargs):
-            return self
+        async def scroll_into_view_if_needed(self, **kwargs):
+            return None
 
         def locator(self, selector):
-            return self.modal
+            return self.page.radio
 
-    ai_radio = Control("ai-radio")
-    modal = Control("modal", modal=ai_radio)
-    control = Control("declaration-control")
-    confirm = Control("confirm")
+        async def get_attribute(self, name):
+            if name == "disabled":
+                return self.page.confirm_disabled
+            if name == "class":
+                return self.page.confirm_classes
+            return None
 
     class Page:
+        def __init__(self):
+            self.modal_open = False
+            self.confirm_disabled = "disabled"
+            self.confirm_classes = "semi-button-disabled"
+            self.inner = Control("inner", self)
+            self.wrapper = Control("wrapper", self)
+            self.radio = Control("ai-radio", self)
+            self.modal = Control("modal", self)
+            self.confirm = Control("confirm", self)
+
         def locator(self, selector):
+            if "selectBox-buZRzi" in selector:
+                return self.inner
             if "controlWrapper-Kt_9Xm" in selector:
-                return control
+                return self.wrapper
             if ".semi-modal-body" in selector:
-                return modal
+                return self.modal
             if ".semi-modal footer button" in selector:
-                return confirm
+                return self.confirm
             raise AssertionError(selector)
 
+    page = Page()
     clicked = []
 
     async def click(locator, **kwargs):
         clicked.append(locator.name)
+        if locator.name == "wrapper":
+            page.modal_open = True
+        elif locator.name == "ai-radio":
+            page.confirm_disabled = None
+            page.confirm_classes = ""
+        elif locator.name == "confirm":
+            page.modal_open = False
 
     monkeypatch.setattr(douyin_publish.DEFAULT_HUMAN_ENGINE, "click_locator", click)
     monkeypatch.setattr(douyin_publish, "human_wait", AsyncMock())
 
-    error = asyncio.run(douyin_publish._apply_ai_declaration(Page()))
+    error = asyncio.run(douyin_publish._apply_ai_declaration(page))
 
-    assert clicked == ["declaration-control", "ai-radio", "confirm"], (error, clicked)
+    assert error == ""
+    assert clicked == ["inner", "wrapper", "ai-radio", "confirm"]
+
+
+def test_douyin_dismisses_topic_suggestions_with_escape_and_neutral_heading(monkeypatch):
+    page = SimpleNamespace(keyboard=SimpleNamespace(press=AsyncMock()))
+    click_first = AsyncMock()
+    monkeypatch.setattr(douyin_publish, "_click_first", click_first)
+
+    asyncio.run(douyin_publish._dismiss_topic_suggestions(page))
+
+    page.keyboard.press.assert_awaited_once_with("Escape")
+    assert click_first.await_args.args[1] == ["text=基础信息", "text=发布设置"]
 
 
 def test_douyin_topics_accept_commas_and_whitespace():
@@ -193,6 +227,9 @@ class MpElement:
 
     async def evaluate(self, expression):
         return self.tag
+
+    async def inner_text(self):
+        return getattr(self, "text", "")
 
     async def set_input_files(self, paths):
         return None
@@ -310,3 +347,164 @@ def test_wechat_editor_uses_control_select_all_outside_macos(monkeypatch):
 
     assert page.presses == ["Control+A"]
     assert page.insertions == [("title-prosemirror", "公开测试正文")]
+
+
+class TipTapLocator:
+    def __init__(self, page):
+        self.page = page
+        self.current = ""
+        self.fills = []
+        self.character_inputs = []
+
+    async def evaluate(self, expression):
+        return True
+
+    async def wait_for(self, **kwargs):
+        return None
+
+    async def scroll_into_view_if_needed(self, **kwargs):
+        return None
+
+    async def is_enabled(self):
+        return True
+
+    async def click(self, **kwargs):
+        return None
+
+    async def hover(self, **kwargs):
+        return None
+
+    async def input_value(self):
+        return self.current
+
+    async def press(self, key):
+        if key == "Backspace":
+            self.current = ""
+
+    async def press_sequentially(self, character, **kwargs):
+        self.character_inputs.append(character)
+
+    async def fill(self, value):
+        self.fills.append(value)
+        self.current = value
+
+
+class TipTapKeyboard:
+    def __init__(self, locator, *, drop_characters=False):
+        self.locator = locator
+        self.drop_characters = drop_characters
+        self.insertions = []
+        self.presses = []
+
+    async def insert_text(self, text):
+        self.insertions.append(text)
+        if self.drop_characters:
+            self.locator.current = "Aget"
+        else:
+            self.locator.current += text
+
+    async def press(self, key):
+        self.presses.append(key)
+        if key == "Enter":
+            self.locator.current += "\n"
+
+
+def tiptap_fixture(content, *, drop_characters=False):
+    page = SimpleNamespace()
+    locator = TipTapLocator(page)
+    page.keyboard = TipTapKeyboard(locator, drop_characters=drop_characters)
+    policy = XhsInteractionPolicy(rng=random.Random(0), sleep=AsyncMock())
+    return policy, locator, page
+
+
+def test_xhs_contenteditable_chunks_respect_words_and_hashtags():
+    content = "Agent tools\n#BuildInPublic"
+    policy, locator, page = tiptap_fixture(content)
+
+    asyncio.run(policy.insert_long(locator, content, page=page))
+
+    assert page.keyboard.insertions == ["Agent tools", "#BuildInPublic"]
+    assert page.keyboard.presses == ["Enter", "Escape"]
+    assert locator.character_inputs == []
+    assert locator.fills == []
+
+
+def test_xhs_contenteditable_verification_failure_rewrites_atomically():
+    content = "Agent tools\n#BuildInPublic"
+    policy, locator, page = tiptap_fixture(content, drop_characters=True)
+
+    asyncio.run(policy.insert_long(locator, content, page=page))
+
+    assert locator.current == content
+    assert locator.fills == [content]
+
+
+class ReceiptPage(MpPage):
+    def __init__(self, error_text=""):
+        super().__init__()
+        self.error_text = error_text
+        self.autosave_node = MpElement("autosave")
+        self.autosave_node.text = "自动保存"
+        self.error_node = MpElement("error", visible=bool(error_text))
+        self.error_node.text = error_text
+
+    def locator(self, selector):
+        if "js_autosave" in selector:
+            return MpCollection([self.autosave_node])
+        if selector in {".weui-desktop-tips", ".page_msg"}:
+            return MpCollection([self.error_node] if self.error_text else [])
+        return super().locator(selector)
+
+    def get_by_text(self, text, exact=False):
+        return MpCollection([])
+
+
+def receipt_manager(error_text=""):
+    manager = MpManager()
+    manager.context.page = ReceiptPage(error_text)
+    return manager
+
+
+def test_wechat_autosave_change_is_a_valid_draft_receipt(tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(b"png-for-isolated-test")
+    manager = receipt_manager()
+    page = manager.context.page
+
+    async def click(locator, **kwargs):
+        page.active = locator.name
+        if locator.name == "save":
+            page.autosave_node.text = "已保存"
+
+    monkeypatch.setattr(wechat_publish.DEFAULT_HUMAN_ENGINE, "click_locator", click)
+    monkeypatch.setattr(wechat_publish, "human_wait", AsyncMock())
+
+    ok, result_url, error = asyncio.run(wechat_publish.publish_wechat_mp(
+        manager, object(), "", "images", "公开测试标题", "公开测试正文", [image],
+    ))
+
+    assert ok is True
+    assert error == ""
+    assert "appmsg_list" in result_url
+
+
+def test_wechat_missing_cover_error_is_returned_promptly(tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(b"png-for-isolated-test")
+    manager = receipt_manager("请上传封面后再保存草稿")
+    page = manager.context.page
+
+    async def click(locator, **kwargs):
+        page.active = locator.name
+
+    monkeypatch.setattr(wechat_publish.DEFAULT_HUMAN_ENGINE, "click_locator", click)
+    monkeypatch.setattr(wechat_publish, "human_wait", AsyncMock())
+
+    ok, result_url, error = asyncio.run(wechat_publish.publish_wechat_mp(
+        manager, object(), "", "images", "公开测试标题", "公开测试正文", [image],
+    ))
+
+    assert ok is False
+    assert result_url == ""
+    assert error.startswith("write_uncertain:")
+    assert "请上传封面后再保存草稿" in error
