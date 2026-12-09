@@ -705,6 +705,7 @@
     if (path === "/api/stats/series") return series();
     if (path === "/api/publish") return publishTasks(platform);
     if (path === "/api/publish/published") return [];
+    if (path === "/api/publish/video-info") return { name: "demo-video.mp4", duration: 36.0, width: 1080, height: 1920, fps: 30, video_codec: "h264" };
     if (path === "/api/comment-rules/effective-policy") {
       const ruleCap = Number(url.searchParams.get("rule_daily_cap") || 0);
       const ruleGap = Math.max(1, Number(url.searchParams.get("rule_min_gap") || 90));
@@ -1215,6 +1216,14 @@
     if (path === "/api/progress/clear-finished") return { ok: true, cleared: 0 };
     if (/^\/api\/progress\/tasks\/.+\/cancel$/.test(path)) return { ok: true };
     if (/^\/api\/publish\/\d+\/enqueue$/.test(path)) return { ok: true, status: "pending" };
+    if (path === "/api/publish/upload") {
+      const files = raw instanceof FormData ? Array.from(raw.getAll("files")) : [];
+      return { files: (files.length ? files : [{ name: "demo-upload.jpg" }]).map((f, idx) => ({ path: `data/uploads/demo-${idx + 1}-${f.name || "file.jpg"}`, name: f.name || "file.jpg" })) };
+    }
+    if (path === "/api/publish/extract-cover") {
+      const sec = Number(body.sec || 0);
+      return { path: "data/uploads/demo-frame-cover.jpg", name: `demo-cover-${sec.toFixed(1)}s.jpg`, sec };
+    }
     if (/^\/api\/comment-rules\/\d+\/preview$/.test(path)) {
       return {
         ok: true, dry_run: true, candidates: 3, matched: 1, skipped: { dup: 1, filter: 1 },
