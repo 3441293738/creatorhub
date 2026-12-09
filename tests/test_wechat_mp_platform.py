@@ -13,12 +13,14 @@ from app.db import get_session, init_db
 from app.main import app
 from app.models import DouyinAccount
 from app.platforms.wechat_mp import (
+    MP_HOME_URL,
     MAX_WECHAT_MP_TITLE_LEN,
     fetch_wechat_mp_profile,
     interactive_wechat_mp_login,
     parse_wechat_mp_profile,
     publish_wechat_mp,
     validate_wechat_mp_publish,
+    wechat_mp_compose_url,
     wechat_mp_draft_url,
     wechat_mp_session_ready,
     wechat_mp_setting_url,
@@ -412,3 +414,74 @@ def test_mocked_composer_only_clicks_save_draft_once(tmp_path, monkeypatch):
     assert len(clicks) == 1
     assert ("input", "公开测试标题") in saved_values
     assert ("textarea", "公开测试正文") in saved_values
+
+
+def test_composer_without_token_visits_home_before_editor(tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(b"png-for-isolated-test")
+    visited = []
+    home_url = "https://mp.weixin.qq.com/cgi-bin/home?t=home/index&lang=zh_CN&token=123456"
+
+    class Locator:
+        def __init__(self):
+            self.first = self
+
+        async def count(self):
+            return 1
+
+        async def is_visible(self):
+            return True
+
+        async def is_enabled(self):
+            return True
+
+        async def set_input_files(self, paths):
+            return None
+
+    class Page:
+        def __init__(self):
+            self.url = "about:blank"
+
+        def locator(self, selector):
+            return Locator()
+
+        def get_by_text(self, text, exact=False):
+            return Locator()
+
+        async def goto(self, url, **kwargs):
+            visited.append(url)
+            self.url = home_url if url == MP_HOME_URL else url
+
+        async def close(self):
+            return None
+
+    class Context:
+        def __init__(self):
+            self.page = Page()
+
+        async def new_page(self):
+            return self.page
+
+        async def cookies(self):
+            return [{"name": "slave_sid", "value": "synthetic"}]
+
+    class Manager:
+        def __init__(self):
+            self.context = Context()
+
+        async def open_headed(self, identity):
+            return self.context
+
+    monkeypatch.setattr("app.platforms.wechat_mp.publish._fill_editor", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.platforms.wechat_mp.publish.DEFAULT_HUMAN_ENGINE.click_locator", AsyncMock())
+    monkeypatch.setattr("app.platforms.wechat_mp.publish.human_wait", AsyncMock())
+
+    ok, result_url, error = asyncio.run(publish_wechat_mp(
+        Manager(), object(), "", "images", "公开测试标题", "公开测试正文", [image],
+    ))
+
+    assert ok is True
+    assert error == ""
+    assert visited == [MP_HOME_URL, wechat_mp_compose_url("123456")]
+    assert all("token=&" not in url for url in visited)
+    assert "appmsg_list" in result_url

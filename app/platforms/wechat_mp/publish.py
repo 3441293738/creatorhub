@@ -8,7 +8,7 @@ from pathlib import Path
 from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
 from app.browser.identity import Identity
 from app.browser.manager import BrowserManager
-from app.platforms.wechat_mp.login import wechat_mp_compose_url, wechat_mp_draft_url, wechat_mp_session_ready, wechat_mp_token
+from app.platforms.wechat_mp.login import MP_HOME_URL, wechat_mp_compose_url, wechat_mp_draft_url, wechat_mp_session_ready, wechat_mp_token
 
 MAX_WECHAT_MP_TITLE_LEN = 64
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -101,10 +101,12 @@ async def publish_wechat_mp(
             try:
                 cookies = await ctx.cookies()
                 current_url = str(page.url or "")
-                token = token or wechat_mp_token(current_url)
-                if wechat_mp_session_ready(current_url, cookies):
+                token = wechat_mp_token(current_url) or token
+                ready = wechat_mp_session_ready(current_url, cookies)
+                if ready and "appmsg_edit" in current_url:
                     break
-                await page.goto(wechat_mp_compose_url(token), wait_until="domcontentloaded", timeout=45000)
+                next_url = wechat_mp_compose_url(token) if ready else MP_HOME_URL
+                await page.goto(next_url, wait_until="domcontentloaded", timeout=45000)
                 await human_wait(page, 1200)
             except Exception:
                 break
