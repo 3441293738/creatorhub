@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { createPortal } from "react-dom";
 import { Icon, SelectBox } from "../ui/primitives";
 import { matrixApi, matrixToast } from "./constants";
+import { RemixAssetVaultModal } from "./remix-asset-vault-modal";
 
 const ACTIVE_GEN = new Set(["queued", "submitting", "running", "downloading"]);
 
@@ -68,6 +69,7 @@ export function RemixSceneGenModal({
   const [loadingTasks, setLoadingTasks] = useState(false);
   const [applyingId, setApplyingId] = useState(0);
   const [refreshingId, setRefreshingId] = useState(0);
+  const [vaultOpen, setVaultOpen] = useState(false);
   const refInputRef = useRef(null);
   const uploadRoleRef = useRef("first_frame");
 
@@ -576,6 +578,9 @@ export function RemixSceneGenModal({
                       <span>{tailBusy ? "抽尾帧…" : "沿用上一镜尾帧"}</span>
                     </button>
                   )}
+                  <button type="button" className="ghost sm rx-compact-btn rx-sb-ai-gen-btn" onClick={() => setVaultOpen(true)} title="从持久化角色/产品/场景资产库一键选用并注入特征锁定词">
+                    <Icon name="layers" /><span>+ 资产库</span>
+                  </button>
                   <button type="button" className="ghost sm rx-compact-btn" disabled={uploadBusy} onClick={() => triggerUploadRef("first_frame")}>
                     <Icon name="image" /><span>+ 首帧图</span>
                   </button>
@@ -794,6 +799,25 @@ export function RemixSceneGenModal({
           </aside>
         </div>
       </div>
+
+      <RemixAssetVaultModal
+        open={vaultOpen}
+        onClose={() => setVaultOpen(false)}
+        settings={settings}
+        onOpenSettings={onOpenSettings}
+        onPickAsset={asset => {
+          if (asset.image_path) {
+            setRefs(prev => [
+              ...prev.filter(r => r.path !== asset.image_path),
+              { role: "image_ref", path: asset.image_path, name: asset.name, preview_url: asset.preview_url },
+            ].slice(0, 12));
+          }
+          if (asset.prompt_dna) {
+            setPrompt(p => (p.includes(asset.prompt_dna) ? p : `${asset.prompt_dna}。${p.trim()}`));
+          }
+          matrixToast(`已选用资产「${asset.name}」并自动注入参考图与特征词`, "ok", 2600);
+        }}
+      />
     </div>,
     document.body
   );

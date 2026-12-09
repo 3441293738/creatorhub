@@ -10524,9 +10524,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  padding: 7px 11px;
+  padding: 6px 9px;
   border-radius: 12px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -10535,14 +10535,24 @@
 .rx-cv-tb-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
+}
+.rx-cv-topbar .rx-compact-btn {
+  padding: 0 8px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
+}
+.rx-cv-topbar .rx-btn-render {
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
 }
 .rx-cv-sep {
   width: 1px;
-  height: 18px;
+  height: 16px;
   background: var(--line);
-  margin: 0 2px;
+  margin: 0 1px;
 }
 .rx-cv-workspace {
   display: grid;
@@ -10656,16 +10666,18 @@
 .rx-cv-edge-draft.tone-gold { stroke: #f59e0b; }
 .rx-cv-edge.tone-purple .rx-cv-edge-line,
 .rx-cv-edge-draft.tone-purple { stroke: #a78bfa; opacity: 0.52; }
-.rx-cv-edge.is-compose-edge .rx-cv-edge-line {
-  opacity: 0.24;
+.rx-cv-edge.is-compose-edge .rx-cv-edge-line,
+.rx-cv-edge.is-asset-edge .rx-cv-edge-line {
+  opacity: 0.26;
   stroke-dasharray: 5 4;
 }
-.rx-cv-edge.is-compose-edge.is-linked .rx-cv-edge-line {
+.rx-cv-edge.is-compose-edge.is-linked .rx-cv-edge-line,
+.rx-cv-edge.is-asset-edge.is-linked .rx-cv-edge-line {
   stroke-width: 2.3px;
   stroke-dasharray: none;
-  opacity: 0.68;
+  opacity: 0.72;
 }
-.rx-cv-edge.is-linked:not(.is-compose-edge) .rx-cv-edge-line,
+.rx-cv-edge.is-linked:not(.is-compose-edge):not(.is-asset-edge) .rx-cv-edge-line,
 .rx-cv-edge:hover .rx-cv-edge-line,
 .rx-cv-edge.is-selected .rx-cv-edge-line {
   stroke-width: 3.2px;
@@ -10968,6 +10980,10 @@
   width: 100%;
   max-height: 132px;
   object-fit: contain;
+}
+.rx-cv-node.type-asset_ref .rx-cv-media-box img {
+  max-height: 112px;
+  object-fit: cover;
 }
 .rx-cv-take-nav {
   display: flex;
@@ -11329,6 +11345,266 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.rx-cv-dna-pill {
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--acc-soft) 50%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--acc) 26%, var(--line));
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--fg-strong);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ── 持久化角色 / 产品 / 场景资产库弹窗（Asset Vault） ── */
+.rx-vault-modal {
+  max-width: 960px !important;
+  width: min(96vw, 960px) !important;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 88vh;
+}
+.rx-vault-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rx-vault-search {
+  width: 220px !important;
+  max-width: 100%;
+  height: 34px !important;
+  min-height: 0 !important;
+  font-size: 12.5px !important;
+}
+.rx-vault-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  overflow-y: auto;
+  padding: 2px 2px 4px;
+  max-height: 60vh;
+}
+@media (max-width: 780px) {
+  .rx-vault-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .rx-vault-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.rx-vault-empty-state {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 44px 24px;
+  text-align: center;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+  background: var(--surface-2);
+  color: var(--mut);
+}
+.rx-vault-empty-state svg {
+  width: 26px;
+  height: 26px;
+  color: var(--acc);
+}
+.rx-vault-empty-state b {
+  font-size: 14px;
+  color: var(--fg-strong);
+}
+.rx-vault-empty-state p {
+  margin: 0;
+  max-width: 480px;
+  font-size: 12.2px;
+  line-height: 1.55;
+}
+.rx-vault-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.rx-vault-card:hover {
+  border-color: color-mix(in srgb, var(--acc) 45%, var(--line));
+  box-shadow: var(--sh-sm);
+}
+.rx-vault-card-thumb {
+  position: relative;
+  height: 156px;
+  background: #0d1017;
+  overflow: hidden;
+}
+.rx-vault-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.rx-vault-no-img {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--mut);
+}
+.rx-vault-kind-tag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #f8fafc;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+.rx-vault-voice-tag {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #fbbf24;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+.rx-vault-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px 11px;
+  flex: 1;
+}
+.rx-vault-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.rx-vault-card-head b {
+  font-size: 13px;
+  color: var(--fg-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.rx-vault-mini-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.rx-vault-mini-acts button {
+  width: 24px !important;
+  height: 24px !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  color: var(--mut) !important;
+  box-shadow: none !important;
+  display: grid;
+  place-items: center;
+}
+.rx-vault-mini-acts button:hover {
+  background: var(--surface-2) !important;
+  color: var(--fg-strong) !important;
+}
+.rx-vault-mini-acts button.is-danger:hover {
+  color: var(--danger) !important;
+}
+.rx-vault-mini-acts button svg {
+  width: 13px;
+  height: 13px;
+}
+.rx-vault-dna {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--mut);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex: 1;
+}
+.rx-vault-card-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+.rx-vault-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rx-vault-ed-grid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 16px;
+}
+@media (max-width: 700px) {
+  .rx-vault-ed-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.rx-vault-img-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rx-vault-preview-box {
+  height: 268px;
+  border-radius: 11px;
+  border: 1px dashed var(--line);
+  background: var(--surface-2);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rx-vault-preview-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.rx-vault-empty-img,
+.rx-vault-gen-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+  color: var(--mut);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.rx-vault-empty-img svg,
+.rx-vault-gen-loading svg {
+  width: 24px;
+  height: 24px;
+  color: var(--acc);
 }
 .rx-cv-take-grid {
   display: grid;

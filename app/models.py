@@ -1134,5 +1134,20 @@ class RemixGenTask(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class RemixAsset(SQLModel, table=True):
+    """跨工程复用的角色定妆、产品主体、固定场景与画风资产库（图 + 锁定提示词 + 绑定音色）。"""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(default="", index=True)
+    kind: str = Field(default="character", index=True)          # character | product | scene | style
+    image_path: str = ""
+    extra_images_json: str = "[]"
+    prompt_dna: str = ""
+    voice_uri: str = ""
+    provider_model: str = ""
+    notes: str = ""
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 # 语义化多平台账号模型别名（底层物理表名保留 douyinaccount 以兼容存量 SQLite 数据库）
 PlatformAccount = DouyinAccount

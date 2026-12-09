@@ -17,7 +17,7 @@ from sqlmodel import select
 
 from app.agent.privacy import redact
 from app.db import get_session
-from app.models import ContentTranscript, RemixGenTask, RemixJob, RemixProject
+from app.models import ContentTranscript, RemixAsset, RemixGenTask, RemixJob, RemixProject
 from app.progress_hub import progress_hub, run_in_io_pool, run_in_media_pool
 from app.services import contents as contents_service
 from app.services import share_downloads as share_downloads_service
@@ -2474,7 +2474,8 @@ async def list_mediagen_tasks_endpoint(
         if kind.strip() in {"video", "image"}:
             stmt = stmt.where(RemixGenTask.kind == kind.strip())
         rows = list(session.exec(stmt.order_by(RemixGenTask.id.desc()).limit(limit)).all())
-    return {"items": [serialize_gen_task(r) for r in rows]}
+        items = [serialize_gen_task(r) for r in rows]
+    return {"items": items}
 
 
 @router.get("/api/remix/mediagen/tasks/{task_id:int}")
@@ -2606,6 +2607,7 @@ async def get_project_canvas_endpoint(project_id: int, rebuild: bool = Query(def
                 .limit(120)
             ).all()
         )
+        serialized_tasks = [serialize_gen_task(t) for t in tasks]
         saved_graph = {}
         if not rebuild and getattr(proj, "canvas_graph_json", ""):
             try:
@@ -2623,7 +2625,7 @@ async def get_project_canvas_endpoint(project_id: int, rebuild: bool = Query(def
     return {
         "ok": True,
         "graph": saved_graph,
-        "tasks": [serialize_gen_task(t) for t in tasks],
+        "tasks": serialized_tasks,
     }
 
 
@@ -2651,4 +2653,186 @@ async def sync_project_canvas_to_spec_endpoint(project_id: int, body: SaveCanvas
     try:
         return sync_canvas_graph_to_spec(project_id=project_id, graph=body.graph)
     except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+# ─────────────────── 持久化角色 / 产品 / 场景资产库（Asset Vault）API ───────────────────
+
+@router.get("/api/remix/assets")
+async def list_remix_assets_endpoint(
+    kind: str = Query(default=""),
+    q: str = Query(default=""),
+):
+    from ..remix.mediagen import list_remix_assets
+
+    return {"ok": True, "items": list_remix_assets(kind=kind, q=q)}
+
+
+@router.post("/api/remix/assets")
+async def create_remix_asset_endpoint(
+    name: str = Form(""),
+    kind: str = Form("character"),
+    prompt_dna: str = Form(""),
+    voice_uri: str = Form(""),
+    notes: str = Form(""),
+    source_path: str = Form(""),
+    task_id: int = Form(0),
+    file: UploadFile | None = File(default=None),
+):
+    from ..remix.mediagen import create_remix_asset
+
+    cfg = get_remix_settings()
+    saved_upload = ""
+    if file is not None and file.filename:
+        ext = Path(file.filename).suffix.lower()
+        if ext not in IMAGE_EXTS:
+            raise HTTPException(400, f"资产参考图仅支持图片格式（{', '.join(sorted(IMAGE_EXTS))}）")
+        assets_dir = Path(cfg.output_dir).expanduser().resolve() / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        dest = assets_dir / f"asset_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{ext}"
+        written = 0
+        try:
+            with dest.open("wb") as fp:
+                while True:
+                    chunk = await file.read(512 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > 25 * 1024 * 1024:
+                        raise HTTPException(413, "单张资产图片不能超过 25 MB")
+                    fp.write(chunk)
+        finally:
+            await file.close()
+        saved_upload = str(dest)
+
+    try:
+        item = create_remix_asset(
+            name=name,
+            kind=kind,
+            image_path=saved_upload or source_path,
+            task_id=task_id if task_id > 0 else None,
+            prompt_dna=prompt_dna,
+            voice_uri=voice_uri,
+            notes=notes,
+            cfg=cfg,
+        )
+        return {"ok": True, "asset": item}
+    except ValueError as exc:
+        if saved_upload:
+            Path(saved_upload).unlink(missing_ok=True)
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.put("/api/remix/assets/{asset_id:int}")
+async def update_remix_asset_endpoint(
+    asset_id: int,
+    name: str = Form(""),
+    kind: str = Form(""),
+    prompt_dna: str = Form(""),
+    voice_uri: str = Form(""),
+    notes: str = Form(""),
+    task_id: int = Form(0),
+    file: UploadFile | None = File(default=None),
+):
+    from ..remix.mediagen import update_remix_asset
+
+    cfg = get_remix_settings()
+    saved_upload: str | None = None
+    if file is not None and file.filename:
+        ext = Path(file.filename).suffix.lower()
+        if ext not in IMAGE_EXTS:
+            raise HTTPException(400, f"资产参考图仅支持图片格式（{', '.join(sorted(IMAGE_EXTS))}）")
+        assets_dir = Path(cfg.output_dir).expanduser().resolve() / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        dest = assets_dir / f"asset_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{ext}"
+        written = 0
+        try:
+            with dest.open("wb") as fp:
+                while True:
+                    chunk = await file.read(512 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > 25 * 1024 * 1024:
+                        raise HTTPException(413, "单张资产图片不能超过 25 MB")
+                    fp.write(chunk)
+        finally:
+            await file.close()
+        saved_upload = str(dest)
+
+    try:
+        item = update_remix_asset(
+            asset_id,
+            name=name if name else None,
+            kind=kind if kind else None,
+            image_path=saved_upload,
+            task_id=task_id if task_id > 0 else None,
+            prompt_dna=prompt_dna,
+            voice_uri=voice_uri,
+            notes=notes,
+            cfg=cfg,
+        )
+        return {"ok": True, "asset": item}
+    except ValueError as exc:
+        if saved_upload:
+            Path(saved_upload).unlink(missing_ok=True)
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.delete("/api/remix/assets/{asset_id:int}")
+async def delete_remix_asset_endpoint(asset_id: int):
+    from ..remix.mediagen import delete_remix_asset
+
+    ok = delete_remix_asset(asset_id)
+    if not ok:
+        raise HTTPException(404, "资产不存在")
+    return {"ok": True, "deleted": asset_id}
+
+
+@router.get("/api/remix/assets/{asset_id:int}/media")
+async def stream_remix_asset_media_endpoint(asset_id: int):
+    with get_session() as session:
+        row = session.get(RemixAsset, asset_id)
+        if not row or not row.image_path:
+            raise HTTPException(404, "资产图片不存在")
+        p = Path(row.image_path)
+    if not p.is_file():
+        raise HTTPException(404, "本地资产图片文件已移除")
+    return FileResponse(str(p), headers={"Cache-Control": "private, max-age=3600"})
+
+
+class GenerateAssetImageIn(BaseModel):
+    name: str = ""
+    kind: str = "character"
+    prompt_dna: str = ""
+    channel_id: str = ""
+    model: str = ""
+    aspect_ratio: str = "3:4"
+
+
+@router.post("/api/remix/assets/generate-image", status_code=202)
+async def generate_asset_image_endpoint(body: GenerateAssetImageIn):
+    from ..remix.mediagen import MediaGenError, build_asset_portrait_prompt, enqueue_mediagen_task
+
+    if not (body.prompt_dna or body.name).strip():
+        raise HTTPException(400, "请先填写资产名称或外貌/场景特征描述")
+    full_prompt = build_asset_portrait_prompt(
+        name=body.name,
+        kind=body.kind,
+        prompt_dna=body.prompt_dna,
+    )
+    try:
+        task = await enqueue_mediagen_task(
+            project_id=0,
+            scene_id="",
+            node_id="asset_vault",
+            kind="image",
+            channel_id=body.channel_id,
+            model=body.model,
+            prompt=full_prompt,
+            aspect_ratio=body.aspect_ratio or ("16:9" if body.kind == "scene" else "3:4"),
+            auto_apply_scene=False,
+        )
+        return {"ok": True, "task": task}
+    except (ValueError, MediaGenError) as exc:
         raise HTTPException(400, str(exc)) from None

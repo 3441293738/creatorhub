@@ -8,6 +8,7 @@ import { RemixCompareModal } from "./remix-compare-modal";
 import { RemixReplicateModal } from "./remix-replicate-modal";
 import { RemixToolkitModal } from "./remix-toolkit-modal";
 import { RemixCanvas } from "./remix-canvas";
+import { RemixAssetVaultModal } from "./remix-asset-vault-modal";
 import {
   RemixQuickSetupModal,
   RemixMediaPickerModal,
@@ -101,6 +102,7 @@ export function VideoRemixStudio({ ctx }) {
   const [pickerTargetScene, setPickerTargetScene] = useState(""); // "" = 新建工程 | "__all__" = 批量铺入全片 | "sc_xx" = 替换单段
   const [replacingMedia, setReplacingMedia] = useState(false);
   const [brandKitOpen, setBrandKitOpen] = useState(false);
+  const [assetVaultOpen, setAssetVaultOpen] = useState(false);
   const [recipeModalOpen, setRecipeModalOpen] = useState(false);
   const [recipeEditTarget, setRecipeEditTarget] = useState(null);
   const [recipeSeedFromSpec, setRecipeSeedFromSpec] = useState(false);
@@ -1384,6 +1386,15 @@ export function VideoRemixStudio({ ctx }) {
               <button
                 type="button"
                 className="ghost sm rx-compact-btn"
+                onClick={() => setAssetVaultOpen(true)}
+                title="管理跨工程复用的角色定妆图、产品主体图与固定场景资产库"
+              >
+                <Icon name="layers" /><span>资产库</span>
+              </button>
+
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
                 onClick={() => setBrandKitOpen(true)}
                 title="管理品牌视觉套件与清理本地缓存"
               >
@@ -1429,6 +1440,15 @@ export function VideoRemixStudio({ ctx }) {
                 ariaLabel="目标发布平台与安全区"
                 options={PLATFORMS.map(p => ({ value: p.id, label: `适配 ${p.name}`, dot: p.color }))}
               />
+
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                onClick={() => setAssetVaultOpen(true)}
+                title="管理跨工程复用的角色定妆图、产品主体图与固定场景资产库"
+              >
+                <Icon name="layers" /><span>资产库</span>
+              </button>
 
               <button
                 type="button"
@@ -2751,6 +2771,17 @@ export function VideoRemixStudio({ ctx }) {
         brandKits={brandKits}
         onSavedBrandKits={() => loadSettingsAndList()}
         onCacheCleared={() => loadSettingsAndList()}
+      />
+
+      <RemixAssetVaultModal
+        open={assetVaultOpen}
+        onClose={() => setAssetVaultOpen(false)}
+        settings={settings}
+        onOpenSettings={() => {
+          setAssetVaultOpen(false);
+          setSetupFocus("mediagen");
+          setSetupOpen(true);
+        }}
       />
 
       <RemixRecipeModal

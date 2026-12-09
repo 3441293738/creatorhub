@@ -36,7 +36,7 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.agent.privacy import redact
 from app.db import get_session
-from app.models import RemixGenTask, RemixProject
+from app.models import RemixAsset, RemixGenTask, RemixProject
 from app.progress_hub import progress_hub, run_in_media_pool
 from app.scheduling import utc_iso
 from app.transcript.config import resolve_httpx_proxy_kwargs
@@ -839,6 +839,23 @@ async def _submit_provider_task(
                 "use_pre_llm": True,
                 "seed": -1,
             }
+            # 即梦 4.0 / 图生图变体支持传参考图锁定角色/产品外貌；纯 3.0 文生图依赖融合后的 prompt_dna，不强传多余字段
+            if any(k in eff_req_key.lower() for k in ("i2i", "v40", "v4")):
+                ref_list = [x for x in ([first_frame_item] + image_refs) if x][:4]
+                img_b64s: list[str] = []
+                img_urls_in: list[str] = []
+                for item in ref_list:
+                    u_str = str(item.get("url") or "").strip()
+                    if u_str.startswith(("http://", "https://")):
+                        img_urls_in.append(u_str)
+                    else:
+                        v = _prepare_ref_image_value(item, cfg=cfg, raw_base64_only=True)
+                        if v:
+                            img_b64s.append(v)
+                if img_b64s:
+                    payload["binary_data_base64"] = img_b64s
+                elif img_urls_in:
+                    payload["image_urls"] = img_urls_in
             resp, body = await _post_volcengine_cv(client, ch, action="CVSync2AsyncSubmitTask", body_dict=payload)
             if resp.status_code >= 400 or body.get("code") not in (10000, 0, None):
                 raise MediaGenError(f"即梦视觉生图提交失败：{_extract_error_msg(body, resp.text, secrets)}")
@@ -908,11 +925,13 @@ async def _submit_provider_task(
                 "response_format": "url",
                 "watermark": False,
             }
-            ref_img_item = first_frame_item or (image_refs[0] if image_refs else None)
-            if ref_img_item:
-                val = _prepare_ref_image_value(ref_img_item, cfg=cfg)
-                if val:
-                    payload["image"] = val
+            ref_pool = [x for x in ([first_frame_item] + image_refs) if x][:4]
+            ref_vals = [v for v in (_prepare_ref_image_value(it, cfg=cfg) for it in ref_pool) if v]
+            if len(ref_vals) == 1:
+                payload["image"] = ref_vals[0]
+            elif len(ref_vals) > 1:
+                # Seedream 4.0/4.5 支持多图融合参考（如角色定妆图 + 固定场景图）
+                payload["image"] = ref_vals
             resp = await client.post(f"{base}/images/generations", headers=headers, json=payload)
             body = _safe_json_loads(resp.text, {})
             if resp.status_code >= 400:
@@ -990,6 +1009,8 @@ async def _submit_provider_task(
                 val = _prepare_ref_image_value(ref_img_item, cfg=cfg, raw_base64_only=True)
                 if val:
                     payload["image"] = val
+                    if ref_img_item.get("role") in ("image_ref", "subject_ref"):
+                        payload["image_reference"] = "subject"
             resp = await client.post(f"{base}/v1/images/generations", headers=headers, json=payload)
             body = _safe_json_loads(resp.text, {})
             if resp.status_code >= 400 or (body.get("code") not in (0, None)):
@@ -2296,10 +2317,15 @@ def build_default_canvas_graph_from_spec(
     def_i_ch = ready_i.id if ready_i else def_v_ch
     def_i_model = (ready_i.default_image_model if ready_i else "")
 
-    task_by_scene: dict[str, RemixGenTask] = {}
+    video_task_by_scene: dict[str, RemixGenTask] = {}
+    kf_task_by_scene: dict[str, RemixGenTask] = {}
     for t in (gen_tasks or []):
-        if t.scene_id and t.status == "completed" and t.scene_id not in task_by_scene:
-            task_by_scene[t.scene_id] = t
+        if not t.scene_id or t.status != "completed":
+            continue
+        if t.kind == "video" and t.scene_id not in video_task_by_scene:
+            video_task_by_scene[t.scene_id] = t
+        elif t.kind == "image" and (t.node_id or "").endswith("__kf") and t.scene_id not in kf_task_by_scene:
+            kf_task_by_scene[t.scene_id] = t
 
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
@@ -2338,14 +2364,23 @@ def build_default_canvas_graph_from_spec(
     per_row = 3
     col_step = 320
     row_step = 304
-    start_y = 224
+    start_y = 272
     for idx, sc in enumerate(enabled_scenes):
         nid = f"n_vid_{sc.id}"
         row_i = idx // per_row
         col_i = idx % per_row
         col_x = 40 + col_i * col_step
         row_y = start_y + row_i * row_step
-        matched_t = task_by_scene.get(sc.id)
+        matched_t = video_task_by_scene.get(sc.id)
+        matched_kf = kf_task_by_scene.get(sc.id)
+        init_refs: list[dict[str, Any]] = []
+        if matched_kf and matched_kf.output_path and Path(matched_kf.output_path).is_file():
+            init_refs.append({
+                "role": "first_frame",
+                "path": matched_kf.output_path,
+                "name": "AI首帧关键帧",
+                "preview_url": f"/api/remix/mediagen/tasks/{matched_kf.id}/media",
+            })
         span = max(4, min(15, int(round(max(2.0, sc.visual.end_sec - sc.visual.start_sec)))))
         init_prompt = (
             (sc.visual.gen_meta or {}).get("prompt")
@@ -2372,6 +2407,7 @@ def build_default_canvas_graph_from_spec(
                 "duration_sec": (matched_t.duration_sec if matched_t else span),
                 "resolution": (matched_t.resolution if matched_t else ""),
                 "generate_audio": bool(matched_t.generate_audio) if matched_t else False,
+                "ref_inputs": init_refs,
                 "active_task_id": int(matched_t.id) if (matched_t and matched_t.id) else None,
                 "output_path": (matched_t.output_path if matched_t else existing_path),
                 "tail_frame_path": (matched_t.tail_frame_path if matched_t else ""),
@@ -2517,6 +2553,18 @@ def sync_canvas_graph_to_spec(
                         sc_copy.audio_mode = "original_keep"
                         sc_copy.original_volume = 1.0
                         sc_copy.audio_source_path = media_path
+                    # 若上游连入的角色资产绑定了专属音色且当前分镜使用 AI 配音，则自动继承该角色音色
+                    bound_voice = ""
+                    for e in raw_edges:
+                        if isinstance(e, dict) and str(e.get("target")) == str(node.get("id")):
+                            s_node = nodes_by_id.get(str(e.get("source")))
+                            if s_node and s_node.get("type") == "asset_ref":
+                                v_uri = str((s_node.get("data") or {}).get("voice_uri") or "").strip()
+                                if v_uri:
+                                    bound_voice = v_uri
+                                    break
+                    if bound_voice and sc_copy.audio_mode == "tts_replace":
+                        sc_copy.narration.voice = bound_voice
                     if task_rec:
                         sc_copy.visual.gen_meta = {
                             "task_id": task_rec.id,
@@ -2598,3 +2646,204 @@ def sync_canvas_graph_to_spec(
             "scenes_count": len(spec.scenes),
             "project": serialize_project(proj, include_spec=True),
         }
+
+
+# ─────────────────── 持久化角色 / 产品 / 场景资产库（Asset Vault） ───────────────────
+
+ASSET_KIND_LABELS: dict[str, str] = {
+    "character": "角色定妆",
+    "product": "产品主体",
+    "scene": "固定场景",
+    "style": "画风基准",
+}
+
+
+def serialize_remix_asset(row: RemixAsset) -> dict[str, Any]:
+    extra_raw = _safe_json_loads(row.extra_images_json, [])
+    extras: list[dict[str, str]] = []
+    if isinstance(extra_raw, list):
+        for p_str in extra_raw[:6]:
+            s = str(p_str or "").strip()
+            if s and Path(s).is_file():
+                extras.append({
+                    "path": s,
+                    "preview_url": f"/api/remix/mediagen/ref-media?path={url_quote(s)}",
+                })
+    has_img = bool(row.image_path and Path(row.image_path).is_file())
+    ver = int(row.updated_at.timestamp()) if row.updated_at else 0
+    return {
+        "id": row.id,
+        "name": row.name,
+        "kind": row.kind if row.kind in ASSET_KIND_LABELS else "character",
+        "kind_label": ASSET_KIND_LABELS.get(row.kind, "角色定妆"),
+        "image_path": row.image_path if has_img else "",
+        "preview_url": f"/api/remix/assets/{row.id}/media?v={ver}" if has_img and row.id else "",
+        "extra_images": extras,
+        "prompt_dna": row.prompt_dna or "",
+        "voice_uri": row.voice_uri or "",
+        "provider_model": row.provider_model or "",
+        "notes": row.notes or "",
+        "created_at": utc_iso(row.created_at),
+        "updated_at": utc_iso(row.updated_at),
+    }
+
+
+def list_remix_assets(*, kind: str = "", q: str = "", limit: int = 120) -> list[dict[str, Any]]:
+    with get_session() as session:
+        stmt = select(RemixAsset).order_by(RemixAsset.updated_at.desc(), RemixAsset.id.desc())
+        if kind and kind in ASSET_KIND_LABELS:
+            stmt = stmt.where(RemixAsset.kind == kind)
+        rows = list(session.exec(stmt.limit(max(1, min(300, int(limit or 120))))).all())
+        kw = (q or "").strip().lower()
+        if kw:
+            rows = [
+                r for r in rows
+                if kw in (r.name or "").lower()
+                or kw in (r.prompt_dna or "").lower()
+                or kw in (r.notes or "").lower()
+            ]
+        return [serialize_remix_asset(r) for r in rows]
+
+
+def _persist_asset_image_copy(src_path: Path, cfg: RemixSettings) -> str:
+    """将资产图片持久化复制到 media/remix/assets 目录，避免清理缓存或删任务时丢失。"""
+    import shutil as _shutil
+
+    assets_dir = Path(cfg.output_dir).expanduser().resolve() / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    src_resolved = src_path.expanduser().resolve()
+    if str(src_resolved).startswith(str(assets_dir)):
+        return str(src_resolved)
+    ext = src_resolved.suffix.lower()
+    if ext not in IMAGE_EXTS:
+        ext = ".jpg"
+    dest = assets_dir / f"asset_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{ext}"
+    _shutil.copy2(src_resolved, dest)
+    return str(dest)
+
+
+def create_remix_asset(
+    *,
+    name: str,
+    kind: str = "character",
+    image_path: str = "",
+    task_id: int | None = None,
+    prompt_dna: str = "",
+    voice_uri: str = "",
+    provider_model: str = "",
+    notes: str = "",
+    cfg: RemixSettings | None = None,
+) -> dict[str, Any]:
+    cfg = cfg or get_remix_settings()
+    clean_name = (name or "").strip()[:80]
+    if not clean_name:
+        raise ValueError("请填写资产名称（如：女主小夏 / 意式咖啡机 / 暖木咖啡馆）")
+    clean_kind = kind if kind in ASSET_KIND_LABELS else "character"
+
+    resolved_img = ""
+    resolved_model = (provider_model or "").strip()[:80]
+    if task_id and int(task_id) > 0:
+        with get_session() as session:
+            t_row = session.get(RemixGenTask, int(task_id))
+        if not t_row or t_row.status != "completed":
+            raise ValueError("关联的 AI 生图任务尚未完成")
+        cand = t_row.output_path if t_row.kind == "image" else t_row.thumb_path
+        if cand and Path(cand).is_file():
+            resolved_img = _persist_asset_image_copy(Path(cand), cfg)
+            resolved_model = resolved_model or t_row.model
+    elif (image_path or "").strip():
+        valid_p = validate_local_media_path(image_path, allowed_exts=IMAGE_EXTS, label="资产参考图", cfg=cfg)
+        resolved_img = _persist_asset_image_copy(valid_p, cfg)
+
+    now = datetime.utcnow()
+    row = RemixAsset(
+        name=clean_name,
+        kind=clean_kind,
+        image_path=resolved_img,
+        extra_images_json="[]",
+        prompt_dna=(prompt_dna or "").strip()[:1000],
+        voice_uri=(voice_uri or "").strip()[:240],
+        provider_model=resolved_model,
+        notes=(notes or "").strip()[:400],
+        created_at=now,
+        updated_at=now,
+    )
+    with get_session() as session:
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return serialize_remix_asset(row)
+
+
+def update_remix_asset(
+    asset_id: int,
+    *,
+    name: str | None = None,
+    kind: str | None = None,
+    image_path: str | None = None,
+    task_id: int | None = None,
+    prompt_dna: str | None = None,
+    voice_uri: str | None = None,
+    notes: str | None = None,
+    cfg: RemixSettings | None = None,
+) -> dict[str, Any]:
+    cfg = cfg or get_remix_settings()
+    with get_session() as session:
+        row = session.get(RemixAsset, int(asset_id))
+        if not row:
+            raise ValueError("资产不存在")
+        if name is not None and name.strip():
+            row.name = name.strip()[:80]
+        if kind is not None and kind in ASSET_KIND_LABELS:
+            row.kind = kind
+        if prompt_dna is not None:
+            row.prompt_dna = prompt_dna.strip()[:1000]
+        if voice_uri is not None:
+            row.voice_uri = voice_uri.strip()[:240]
+        if notes is not None:
+            row.notes = notes.strip()[:400]
+        if image_path is not None and image_path.strip():
+            valid_p = validate_local_media_path(image_path, allowed_exts=IMAGE_EXTS, label="资产参考图", cfg=cfg)
+            row.image_path = _persist_asset_image_copy(valid_p, cfg)
+        elif task_id and int(task_id) > 0:
+            t_row = session.get(RemixGenTask, int(task_id))
+            if not t_row or t_row.status != "completed":
+                raise ValueError("关联的 AI 生图任务尚未完成")
+            cand = t_row.output_path if t_row.kind == "image" else t_row.thumb_path
+            if cand and Path(cand).is_file():
+                row.image_path = _persist_asset_image_copy(Path(cand), cfg)
+                if t_row.model:
+                    row.provider_model = t_row.model[:80]
+        row.updated_at = datetime.utcnow()
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return serialize_remix_asset(row)
+
+
+def delete_remix_asset(asset_id: int) -> bool:
+    with get_session() as session:
+        row = session.get(RemixAsset, int(asset_id))
+        if not row:
+            return False
+        img_p = row.image_path
+        session.delete(row)
+        session.commit()
+    if img_p and "assets" in str(img_p).replace("\\", "/"):
+        try:
+            Path(img_p).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return True
+
+
+def build_asset_portrait_prompt(*, name: str, kind: str, prompt_dna: str) -> str:
+    """为资产库一键 AI 生成定妆照 / 产品白底图 / 固定场景空镜构造标准影视定妆提示词。"""
+    core = (prompt_dna or name or "").strip()
+    if kind == "character":
+        return f"影视级角色定妆照，正面半身清晰肖像，五官与服装细节清晰稳定，干净柔和纯色背景，自然电影布光，4K 超清无水印：{core}"
+    if kind == "product":
+        return f"商业广告级产品主体棚拍图，产品外观与材质细节清晰锐利，干净高级背景，柔和轮廓布光，4K 超清无文字水印：{core}"
+    if kind == "scene":
+        return f"电影级固定场景空镜环境参考图，构图稳定纵深感强，光影氛围统一，无人物遮挡，4K 超清无水印：{core}"
+    return f"统一视觉画风基准参考图，电影级色彩与光影质感，4K 超清无水印：{core}"

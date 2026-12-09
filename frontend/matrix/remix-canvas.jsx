@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Icon, SelectBox } from "../ui/primitives";
 import { matrixApi, matrixToast } from "./constants";
+import { RemixAssetVaultModal } from "./remix-asset-vault-modal";
+
+const ASSET_KIND_BADGE = {
+  character: "角色定妆",
+  product: "产品主体",
+  scene: "固定场景",
+  style: "画风基准",
+};
 
 const ACTIVE_GEN = new Set(["queued", "submitting", "running", "downloading"]);
 
@@ -187,6 +195,9 @@ export function RemixCanvas({
   const [selectedEdgeId, setSelectedEdgeId] = useState("");
   const [optNodeId, setOptNodeId] = useState("");
   const [runningPipeline, setRunningPipeline] = useState(false);
+  const [runningKeyframes, setRunningKeyframes] = useState(false);
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultSeedNode, setVaultSeedNode] = useState(null);
 
   const [panDrag, setPanDrag] = useState(null);
   const [nodeDrag, setNodeDrag] = useState(null);
@@ -302,6 +313,29 @@ export function RemixCanvas({
         return exists ? prev.map(x => (x.id === t.id ? t : x)) : [t, ...prev];
       });
       if (t.status === "completed" && (t.node_id || t.scene_id)) {
+        // 两段式「先出首帧关键帧图」完成：自动挂入对应视频节点的 first_frame 槽位，直接呈现在画布卡片上供验脸确认
+        if (t.node_id && String(t.node_id).endsWith("__kf") && t.kind === "image" && t.output_path) {
+          const targetId = String(t.node_id).slice(0, -4);
+          mutateGraph(g => {
+            g.nodes = (g.nodes || []).map(n => {
+              if (n.id !== targetId) return n;
+              const curRefs = Array.isArray(n.data?.ref_inputs) ? [...n.data.ref_inputs] : [];
+              const nextRefs = [
+                {
+                  role: "first_frame",
+                  path: t.output_path,
+                  name: "AI首帧关键帧",
+                  preview_url: t.media_url || `/api/remix/mediagen/tasks/${t.id}/media`,
+                  task_id: t.id,
+                },
+                ...curRefs.filter(r => r.role !== "first_frame"),
+              ].slice(0, 12);
+              return { ...n, data: { ...(n.data || {}), ref_inputs: nextRefs } };
+            });
+            return g;
+          });
+          return;
+        }
         mutateGraph(g => {
           g.nodes = (g.nodes || []).map(n => {
             const matchByNode = t.node_id && n.id === t.node_id;
@@ -467,7 +501,7 @@ export function RemixCanvas({
     });
   }, [mutateGraph]);
 
-  // 自动收集节点直传参考图 + 上游连线 + 全局画风总纲
+  // 自动收集节点直传参考图 + 上游连线（含资产图与特征锁定词 Prompt DNA）+ 全局画风总纲
   const resolveUpstreamInputs = useCallback((node, currentGraph, currentTasks) => {
     const gNodes = currentGraph.nodes || [];
     const gEdges = currentGraph.edges || [];
@@ -475,6 +509,7 @@ export function RemixCanvas({
     const inEdges = gEdges.filter(e => e.target === node.id);
 
     const styleSnippets = [];
+    const dnaSnippets = [];
     const directRefs = Array.isArray(node?.data?.ref_inputs)
       ? node.data.ref_inputs.filter(r => r && (r.path || r.url)).map(r => ({
           role: r.role || "image_ref",
@@ -502,12 +537,19 @@ export function RemixCanvas({
         }
         continue;
       }
-      if (src.type === "asset_ref" && src.data?.path) {
-        let role = src.data.role || "image_ref";
-        if (edge.targetPort === "first_frame") role = "first_frame";
-        else if (edge.targetPort === "last_frame") role = "last_frame";
-        if ((role === "first_frame" && hasDirectFirst) || (role === "last_frame" && hasDirectLast)) continue;
-        refInputs.push({ role, path: src.data.path, label: src.data.title || "参考资产", source: "wire" });
+      if (src.type === "asset_ref") {
+        const dna = String(src.data?.prompt_dna || "").trim();
+        if (dna && !dnaSnippets.includes(dna)) {
+          dnaSnippets.push(dna);
+        }
+        if (src.data?.path) {
+          let role = src.data.role || "image_ref";
+          if (edge.targetPort === "first_frame") role = "first_frame";
+          else if (edge.targetPort === "last_frame") role = "last_frame";
+          if (!((role === "first_frame" && hasDirectFirst) || (role === "last_frame" && hasDirectLast))) {
+            refInputs.push({ role, path: src.data.path, label: src.data.title || "参考资产", source: "wire" });
+          }
+        }
         continue;
       }
       if (src.type === "image_gen") {
@@ -546,6 +588,7 @@ export function RemixCanvas({
 
     return {
       styleHint: styleSnippets.join("；"),
+      assetDnaHint: dnaSnippets.join("；"),
       refInputs: refInputs.slice(0, 12),
     };
   }, []);
@@ -558,15 +601,17 @@ export function RemixCanvas({
     }
     const nd = node.data || {};
     const kind = node.type === "image_gen" ? "image" : "video";
-    const { styleHint, refInputs } = resolveUpstreamInputs(node, graphRef.current, tasksRef.current);
+    const { styleHint, assetDnaHint, refInputs } = resolveUpstreamInputs(node, graphRef.current, tasksRef.current);
     const basePrompt = (nd.prompt || "").trim() || (nd.narration || "").trim() || (nd.title || "").trim();
     if (!basePrompt) {
       if (!silent) matrixToast(`节点「${nd.title || node.id}」提示词为空`, "info");
       return null;
     }
-    const finalPrompt = styleHint && !basePrompt.includes(styleHint)
-      ? `${basePrompt}。${styleHint}`
-      : basePrompt;
+    const promptParts = [];
+    if (assetDnaHint && !basePrompt.includes(assetDnaHint)) promptParts.push(assetDnaHint);
+    promptParts.push(basePrompt);
+    if (styleHint && !basePrompt.includes(styleHint)) promptParts.push(styleHint);
+    const finalPrompt = promptParts.join("。");
 
     const chosenCh = channels.find(c => c.id === nd.channel_id && c.ready) || readyChannels[0];
     const effModel = resolveNodeEffectiveModel(node, chosenCh, presets);
@@ -617,6 +662,236 @@ export function RemixCanvas({
     }
     return null;
   }, [readyChannels, channels, projectId, spec?.canvas?.aspect, onOpenSettings, resolveUpstreamInputs, patchNodeData]);
+
+  // 两段式阶段一：为单个视频节点先生成低成本首帧关键帧图（自动融合角色/场景资产），满意后再图生视频
+  const handleGenerateKeyframeForNode = useCallback(async (node, { forceRegenerate = false, silent = false } = {}) => {
+    if (!readyChannels.length) {
+      matrixToast("请先配置至少一个支持生图的 AI 渠道（即梦 / Seedream / MiniMax / 可灵）", "info", 4200);
+      onOpenSettings?.();
+      return null;
+    }
+    const nd = node.data || {};
+    const { styleHint, assetDnaHint, refInputs } = resolveUpstreamInputs(node, graphRef.current, tasksRef.current);
+    const basePrompt = (nd.prompt || "").trim() || (nd.narration || "").trim() || (nd.title || "").trim();
+    if (!basePrompt) {
+      if (!silent) matrixToast(`节点「${nd.title || node.id}」提示词为空`, "info");
+      return null;
+    }
+    const parts = [];
+    if (assetDnaHint && !basePrompt.includes(assetDnaHint)) parts.push(assetDnaHint);
+    parts.push(basePrompt);
+    if (styleHint && !basePrompt.includes(styleHint)) parts.push(styleHint);
+    const kfPrompt = parts.join("。");
+
+    const defImgCh =
+      channels.find(c => c.id === settings?.resolved?.mediagen?.default_image_channel_id && c.ready) ||
+      channels.find(c => c.id === nd.channel_id && c.ready && c.default_image_model) ||
+      readyChannels[0];
+    const effImgModel = (defImgCh?.default_image_model || "").trim();
+    const assetRefsOnly = refInputs.filter(r => r.role === "image_ref" || r.role === "subject_ref");
+
+    try {
+      const res = await matrixApi("/api/remix/mediagen/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project_id: Number(projectId),
+          scene_id: nd.scene_id || "",
+          node_id: `${node.id}__kf`,
+          kind: "image",
+          channel_id: defImgCh?.id || "",
+          model: effImgModel,
+          prompt: kfPrompt,
+          negative_prompt: nd.negative_prompt || "",
+          aspect_ratio: nd.aspect_ratio || spec?.canvas?.aspect || "9:16",
+          ref_inputs: assetRefsOnly.map(r => ({ role: r.role, path: r.path })),
+          force_regenerate: forceRegenerate,
+          auto_apply_scene: false,
+        }),
+      });
+      if (res.task) {
+        setTasks(prev => {
+          const exists = prev.some(x => x.id === res.task.id);
+          return exists ? prev.map(x => (x.id === res.task.id ? res.task : x)) : [res.task, ...prev];
+        });
+        if (res.task.status === "completed" && res.task.output_path) {
+          patchNodeData(node.id, d => {
+            const cur = Array.isArray(d.ref_inputs) ? [...d.ref_inputs] : [];
+            d.ref_inputs = [
+              {
+                role: "first_frame",
+                path: res.task.output_path,
+                name: "AI首帧关键帧",
+                preview_url: res.task.media_url || `/api/remix/mediagen/tasks/${res.task.id}/media`,
+                task_id: res.task.id,
+              },
+              ...cur.filter(r => r.role !== "first_frame"),
+            ].slice(0, 12);
+            return d;
+          });
+          if (!silent) matrixToast(`「${nd.title}」首帧图命中缓存，已挂载就绪！`, "ok", 2600);
+        } else if (!silent) {
+          matrixToast(`正在用 ${defImgCh?.name} 生成「${nd.title}」首帧图，完成后自动挂入首帧槽…`, "ok", 3000);
+        }
+        return res.task;
+      }
+    } catch (e) {
+      if (!silent) matrixToast(`首帧生图失败：${e.message}`, "err", 4800);
+    }
+    return null;
+  }, [readyChannels, channels, settings?.resolved?.mediagen?.default_image_channel_id, projectId, spec?.canvas?.aspect, onOpenSettings, resolveUpstreamInputs, patchNodeData]);
+
+  // 两段式批量出全片首帧图：一次性把所有未定帧的视频镜头先出静态首帧图，方便统一核对人脸/服化道后再转视频
+  const handleBatchGenerateKeyframes = async () => {
+    if (!readyChannels.length) {
+      onOpenSettings?.();
+      return;
+    }
+    const vidNodes = nodes.filter(n => n.type === "video_gen");
+    const todo = vidNodes.filter(n => {
+      const at = getActiveTaskForNode(n);
+      const hasVid = Boolean(at && at.status === "completed" && at.output_path);
+      const hasFirst = Array.isArray(n.data?.ref_inputs) && n.data.ref_inputs.some(r => r.role === "first_frame" && r.path);
+      return !hasVid && !hasFirst;
+    });
+    if (!todo.length) {
+      matrixToast("所有待生视频镜头都已有首帧图或成片！可直接点「运行全画布」批量图生视频", "info", 3800);
+      return;
+    }
+    setRunningKeyframes(true);
+    try {
+      matrixToast(`开始为 ${todo.length} 个镜头批量生成首帧关键帧图（先核对人物/场景一致性再转视频）…`, "ok", 3800);
+      await Promise.all(todo.map(n => handleGenerateKeyframeForNode(n, { forceRegenerate: false, silent: true })));
+    } finally {
+      setRunningKeyframes(false);
+    }
+  };
+
+  // 将资产库里的「角色/产品/场景」挂为画布资产节点，并可选一键复用到全部分镜
+  const attachVaultAsset = useCallback((asset, { wireAll = false } = {}) => {
+    if (!asset) return;
+    let targetAssetNodeId = "";
+    let wiredCount = 0;
+    mutateGraph(g => {
+      const curNodes = g.nodes || [];
+      const curEdges = g.edges || [];
+      const existing = curNodes.find(n => n.type === "asset_ref" && Number(n.data?.asset_id) === Number(asset.id));
+      if (existing) {
+        targetAssetNodeId = existing.id;
+        existing.data = {
+          ...existing.data,
+          asset_id: asset.id,
+          asset_kind: asset.kind || "character",
+          title: asset.name || existing.data?.title || "参考资产",
+          role: "image_ref",
+          path: asset.image_path || existing.data?.path || "",
+          preview_url: asset.preview_url || existing.data?.preview_url || "",
+          prompt_dna: asset.prompt_dna || "",
+          voice_uri: asset.voice_uri || "",
+        };
+      } else {
+        const topRowCount = curNodes.filter(n => n.type === "script_hub" || n.type === "asset_ref").length;
+        const emptyPlaceholder = curNodes.find(n => n.type === "asset_ref" && !n.data?.path && !n.data?.asset_id && !n.data?.prompt_dna);
+        if (emptyPlaceholder) {
+          targetAssetNodeId = emptyPlaceholder.id;
+          emptyPlaceholder.data = {
+            ...emptyPlaceholder.data,
+            asset_id: asset.id,
+            asset_kind: asset.kind || "character",
+            title: asset.name,
+            role: "image_ref",
+            path: asset.image_path || "",
+            preview_url: asset.preview_url || "",
+            prompt_dna: asset.prompt_dna || "",
+            voice_uri: asset.voice_uri || "",
+          };
+        } else {
+          targetAssetNodeId = `n_asset_${asset.id}_${Date.now().toString(36).slice(-4)}`;
+          curNodes.push({
+            id: targetAssetNodeId,
+            type: "asset_ref",
+            x: 40 + topRowCount * 320,
+            y: 24,
+            data: {
+              asset_id: asset.id,
+              asset_kind: asset.kind || "character",
+              title: asset.name,
+              role: "image_ref",
+              path: asset.image_path || "",
+              preview_url: asset.preview_url || "",
+              prompt_dna: asset.prompt_dna || "",
+              voice_uri: asset.voice_uri || "",
+            },
+          });
+        }
+      }
+      if (wireAll && targetAssetNodeId) {
+        curNodes.forEach(tn => {
+          if (tn.type !== "video_gen" && tn.type !== "image_gen") return;
+          const tPort = tn.type === "image_gen" ? "ref_in" : "refs_in";
+          const dup = curEdges.some(e => e.source === targetAssetNodeId && e.target === tn.id && e.targetPort === tPort);
+          if (!dup) {
+            curEdges.push({
+              id: `e_va_${targetAssetNodeId}_${tn.id}`,
+              source: targetAssetNodeId,
+              sourcePort: "asset",
+              target: tn.id,
+              targetPort: tPort,
+            });
+          }
+          wiredCount += 1;
+        });
+      }
+      g.nodes = curNodes;
+      g.edges = curEdges;
+      return g;
+    });
+    if (targetAssetNodeId) {
+      setSelectedNodeId(targetAssetNodeId);
+      setInspectorOpen(true);
+    }
+    if (wireAll) {
+      matrixToast(`已将「${asset.name}」挂成画布节点并复用到全部 ${wiredCount} 个镜头！`, "ok", 3200);
+    } else {
+      matrixToast(`已将资产「${asset.name}」挂入画布，可拖线复用到任意镜头`, "ok", 2600);
+    }
+  }, [mutateGraph]);
+
+  // 对画布上任意 asset_ref 节点一键连入或取消连入全部生成镜头
+  const wireAssetNodeToAll = useCallback((assetNodeId, { disconnect = false } = {}) => {
+    let count = 0;
+    mutateGraph(g => {
+      const curNodes = g.nodes || [];
+      let curEdges = g.edges || [];
+      if (disconnect) {
+        const before = curEdges.length;
+        curEdges = curEdges.filter(e => e.source !== assetNodeId);
+        count = before - curEdges.length;
+      } else {
+        curNodes.forEach(tn => {
+          if (tn.type !== "video_gen" && tn.type !== "image_gen") return;
+          const tPort = tn.type === "image_gen" ? "ref_in" : "refs_in";
+          if (!curEdges.some(e => e.source === assetNodeId && e.target === tn.id && e.targetPort === tPort)) {
+            curEdges.push({
+              id: `e_va_${assetNodeId}_${tn.id}`,
+              source: assetNodeId,
+              sourcePort: "asset",
+              target: tn.id,
+              targetPort: tPort,
+            });
+          }
+          count += 1;
+        });
+      }
+      g.edges = curEdges;
+      return g;
+    });
+    matrixToast(
+      disconnect ? `已断开该资产的 ${count} 条镜头复用连线` : `已将该资产一键复用到全部 ${count} 个生成镜头！`,
+      "ok",
+      2600
+    );
+  }, [mutateGraph]);
 
   const handleRunConnectedPipeline = async () => {
     if (!readyChannels.length) {
@@ -698,7 +973,7 @@ export function RemixCanvas({
     try {
       const nd = node.data || {};
       const ch = channels.find(c => c.id === nd.channel_id) || readyChannels[0];
-      const { styleHint, refInputs } = resolveUpstreamInputs(node, graphRef.current, tasksRef.current);
+      const { styleHint, assetDnaHint, refInputs } = resolveUpstreamInputs(node, graphRef.current, tasksRef.current);
       const res = await matrixApi("/api/remix/mediagen/optimize-prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -706,7 +981,7 @@ export function RemixCanvas({
           shot_guide: nd.prompt || "",
           narration_text: nd.narration || "",
           role: nd.title || "",
-          style_hint: styleHint,
+          style_hint: [assetDnaHint, styleHint].filter(Boolean).join("；"),
           provider_type: ch?.provider_type || nd.provider_type || "volcengine_jimeng",
           kind: node.type === "image_gen" ? "image" : "video",
           has_ref_image: refInputs.length > 0,
@@ -840,7 +1115,7 @@ export function RemixCanvas({
       const perRow = 3;
       const colStep = 320;
       const rowStep = 304;
-      const startY = 224;
+      const startY = 272;
       topRow.forEach((n, i) => { n.x = 40 + i * colStep; n.y = 24; });
       imgNodes.forEach((n, i) => { n.x = 40 + (topRow.length + i) * colStep; n.y = 24; });
       vidNodes.forEach((n, i) => {
@@ -1025,7 +1300,8 @@ export function RemixCanvas({
   const selDoneTasks = selTasks.filter(t => t.status === "completed" && t.media_url);
   const selCh = channels.find(c => c.id === selData.channel_id) || readyChannels[0] || null;
   const selPreset = presets[selCh?.provider_type || selData.provider_type] || {};
-  const selUpstream = selectedNode ? resolveUpstreamInputs(selectedNode, graph, tasks) : { styleHint: "", refInputs: [] };
+  const selUpstream = selectedNode ? resolveUpstreamInputs(selectedNode, graph, tasks) : { styleHint: "", assetDnaHint: "", refInputs: [] };
+  const selKfRunningTask = selectedNode ? tasks.find(t => t.node_id === `${selectedNode.id}__kf` && ACTIVE_GEN.has(t.status)) : null;
   const selModelsList = selectedNode?.type === "image_gen" ? (selPreset.image_models || []) : (selPreset.video_models || []);
   const selEffectiveModel = resolveNodeEffectiveModel(selectedNode, selCh, presets);
   const selAllowedDurations = getAllowedDurations(selCh?.provider_type || selData.provider_type);
@@ -1048,8 +1324,16 @@ export function RemixCanvas({
       {/* Single Clean Canvas Action Bar */}
       <div className="rx-cv-topbar">
         <div className="rx-cv-tb-left">
-          <button type="button" className="ghost sm rx-compact-btn" onClick={() => addNewNode("asset_ref")}>
-            <Icon name="image" /><span>+ 参考图</span>
+          <button
+            type="button"
+            className="ghost sm rx-compact-btn rx-sb-ai-gen-btn"
+            onClick={() => {
+              setVaultSeedNode(null);
+              setVaultOpen(true);
+            }}
+            title="打开持久化角色定妆 / 产品主体 / 固定场景资产库，一键挂成节点跨镜头复用"
+          >
+            <Icon name="layers" /><span>资产库</span>
           </button>
           <button type="button" className="ghost sm rx-compact-btn" onClick={() => addNewNode("image_gen")}>
             <Icon name="palette" /><span>+ 生图</span>
@@ -1058,11 +1342,11 @@ export function RemixCanvas({
             <Icon name="film" /><span>+ 生视频</span>
           </button>
           <span className="rx-cv-sep" />
-          <button type="button" className="ghost sm rx-compact-btn" onClick={autoLayoutCanvas}>
-            <Icon name="grid" /><span>整理排版</span>
+          <button type="button" className="ghost sm rx-compact-btn" onClick={autoLayoutCanvas} title="自动整理画布节点排版">
+            <Icon name="grid" /><span>排版</span>
           </button>
-          <button type="button" className="ghost sm rx-compact-btn" disabled={loading} onClick={() => loadCanvas({ rebuild: true })}>
-            <Icon name="refresh" /><span>按分镜重建</span>
+          <button type="button" className="ghost sm rx-compact-btn" disabled={loading} onClick={() => loadCanvas({ rebuild: true })} title="按当前最新分镜重新构建画布">
+            <Icon name="refresh" /><span>重建</span>
           </button>
         </div>
 
@@ -1070,7 +1354,18 @@ export function RemixCanvas({
           <button type="button" className="ghost sm rx-compact-btn" onClick={onOpenSettings}>
             <span className={`rx-mini-dot ${readyChannels.length ? "is-ok" : ""}`} />
             <Icon name="settings" />
-            <span>{readyChannels.length ? `${readyChannels.length} 路视频模型` : "配置即梦 / 可灵 / H3"}</span>
+            <span>{readyChannels.length ? `${readyChannels.length} 路模型` : "配置模型"}</span>
+          </button>
+
+          <button
+            type="button"
+            className="ghost sm rx-compact-btn"
+            disabled={runningKeyframes || !readyChannels.length}
+            onClick={handleBatchGenerateKeyframes}
+            title="两段式第一步：基于挂载的角色/场景资产先为全部待生镜头批量生成静态首帧图，确认人物不崩脸后再一键转图生视频"
+          >
+            <Icon name="image" />
+            <span>{runningKeyframes ? "出帧中…" : "先出首帧"}</span>
           </button>
 
           <button
@@ -1078,9 +1373,10 @@ export function RemixCanvas({
             className="ghost sm rx-compact-btn rx-topbar-compare-btn"
             disabled={runningPipeline || !readyChannels.length}
             onClick={handleRunConnectedPipeline}
+            title="按连线顺序批量生成全部待生镜头视频"
           >
             <Icon name="play" />
-            <span>{runningPipeline ? "运行中…" : "运行全画布"}</span>
+            <span>{runningPipeline ? "运行中…" : "全片生成"}</span>
           </button>
 
           <button
@@ -1100,7 +1396,7 @@ export function RemixCanvas({
             title="展开/收起右侧节点属性面板"
           >
             <Icon name="filter" />
-            <span>{inspectorOpen ? "收起属性" : "属性面板"}</span>
+            <span>属性</span>
           </button>
         </div>
       </div>
@@ -1163,8 +1459,9 @@ export function RemixCanvas({
                 const isSel = selectedEdgeId === ed.id;
                 const isLinkedSelected = selectedNodeId && (ed.source === selectedNodeId || ed.target === selectedNodeId);
                 const isComposeEdge = ed.targetPort === "clips_in";
+                const isAssetBroadcast = ed.sourcePort === "asset";
                 return (
-                  <g key={ed.id} className={`rx-cv-edge tone-${p1.tone} ${isComposeEdge ? "is-compose-edge" : ""} ${isSel ? "is-selected" : ""} ${isLinkedSelected ? "is-linked" : ""}`}>
+                  <g key={ed.id} className={`rx-cv-edge tone-${p1.tone} ${isComposeEdge ? "is-compose-edge" : ""} ${isAssetBroadcast ? "is-asset-edge" : ""} ${isSel ? "is-selected" : ""} ${isLinkedSelected ? "is-linked" : ""}`}>
                     <path
                       d={dPath}
                       className="rx-cv-edge-hit"
@@ -1210,10 +1507,13 @@ export function RemixCanvas({
               const isSel = selectedNodeId === node.id;
               const nodeTasks = getNodeTasks(node);
               const activeTask = getActiveTaskForNode(node);
-              const runningTask = nodeTasks.find(t => ACTIVE_GEN.has(t.status));
+              const kfRunningTask = node.type === "video_gen" ? tasks.find(t => t.node_id === `${node.id}__kf` && ACTIVE_GEN.has(t.status)) : null;
+              const runningTask = nodeTasks.find(t => ACTIVE_GEN.has(t.status)) || kfRunningTask;
               const doneTasks = nodeTasks.filter(t => t.status === "completed" && t.media_url);
               const chObj = channels.find(c => c.id === nd.channel_id) || readyChannels[0] || null;
               const isReadyMedia = Boolean(activeTask && activeTask.status === "completed" && activeTask.media_url);
+              const firstFrameRef = Array.isArray(nd.ref_inputs) ? nd.ref_inputs.find(r => r.role === "first_frame" && r.preview_url) : null;
+              const assetLinkedCount = node.type === "asset_ref" ? edges.filter(e => e.source === node.id).length : 0;
 
               return (
                 <div
@@ -1276,7 +1576,7 @@ export function RemixCanvas({
                   >
                     <span className="rx-cv-node-badge">
                       {node.type === "script_hub" && "画风总线"}
-                      {node.type === "asset_ref" && "参考资产"}
+                      {node.type === "asset_ref" && (ASSET_KIND_BADGE[nd.asset_kind] || "参考资产")}
                       {node.type === "image_gen" && "AI 生图"}
                       {node.type === "video_gen" && "AI 视频"}
                       {node.type === "compose_out" && "输出"}
@@ -1313,10 +1613,13 @@ export function RemixCanvas({
                     )}
 
                     {node.type === "asset_ref" && (
-                      <div className="stack" style={{ gap: "7px" }}>
+                      <div className="stack" style={{ gap: "6px" }}>
                         {nd.preview_url && nd.role !== "video_ref" && nd.role !== "audio_ref" ? (
                           <div className="rx-cv-media-box">
                             <img src={nd.preview_url} alt="" />
+                            {assetLinkedCount > 0 && (
+                              <span className="rx-cv-count-pill">已复用 {assetLinkedCount} 镜</span>
+                            )}
                           </div>
                         ) : (
                           <button
@@ -1324,15 +1627,21 @@ export function RemixCanvas({
                             className="rx-cv-upload-drop"
                             onClick={e => {
                               e.stopPropagation();
-                              uploadNodeIdRef.current = node.id;
-                              assetFileInputRef.current?.click();
+                              setVaultSeedNode(null);
+                              setVaultOpen(true);
                             }}
                           >
-                            <Icon name="upload" />
-                            <span>{nd.path ? (nd.name || "已载入参考素材") : "点击上传角色 / 产品参考图"}</span>
+                            <Icon name="layers" />
+                            <span>{nd.path ? (nd.name || "已载入参考素材") : "从资产库挑选或上传定妆图"}</span>
                           </button>
                         )}
-                        <span className="mut" style={{ fontSize: "11px" }}>{ROLE_TEXT[nd.role] || "参考资产"}</span>
+                        {nd.prompt_dna ? (
+                          <p className="rx-cv-card-excerpt" style={{ minHeight: "auto", WebkitLineClamp: 2, fontSize: "11px", color: "var(--mut)" }}>
+                            {nd.prompt_dna}
+                          </p>
+                        ) : (
+                          <span className="mut" style={{ fontSize: "11px" }}>{ROLE_TEXT[nd.role] || "参考资产"}</span>
+                        )}
                       </div>
                     )}
 
@@ -1358,6 +1667,11 @@ export function RemixCanvas({
                             {activeTask.tail_frame_url && node.type === "video_gen" && (
                               <span className="rx-cv-tail-dot" title="已抽取尾帧，可拖出右侧金色「尾帧接力」线">尾帧 ✓</span>
                             )}
+                          </div>
+                        ) : firstFrameRef && node.type === "video_gen" ? (
+                          <div className="rx-cv-media-box">
+                            <img src={firstFrameRef.preview_url} alt="" />
+                            <span className="rx-cv-count-pill">首帧就绪 · 待生视频</span>
                           </div>
                         ) : (
                           <p className="rx-cv-card-excerpt">
@@ -1508,7 +1822,7 @@ export function RemixCanvas({
                 <div className="rx-cv-ins-head">
                   <span className="rx-cv-node-badge">
                     {selectedNode.type === "script_hub" && "全局画风"}
-                    {selectedNode.type === "asset_ref" && "参考资产"}
+                    {selectedNode.type === "asset_ref" && (ASSET_KIND_BADGE[selData.asset_kind] || "参考资产")}
                     {selectedNode.type === "image_gen" && "AI 生图"}
                     {selectedNode.type === "video_gen" && "AI 生视频"}
                     {selectedNode.type === "compose_out" && "输出"}
@@ -1546,7 +1860,7 @@ export function RemixCanvas({
                           value={selData.role || "image_ref"}
                           onChange={val => patchNodeData(selectedNode.id, d => { d.role = val; return d; })}
                           options={[
-                            { value: "image_ref", label: "角色 / 产品参考图（锁一致性）" },
+                            { value: "image_ref", label: "角色 / 产品 / 场景参考图（锁一致性）" },
                             { value: "first_frame", label: "首帧图" },
                             { value: "last_frame", label: "尾帧图" },
                             { value: "video_ref", label: "参考视频（H3 / Seedance）" },
@@ -1557,17 +1871,81 @@ export function RemixCanvas({
                       {selData.preview_url && selData.role !== "video_ref" && selData.role !== "audio_ref" && (
                         <div className="rx-cv-media-box"><img src={selData.preview_url} alt="" /></div>
                       )}
-                      <button
-                        type="button"
-                        className="ghost sm"
-                        onClick={() => {
-                          uploadNodeIdRef.current = selectedNode.id;
-                          assetFileInputRef.current?.click();
-                        }}
-                      >
-                        <Icon name="upload" />
-                        <span>{selData.path ? "更换本地素材文件" : "上传参考图片 / 音视频"}</span>
-                      </button>
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="ghost sm rx-compact-btn"
+                          style={{ flex: 1 }}
+                          onClick={() => {
+                            uploadNodeIdRef.current = selectedNode.id;
+                            assetFileInputRef.current?.click();
+                          }}
+                        >
+                          <Icon name="upload" />
+                          <span>{selData.path ? "更换本地图" : "上传参考图"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost sm rx-compact-btn"
+                          style={{ flex: 1 }}
+                          onClick={() => {
+                            setVaultSeedNode(null);
+                            setVaultOpen(true);
+                          }}
+                        >
+                          <Icon name="layers" />
+                          <span>从资产库选用</span>
+                        </button>
+                      </div>
+                      <div className="form-field" style={{ margin: 0 }}>
+                        <label>特征锁定词（连线到分镜时自动注入提示词）</label>
+                        <textarea
+                          rows={3}
+                          value={selData.prompt_dna || ""}
+                          onChange={e => patchNodeData(selectedNode.id, d => { d.prompt_dna = e.target.value; return d; })}
+                          placeholder="如：25岁亚洲女性，齐肩黑直发，米色风衣，暖木咖啡馆…"
+                        />
+                      </div>
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="sm"
+                          style={{ flex: 1 }}
+                          onClick={() => wireAssetNodeToAll(selectedNode.id, { disconnect: false })}
+                        >
+                          <Icon name="link" />
+                          <span>应用到全部分镜</span>
+                        </button>
+                        {edges.some(e => e.source === selectedNode.id) && (
+                          <button
+                            type="button"
+                            className="ghost sm rx-compact-btn"
+                            onClick={() => wireAssetNodeToAll(selectedNode.id, { disconnect: true })}
+                          >
+                            <span>断开全镜</span>
+                          </button>
+                        )}
+                      </div>
+                      {!selData.asset_id && (selData.path || selData.prompt_dna) && (
+                        <button
+                          type="button"
+                          className="ghost sm"
+                          onClick={() => {
+                            setVaultSeedNode({
+                              name: selData.title || "我的定妆资产",
+                              kind: selData.asset_kind || "character",
+                              path: selData.path || "",
+                              preview_url: selData.preview_url || "",
+                              prompt_dna: selData.prompt_dna || "",
+                              voice_uri: selData.voice_uri || "",
+                            });
+                            setVaultOpen(true);
+                          }}
+                        >
+                          <Icon name="save" />
+                          <span>存入持久化资产库（跨工程复用）</span>
+                        </button>
+                      )}
                     </>
                   )}
 
@@ -1658,10 +2036,25 @@ export function RemixCanvas({
                       {/* 3. 首帧 / 尾帧 / 参考图（支持直传，也自动合并画布连线） */}
                       <div className="rx-cv-ins-refs">
                         <div className="rx-field-head" style={{ marginBottom: "2px" }}>
-                          <span className="rx-cv-mini-lbl" style={{ fontWeight: 650, color: "var(--fg-strong)" }}>
-                            首尾帧 / 参考图
+                          <span className="rx-cv-mini-lbl" style={{ fontWeight: 650, color: "var(--fg-strong)", whiteSpace: "nowrap", flexShrink: 0 }}>
+                            首尾帧 / 参考
                           </span>
                           <div className="rx-cv-ref-acts">
+                            {selectedNode.type === "video_gen" && (
+                              <button
+                                type="button"
+                                className="rx-text-action"
+                                disabled={Boolean(selKfRunningTask)}
+                                onClick={() => handleGenerateKeyframeForNode(selectedNode, {
+                                  forceRegenerate: Boolean(Array.isArray(selData.ref_inputs) && selData.ref_inputs.some(r => r.role === "first_frame")),
+                                })}
+                                title="两段式第一步：先结合已挂载角色/场景资产生成本镜静态首帧图，核对人脸构图无误后再图生视频"
+                              >
+                                {selKfRunningTask
+                                  ? "出帧中…"
+                                  : (Array.isArray(selData.ref_inputs) && selData.ref_inputs.some(r => r.role === "first_frame") ? "✨ 重绘首帧" : "✨ 先出首帧")}
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="rx-text-action"
@@ -1671,7 +2064,7 @@ export function RemixCanvas({
                                 assetFileInputRef.current?.click();
                               }}
                             >
-                              + 首帧图
+                              + 首帧
                             </button>
                             {selectedNode.type === "video_gen" && (
                               <button
@@ -1683,7 +2076,7 @@ export function RemixCanvas({
                                   assetFileInputRef.current?.click();
                                 }}
                               >
-                                + 尾帧图
+                                + 尾帧
                               </button>
                             )}
                             <button
@@ -1695,10 +2088,16 @@ export function RemixCanvas({
                                 assetFileInputRef.current?.click();
                               }}
                             >
-                              + 参考图
+                              + 参考
                             </button>
                           </div>
                         </div>
+
+                        {selUpstream.assetDnaHint && (
+                          <div className="rx-cv-dna-pill" title={selUpstream.assetDnaHint}>
+                            <span>🔒 已注入资产特征词：{selUpstream.assetDnaHint}</span>
+                          </div>
+                        )}
 
                         {Array.isArray(selData.ref_inputs) && selData.ref_inputs.length > 0 && (
                           <div className="rx-cv-direct-refs">
@@ -1911,6 +2310,18 @@ export function RemixCanvas({
           </aside>
         )}
       </div>
+      <RemixAssetVaultModal
+        open={vaultOpen}
+        onClose={() => {
+          setVaultOpen(false);
+          setVaultSeedNode(null);
+        }}
+        settings={settings}
+        onOpenSettings={onOpenSettings}
+        seedFromNode={vaultSeedNode}
+        onAttachToCanvas={asset => attachVaultAsset(asset, { wireAll: false })}
+        onApplyAllScenes={asset => attachVaultAsset(asset, { wireAll: true })}
+      />
     </div>
   );
 }
