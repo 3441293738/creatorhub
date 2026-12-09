@@ -491,3 +491,13 @@ def test_composer_without_token_visits_home_before_editor(tmp_path, monkeypatch)
     assert visited == [MP_HOME_URL, wechat_mp_compose_url("123456")]
     assert all("token=&" not in url for url in visited)
     assert "appmsg_list" in result_url
+
+
+def test_wechat_profile_rejects_template_avatar_urls():
+    html = '<div class="account_nickname">公开测试公众号</div><img class="head_img" src="{o.wxopen.headimg_url}"><p>微信号：mp_public</p><p>AppID：wx123abc</p>'
+
+    profile = parse_wechat_mp_profile(html)
+
+    assert profile["avatar"] == ""
+    assert profile["nickname"] == "公开测试公众号"
+    assert profile["douyin_id"] == "mp_public"

@@ -54,6 +54,13 @@ def _first_group(patterns: list[str], text: str, flags: int = re.I) -> str:
     return ""
 
 
+def _clean_avatar_url(value: str) -> str:
+    raw = str(value or "").strip()
+    if any(mark in raw for mark in ("{", "}", "$")):
+        return ""
+    return raw if raw.startswith(("http://", "https://", "//", "data:image/")) else ""
+
+
 def parse_wechat_mp_profile(html: str, page_url: str = "") -> dict:
     raw = html or ""
     text = _clean_html_text(raw)
@@ -80,8 +87,9 @@ def parse_wechat_mp_profile(html: str, page_url: str = "") -> dict:
     avatar = _first_group([
         r'<img[^>]+class=["\'][^"\']*(?:avatar|head_img|headimg)[^"\']*["\'][^>]+src=["\']([^"\']+)',
         r'<img[^>]+src=["\']([^"\']+)["\'][^>]+class=["\'][^"\']*(?:avatar|head_img|headimg)',
-        r'"(?:head_img|head_image|round_head_img|avatar)"\s*:\s*"((?:\\.|[^"\\])+)"',
+        r'"(?:head_img|head_image|headimg|round_head_img|avatar)"\s*:\s*"((?:\\.|[^"\\])+)"',
     ], raw).replace("&amp;", "&")
+    avatar = _clean_avatar_url(avatar)
     follower_text = _first_group([r"(?:粉丝数|粉丝人数|订阅人数)\s*[：:]\s*([0-9,，.万wW]+)"], text)
     followers = 0
     if follower_text:

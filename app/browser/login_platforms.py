@@ -376,8 +376,22 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
     return logged, state_json, nickname
 
 
+_TIKTOK_STRONG_LOGIN_COOKIES = {"sessionid", "sessionid_ss", "sid_tt"}
+
+
+def _has_tiktok_strong_login_cookie(cookies) -> bool:
+    for item in cookies or ():
+        if not isinstance(item, dict):
+            continue
+        if (str(item.get("name") or "") in _TIKTOK_STRONG_LOGIN_COOKIES
+                and "tiktok.com" in str(item.get("domain") or "").lower()
+                and str(item.get("value") or "").strip()):
+            return True
+    return False
+
+
 async def interactive_tiktok_login(
-        mgr: BrowserManager, identity: Identity, timeout_seconds: int = 300,
+        mgr: BrowserManager, identity: Identity, timeout_seconds: int = 900,
         force_reauth: bool = False) -> Tuple[bool, str, str]:
     """TikTok Web visible login using the hydrated app context as authority."""
     ctx = await mgr.open_headed(identity)
@@ -404,6 +418,8 @@ async def interactive_tiktok_login(
             timeout=2000,
         )
         waited = 0.0
+        reload_attempts = 0
+        last_reload_at = float("-inf")
         while waited < timeout_seconds:
             if page.is_closed():
                 break
@@ -425,6 +441,24 @@ async def interactive_tiktok_login(
                     pass
                 nickname = str(user.get("nickname") or user.get("uniqueId") or "")
                 break
+            try:
+                strong_login = _has_tiktok_strong_login_cookie(await ctx.cookies())
+            except Exception:
+                strong_login = False
+            if strong_login and "/login" not in str(page.url or "").lower():
+                now = asyncio.get_running_loop().time()
+                if reload_attempts < 2 and now - last_reload_at >= 8:
+                    reload_attempts += 1
+                    last_reload_at = now
+                    try:
+                        await asyncio.sleep(1.5)
+                        await page.reload(wait_until="domcontentloaded")
+                    except Exception:
+                        pass
+                    continue
+                if reload_attempts >= 2:
+                    logged = True
+                    break
             await asyncio.sleep(0.5)
             waited += 0.5
         if logged:

@@ -73,7 +73,7 @@ function safeHttpUrl(value) {
 }
 function safeMediaUrl(value) {
   const raw = String(value || "").trim();
-  if (!raw) return "";
+  if (!raw || raw.includes("{") || raw.includes("}")) return "";
   if (raw.startsWith("/api/") || raw.startsWith("blob:") || raw.startsWith("data:image/")) return raw;
   try {
     const baseHref = typeof location === "undefined" ? "http://localhost" : location.href;
@@ -162,6 +162,11 @@ function apiUploadWithProgress(path, formData, { onProgress = null, signal = nul
 }
 window.apiUploadWithProgress = apiUploadWithProgress;
 
+const API_NETWORK_ERROR_MESSAGE = "本地服务连接中断（127.0.0.1:8000 未响应），请确认 WangpoHub 服务运行中并刷新页面重试";
+function isApiNetworkError(error) {
+  return !error?.status && /failed to fetch|load failed|networkerror/i.test(String(error?.message || error || ""));
+}
+
 const api = async (path, opts) => {
   const workbenchRequest = globalThis.CreatorHubWorkbench?.requestStarted?.({ path, method: (opts?.method || "GET").toUpperCase() });
   _apiActive++; _barSync();
@@ -195,13 +200,23 @@ const api = async (path, opts) => {
       }
       return await r.json();
     };
-    const result = window.CreatorHubSubmissions ? await window.CreatorHubSubmissions.run(path, opts, send) : await send(opts);
+    let result;
+    try {
+      result = window.CreatorHubSubmissions ? await window.CreatorHubSubmissions.run(path, opts, send) : await send(opts);
+    } catch (error) {
+      const canRetry = (!opts.method || opts.method.toUpperCase() === "GET")
+        && !timedOut && !opts.signal?.aborted && isApiNetworkError(error);
+      if (!canRetry) throw error;
+      await new Promise(resolve => setTimeout(resolve, 350));
+      result = window.CreatorHubSubmissions ? await window.CreatorHubSubmissions.run(path, opts, send) : await send(opts);
+    }
     globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: true, method: (opts.method || "GET").toUpperCase() });
     return result;
   } catch (e) {
     _apiFailures++;
     globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: false, method: (opts?.method || "GET").toUpperCase() });
     if (timedOut) throw new Error("读取超时，请稍后重试");
+    if (isApiNetworkError(e)) throw new Error(API_NETWORK_ERROR_MESSAGE);
     throw e;
   } finally { clearTimeout(timeout); _apiActive--; _barSync(); }
 };
