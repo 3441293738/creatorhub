@@ -1692,3 +1692,11 @@ kbd, .key-button {
     scroll-behavior: auto !important;
   }
 }
+
+.rsi-desktop { margin-top: 22px; }
+.rsi-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.rsi-metrics > div { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.rsi-metrics span { display: block; color: var(--muted); font-size: 11px; }
+.rsi-metrics b { display: block; margin-top: 3px; font-size: 21px; }
+.rsi-desktop .recent-line { margin-top: 10px; }
+@media (max-width: 700px) { .rsi-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

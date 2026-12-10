@@ -33,6 +33,30 @@ const timeLabel = (seconds) => new Date(seconds * 1000).toLocaleTimeString("zh-C
 const uptime = (seconds) => seconds >= 3600 ? `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分钟` : seconds >= 60 ? `${Math.floor(seconds / 60)} 分钟` : `${seconds} 秒`;
 function readRoute() { const [page, slug] = location.hash.replace(/^#\/?/, "").split("/"); return { page: pages[page] ? page : "workspace", slug: platforms[slug] ? slug : "" }; }
 
+function RsiSummary({ phase, disabled, openPanel }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!["ready", "attached"].includes(phase)) { setData(null); return; }
+    let active = true;
+    async function load() {
+      try {
+        const response = await fetch("api/rsi", { headers: { "X-Desktop-Token": token }, signal: AbortSignal.timeout(3500) });
+        if (!response.ok) throw new Error("RSI 状态读取失败");
+        const next = await response.json();
+        if (active) { setData(next); setError(next.available ? "" : next.message || "本地工作台尚未就绪"); }
+      } catch { if (active) setError("暂时无法读取本地 RSI 状态"); }
+    }
+    load();
+    const timer = setInterval(load, 30000);
+    return () => { active = false; clearInterval(timer); };
+  }, [phase]);
+  if (!["ready", "attached"].includes(phase)) return null;
+  const policy = data?.policy;
+  const latest = data?.recent_cycles?.[0];
+  return <section className="entry-section rsi-desktop" aria-label="RSI 递归自进化控制环"><div className="section-title"><h2>RSI 控制环</h2><span>21:00 复盘 → 09:30 产研读取 · 不自动外部发布</span></div>{error && <p className="subtle" role="status">{error}</p>}{policy ? <><div className="rsi-metrics"><div><span>策略版本</span><b>r{policy.revision}</b></div><div><span>活跃冷却</span><b>{policy.cooling_set?.length || 0}</b></div><div><span>Top 20% 胜者</span><b>{policy.top_roi_works?.length || 0}</b></div><div><span>待审动作</span><b>{policy.amplification_tasks?.length || 0}</b></div></div><div className="recent-line"><Icon name="activity" size={16} /><span>{latest ? `最近周期：${latest.trigger_kind} · ${latest.dry_run ? "干跑" : latest.status} · 外部发帖 ${latest.result?.external_publish_calls ?? 0}` : "尚无周期，可在工作台先运行决策干跑。"}</span><button disabled={disabled} onClick={openPanel}>打开 RSI 工作台 <Icon name="arrow-right" size={14} /></button></div></> : !error && <p className="subtle" role="status">正在读取本地 RSI 策略…</p>}</section>;
+}
+
 function App() {
   const [state, setState] = useState(null), [connected, setConnected] = useState(true);
   const [route, setRoute] = useState(readRoute), [drawer, setDrawer] = useState(null);
@@ -131,6 +155,7 @@ function App() {
         <Updates state={state} disabled={disabled} act={act} Modal={Modal} Button={Button} Icon={Icon} showSettings={route.page === "settings"} />
         {route.page === "workspace" && <>
           <section className={`service-zone tone-${info[1]}`} aria-label="本地服务状态"><div className="service-copy"><h2>{info[2].split("\n").map((line, i) => <React.Fragment key={line}>{i > 0 && <br />}{line}</React.Fragment>)}</h2><p className="service-description" role="status">{state.detail}</p><div className="service-actions"><Button variant="primary" disabled={startDisabled} onClick={() => act(["ready", "attached"].includes(phase) ? "open_panel" : "start")} icon={["starting", "stopping"].includes(phase) ? "loader-circle" : ["ready", "attached"].includes(phase) ? "arrow-up-right" : "play"}>{pending === "open_panel" ? "正在打开…" : info[3]}</Button>{phase === "error" ? <Button variant="ghost" onClick={() => setDrawer("diagnostics")} icon="stethoscope">排查问题</Button> : <Button variant="ghost" onClick={() => navigate("guides")} icon="book-open">从一个小任务开始</Button>}</div></div><div className={`signal-art ${phase === "starting" ? "preparing" : ""}`} aria-hidden="true"><div className="signal-orbit" /><div className="signal-orbit second" /><div className="signal-center"><Icon name="brand" size={55} /></div><span className="signal-node a"><Icon name="file-video" /></span><span className="signal-node b"><Icon name="image" /></span><span className="signal-node c"><Icon name="send" size={16} /></span></div></section>
+          <RsiSummary phase={phase} disabled={disabled} openPanel={() => act("open_panel")} />
           <div className="service-strip"><div><span className={`status-dot ${info[1]}`} /><b>本机服务</b><code>{state.url || (phase === "starting" ? "正在分配访问地址" : "尚未连接")}</code>{state.url && <button className="icon-button" aria-label="复制工作台地址" onClick={() => copy(state.url)}><Icon name="copy" size={15} /></button>}</div><div>{["ready", "attached"].includes(phase) && <span className="subtle">已运行 {uptime(state.uptime)}</span>}<Menu.Root><Menu.Trigger asChild><Button variant="ghost" className="icon-button" aria-label="服务操作"><Icon name="ellipsis" /></Button></Menu.Trigger><Menu.Portal><Menu.Content className="menu" align="end" sideOffset={6}><Menu.Item disabled={disabled || !state.native} onSelect={() => act("hide")}><Icon name="panel-bottom-close" />收起到系统托盘</Menu.Item><Menu.Separator /><Menu.Item className="destructive" disabled={disabled || !state.can_stop || phase === "stopping"} onSelect={() => setConfirm("stop")}><Icon name="square" size={15} />停止本地服务</Menu.Item></Menu.Content></Menu.Portal></Menu.Root></div></div>
           <section className="entry-section"><div className="section-title"><h2>常用入口</h2><span>少找一步，多做一点。</span></div><div className="object-list">{[
             ["book-open", "按平台上手", "从账号登录到第一个任务，跟着图文指南开始。", "查看指南", () => navigate("guides")],

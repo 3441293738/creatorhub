@@ -1435,6 +1435,60 @@ class ConversionEvent(SQLModel, table=True):
     created_at: str = Field(default_factory=_utc_iso)
 
 
+class RsiPolicy(SQLModel, table=True):
+    __tablename__ = "rsi_policy"
+    __table_args__ = (
+        CheckConstraint("roi_threshold >= 0", name="ck_rsi_policy_roi_threshold"),
+        CheckConstraint("engagement_baseline >= 0", name="ck_rsi_policy_engagement_baseline"),
+        CheckConstraint("cooling_days = 14", name="ck_rsi_policy_cooling_days"),
+        CheckConstraint("loser_streak = 3", name="ck_rsi_policy_loser_streak"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    policy_key: str = Field(default="wangpo-default", unique=True, index=True)
+    name: str = "王婆 RSI 默认策略"
+    targets_json: str = "{}"
+    constraints_json: str = "{}"
+    candidate_actions_json: str = "[]"
+    scoring_json: str = "{}"
+    roi_threshold: float = 1.0
+    engagement_baseline: float = 0.02
+    loser_streak: int = 3
+    cooling_days: int = 14
+    winner_share: float = 0.20
+    dispatch_boost: float = 1.50
+    cooling_set_json: str = "[]"
+    top_roi_works_json: str = "[]"
+    amplification_tasks_json: str = "[]"
+    revision: int = 1
+    active: bool = True
+    last_reviewed_at: Optional[str] = None
+    created_at: str = Field(default_factory=_utc_iso)
+    updated_at: str = Field(default_factory=_utc_iso)
+
+
+class RsiCycleLog(SQLModel, table=True):
+    __tablename__ = "rsi_cycle_log"
+    __table_args__ = (
+        CheckConstraint("trigger_kind IN ('manual', 'nightly', 'morning', 'l1_dry_run')", name="ck_rsi_cycle_trigger"),
+        CheckConstraint("status IN ('completed', 'dry_run', 'failed', 'skipped')", name="ck_rsi_cycle_status"),
+        Index("ix_rsi_cycle_policy_time", "policy_id", "triggered_at"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    cycle_uid: str = Field(default_factory=lambda: str(uuid.uuid4()), unique=True)
+    schedule_key: Optional[str] = Field(default=None, unique=True)
+    policy_id: int = Field(foreign_key="rsi_policy.id", index=True)
+    trigger_kind: str = "manual"
+    triggered_at: str = Field(default_factory=_utc_iso, index=True)
+    observed_state_json: str = "{}"
+    decision_json: str = "{}"
+    executed_actions_json: str = "[]"
+    result_json: str = "{}"
+    learning_delta_json: str = "{}"
+    status: str = "completed"
+    dry_run: bool = False
+    created_at: str = Field(default_factory=_utc_iso)
+
+
 class WpSchemaMeta(SQLModel, table=True):
     __tablename__ = "wp_schema_meta"
     key: str = Field(primary_key=True)

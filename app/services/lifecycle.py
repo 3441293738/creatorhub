@@ -208,6 +208,8 @@ async def lifespan(app: FastAPI):
                 await asyncio.sleep(15)
 
         app_runtime._webhook_delivery_task = asyncio.create_task(webhook_delivery_loop())
+        from app.services.rsi_cycle_log import rsi_schedule_loop
+        app_runtime._rsi_schedule_task = asyncio.create_task(rsi_schedule_loop())
 
         summary_parts = [
             f"backend={app_runtime.cfg.engine.browser_backend}",
@@ -234,6 +236,10 @@ async def lifespan(app: FastAPI):
             app_runtime._webhook_delivery_task.cancel()
             await asyncio.gather(app_runtime._webhook_delivery_task, return_exceptions=True)
             app_runtime._webhook_delivery_task = None
+        if app_runtime._rsi_schedule_task:
+            app_runtime._rsi_schedule_task.cancel()
+            await asyncio.gather(app_runtime._rsi_schedule_task, return_exceptions=True)
+            app_runtime._rsi_schedule_task = None
         follow_tasks = [task for task in app_runtime._follow_sync_tasks.values()
                         if not task.done()]
         extra_tasks = [

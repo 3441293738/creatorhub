@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Icon } from "../ui/primitives";
 import { L6Funnel } from "./phase3-workspaces";
 import { GrowthOverview } from "./phase4-growth";
+import { RsiControl } from "./phase5-rsi";
 import {
   PF_MAP,
   matrixApi,
@@ -245,6 +246,7 @@ export function MatrixOverviewCommand({ ctx }) {
       </div>
 
       <GrowthOverview />
+      <RsiControl />
       <L6Funnel ctx={ctx} />
 
       {/* Actionable Health & Todo Alerts */}

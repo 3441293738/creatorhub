@@ -266,6 +266,9 @@ def init_db(db_path: str):
     from .services.growth_core import seed_growth_goals
     with _engine.begin() as connection:
         seed_growth_goals(connection.connection)
+    from .services.rsi_policy import ensure_default_policy
+    with get_session() as session:
+        ensure_default_policy(session)
     return _engine
 
 

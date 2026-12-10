@@ -34,4 +34,5 @@ _transcript_tasks: Dict[str, asyncio.Task] = {}
 _remix_tasks: Dict[str, asyncio.Task] = {}
 _background_tasks: set[asyncio.Task] = set()
 _webhook_delivery_task: asyncio.Task | None = None
+_rsi_schedule_task: asyncio.Task | None = None
 WEB_DIR = Path(__file__).parent / "web"

@@ -6,6 +6,8 @@ import json
 import os
 import secrets
 import threading
+import urllib.request
+import urllib.parse
 
 from desktop.controller import Controller
 from desktop.launcher import InstanceLock, resources
@@ -62,6 +64,20 @@ class ShellHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/state":
             self.json(200, self.server.controller.state())
+            return
+        if self.path == "/api/rsi":
+            base = self.server.controller.url
+            parsed = urllib.parse.urlsplit(base or "")
+            if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"} or parsed.username or parsed.password:
+                self.json(200, {"ok": False, "available": False, "message": "本地工作台尚未就绪。"})
+                return
+            try:
+                request = urllib.request.Request(base.rstrip("/") + "/api/l5/rsi/state", headers={"Accept": "application/json"})
+                with urllib.request.urlopen(request, timeout=2) as response:
+                    payload = json.loads(response.read(2 * 1024 * 1024))
+                self.json(200, {"available": True, **payload})
+            except Exception:
+                self.json(200, {"ok": False, "available": False, "message": "暂时无法读取本地 RSI 状态，请稍后重试。"})
             return
         filename = "index.html" if self.path == "/" else self.path.lstrip("/")
         content_type = SHELL_ASSET_TYPES.get(filename)

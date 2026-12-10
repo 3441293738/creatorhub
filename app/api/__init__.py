@@ -45,6 +45,7 @@ from . import dispatch
 from . import signals
 from . import ops_inbox
 from . import analytics
+from . import rsi
 from . import l6_report
 
 
@@ -103,6 +104,7 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(signals.router)
     app.include_router(ops_inbox.router)
     app.include_router(analytics.router)
+    app.include_router(rsi.router)
     app.include_router(l6_report.router)
     app.include_router(
         create_agent_router(

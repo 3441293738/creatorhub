@@ -11850,3 +11850,28 @@
 .wp4-funnel b { display:block; font-size:17px; margin-top:2px; }
 .wp4-funnel .wp4-arrow { color:var(--mut); font-size:14px; }
 @media (max-width:680px) { .wp4-goal-grid { grid-template-columns:1fr; } .wp4-arrow { display:none !important; } }
+
+.wp5-rsi { scroll-margin-top:12px; }
+.wp5-rsi .wp3-section-head { align-items:flex-start; }
+.wp5-rsi .wp3-form-actions { margin:0; }
+.wp5-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:14px 0; }
+.wp5-metrics > div { min-width:0; padding:12px; border:1px solid var(--line); border-radius:var(--r-sm); background:var(--surface-2); }
+.wp5-metrics span,.wp5-metrics small { display:block; color:var(--mut); font-size:11px; }
+.wp5-metrics b { display:block; margin:2px 0; font-size:22px; }
+.wp5-metrics small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.wp5-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.wp5-grid > section { min-width:0; padding:12px; border:1px solid var(--line); border-radius:var(--r-sm); }
+.wp5-grid h4,.wp5-rsi > h4 { margin:0 0 10px; }
+.wp5-list { display:grid; gap:8px; }
+.wp5-list article { padding:9px; border-left:3px solid var(--acc); background:var(--surface-2); }
+.wp5-list article > div:first-child { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.wp5-list p { margin:4px 0 0; color:var(--mut); font-size:11px; }
+.wp5-task-tags { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px; }
+.wp5-task-tags span { padding:2px 6px; border:1px solid var(--line); border-radius:5px; color:var(--mut); font-size:10px; }
+.wp5-handoff { margin:12px 0; padding:10px 12px; border:1px solid var(--line); border-radius:var(--r-sm); background:var(--surface-2); }
+.wp5-handoff summary { cursor:pointer; font-weight:600; }
+.wp5-handoff summary span { margin-left:8px; color:var(--mut); font-size:11px; font-weight:400; }
+.wp5-handoff-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:8px; }
+.wp5-handoff-grid p { margin:0; color:var(--mut); font-size:11px; }
+@media (max-width:900px) { .wp5-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .wp5-grid,.wp5-handoff-grid { grid-template-columns:1fr; } }
+@media (max-width:560px) { .wp5-metrics { grid-template-columns:1fr; } }
