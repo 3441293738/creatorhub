@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Icon, SelectBox } from "../ui/primitives";
+import { selectionMarker } from "../ui/motion";
 import { PLATFORMS, PF_MAP, matrixApi, matrixToast, fmtShortTime } from "./constants";
 import { RemixStage } from "./remix-stage";
 import { RemixStoryboard } from "./remix-storyboard";
@@ -92,6 +93,11 @@ export function VideoRemixStudio({ ctx }) {
   const [aiLiveStatus, setAiLiveStatus] = useState(null); // { kind, pct, label, startedAt }
   const [nowTick, setNowTick] = useState(() => Date.now());
   const aiAbortRef = useRef(null);
+  const levelSegRef = useRef(null);
+  useLayoutEffect(() => {
+    if (!project || !spec) return undefined;
+    return selectionMarker(levelSegRef.current, "button.active");
+  }, [Boolean(project && spec)]);
 
   // Modals & pending render resume
   const [setupOpen, setSetupOpen] = useState(false);
@@ -1348,7 +1354,7 @@ export function VideoRemixStudio({ ctx }) {
           </div>
 
           {isEditing ? (
-            <div key="editing-tabs" className="rx-level-seg" role="tablist" aria-label="编辑视图切换">
+            <div key="editing-tabs" ref={levelSegRef} className="rx-level-seg" role="tablist" aria-label="编辑视图切换">
               <button
                 type="button"
                 role="tab"

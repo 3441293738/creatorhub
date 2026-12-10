@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Icon, SelectBox } from "../ui/primitives";
+import { selectionMarker } from "../ui/motion";
 import { matrixApi, matrixToast } from "./constants";
 
 function fmtSecClock(sec) {
@@ -20,6 +21,11 @@ export function RemixToolkitModal({
   onSeekVideo,
 }) {
   const [tab, setTab] = useState(initialTab || "highlights");
+  const tkTabsRef = useRef(null);
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    return selectionMarker(tkTabsRef.current, "button.active");
+  }, [open]);
 
   // 1. 长片拆高光状态
   const [hlMaxClips, setHlMaxClips] = useState("5");
@@ -261,7 +267,7 @@ export function RemixToolkitModal({
           <button type="button" className="ghost sm" disabled={anyBusy} onClick={onClose} aria-label="关闭"><Icon name="x" /></button>
         </div>
 
-        <div className="rx-tk-tabs" role="tablist" aria-label="工具箱功能页签">
+        <div className="rx-tk-tabs" ref={tkTabsRef} role="tablist" aria-label="工具箱功能页签">
           <button
             type="button"
             role="tab"

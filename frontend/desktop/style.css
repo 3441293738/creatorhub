@@ -99,6 +99,8 @@
   --focus: #d9244e;
   --cyan: #0d9488;
   --radius: 12px;
+  --spring-sheet: cubic-bezier(.32, .72, 0, 1);
+  --spring-pop: cubic-bezier(.22, 1.14, .36, 1);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   font-synthesis: none;
 }
@@ -1247,7 +1249,7 @@ kbd, .key-button {
   position: relative;
   margin: 0;
   border: none;
-  transition: background-color .2s cubic-bezier(.2, .8, .25, 1);
+  transition: background-color .2s var(--spring-sheet);
 }
 .switch:before {
   content: "";
@@ -1259,10 +1261,12 @@ kbd, .key-button {
   top: 2px;
   border-radius: 50%;
   box-shadow: 0 3px 8px rgba(0, 0, 0, .16), 0 1px 2px rgba(0, 0, 0, .08);
-  transition: transform .22s cubic-bezier(.2, .85, .32, 1.2);
+  transition: transform .26s var(--spring-pop), width .16s var(--spring-sheet);
 }
 .switch:checked { background: var(--accent); }
 .switch:checked:before { transform: translateX(18px); }
+.switch:active:not(:disabled):before { width: 25px; }
+.switch:active:checked:not(:disabled):before { width: 25px; transform: translateX(15px); }
 .switch:disabled { opacity: .5; cursor: wait; }
 
 .about-line {
@@ -1681,6 +1685,16 @@ kbd, .key-button {
   .object-copy > span { font-size: 11px; }
   .service-strip > div:last-child { margin-left: auto; }
   .recent-line time { display: none; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme=dark] {
+    --sidebar: var(--surface);
+    --glass-bg: var(--surface);
+    --glass-bg-strong: var(--surface);
+    --glass-pill-bg: var(--surface);
+    --glass-blur: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

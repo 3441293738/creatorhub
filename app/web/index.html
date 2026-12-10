@@ -1873,7 +1873,7 @@
   @keyframes slideOut { to{opacity:0; transform:translateX(16px)} }
 
   /* ── 全局忙碌提示:顶部居中胶囊,转圈 + "处理中 N秒"(任意请求 >350ms 自动显示)── */
-  #busy-spinner { position:fixed; top:14px; left:50%; transform:translateX(-50%); z-index:210; display:none;
+  #busy-spinner { position:fixed; top:calc(var(--header-h, 64px) + 10px); left:50%; transform:translateX(-50%); z-index:210; display:none;
     align-items:center; gap:9px; padding:9px 18px 9px 13px;
     background:var(--surface-3); border:1px solid var(--line); border-left:3px solid var(--acc);
     border-radius:999px; box-shadow:0 10px 30px -8px rgba(0,0,0,.55), 0 0 0 1px var(--acc-soft);
@@ -1882,7 +1882,7 @@
   #busy-spinner .bs-ring { width:17px; height:17px; flex:0 0 auto; border-radius:50%;
     border:2.5px solid var(--acc-soft); border-top-color:var(--acc); animation:spin .75s linear infinite; }
   #busy-spinner .bs-label { font-size:13px; font-weight:600; letter-spacing:.2px; white-space:nowrap; }
-  @keyframes bsDrop { from { opacity:0; transform:translate(-50%,-14px); } to { opacity:1; transform:translateX(-50%); } }
+  @keyframes bsDrop { from { opacity:0; transform:translate(-50%,-12px) scale(.94); } to { opacity:1; transform:translateX(-50%) scale(1); } }
   /* 行内 spinner(按钮/文字旁)*/
   .spin { display:inline-block; width:14px; height:14px; flex:0 0 auto; border-radius:50%;
     border:2px solid currentColor; border-top-color:transparent; animation:spin .6s linear infinite; vertical-align:-2px; }
@@ -15563,9 +15563,10 @@
     </div>
     <div class="form-actions"><span class="status-text" id="wh-msg" role="status"></span><button class="ghost" id="wh-cancel" type="button" onclick="cancelWebhookEdit()" hidden>取消编辑</button><button type="button" id="wh-save" onclick="saveWebhook()"><svg><use href="#i-check"/></svg>添加订阅</button></div>
     <div class="section-divider"></div>
-    <div class="data-section-head"><b>订阅与最近事件</b><span>请求带 HMAC-SHA256 签名，可按事件重试</span></div>
+    <div class="data-section-head"><b>已配置订阅</b><span>请求带 HMAC-SHA256 签名，可启停、测试或编辑</span></div>
     <div class="table-wrap"><table aria-label="Webhook 订阅列表"><thead><tr><th>订阅</th><th>地址</th><th>事件</th><th>状态</th><th>操作</th></tr></thead><tbody id="wh-table"></tbody></table></div>
-    <div class="table-wrap" style="margin-top:12px"><table aria-label="Webhook 事件列表"><thead><tr><th>事件</th><th>对象</th><th>状态</th><th>尝试</th><th>时间</th><th>操作</th></tr></thead><tbody id="wh-event-table"></tbody></table></div>
+    <div class="data-section-head" style="margin-top:18px"><b>最近投递事件</b><span>展示最新回调记录，失败事件支持单条重试</span></div>
+    <div class="table-wrap"><table aria-label="Webhook 事件列表"><thead><tr><th>事件</th><th>对象</th><th>状态</th><th>尝试</th><th>时间</th><th>操作</th></tr></thead><tbody id="wh-event-table"></tbody></table></div>
   </div>
   </section>
 

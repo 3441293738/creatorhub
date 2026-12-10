@@ -1,5 +1,6 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import React, { useState, useMemo, useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import { Icon } from "../ui/primitives";
+import { selectionMarker } from "../ui/motion";
 import { PF_MAP } from "./constants";
 import {
   formatMediaClock,
@@ -180,6 +181,8 @@ export function RemixStage({
 
   const canvasFrameRef = useRef(null);
   const dragSessionRef = useRef(null);
+  const modePillsRef = useRef(null);
+  useLayoutEffect(() => selectionMarker(modePillsRef.current, "button.active"), []);
 
   const canvas = spec?.canvas || { aspect: "9:16", fit_mode: "blur_bg_card", bg_color: "#141413", safe_zone: "douyin" };
   const headerBar = spec?.header_bar || {};
@@ -578,7 +581,7 @@ export function RemixStage({
   return (
     <section className="rx-stage-col" aria-label="实时画布舞台预览">
       <div className="rx-stage-mode-bar">
-        <div className="rx-mode-pills" role="tablist" aria-label="预览源切换">
+        <div className="rx-mode-pills" ref={modePillsRef} role="tablist" aria-label="预览源切换">
           <button
             type="button"
             role="tab"

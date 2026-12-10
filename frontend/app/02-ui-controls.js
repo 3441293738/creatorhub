@@ -203,6 +203,7 @@ function _tipShow(el) {
   _tip.classList.add("show");
 }
 function _tipHide() { _tip.classList.remove("show"); _tipTarget = null; clearTimeout(_tipTimer); }
+const _tipNoHover = () => window.matchMedia && window.matchMedia("(hover: none), (pointer: coarse)").matches;
 document.addEventListener("mouseover", e => {
   const el = e.target.closest && e.target.closest("[title],[data-tip]");
   if (!el || el === _tip) return;
@@ -211,6 +212,7 @@ document.addEventListener("mouseover", e => {
     if (t) { el.setAttribute("data-tip", t); if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label", t); }
     el.removeAttribute("title");
   }
+  if (_tipNoHover()) return;
   if (el === _tipTarget) return;
   _tipTarget = el;
   clearTimeout(_tipTimer);
@@ -227,13 +229,16 @@ document.addEventListener("focusin", e => {
     if (t) { el.setAttribute("data-tip", t); if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label", t); }
     el.removeAttribute("title");
   }
-  _tipTarget = el; clearTimeout(_tipTimer); _tipTimer = setTimeout(() => _tipShow(el), 120);
+  if (!el.matches(":focus-visible")) return;
+  _tipTarget = el; clearTimeout(_tipTimer); _tipTimer = setTimeout(() => { if (_tipTarget === el && el.matches(":focus-visible")) _tipShow(el); }, 180);
 });
 document.addEventListener("focusout", e => {
   if (_tipTarget === e.target) _tipHide();
 });
 window.addEventListener("scroll", _tipHide, true);
+document.addEventListener("pointerdown", _tipHide, true);
 document.addEventListener("click", _tipHide);
+document.addEventListener("keydown", e => { if (e.key === "Escape") _tipHide(); });
 
 // ─── 自定义日期时间选择器:渐进增强 <input type=datetime-local> ───
 const _pad2 = n => String(n).padStart(2, "0");

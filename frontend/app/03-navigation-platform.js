@@ -1050,6 +1050,7 @@ function switchTab(name, pushHistory = false) {
     else if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   } catch (e) {}
   updatePageContext(name);
+  requestAnimationFrame(() => window.dispatchEvent(new Event("creatorhub:layout")));
   window.scrollTo({ top: 0, behavior: "auto" });
   if (changed) requestAnimationFrame(() => {
     const title = $("page-title");

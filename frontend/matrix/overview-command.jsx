@@ -195,9 +195,6 @@ export function MatrixOverviewCommand({ ctx }) {
           <button type="button" className="ghost sm" onClick={() => window.exportMonitorReport?.()}>
             <Icon name="download" /><span>导出监控报表</span>
           </button>
-          <button type="button" className="sm" onClick={jumpPublish}>
-            <Icon name="send" /><span>{ctx.globalMode ? "矩阵多号群发" : `发布 ${pfName} 内容`}</span>
-          </button>
         </div>
       </div>
 
@@ -425,7 +422,10 @@ export function MatrixOverviewCommand({ ctx }) {
           <section className="mx-ov-card">
             <div className="mx-sec-head">
               <h3><Icon name="bolt" />{ctx.globalMode ? "近 7 日跨平台产出趋势" : `近 7 日 ${pfName} 产出趋势`}</h3>
-              <span className="mut" style={{ fontSize: "11.5px" }}>作品 / 评论 / 发布</span>
+              <div className="mx-trend-legend" aria-label="柱体图例">
+                <span><i className="dot-content" aria-hidden="true" />作品</span>
+                <span><i className="dot-comment" aria-hidden="true" />评论</span>
+              </div>
             </div>
             <div className="mx-mini-bars">
               {(series.days || []).map((day, idx) => {

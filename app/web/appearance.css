@@ -39,6 +39,15 @@
   --surface-card:linear-gradient(180deg,rgba(255,255,255,.98),rgba(255,255,255,.92));
   --surface-inset:rgba(242,242,246,.72);
   --border-card:color-mix(in srgb,var(--line) 72%,rgba(255,255,255,.85));
+  --surface-quiet-border:color-mix(in srgb,var(--line) 46%,transparent);
+  --surface-quiet-border-hover:color-mix(in srgb,var(--acc) 26%,var(--surface-quiet-border));
+  --surface-quiet-fill:rgba(118,118,128,.058);
+  --surface-quiet-fill-hover:rgba(118,118,128,.098);
+  --hairline:color-mix(in srgb,var(--line) 42%,transparent);
+  --input-bg:rgba(118,118,128,.072);
+  --input-bg-hover:rgba(118,118,128,.108);
+  --input-border:color-mix(in srgb,var(--line) 54%,transparent);
+  --switch-off-bg:rgba(120,120,128,.22);
   --sh-card:0 1px 2px rgba(20,22,28,.035),0 10px 26px -14px rgba(20,22,28,.075),inset 0 1px 0 rgba(255,255,255,.9);
   --sh-card-hover:0 2px 5px rgba(20,22,28,.05),0 16px 34px -16px rgba(20,22,28,.11),inset 0 1px 0 rgba(255,255,255,.95);
   --control-h:42px; --card-padding:22px; --row-padding:11px;
@@ -77,6 +86,15 @@
   --surface-card:linear-gradient(180deg,color-mix(in srgb,var(--surface-raised) 44%,var(--surface)),var(--surface));
   --surface-inset:rgba(11,14,20,.56);
   --border-card:color-mix(in srgb,var(--line) 64%,rgba(255,255,255,.08));
+  --surface-quiet-border:rgba(255,255,255,.078);
+  --surface-quiet-border-hover:color-mix(in srgb,var(--acc) 32%,rgba(255,255,255,.13));
+  --surface-quiet-fill:rgba(255,255,255,.04);
+  --surface-quiet-fill-hover:rgba(255,255,255,.076);
+  --hairline:rgba(255,255,255,.08);
+  --input-bg:rgba(255,255,255,.052);
+  --input-bg-hover:rgba(255,255,255,.082);
+  --input-border:rgba(255,255,255,.1);
+  --switch-off-bg:rgba(120,120,128,.34);
   --sh-card:0 1px 2px rgba(0,0,0,.26),0 12px 28px -16px rgba(0,0,0,.46),inset 0 1px 0 rgba(255,255,255,.055);
   --sh-card-hover:0 3px 8px rgba(0,0,0,.32),0 18px 38px -16px rgba(0,0,0,.56),inset 0 1px 0 rgba(255,255,255,.085);
 }
@@ -284,7 +302,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 summary:focus-visible, [tabindex]:focus-visible {
   outline:none; box-shadow:0 0 0 3px var(--acc-ring);
 }
-input, textarea, select, .cs-trg, .dt-trg { border-color:var(--control-line); box-shadow:none; }
+input, textarea, select, .cs-trg, .dt-trg { border-color:var(--input-border); box-shadow:none; }
 input[type="checkbox"]:checked, input[type="radio"]:checked { background:var(--acc-solid); border-color:var(--acc-solid); }
 input[type="checkbox"]:indeterminate { background:var(--acc-solid); }
 input[type="date"]::-webkit-calendar-picker-indicator,
@@ -485,6 +503,7 @@ html[data-motion="reduced"] *, html[data-motion="reduced"] *::before, html[data-
 }
 @media(max-width:600px) {
   .engine { display:none; }
+  .engine[data-connection="error"] { display:inline-flex; }
   .brand-sub, .badge-lite { display:none; }
   .brand { gap:7px; }
   header { padding:0 12px; }
@@ -545,7 +564,20 @@ html[data-transparency="reduced"] .sidebar,
 html[data-transparency="reduced"] .tabbar,
 html[data-transparency="reduced"] .command-dialog,
 html[data-transparency="reduced"] .wb-menu,
+html[data-transparency="reduced"] .activity-drawer,
+html[data-transparency="reduced"] .pswitch-popover,
+html[data-transparency="reduced"] .tip,
+html[data-transparency="reduced"] #backtop,
 html[data-transparency="reduced"] .wb-sheet,
+html[data-transparency="reduced"] .wb-sheet-heading,
+html[data-transparency="reduced"] .wb-sheet-footer,
+html[data-transparency="reduced"] .wb-sheet .form-actions,
+html[data-transparency="reduced"] #uimodal .ui-modal-head,
+html[data-transparency="reduced"] #uimodal .ui-modal-footer,
+html[data-transparency="reduced"] #repost .ui-modal-head,
+html[data-transparency="reduced"] #repost .ui-modal-footer,
+html[data-transparency="reduced"] #douyin-cli-auth-modal .ui-modal-head,
+html[data-transparency="reduced"] #douyin-cli-auth-modal .dy-cli-modal-footer,
 html[data-transparency="reduced"] .wb-announcement {
   background:var(--surface) !important;
   backdrop-filter:none !important;
@@ -553,7 +585,34 @@ html[data-transparency="reduced"] .wb-announcement {
 }
 html[data-transparency="reduced"] .wb-sheet-overlay,
 html[data-transparency="reduced"] .pv-overlay,
+html[data-transparency="reduced"] .mx-studio-backdrop,
+html[data-transparency="reduced"] .mx-modal-backdrop,
 html[data-transparency="reduced"] .command-dialog::backdrop {
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
+}
+html[data-transparency="reduced"] .mx-batch-bar,
+html[data-transparency="reduced"] .mx-batch-strip,
+html[data-transparency="reduced"] .mx-studio-head,
+html[data-transparency="reduced"] #preview .pv-cap,
+html[data-transparency="reduced"] #preview .pv-close,
+html[data-transparency="reduced"] #preview .pv-arrow,
+html[data-transparency="reduced"] #preview .pv-counter,
+html[data-transparency="reduced"] .mx-gcard-cover .mx-mini-pf,
+html[data-transparency="reduced"] .mx-gcard-cover .mx-mini-kind,
+html[data-transparency="reduced"] .mx-gcard-cover .mx-mini-local,
+html[data-transparency="reduced"] .mx-gcard-cover .mx-mini-tr,
+html[data-transparency="reduced"] .mx-gcard-check,
+html[data-transparency="reduced"] .mx-gcard-del,
+html[data-transparency="reduced"] .ncard-type,
+html[data-transparency="reduced"] .rx-proj-aspect-tag,
+html[data-transparency="reduced"] .rx-proj-status-tag,
+html[data-transparency="reduced"] .rx-proj-del-btn,
+html[data-transparency="reduced"] .rx-compare-tag,
+html[data-transparency="reduced"] .rx-picker-tr,
+html[data-transparency="reduced"] .rx-sb-time-overlay,
+html[data-transparency="reduced"] .rx-cv-zoom-grp,
+html[data-transparency="reduced"] .rx-cv-hud-tip {
   backdrop-filter:none !important;
   -webkit-backdrop-filter:none !important;
 }
