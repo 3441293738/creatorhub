@@ -1,4 +1,4 @@
-"""微信公众号图文/小绿书编辑与草稿箱投递；绝不自动群发。"""
+"""微信公众号图文/小绿书编辑、草稿投递与带回执的正式发表。"""
 from __future__ import annotations
 
 import asyncio
@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
 from app.browser.identity import Identity
 from app.browser.manager import BrowserManager
-from app.platforms.wechat_mp.login import MP_HOME_URL, wechat_mp_compose_url, wechat_mp_draft_url, wechat_mp_session_ready, wechat_mp_token
+from app.platforms.wechat_mp.login import MP_HOME_URL, wechat_mp_compose_url, wechat_mp_draft_url, wechat_mp_publish_list_url, wechat_mp_session_ready, wechat_mp_token
 
 MAX_WECHAT_MP_TITLE_LEN = 20
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -278,6 +278,118 @@ async def _fill_wechat_mp_body_fallback(page, value: str) -> bool:
     return False
 
 
+async def _publish_wechat_mp_now(page, token: str, on_submit=None) -> tuple[bool, str, str]:
+    deadline = asyncio.get_running_loop().time() + 30
+    publish_button = None
+    while asyncio.get_running_loop().time() < deadline:
+        for selector in ('button:has-text("发表")', '[role="button"]:has-text("发表")'):
+            try:
+                buttons = page.locator(selector)
+                for index in range(await buttons.count()):
+                    candidate = buttons.nth(index)
+                    try:
+                        in_dialog = await candidate.evaluate('el => Boolean(el.closest(".weui-desktop-dialog,[role=dialog]"))')
+                        if in_dialog is True:
+                            continue
+                        if await candidate.is_visible() and await candidate.is_enabled():
+                            publish_button = candidate
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        if publish_button is not None:
+            break
+        await human_wait(page, 500)
+    if publish_button is None:
+        return False, "", "未找到「发表」按钮，未执行群发或其他写操作"
+
+    mass_sent = {"value": False}
+
+    async def on_mass_response(response):
+        try:
+            url = str(response.url or "").lower()
+            markers = ("/cgi-bin/masssend", "/cgi-bin/freepublish", "action=mass_send", "sub=masssend")
+            if not any(marker in url for marker in markers):
+                return
+            if str(getattr(response.request, "method", "") or "").upper() != "POST":
+                return
+            if not 200 <= int(response.status) < 300:
+                return
+            with suppress(Exception):
+                payload = await response.json()
+                base_resp = payload.get("base_resp") or {}
+                if base_resp.get("ret", payload.get("ret")) in (0, "0"):
+                    mass_sent["value"] = True
+        except Exception:
+            pass
+
+    with suppress(Exception):
+        page.on("response", on_mass_response)
+    try:
+        await _notify_submit(on_submit)
+        await DEFAULT_HUMAN_ENGINE.click_locator(publish_button, page=page, timeout=5000)
+        last_confirmation = ""
+        for _ in range(90):
+            for selector in ('h3:has-text("扫码验证")', '.weui-desktop-dialog:has-text("扫码验证")'):
+                try:
+                    dialog = page.locator(selector).first
+                    if await dialog.count() and await dialog.is_visible():
+                        return False, "", "write_uncertain:公众号弹出了微信扫码验证，请到公众号「安全中心 → 风险操作保护」关闭「群发消息」保护后再自动直发"
+                except Exception:
+                    continue
+
+            confirmation = None
+            confirmation_signature = ""
+            try:
+                dialog_text = ""
+                dialogs = await _visible_editors(page, ('.weui-desktop-dialog', '[role="dialog"]'))
+                if dialogs:
+                    dialog_text = re.sub(r"\s+", " ", str(await dialogs[-1].inner_text() or "")).strip()
+                buttons = page.locator('.weui-desktop-dialog button, [role="dialog"] button')
+                for index in range(await buttons.count()):
+                    candidate = buttons.nth(index)
+                    try:
+                        if not await candidate.is_visible() or not await candidate.is_enabled():
+                            continue
+                        text = re.sub(r"\s+", " ", str(await candidate.inner_text() or "")).strip()
+                        if any(marker in text for marker in ("取消", "返回", "关闭")):
+                            continue
+                        if any(marker in text for marker in ("继续发表", "确认发表", "发表", "群发", "确定")):
+                            confirmation = candidate
+                            confirmation_signature = f"{dialog_text}|{text}"
+                            break
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            if confirmation is not None:
+                if confirmation_signature != last_confirmation:
+                    await DEFAULT_HUMAN_ENGINE.click_locator(confirmation, page=page, timeout=5000)
+                    last_confirmation = confirmation_signature
+                await human_wait(page, 500)
+                continue
+            last_confirmation = ""
+
+            current = str(page.url or "")
+            if mass_sent["value"] or "appmsgpublish" in current.lower():
+                return True, wechat_mp_publish_list_url(wechat_mp_token(current) or token), ""
+            for text in ("发表成功", "群发成功", "已发表", "发送成功"):
+                try:
+                    node = page.get_by_text(text, exact=False).first
+                    if await node.count() and await node.is_visible():
+                        return True, wechat_mp_publish_list_url(wechat_mp_token(current) or token), ""
+                except Exception:
+                    continue
+            error_hint = await _draft_error_text(page)
+            if error_hint:
+                return False, "", f"write_uncertain:公众号发表未确认：{error_hint}。请到公众号发表记录核对，系统不会自动重试"
+            await human_wait(page, 500)
+        return False, "", "write_uncertain:已点击「发表」，但未捕获发表成功回执，请到公众号发表记录核对"
+    finally:
+        with suppress(Exception):
+            page.remove_listener("response", on_mass_response)
+
+
 async def publish_wechat_mp(
     mgr: BrowserManager,
     identity: Identity,
@@ -292,8 +404,6 @@ async def publish_wechat_mp(
     on_submit=None,
     on_stage=None,
 ) -> tuple[bool, str, str]:
-    if not save_as_draft:
-        return False, "", "微信公众号仅支持保存为草稿，已安全停止群发"
     paths, error = validate_wechat_mp_publish(media_type, media_paths, title, desc)
     if error:
         return False, "", error
@@ -376,7 +486,11 @@ async def publish_wechat_mp(
         if not body_ok:
             body_ok = await _fill_wechat_mp_body_fallback(page, body)
         if not title_ok or not body_ok:
-            return False, "", "微信公众号编辑器缺少标题或正文输入框，未执行草稿保存"
+            action = "草稿保存" if save_as_draft else "发表"
+            return False, "", f"微信公众号编辑器缺少标题或正文输入框，未执行{action}"
+        if not save_as_draft:
+            await _notify(on_stage, "正在发表微信公众号贴图…")
+            return await _publish_wechat_mp_now(page, token, on_submit)
         await _notify(on_stage, "正在保存到微信公众号草稿箱…")
         deadline = asyncio.get_running_loop().time() + 30
         save_button = None

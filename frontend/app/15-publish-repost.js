@@ -42,9 +42,7 @@ function syncPublishPlatformFields() {
     if ($("pub-ig-comment-wrap")) $("pub-ig-comment-wrap").style.display = igKind === "story" ? "none" : "";
   }
   if ($("pub-action")) {
-    if (PLATFORM === "wechat_mp") $("pub-action").innerHTML = '<option value="draft">保存到公众号草稿箱（绝不群发）</option>';
-    else if ($("pub-action").options.length !== 2) $("pub-action").innerHTML = '<option value="publish">直接发布作品</option><option value="draft">暂存到平台草稿箱（上传并填表后存草稿，不公开）</option>';
-    if (PLATFORM === "wechat_mp") $("pub-action").value = "draft";
+    if ($("pub-action").options.length !== 2) $("pub-action").innerHTML = '<option value="publish">直接发布作品</option><option value="draft">暂存到平台草稿箱（上传并填表后存草稿，不公开）</option>';
     $("pub-action")._csSync?.();
   }
   onPubActionChange();
@@ -131,11 +129,13 @@ function updatePubCoverHelp() {
 function onPubActionChange() {
   const action = $("pub-action")?.value || "publish";
   const lbl = $("pub-submit-label");
-  if (lbl) lbl.textContent = PLATFORM === "wechat_mp" ? "加入公众号草稿队列" : action === "draft" ? "加入平台草稿队列" : "加入发布队列";
+  if (lbl) lbl.textContent = action === "draft" ? (PLATFORM === "wechat_mp" ? "加入公众号草稿队列" : "加入平台草稿队列") : "加入发布队列";
   const help = $("pub-action-help");
   if (!help) return;
   if (PLATFORM === "wechat_mp") {
-    help.textContent = "只会填写图文或图片消息并保存到公众号草稿箱，不会自动群发；请由管理员在后台核对并确认后续发布。";
+    help.textContent = action === "draft"
+      ? "将填写贴图并保存到公众号草稿箱，不会直接发表。"
+      : "将自动填写贴图并直接发表；若公众号仍要求扫码验证，任务会返回待核对，不会重复点击。";
     return;
   }
   const mediaType = $("pub-type")?.value || "images";
@@ -610,7 +610,7 @@ async function editPublish(id) {
         },
       } : {}),
     });
-    const editCap = task.platform === "facebook" ? 5000 : task.platform === "twitter" ? (task.tw_options?.long_text ? 4000 : 280) : task.platform === "instagram" ? 2200 : task.platform === "youtube" ? 100 : task.platform === "wechat_mp" ? 64 : task.platform === "bilibili" ? 80 : task.platform === "rednote" ? 40 : task.platform === "douyin" ? 30 : task.platform === "shipinhao" ? 16 : 20;
+    const editCap = task.platform === "facebook" ? 5000 : task.platform === "twitter" ? (task.tw_options?.long_text ? 4000 : 280) : task.platform === "instagram" ? 2200 : task.platform === "youtube" ? 100 : task.platform === "wechat_mp" ? 20 : task.platform === "bilibili" ? 80 : task.platform === "rednote" ? 40 : task.platform === "douyin" ? 30 : task.platform === "shipinhao" ? 16 : 20;
     const showVisOpts = ["douyin", "xhs", "rednote", "kuaishou"].includes(task.platform);
     const mediaAccept = task.media_type === "video"
       ? (task.platform === "instagram" ? "video/*,image/*" : "video/*")
@@ -630,8 +630,8 @@ async function editPublish(id) {
           <input type="datetime-local" id="ep-when" aria-label="定时发布（留空=尽快发）"></div>
         <div><label class="field" for="ep-action">提交模式</label>
           <select id="ep-action">
-            ${task.platform === "wechat_mp" ? "" : '<option value="publish">直接发布作品</option>'}
-            <option value="draft">${task.platform === "wechat_mp" ? "保存到公众号草稿箱（绝不群发）" : "暂存到平台草稿箱"}</option>
+            <option value="publish">直接发布作品</option>
+            <option value="draft">${task.platform === "wechat_mp" ? "保存到公众号草稿箱" : "暂存到平台草稿箱"}</option>
           </select></div>
       </div>
       <div>
@@ -1146,7 +1146,7 @@ async function pickRepostTarget(id) {
     options.push({ value: "tiktok", label: "TikTok" });
     options.push({ value: "youtube", label: "YouTube" });
   } else {
-    options.push({ value: "wechat_mp", label: "微信公众号（仅保存草稿）" });
+    options.push({ value: "wechat_mp", label: "微信公众号" });
   }
   const target = await uiSelect({
     title: "转发作品",
@@ -1184,7 +1184,7 @@ function renderRpCover() {
   box.innerHTML = `<span class="fp-chip"><img src="${rpCoverPreviewUrl}" alt="自定义封面"><span title="${esc(rpCoverFile.name)}">${esc(rpCoverFile.name)}</span><button type="button" onclick="rpClearCover()" aria-label="移除封面">${ic("i-x")}</button></span>`;
 }
 function onRpActionChange() {
-  const action = REPOST_TARGET === "wechat_mp" ? "draft" : ($("rp-action")?.value || "publish");
+  const action = $("rp-action")?.value || "publish";
   const btn = $("rp-submit");
   if (btn && !btn.disabled) {
     btn.innerHTML = `<svg aria-hidden="true"><use href="#i-send"/></svg>${action === "draft" ? "推送至平台草稿" : "确认推送"}`;
@@ -1266,9 +1266,9 @@ async function openRepost(id, target) {
   const isFb = target === "facebook";
   const isYt = target === "youtube";
   const isMp = target === "wechat_mp";
-  const cap = isFb ? 5000 : isTw ? 280 : isIg ? 2200 : isYt ? 100 : isMp ? 64 : isBili ? 80 : isRn ? 40 : isDy ? 30 : isChannels ? 16 : 20;
+  const cap = isFb ? 5000 : isTw ? 280 : isIg ? 2200 : isYt ? 100 : isMp ? 20 : isBili ? 80 : isRn ? 40 : isDy ? 30 : isChannels ? 16 : 20;
   const pname = isDy ? "抖音" : isChannels ? "视频号" : isKs ? "快手" : isTk ? "TikTok" : isBili ? "哔哩哔哩" : isIg ? "Instagram" : isTw ? "Twitter" : isFb ? "Facebook" : isYt ? "YouTube" : isMp ? "微信公众号" : isRn ? "海外小红书" : "小红书";
-  $("rp-head").textContent = (isMp ? "保存" : "发") + pname + (isMp ? "草稿 · 编辑后推送" : " · 编辑后推送");
+  $("rp-head").textContent = "发" + pname + " · 编辑后推送";
   $("rp-title-label").textContent = `标题(≤${cap} 字)`;
   $("rp-title").maxLength = cap;
   $("rp-title").placeholder = target === "xhs" ? "给笔记起个标题" : "给作品起个标题";
@@ -1279,13 +1279,12 @@ async function openRepost(id, target) {
   $("rp-topics").value = "";
   $("rp-when").value = ""; dtSyncAll();
   if ($("rp-action")) {
-    if (isMp) $("rp-action").innerHTML = '<option value="draft">保存到公众号草稿箱（绝不群发）</option>';
-    else if ($("rp-action").options.length !== 2) $("rp-action").innerHTML = '<option value="publish">直接发布作品</option><option value="draft">暂存到平台草稿箱</option>';
-    $("rp-action").value = isMp ? "draft" : "publish";
+    if ($("rp-action").options.length !== 2) $("rp-action").innerHTML = '<option value="publish">直接发布作品</option><option value="draft">暂存到平台草稿箱</option>';
+    $("rp-action").value = "publish";
     $("rp-action")._csSync?.();
   }
   rpClearCover();
-  $("rp-msg").textContent = isMp ? "确认后只加入公众号草稿队列，绝不自动群发" : "确认后加入发布队列";
+  $("rp-msg").textContent = "确认后加入发布队列";
   $("rp-msg").dataset.tone = "neutral";
   $("rp-msg").setAttribute("role", "status");
   $("rp-src").textContent = rec ? `来源:${rec.media_type === "images" ? "图集" : "视频"} · ${esc((rec.desc || "(无描述)").slice(0, 30))}` : "";
@@ -1402,7 +1401,7 @@ async function submitRepost(opts = {}) {
   $("rp-msg").dataset.tone = "neutral"; $("rp-msg").setAttribute("role", "status");
   $("rp-msg").textContent = rpCoverFile ? "上传自定义封面…" : "提交中…";
   $("rp-msg").focus({ preventScroll: true });
-  const publishAction = REPOST_TARGET === "wechat_mp" ? "draft" : ($("rp-action")?.value === "draft" ? "draft" : "publish");
+  const publishAction = $("rp-action")?.value === "draft" ? "draft" : "publish";
   const body = {
     account_id: accId,
     title: $("rp-title").value.trim(),

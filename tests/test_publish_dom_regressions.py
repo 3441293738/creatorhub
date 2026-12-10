@@ -606,3 +606,114 @@ def test_wechat_autosave_text_is_not_an_error():
 
     page.error_node.text = "请上传封面后再保存草稿"
     assert "请上传封面" in asyncio.run(wechat_publish._draft_error_text(page))
+
+
+class MassPage(MpPage):
+    def __init__(self, scan_required=False):
+        super().__init__()
+        self.scan_required = scan_required
+        self.publish_node = MpElement("mass-publish")
+        self.confirm_node = MpElement("mass-confirm")
+        self.confirm_node.text = "继续发表"
+        self.confirm_dialog = MpElement("confirm-dialog", visible=False)
+        self.confirm_dialog.text = "确认发表这条贴图？"
+        self.scan_node = MpElement("scan-dialog", visible=False)
+        self.scan_node.text = "扫码验证"
+        self.listeners = {}
+        self.mass_clicks = []
+        self.mass_response = SimpleNamespace(
+            url="https://mp.weixin.qq.com/cgi-bin/masssend",
+            status=200,
+            request=SimpleNamespace(method="POST"),
+            json=AsyncMock(return_value={"base_resp": {"ret": 0}}),
+        )
+
+    def locator(self, selector):
+        if selector in {'button:has-text("发表")', '[role="button"]:has-text("发表")'}:
+            visible = not self.confirm_dialog.visible and not self.scan_node.visible
+            return MpCollection([self.publish_node] if visible else [])
+        if selector in {'h3:has-text("扫码验证")', '.weui-desktop-dialog:has-text("扫码验证")'}:
+            return MpCollection([self.scan_node] if self.scan_node.visible else [])
+        if selector in {'.weui-desktop-dialog', '[role="dialog"]'}:
+            return MpCollection([self.confirm_dialog] if self.confirm_dialog.visible else [])
+        if selector == '.weui-desktop-dialog button, [role="dialog"] button':
+            return MpCollection([self.confirm_node] if self.confirm_dialog.visible else [])
+        return super().locator(selector)
+
+    def get_by_text(self, text, exact=False):
+        return MpCollection([])
+
+    def on(self, event, callback):
+        self.listeners[event] = callback
+
+    def remove_listener(self, event, callback):
+        if self.listeners.get(event) is callback:
+            self.listeners.pop(event, None)
+
+
+def mass_manager(scan_required=False):
+    manager = MpManager()
+    manager.context.page = MassPage(scan_required)
+    return manager
+
+
+def test_wechat_publish_action_confirms_dialog_and_accepts_masssend_receipt(tmp_path, monkeypatch):
+    image = tmp_path / "mass.png"
+    image.write_bytes(b"png-for-isolated-test")
+    manager = mass_manager()
+    page = manager.context.page
+    submitted = []
+
+    async def click(locator, **kwargs):
+        page.active = locator.name
+        if locator.name == "mass-publish":
+            page.mass_clicks.append(locator.name)
+            page.confirm_dialog.visible = True
+        elif locator.name == "mass-confirm":
+            page.mass_clicks.append(locator.name)
+            page.confirm_dialog.visible = False
+            await page.listeners["response"](page.mass_response)
+
+    monkeypatch.setattr(wechat_publish.DEFAULT_HUMAN_ENGINE, "click_locator", click)
+    monkeypatch.setattr(wechat_publish, "human_wait", AsyncMock())
+
+    ok, result_url, error = asyncio.run(wechat_publish.publish_wechat_mp(
+        manager, object(), "", "images", "公开测试标题", "公开测试正文", [image],
+        save_as_draft=False, on_submit=lambda: submitted.append(True),
+    ))
+
+    assert ok is True
+    assert error == ""
+    assert "appmsgpublish?sub=list" in result_url
+    assert page.mass_clicks == ["mass-publish", "mass-confirm"]
+    assert submitted == [True]
+    assert page.listeners == {}
+
+
+def test_wechat_publish_action_stops_at_scan_verification(tmp_path, monkeypatch):
+    image = tmp_path / "mass-scan.png"
+    image.write_bytes(b"png-for-isolated-test")
+    manager = mass_manager(scan_required=True)
+    page = manager.context.page
+
+    async def click(locator, **kwargs):
+        page.active = locator.name
+        if locator.name == "mass-publish":
+            page.mass_clicks.append(locator.name)
+            page.scan_node.visible = True
+
+    monkeypatch.setattr(wechat_publish.DEFAULT_HUMAN_ENGINE, "click_locator", click)
+    monkeypatch.setattr(wechat_publish, "human_wait", AsyncMock())
+
+    ok, result_url, error = asyncio.run(wechat_publish.publish_wechat_mp(
+        manager, object(), "", "images", "公开测试标题", "公开测试正文", [image],
+        save_as_draft=False,
+    ))
+
+    assert ok is False
+    assert result_url == ""
+    assert error.startswith("write_uncertain:")
+    assert "扫码验证" in error
+    assert "风险操作保护" in error
+    assert page.mass_clicks == ["mass-publish"]
+    assert page.listeners == {}

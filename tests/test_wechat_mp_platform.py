@@ -254,7 +254,7 @@ def test_login_flow_persists_public_profile_and_both_states(isolated_db, monkeyp
         assert account.creator_storage_state == saved_state
 
 
-def test_publish_validation_and_no_mass_send(tmp_path):
+def test_publish_validation_and_draft_url(tmp_path):
     image = tmp_path / "image.png"
     image.write_bytes(b"png-for-isolated-test")
     paths, error = validate_wechat_mp_publish("images", [image], "题" * MAX_WECHAT_MP_TITLE_LEN, "正文")
@@ -262,17 +262,10 @@ def test_publish_validation_and_no_mass_send(tmp_path):
     assert paths == [image]
     assert validate_wechat_mp_publish("images", [image], "题" * (MAX_WECHAT_MP_TITLE_LEN + 1), "正文")[1]
     assert validate_wechat_mp_publish("video", [image], "标题", "正文")[1]
-
-    ok, url, error = asyncio.run(publish_wechat_mp(
-        None, None, "", "images", "标题", "正文", [image], save_as_draft=False,
-    ))
-    assert ok is False
-    assert url == ""
-    assert "仅支持保存为草稿" in error
     assert "action=list_card" in wechat_mp_draft_url("123456")
 
 
-def test_publish_route_forces_platform_draft(isolated_db, client, tmp_path):
+def test_publish_route_preserves_platform_publish_action(isolated_db, client, tmp_path):
     image = tmp_path / "publish.png"
     image.write_bytes(b"png-for-isolated-test")
     with get_session() as session:
@@ -290,7 +283,29 @@ def test_publish_route_forces_platform_draft(isolated_db, client, tmp_path):
     assert response.status_code == 200
     data = response.json()
     assert data["platform"] == "wechat_mp"
-    assert data["publish_action"] == "draft"
+    assert data["publish_action"] == "publish"
+
+
+def test_matrix_batch_preserves_wechat_publish_action(isolated_db, client, tmp_path):
+    image = tmp_path / "matrix-publish.png"
+    image.write_bytes(b"png-for-isolated-test")
+    with get_session() as session:
+        account = DouyinAccount(platform="wechat_mp", nickname="公开测试公众号", storage_state='{"cookies":[]}', creator_storage_state='{"cookies":[]}')
+        session.add(account)
+        session.commit()
+        session.refresh(account)
+        account_id = account.id
+
+    response = client.post("/api/matrix/publish-batch", json={
+        "account_ids": [account_id], "media_type": "images", "media_paths": [str(image)],
+        "title": "公开测试标题", "desc": "公开测试正文", "publish_action": "publish",
+    })
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["created_count"] == 1
+    assert data["tasks"][0]["platform"] == "wechat_mp"
+    assert data["tasks"][0]["publish_action"] == "publish"
 
 
 def test_unsupported_collection_and_comment_monitor_fail_closed(isolated_db, client):

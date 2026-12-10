@@ -121,9 +121,9 @@ export function MatrixBatchPublisher({ ctx }) {
     () => [...new Set(selectedAccounts.map(a => a.platform))],
     [selectedAccounts]
   );
-  const draftOnly = !ctx.globalMode && ctx.platform === "wechat_mp";
+  const imagesOnly = !ctx.globalMode && ctx.platform === "wechat_mp";
   const wechatSelected = selectedPlatforms.includes("wechat_mp");
-  const effectivePublishAction = wechatSelected ? "draft" : publishAction;
+  const effectivePublishAction = publishAction;
   const crawlerSelectedCount = selectedAccounts.filter(a => a.account_role === "crawler").length;
 
   useEffect(() => {
@@ -131,12 +131,11 @@ export function MatrixBatchPublisher({ ctx }) {
       setMediaType("video");
       setUploadedFiles([]);
     }
-    if (draftOnly && mediaType !== "images") {
+    if (imagesOnly && mediaType !== "images") {
       setMediaType("images");
       setUploadedFiles([]);
     }
-    if (wechatSelected) setPublishAction("draft");
-  }, [videoOnlyPlatform, draftOnly, wechatSelected, mediaType]);
+  }, [videoOnlyPlatform, imagesOnly, mediaType]);
 
   useEffect(() => {
     if (ctx.globalMode || !accounts.length) return;
@@ -437,8 +436,8 @@ export function MatrixBatchPublisher({ ctx }) {
                 value={mediaType}
                 onChange={val => { setMediaType(val); setUploadedFiles([]); }}
                 ariaLabel="素材载体类型"
-                options={draftOnly || wechatSelected ? [
-                  { value: "images", label: "图文 / 小绿书图片消息（仅保存草稿）", icon: "image" },
+                options={imagesOnly || wechatSelected ? [
+                  { value: "images", label: "图文 / 小绿书图片消息", icon: "image" },
                 ] : videoOnlyPlatform ? [
                   { value: "video", label: `视频（${pfName} 仅支持视频）`, icon: "film" },
                 ] : [
@@ -526,9 +525,7 @@ export function MatrixBatchPublisher({ ctx }) {
                 value={publishAction}
                 onChange={setPublishAction}
                 ariaLabel="各平台执行动作"
-                options={wechatSelected ? [
-                  { value: "draft", label: "保存到公众号草稿箱（绝不群发）", icon: "edit" },
-                ] : [
+                options={[
                   { value: "publish", label: "直接发布作品", icon: "send" },
                   { value: "draft", label: "暂存到各平台草稿箱（不直接公开）", icon: "edit" },
                 ]}

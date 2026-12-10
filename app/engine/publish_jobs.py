@@ -134,12 +134,12 @@ class PublishJobMixin:
             elif target_platform == "twitter":
                 t_title = trim_to_twitter_limit(raw_title.strip(), limit=280)
             else:
-                title_cap = {"douyin": 30, "shipinhao": 16, "bilibili": 80, "instagram": 2200, "facebook": 5000, "youtube": MAX_YOUTUBE_TITLE_LEN, "wechat_mp": 64}.get(target_platform, 20)
+                title_cap = {"douyin": 30, "shipinhao": 16, "bilibili": 80, "instagram": 2200, "facebook": 5000, "youtube": MAX_YOUTUBE_TITLE_LEN, "wechat_mp": 20}.get(target_platform, 20)
                 t_title = raw_title[:title_cap]
             t_desc = desc if desc is not None else (rec.desc or "")
             t_topics = topics if topics is not None else ""
             eff_cover = str(cover_path or "").strip()
-            eff_action = "draft" if target_platform == "wechat_mp" or str(publish_action or "publish").strip().lower() == "draft" else "publish"
+            eff_action = "draft" if str(publish_action or "publish").strip().lower() == "draft" else "publish"
             yt_opts = {"thumbnail_path": eff_cover} if (target_platform == "youtube" and eff_cover) else {}
             bili_opts = {"cover": eff_cover} if (target_platform == "bilibili" and eff_cover) else {}
             task = PublishTask(
@@ -756,7 +756,7 @@ class PublishJobMixin:
             return await self._run_browser_publish(
                 task_id, "wechat_mp", publish_wechat_mp,
                 self.browser, identity, state, media_type, title, desc, files,
-                topics=topics, headed=True, save_as_draft=True)
+                topics=topics, headed=True, save_as_draft=save_to_platform_draft)
 
         if platform == "youtube":
             if not state:

@@ -2708,7 +2708,7 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
                 topics=eff_topics,
                 location=(body.location or "").strip()[:60],
                 cover_path=eff_cover,
-                publish_action="draft" if acc.platform == "wechat_mp" else publish_action,
+                publish_action=publish_action,
                 status="draft" if save_as_draft else "pending",
                 visibility=eff_vis,
                 ai_generated=bool(ov.ai_generated if (ov and ov.ai_generated is not None) else body.ai_generated),

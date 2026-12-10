@@ -11,7 +11,7 @@ export const PLATFORMS = [
   { id: "twitter", name: "Twitter", short: "X", color: "#1d9bf0", hasCreatorLogin: false, hasCookie: true, titleCap: 280 },
   { id: "facebook", name: "Facebook", short: "FB", color: "#1877f2", hasCreatorLogin: false, hasCookie: true, titleCap: 5000 },
   { id: "youtube", name: "YouTube", short: "YT", color: "#ff0000", hasCreatorLogin: false, hasCookie: true, titleCap: 100 },
-  { id: "wechat_mp", name: "微信公众号", short: "公众号", color: "#07C160", hasCreatorLogin: false, hasCookie: false, titleCap: 64 },
+  { id: "wechat_mp", name: "微信公众号", short: "公众号", color: "#07C160", hasCreatorLogin: false, hasCookie: false, titleCap: 20 },
 ];
 
 export const PF_MAP = Object.fromEntries(PLATFORMS.map(p => [p.id, p]));

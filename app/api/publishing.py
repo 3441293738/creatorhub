@@ -358,7 +358,7 @@ async def add_publish(body: PublishIn, request: Request = None):
                     400,
                     "该账号角色设为「仅采集号 (crawler)」，已物理禁止执行作品发布以隔离主号风控；请改选「发布主号 (publish)」或「混合号 (hybrid)」",
                 )
-            publish_action = "draft" if acc.platform == "wechat_mp" else _norm_publish_action(body.publish_action)
+            publish_action = _norm_publish_action(body.publish_action)
             save_as_draft = bool(body.save_as_draft)
             bili_opts = dict(body.bili_options or {})
             yt_opts = dict(body.yt_options or {})
@@ -465,7 +465,7 @@ async def update_publish(tid: int, body: PublishUpdate):
         if body.location is not None:
             t.location = body.location.strip()[:60]
         if body.publish_action is not None:
-            t.publish_action = "draft" if t.platform == "wechat_mp" else _norm_publish_action(body.publish_action)
+            t.publish_action = _norm_publish_action(body.publish_action)
         if body.visibility is not None:
             allowed_vis = ("public", "friends", "unlisted", "private") if t.platform == "youtube" else ("public", "friends", "private")
             if body.visibility not in allowed_vis:
