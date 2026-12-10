@@ -96,9 +96,7 @@ def approve_inbox_item(kind: str, task_id: int, body: ApproveIn | None = None):
         if task.status != "draft":
             raise HTTPException(409, "only draft items can be approved")
         edited = str((body.edited_text if body else "") or "").strip()
-        if edited:
-            task.content = edited
-        if dlp_hit(task.content):
+        if dlp_hit(edited or task.content):
             raise HTTPException(422, {"code": "DLP_BLOCKED"})
         post_id = (task.aweme_id if kind == "comment" else task.target_uid) or task.conv_id or str(task.id)
         user_id = (task.target_nick if kind == "comment" else task.target_uid) or ("first_comment" if kind == "comment" and task.task_kind == "first_comment" else "reviewed_user")
@@ -107,6 +105,8 @@ def approve_inbox_item(kind: str, task_id: int, body: ApproveIn | None = None):
             raise HTTPException(409, "该账号在此作品下已回复过同一用户，已防重拦截")
         decision = _risk().preflight(task.account_id, OperationKind.COMMENT if kind == "comment" else OperationKind.DM)
         if not decision.allowed:
+            if edited:
+                task.content = edited
             task.next_allowed_at = decision.next_allowed_at
             task.scheduled_at = decision.next_allowed_at
             session.add(task)
@@ -116,6 +116,8 @@ def approve_inbox_item(kind: str, task_id: int, body: ApproveIn | None = None):
             guard = WpReplyGuard(account_id=task.account_id, platform=task.platform, post_id=post_id, user_id=user_id, reply_count=0)
         guard.reply_count = int(guard.reply_count or 0) + 1
         guard.updated_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+        if edited:
+            task.content = edited
         task.status = "pending"
         task.next_allowed_at = decision.next_allowed_at
         task.scheduled_at = decision.next_allowed_at or datetime.utcnow()

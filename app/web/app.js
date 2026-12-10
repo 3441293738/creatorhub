@@ -1777,17 +1777,34 @@ async function exportModuleReport(module, full = false, explicitBtn = null) {
 
 let PLATFORM = "douyin";
 let GLOBAL_MODE = true;
+let REGION_FILTER = "all";
+const PLATFORM_REGION = { douyin: "cn", xhs: "cn", shipinhao: "cn", wechat_mp: "cn", tiktok: "en", youtube: "en", facebook: "en", twitter: "both" };
 const PF_NAME = { douyin: "抖音", xhs: "小红书", rednote: "海外小红书", kuaishou: "快手", shipinhao: "视频号", tiktok: "TikTok", bilibili: "哔哩哔哩", instagram: "Instagram", twitter: "Twitter", facebook: "Facebook", youtube: "YouTube", wechat_mp: "微信公众号" };
 let CURRENT_TAB = "overview";
 const PAGE_META = {
   overview: {
-    title: "指挥概览", desc: "跨平台查看账号健康态势、高赞内容快览与今日发布排期。"
+    title: "指挥概览", desc: "同一快照总览六层流水线、账号健康与今日全平台发布状态。"
+  },
+  analytics: {
+    title: "数据归因与战报", desc: "CN / EN 分赛区查看账号、体裁与内容支柱归因，预览同源 21:00 战报。"
+  },
+  signals: {
+    title: "情报线索池", desc: "百晓生、热榜与竞品采集去重入库，人工确认后一键立项为 L2 母资产。"
+  },
+  vault: {
+    title: "内容仓库（原创 L2）", desc: "按赛区与五类体裁管理母稿、媒体与平台派生稿，预检后一键多端派发。"
+  },
+  dispatch: {
+    title: "统一分发队列", desc: "统一查看 X 官方 API 与其他平台浏览器发布的排期、预算、撤单与急停。"
+  },
+  "ops-inbox": {
+    title: "运维收件箱", desc: "评论与私信拟稿经人工改字批准、驳回与风控冷却后才会进入执行队列。"
   },
   wangpo: {
     title: "王婆 Autopilot", desc: "同屏查看 X 官方 API 排期、原生 Article 与推文状态、花费及互动快照。"
   },
   "media-hub": {
-    title: "汇总预览库", desc: "跨平台统一画廊预览主页作品监控、关键词采集、自有作品与本地下载素材，支持右侧分栏快览。"
+    title: "竞品采集库", desc: "参考素材与原创母资产物理分仓；可将采集内容提炼为 L1 情报，再人工立项。"
   },
   "remix-studio": {
     title: "视频二创工坊", desc: "一键横转竖标题框、安全区防遮挡字幕、AI 口播重制、出海多语种译制、剪映多轨草稿导出与矩阵防重变体。"
@@ -1868,8 +1885,9 @@ function updatePageContext(name = CURRENT_TAB) {
   }
   if ($("page-title")) $("page-title").textContent = effectiveTitle;
   if ($("page-desc")) $("page-desc").textContent = effectiveDesc;
-  if ($("page-platform")) $("page-platform").textContent = showGlobalLabel ? "全平台矩阵" : pfName;
-  if ($("page-kicker")) $("page-kicker").textContent = showGlobalLabel ? "跨 12 大平台全局视角" : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
+  const regionLabel = REGION_FILTER === "cn" ? "CN 中文赛区" : REGION_FILTER === "en" ? "EN 英文出海赛区" : "全平台矩阵";
+  if ($("page-platform")) $("page-platform").textContent = showGlobalLabel ? regionLabel : pfName;
+  if ($("page-kicker")) $("page-kicker").textContent = showGlobalLabel ? `${regionLabel} · 赛区硬隔离` : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
   document.title = `${effectiveTitle} · ${showGlobalLabel ? "全平台" : (PF_NAME[PLATFORM] || "")} | WangpoHub`;
   globalThis.CreatorHubWorkbench?.navigate?.();
 }
@@ -1877,9 +1895,23 @@ function updatePageContext(name = CURRENT_TAB) {
 function pfHasPublish(pf) { return ["xhs", "rednote", "kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(pf); }
 // 视频号只有「本账号」数据(助手接口本账号),不支持监控他人作品/评论
 function pfIsChannels(pf) { return pf === "shipinhao"; }
+function switchRegion(region) {
+  if (!["all", "cn", "en"].includes(region)) return;
+  REGION_FILTER = region;
+  try { localStorage.setItem("dym-region", region); } catch (e) {}
+  if (!GLOBAL_MODE && PLATFORM_REGION[PLATFORM] && PLATFORM_REGION[PLATFORM] !== region && region !== "all") {
+    switchPlatform("all");
+    return;
+  }
+  applyPlatformUI();
+}
 function switchPlatform(pf) {
   const wantGlobal = pf === "all";
   if (!wantGlobal && !["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(pf)) pf = "douyin";
+  if (!wantGlobal && PLATFORM_REGION[pf] && PLATFORM_REGION[pf] !== "both" && REGION_FILTER !== "all" && REGION_FILTER !== PLATFORM_REGION[pf]) {
+    REGION_FILTER = PLATFORM_REGION[pf];
+    try { localStorage.setItem("dym-region", REGION_FILTER); } catch (e) {}
+  }
   if (!wantGlobal) globalThis.CreatorHubWorkbench?.platformChanging?.(pf);
   GLOBAL_MODE = wantGlobal;
   if (!wantGlobal) PLATFORM = pf;
@@ -1930,6 +1962,12 @@ function switchPlatform(pf) {
   if (CURRENT_TAB === "overview") loop();
 }
 function applyPlatformUI() {
+  document.body.dataset.region = REGION_FILTER;
+  document.querySelectorAll(".region-switch button[data-region]").forEach(button => {
+    const active = button.dataset.region === REGION_FILTER;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
   document.body.classList.toggle("pf-all", GLOBAL_MODE);
   document.body.classList.toggle("pf-douyin", !GLOBAL_MODE && PLATFORM === "douyin");
   document.body.classList.toggle("pf-xhs", !GLOBAL_MODE && PLATFORM === "xhs");
@@ -19997,10 +20035,12 @@ $("queue-table").innerHTML = skeleton(9);
 // restore last-selected platform & global mode BEFORE restoring tab so global-mode tab guards apply cleanly
 PLATFORM = (() => { try { const p = localStorage.getItem("dym-pf"); return ["xhs", "rednote", "douyin", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(p) ? p : "douyin"; } catch (e) { return "douyin"; } })();
 GLOBAL_MODE = (() => { try { const g = localStorage.getItem("dym-global"); return g === null ? true : g === "1"; } catch (e) { return true; } })();
+REGION_FILTER = (() => { try { const region = localStorage.getItem("dym-region"); return ["all", "cn", "en"].includes(region) ? region : "all"; } catch (e) { return "all"; } })();
+if (!GLOBAL_MODE && PLATFORM_REGION[PLATFORM] && PLATFORM_REGION[PLATFORM] !== "both" && REGION_FILTER !== "all") REGION_FILTER = PLATFORM_REGION[PLATFORM];
 if ($("queue-platform") && GLOBAL_MODE) $("queue-platform").value = "all";
 
 // restore last-selected section (default: 总览);旧版四个独立页已并入「账号管理」
-const VALID_TABS = ["overview", "wangpo", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "collections", "monitors", "comments", "danmaku", "hub", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "notifications", "settings"];
+const VALID_TABS = Object.keys(PAGE_META);
 const LEGACY_HUB_TABS = ["myworks", "following", "fans", "dm"];
 switchTab((() => {
   try {
@@ -20111,7 +20151,8 @@ function launchPlatformLogin(pf, mode = "main") {
 // Narrow bridge for React islands; business mutations remain in their original handlers.
 window.CreatorHubBridge = {
   selectPlatform: switchPlatform,
-  getContext: () => ({ tab: CURRENT_TAB, platform: PLATFORM, scope: GLOBAL_MODE ? "all" : PLATFORM, globalMode: GLOBAL_MODE }),
+  selectRegion: switchRegion,
+  getContext: () => ({ tab: CURRENT_TAB, platform: PLATFORM, scope: GLOBAL_MODE ? "all" : PLATFORM, globalMode: GLOBAL_MODE, region: REGION_FILTER }),
   getAgentContext() {
     const job = CURRENT_TAB === "collections" && COLLECTION_JOB_ID
       ? COLLECTION_JOBS.find(item => item.id === COLLECTION_JOB_ID && item.platform === PLATFORM) : null;
@@ -20148,6 +20189,11 @@ window.CreatorHubBridge = {
   async retry() {
     const refreshers = {
       overview: [refreshOverviewSummary, refreshOverviewChart, refreshTaskQueueBadge, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      signals: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      vault: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      dispatch: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      "ops-inbox": [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      analytics: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       wangpo: [refreshWangpoOverview],
       "media-hub": [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       "remix-studio": [() => window.dispatchEvent(new Event("creatorhub:remix:refresh"))],

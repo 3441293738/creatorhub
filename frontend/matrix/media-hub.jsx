@@ -159,6 +159,10 @@ export function MediaHubGallery({ ctx }) {
   const [uploadPreset, setUploadPreset] = useState("clean_copy");
   const [uploadBusy, setUploadBusy] = useState(false);
   const [exportingXlsx, setExportingXlsx] = useState(false);
+  const [l1Busy, setL1Busy] = useState(false);
+  const [l1Region, setL1Region] = useState(ctx.region === "en" ? "en" : "cn");
+  const [l1Receipt, setL1Receipt] = useState("");
+  useEffect(() => { if (ctx.region && ctx.region !== "all") setL1Region(ctx.region); }, [ctx.region]);
 
   // Delete Confirmation Modal state
   const [deleteModal, setDeleteModal] = useState(null); // { items: [{source_kind, id, desc, uid}], fromStudio?: boolean }
@@ -822,6 +826,37 @@ export function MediaHubGallery({ ctx }) {
     }
   };
 
+  const extractCheckedToSignals = async () => {
+    const tableBySource = { monitor: "contentrecord", collection: "keywordcollectioncontent", share: "sharedownloadrecord" };
+    const groups = {};
+    [...checkedMap.values()].forEach(item => {
+      if (tableBySource[item.source_kind]) {
+        const table = tableBySource[item.source_kind];
+        (groups[table] ||= []).push(Number(item.source_id));
+      }
+    });
+    const skipped = checkedMap.size - Object.values(groups).reduce((sum, ids) => sum + ids.length, 0);
+    if (!Object.keys(groups).length) {
+      setL1Receipt("仅竞品监控、关键词采集与链接下载可提炼为 L1；原创、二创与本地提取内容请进入 L2 内容仓库。");
+      return;
+    }
+    setL1Busy(true); setL1Receipt("");
+    try {
+      const totals = { created: 0, updated: 0, skipped_duplicate: 0, rejected_dlp: 0 };
+      for (const [source_table, source_ids] of Object.entries(groups)) {
+        const result = await matrixApi("/api/l1/signals/from-hub", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source_table, source_ids, region: l1Region }),
+        });
+        for (const key of Object.keys(totals)) totals[key] += Number(result[key] || 0);
+      }
+      setL1Receipt(`已提炼：新增 ${totals.created} 条 L1，更新 ${totals.updated}，去重 ${totals.skipped_duplicate}，DLP 拦截 ${totals.rejected_dlp}${skipped ? `；${skipped} 条非竞品记录未混入` : ""}。`);
+      matrixToast("竞品参考已提炼为 L1 情报，尚未自动立项或派发", "ok");
+    } catch (e) {
+      setL1Receipt(`提炼失败：${e.message}。未创建 L2 母资产，请重试。`);
+    } finally { setL1Busy(false); }
+  };
+
   const exportTranscriptsExcel = async ({ selectedOnly = false } = {}) => {
     setExportingXlsx(true);
     try {
@@ -1289,6 +1324,10 @@ export function MediaHubGallery({ ctx }) {
           <button type="button" className="sm" onClick={submitBatchExtract}>
             <Icon name="captions" />批量提取文案与拆解
           </button>
+          <SelectBox value={l1Region} onChange={setL1Region} ariaLabel="提炼为 L1 的赛区" options={[{ value: "cn", label: "L1 · CN 中文" }, { value: "en", label: "L1 · EN 出海" }]} />
+          <button type="button" className="ghost sm" disabled={l1Busy} onClick={extractCheckedToSignals} title="只提炼到 L1 情报池，不会直接混入 L2 原创仓库">
+            <Icon name="target" />{l1Busy ? "正在提炼…" : "提炼为 L1 情报线索"}
+          </button>
           <button type="button" className="ghost sm" disabled={exportingXlsx} onClick={() => exportTranscriptsExcel({ selectedOnly: true })}>
             <Icon name="download" />导出所选文案 (.xlsx)
           </button>
@@ -1311,6 +1350,7 @@ export function MediaHubGallery({ ctx }) {
           <button type="button" className="ghost sm" onClick={() => setCheckedMap(new Map())}>
             清空选择
           </button>
+          {l1Receipt && <span role="status" style={{ flexBasis: "100%", fontSize: "12px", color: "var(--fg-2)" }}>{l1Receipt}</span>}
         </div>
       )}
 

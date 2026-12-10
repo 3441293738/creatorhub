@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Icon } from "../ui/primitives";
+import { L6Funnel } from "./phase3-workspaces";
 import {
   PF_MAP,
   matrixApi,
@@ -190,7 +191,7 @@ export function MatrixOverviewCommand({ ctx }) {
             <Icon name="card" /><span>账号矩阵</span>
           </button>
           <button type="button" className="ghost sm" onClick={() => bridge?.navigate?.("media-hub", true)}>
-            <Icon name="image" /><span>汇总预览库</span>
+            <Icon name="image" /><span>竞品采集库</span>
           </button>
           <button type="button" className="ghost sm" onClick={() => window.exportMonitorReport?.()}>
             <Icon name="download" /><span>导出监控报表</span>
@@ -241,6 +242,8 @@ export function MatrixOverviewCommand({ ctx }) {
           <span className="mx-kpi-sub">今日新增评论 +{fmtCount(totals.today_comments || 0)} 条</span>
         </div>
       </div>
+
+      <L6Funnel ctx={ctx} />
 
       {/* Actionable Health & Todo Alerts */}
       <div className="mx-alert-bar" role="region" aria-label="待处理事项">
@@ -324,7 +327,7 @@ export function MatrixOverviewCommand({ ctx }) {
           <div className="mx-sec-head">
             <h3><Icon name="film" />近期捕获与高赞内容快览</h3>
             <button type="button" className="ghost sm" onClick={() => bridge?.navigate?.("media-hub", true)}>
-              打开汇总预览库<Icon name="next" />
+              打开竞品采集库<Icon name="next" />
             </button>
           </div>
           {(data?.hot_contents || []).length > 0 ? (

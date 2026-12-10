@@ -118,6 +118,8 @@ export function VideoRemixStudio({ ctx }) {
   const [deletingProj, setDeletingProj] = useState(false);
   const [homeQuery, setHomeQuery] = useState("");
   const [homeDragOver, setHomeDragOver] = useState(false);
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [vaultTransfer, setVaultTransfer] = useState(null);
 
   const loadSettingsAndList = useCallback(async () => {
     try {
@@ -1147,6 +1149,58 @@ export function VideoRemixStudio({ ctx }) {
     matrixToast("已将二创成片、封面图与文案完整带入「矩阵多号群发」！", "ok", 4000);
   };
 
+  const sendFinishedToL2Vault = async () => {
+    const finJob = latestFinalVideoJob || latestCarouselJob;
+    if (!finJob || !finJob.output_paths?.length || !finJob.media_urls?.length) {
+      matrixToast("请先渲染出完整成片，再将真实媒体入仓 L2", "info", 4000);
+      return;
+    }
+    if (vaultTransfer?.jobId === finJob.id && vaultTransfer.done) {
+      window.__chVaultAssetId = vaultTransfer.assetId;
+      window.dispatchEvent(new CustomEvent("creatorhub:vault-open", { detail: { assetId: vaultTransfer.assetId } }));
+      bridge?.navigate?.("vault", true);
+      return;
+    }
+    setVaultBusy(true);
+    const isCarousel = finJob.job_kind === "render_carousel";
+    const title = (spec?.header_bar?.title || spec?.cover?.headline || spec?.project_title || `二创工程 ${project?.id || ""}`).trim();
+    const narration = (spec?.scenes || []).filter(scene => scene.enabled !== false).map(scene => scene.narration?.text?.trim() || "").filter(Boolean).join("\n");
+    const targetPf = project?.target_platform || spec?.target_platform || "";
+    const region = ctx.region && ctx.region !== "all" ? ctx.region : ["tiktok", "youtube", "facebook"].includes(targetPf) ? "en" : "cn";
+    try {
+      let assetId = vaultTransfer?.jobId === finJob.id ? vaultTransfer.assetId : null;
+      if (!assetId) {
+        const slug = `remix-${project?.id || "project"}-${finJob.id}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+        const created = await matrixApi("/api/l2/assets", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ region, content_format: isCarousel ? "image_set" : "short_video", pillar: "product", title, slug, raw_markdown: `# ${title}\n\n${narration || spec?.header_bar?.subtitle || ""}`, tags: ["视频二创", "原创成片"], remix_project_id: project?.id || null }),
+        });
+        assetId = created.asset.id;
+      }
+      for (let index = 0; index < finJob.media_urls.length; index++) {
+        const mediaUrl = new URL(finJob.media_urls[index], window.location.href);
+        if (mediaUrl.origin !== window.location.origin) throw new Error("仅允许从本机 WangpoHub 读取已渲染媒体");
+        const response = await fetch(mediaUrl.href, { credentials: "same-origin" });
+        if (!response.ok) throw new Error(`成片媒体读取失败 (${response.status})`);
+        const blob = await response.blob();
+        const name = String(finJob.output_paths[index] || `finished-${index + 1}.${isCarousel ? "png" : "mp4"}`).split(/[\\/]/).pop();
+        const form = new FormData();
+        form.append("file", blob, name);
+        form.append("role", isCarousel ? "slide" : "video");
+        form.append("sort_order", String(index));
+        await matrixApi(`/api/l2/assets/${assetId}/media`, { method: "POST", body: form });
+        setVaultTransfer({ jobId: finJob.id, assetId, uploaded: index + 1, total: finJob.media_urls.length, done: false });
+      }
+      setVaultTransfer({ jobId: finJob.id, assetId, uploaded: finJob.media_urls.length, total: finJob.media_urls.length, done: true });
+      matrixToast(`成片已真实入仓 L2 #${assetId}，包含 ${finJob.media_urls.length} 个媒体文件`, "ok", 4500);
+      window.__chVaultAssetId = assetId;
+      window.dispatchEvent(new CustomEvent("creatorhub:vault-open", { detail: { assetId } }));
+      bridge?.navigate?.("vault", true);
+    } catch (e) {
+      matrixToast(`成片入仓未完成：${e.message}。已保留已完成的媒体，可重试。`, "err", 6500);
+    } finally { setVaultBusy(false); }
+  };
+
   const seekStageVideo = sec => {
     setStageMode("source");
     setTimeout(() => {
@@ -1527,6 +1581,15 @@ export function VideoRemixStudio({ ctx }) {
               >
                 <Icon name="bolt" />
                 <span>{spec.output_mode === "carousel" ? "生成图文" : "渲染成片"}</span>
+              </button>
+              <button
+                type="button"
+                className="ghost sm rx-compact-btn"
+                disabled={vaultBusy || isJobRunning}
+                onClick={sendFinishedToL2Vault}
+                title="将真实渲染成片复制并校验入 L2 原创内容仓库，不与竞品素材混放"
+              >
+                <Icon name="library" /><span>{vaultBusy ? `入仓中 ${vaultTransfer?.uploaded || 0}/${vaultTransfer?.total || "…"}` : vaultTransfer?.done ? "打开 L2 仓库" : "成片一键入仓 L2"}</span>
               </button>
               <button
                 type="button"

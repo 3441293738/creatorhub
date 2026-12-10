@@ -77,6 +77,13 @@ export function safeThumb(url) {
   return String(url || "").trim();
 }
 
+export function publicHttpUrl(value) {
+  try {
+    const url = new URL(String(value || ""));
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+  } catch { return ""; }
+}
+
 export function platformExternalWorkUrl(platform, itemId) {
   if (!itemId) return "";
   if (typeof window.workLink === "function") return window.workLink(platform, itemId);

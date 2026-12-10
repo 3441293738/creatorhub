@@ -12,6 +12,7 @@ import { VideoRemixStudio } from "./matrix/remix-studio";
 import { RemixSettingsPage } from "./matrix/remix-setup-modal";
 import { HubMatrixDashboard } from "./matrix/hub-matrix";
 import { MatrixBatchPublisher } from "./matrix/matrix-publish";
+import { Phase3Workspace } from "./matrix/phase3-workspaces";
 
 const $ = id => document.getElementById(id);
 const bridge = window.CreatorHubBridge;
@@ -127,6 +128,13 @@ const remixStudioTarget = $("wb-remix-studio-root");
 const remixSettingsTarget = $("wb-remix-settings-root");
 const hubMatrixTarget = $("wb-hub-matrix-root");
 const matrixPublishTarget = $("wb-matrix-publish-root");
+const phase3Targets = {
+  signals: $("wb-signals-root"),
+  vault: $("wb-vault-root"),
+  dispatch: $("wb-dispatch-root"),
+  "ops-inbox": $("wb-ops-inbox-root"),
+  analytics: $("wb-analytics-root"),
+};
 
 // Existing account actions stay authoritative, including platform conditions.
 const accountToolbar = document.createElement("div");
@@ -319,7 +327,7 @@ function PublishPreview({ revision, contextVersion }) {
 const readFailures = new Map();
 const latestReads = new Map();
 let readSerial = 0;
-const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], wangpo: ["/api/wangpo/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], "remix-studio": ["/api/remix"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
+const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview", "/api/l6/report/snapshot"], signals: ["/api/l1/signals"], vault: ["/api/l2/", "/api/l3/dispatch/preflight"], dispatch: ["/api/l3/dispatch", "/api/l3/system"], "ops-inbox": ["/api/l4/ops"], analytics: ["/api/l5/", "/api/l6/"], wangpo: ["/api/wangpo/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], "remix-studio": ["/api/remix"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
   monitors: ["/api/monitors", "/api/contents"], comments: ["/api/comment-watches", "/api/comments"], danmaku: ["/api/danmaku"],
   collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
   settings: ["/api/settings", "/api/transcripts/settings", "/api/remix/settings", "/api/channels/protocol"], notifications: ["/api/notifications"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"] };
@@ -343,7 +351,7 @@ window.CreatorHubWorkbench = {
   isDirty(id) { return $(id)?.dataset.wbEdited === "true"; },
   navigate() {
     const next = context();
-    if (lastContext.platform !== next.platform || lastContext.globalMode !== next.globalMode) { readFailures.clear(); $("wb-account-search").value = ""; }
+    if (lastContext.platform !== next.platform || lastContext.globalMode !== next.globalMode || lastContext.region !== next.region) { readFailures.clear(); $("wb-account-search").value = ""; }
     lastContext = next; emit("context", next);
   },
   beforeNavigate() { scrollPositions.set(`${lastContext.platform}/${lastContext.tab}`, window.scrollY); },
@@ -448,7 +456,7 @@ function App() {
     previousAccount.current = account;
   }, [account]);
   useEffect(() => () => clearTimeout(feedbackTimer.current), []);
-  useEffect(() => { clearTimeout(feedbackTimer.current); setRefreshFeedback(""); }, [ctx.tab, ctx.platform]);
+  useEffect(() => { clearTimeout(feedbackTimer.current); setRefreshFeedback(""); }, [ctx.tab, ctx.platform, ctx.region]);
   useEffect(() => { if (busy) setFeedback(null); }, [busy]);
   const failed = [...readFailures.keys()].some(path => (prefixes[ctx.tab] || []).some(prefix => path.startsWith(prefix)));
   const showConnection = !online || failed;
@@ -503,6 +511,7 @@ function App() {
     {remixSettingsTarget && createPortal(<RemixSettingsPage ctx={ctx} />, remixSettingsTarget)}
     {hubMatrixTarget && createPortal(<HubMatrixDashboard ctx={ctx} />, hubMatrixTarget)}
     {matrixPublishTarget && createPortal(<MatrixBatchPublisher ctx={ctx} />, matrixPublishTarget)}
+    {Object.entries(phase3Targets).map(([kind, target]) => target && createPortal(<Phase3Workspace kind={kind} ctx={ctx} />, target, kind))}
     {createPortal(<AgentAssistant page={ctx} />, $("agent-root"))}
     {createPortal(<PublishPreview revision={previewVersion} contextVersion={`${ctx.platform}/${accountsVersion}`} />, previewTarget)}
     {rows.map(row => { const slot = row.querySelector("[data-account-menu]");

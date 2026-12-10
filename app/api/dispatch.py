@@ -243,6 +243,13 @@ def list_dispatch(region: str = "all", execution_channel: str = "", platform: st
         if state:
             query = query.where(DispatchJob.state == state)
         jobs = session.exec(query.order_by(DispatchJob.scheduled_at, DispatchJob.id).limit(max(1, min(500, limit)))).all()
+        asset_titles = {asset.id: asset.title for asset in session.exec(select(ContentAsset).where(ContentAsset.id.in_({job.asset_id for job in jobs}))).all()} if jobs else {}
+        account_items = [{
+            "id": account.id, "platform": account.platform, "nickname": account.nickname,
+            "alias": account.alias, "display_name": account.alias or account.nickname or f"账号 #{account.id}",
+            "douyin_id": account.douyin_id, "region": account.region,
+            "region_locked": bool(account.region_locked), "oauth_slot": account.oauth_slot,
+        } for account in session.exec(select(DouyinAccount)).all()]
         counts = {}
         for job in session.exec(select(DispatchJob)).all():
             counts[job.state] = counts.get(job.state, 0) + 1
@@ -251,7 +258,7 @@ def list_dispatch(region: str = "all", execution_channel: str = "", platform: st
         spend = sum(item.cost_usd for item in ledger if item.created_at.startswith(today) and item.status in {"succeeded", "reserved"})
         flag = session.get(WpSystemFlag, "kill_switch")
         return {
-            "items": [_job_dict(item) for item in jobs], "counts_by_state": counts,
+            "items": [{**_job_dict(item), "asset_title": asset_titles.get(item.asset_id, "")} for item in jobs], "accounts": account_items, "counts_by_state": counts,
             "budget": {"spend_today_usd": round(spend, 6), "daily_limit_usd": 0.5, "remaining_usd": round(max(0.0, 0.5 - spend), 6)},
             "paused": bool(flag and flag.value == "1"),
         }

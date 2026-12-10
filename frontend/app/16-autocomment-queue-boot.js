@@ -1860,10 +1860,12 @@ $("queue-table").innerHTML = skeleton(9);
 // restore last-selected platform & global mode BEFORE restoring tab so global-mode tab guards apply cleanly
 PLATFORM = (() => { try { const p = localStorage.getItem("dym-pf"); return ["xhs", "rednote", "douyin", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube", "wechat_mp"].includes(p) ? p : "douyin"; } catch (e) { return "douyin"; } })();
 GLOBAL_MODE = (() => { try { const g = localStorage.getItem("dym-global"); return g === null ? true : g === "1"; } catch (e) { return true; } })();
+REGION_FILTER = (() => { try { const region = localStorage.getItem("dym-region"); return ["all", "cn", "en"].includes(region) ? region : "all"; } catch (e) { return "all"; } })();
+if (!GLOBAL_MODE && PLATFORM_REGION[PLATFORM] && PLATFORM_REGION[PLATFORM] !== "both" && REGION_FILTER !== "all") REGION_FILTER = PLATFORM_REGION[PLATFORM];
 if ($("queue-platform") && GLOBAL_MODE) $("queue-platform").value = "all";
 
 // restore last-selected section (default: 总览);旧版四个独立页已并入「账号管理」
-const VALID_TABS = ["overview", "wangpo", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "collections", "monitors", "comments", "danmaku", "hub", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "notifications", "settings"];
+const VALID_TABS = Object.keys(PAGE_META);
 const LEGACY_HUB_TABS = ["myworks", "following", "fans", "dm"];
 switchTab((() => {
   try {
@@ -1974,7 +1976,8 @@ function launchPlatformLogin(pf, mode = "main") {
 // Narrow bridge for React islands; business mutations remain in their original handlers.
 window.CreatorHubBridge = {
   selectPlatform: switchPlatform,
-  getContext: () => ({ tab: CURRENT_TAB, platform: PLATFORM, scope: GLOBAL_MODE ? "all" : PLATFORM, globalMode: GLOBAL_MODE }),
+  selectRegion: switchRegion,
+  getContext: () => ({ tab: CURRENT_TAB, platform: PLATFORM, scope: GLOBAL_MODE ? "all" : PLATFORM, globalMode: GLOBAL_MODE, region: REGION_FILTER }),
   getAgentContext() {
     const job = CURRENT_TAB === "collections" && COLLECTION_JOB_ID
       ? COLLECTION_JOBS.find(item => item.id === COLLECTION_JOB_ID && item.platform === PLATFORM) : null;
@@ -2011,6 +2014,11 @@ window.CreatorHubBridge = {
   async retry() {
     const refreshers = {
       overview: [refreshOverviewSummary, refreshOverviewChart, refreshTaskQueueBadge, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      signals: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      vault: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      dispatch: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      "ops-inbox": [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      analytics: [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       wangpo: [refreshWangpoOverview],
       "media-hub": [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       "remix-studio": [() => window.dispatchEvent(new Event("creatorhub:remix:refresh"))],

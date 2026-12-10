@@ -378,9 +378,9 @@ export function AccountMatrixCenter({ ctx }) {
 
   // Scope accounts by platform first (for accurate health pill counts)
   const pfScopedItems = useMemo(() => {
-    if (!effectivePf || effectivePf === "all") return payload.items;
-    return payload.items.filter(a => a.platform === effectivePf);
-  }, [payload.items, effectivePf]);
+    const scoped = (!effectivePf || effectivePf === "all") ? payload.items : payload.items.filter(a => a.platform === effectivePf);
+    return (ctx.region || "all") === "all" ? scoped : scoped.filter(a => a.region === ctx.region);
+  }, [payload.items, effectivePf, ctx.region]);
 
   const healthCounts = useMemo(() => {
     const c = { all: pfScopedItems.length, invalid: 0, proxy_issue: 0, shared_proxy: 0, risk: 0, no_proxy: 0, unread_dm: 0, healthy: 0 };
@@ -394,6 +394,7 @@ export function AccountMatrixCenter({ ctx }) {
   const filteredItems = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const list = pfScopedItems.filter(a => {
+      if ((ctx.region || "all") !== "all" && a.region !== ctx.region) return false;
       if (healthFilter !== "all") {
         if (healthFilter === "unread_dm") {
           if (!(a.unread_dm > 0)) return false;
@@ -420,7 +421,7 @@ export function AccountMatrixCenter({ ctx }) {
     else if (sortBy === "tasks") sorted.sort((a, b) => (b.tasks?.total || 0) - (a.tasks?.total || 0));
     else sorted.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (a.sort_order - b.sort_order) || (a.id - b.id));
     return sorted;
-  }, [pfScopedItems, healthFilter, groupFilter, roleFilter, query, sortBy]);
+  }, [pfScopedItems, healthFilter, groupFilter, roleFilter, query, sortBy, ctx.region]);
 
   // Group buckets for Group Matrix View
   const groupedBuckets = useMemo(() => {
@@ -1300,6 +1301,7 @@ export function AccountMatrixCenter({ ctx }) {
                                 />
                                 <span className="mx-mini-pf inline" style={{ "--pf-c": pf.color }}>{pf.name}</span>
                                 <span className={`mx-role-tag role-${acc.account_role}`} title={role.hint}>{role.label}</span>
+                                <span className="mx-mini-tag info" title={`赛区锁定：${acc.region_locked ? "是" : "否"} · OAuth 槽位：${acc.oauth_slot || "浏览器通道"}${acc.cold_start_until ? ` · 冷启动至 ${acc.cold_start_until}` : ""}`}>{(acc.region || "未分区").toUpperCase()} {acc.region_locked ? "锁" : ""}{acc.cold_start_until ? " · 冷启动" : ""}</span>
                                 {acc.platform === "douyin" && acc.open_cli_authorized && (
                                   <span className="pill done bare" style={{ fontSize: "10.5px", padding: "1px 6px" }} title="已完成抖音官方 CLI 扫码授权">CLI</span>
                                 )}
@@ -1499,6 +1501,7 @@ export function AccountMatrixCenter({ ctx }) {
                         <div className="mx-td-meta">
                           {acc.group_name ? <span className="mx-grp-chip"><Icon name="folder" />{acc.group_name}</span> : <span className="mut">未分组</span>}
                           <span className={`mx-role-tag role-${acc.account_role}`}>{role.label}</span>
+                          <span className="mx-mini-tag info" title={`赛区锁定：${acc.region_locked ? "是" : "否"} · OAuth 槽位：${acc.oauth_slot || "浏览器通道"}${acc.cold_start_until ? ` · 冷启动至 ${acc.cold_start_until}` : ""}`}>{(acc.region || "未分区").toUpperCase()} {acc.region_locked ? "锁" : ""}{acc.cold_start_until ? " · 冷启动" : ""}</span>
                           {(acc.tags || []).map(t => <span key={t} className="mx-tag-chip">#{t}</span>)}
                         </div>
                       </td>
