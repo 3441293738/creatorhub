@@ -1,0 +1,49 @@
+{
+  "frameworkUpdates": {
+    "entityBatchUpdate": {
+      "mutations": [
+        {
+          "payload": {
+            "commentEntityPayload": {
+              "properties": {
+                "commentId": "Ugx123",
+                "content": { "content": "Nice video" },
+                "publishedTime": "2025-11-01T12:00:00Z"
+              },
+              "author": {
+                "displayName": "Alice",
+                "channelId": "UCAlice"
+              },
+              "toolbar": {
+                "likeCountNotliked": "7"
+              }
+            }
+          }
+        },
+        {
+          "payload": {
+            "commentEntityPayload": {
+              "properties": {
+                "commentId": "Ugx123.UgxReply",
+                "content": { "content": "Reply" },
+                "publishedTime": "1700000000"
+              },
+              "author": {
+                "displayName": "Bob",
+                "channelId": "UCBob"
+              },
+              "toolbar": {}
+            }
+          }
+        }
+      ]
+    }
+  },
+  "continuations": [
+    {
+      "nextContinuationData": {
+        "continuation": "COMMENT_TOKEN"
+      }
+    }
+  ]
+}

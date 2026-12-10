@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlparse
 
 from .identity import Identity
-from .proxy import HttpProxyAuthRelay, ProxyPlan, Socks5AuthRelay
+from ..proxy import HttpProxyAuthRelay, ProxyPlan, Socks5AuthRelay
 
 
 _OWNER_FILE = ".creatorhub-cdp-owner.json"

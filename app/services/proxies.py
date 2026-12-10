@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field as PydanticField
 
 from app.browser.backends import parse_extra_launch_args
-from app.browser.proxy import ProxyPlan
+from app.proxy import ProxyPlan
 
 
 class AccountFingerprintUpdateIn(BaseModel):

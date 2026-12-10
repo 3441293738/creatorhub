@@ -253,6 +253,18 @@ def try_proxy_plan(raw: str) -> Optional[ProxyPlan]:
         return None
 
 
+def normalize_proxy(s: str) -> str:
+    """把用户输入规范成带协议头的代理 URL(httpx 必须带 scheme)。
+
+    服务商导出格式统一为 URL；裸 host:port 默认 HTTP；保留账号密码。
+    无效或有歧义的输入原样返回，由调用方执行校验。
+    例:'1.2.3.4:8080' -> 'http://1.2.3.4:8080'。
+    """
+    s = (s or "").strip()
+    plan = try_proxy_plan(s)
+    return plan.normalized if plan else s
+
+
 class HttpProxyAuthRelay:
     """Loopback HTTP proxy that authenticates to an upstream HTTP proxy.
 

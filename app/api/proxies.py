@@ -13,7 +13,7 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.api import risk_control as risk_control_api
-from app.browser.proxy import ProxyConfigError, ProxyInputFormat, ProxyPlan, ProxyScheme
+from app.proxy import ProxyConfigError, ProxyInputFormat, ProxyPlan, ProxyScheme
 from app.db import get_session
 from app.models import DouyinAccount, ProxyPool
 from app.profiles import (

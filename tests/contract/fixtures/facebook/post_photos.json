@@ -1,0 +1,23 @@
+{
+  "id": "987654321",
+  "message": "Photo post",
+  "creation_time": 1700000100,
+  "actors": [
+    {
+      "id": "42",
+      "name": "Alice",
+      "username": "alice"
+    }
+  ],
+  "attachments": [
+    {
+      "media": {
+        "__typename": "Photo",
+        "image": {
+          "uri": "https://cdn.example.com/photo.jpg"
+        }
+      }
+    }
+  ],
+  "like_count": 5
+}

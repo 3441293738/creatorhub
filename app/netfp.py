@@ -36,7 +36,7 @@ def curl_proxy_url(proxy: str) -> str:
     raw = str(proxy or "").strip()
     if not raw:
         return ""
-    from .browser.manager import normalize_proxy
+    from .proxy import normalize_proxy
 
     norm = normalize_proxy(raw)
     if norm.startswith("socks5://"):

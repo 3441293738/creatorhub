@@ -1,0 +1,34 @@
+{
+  "post_id": "1234567890",
+  "message": { "text": "Hello Facebook" },
+  "creation_time": 1700000000,
+  "permalink_url": "https://www.facebook.com/alice/posts/1234567890",
+  "actors": [
+    {
+      "id": "42",
+      "name": "Alice",
+      "username": "alice",
+      "profile_picture": {
+        "uri": "https://cdn.example.com/avatar.jpg"
+      }
+    }
+  ],
+  "attachments": [
+    {
+      "media": {
+        "__typename": "Video",
+        "browser_native_hd_url": "https://cdn.example.com/video.mp4",
+        "preferred_thumbnail": {
+          "image": {
+            "uri": "https://cdn.example.com/cover.jpg"
+          }
+        },
+        "playable_duration_in_ms": 120000
+      }
+    }
+  ],
+  "like_count": 10,
+  "comment_count": 3,
+  "share_count": 2,
+  "play_count": 100
+}

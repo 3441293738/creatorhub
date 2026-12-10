@@ -47,8 +47,8 @@ from .identity import (
 from .cdp import (CdpLaunchError, CdpProfileConflictError, CdpProxyError,
                   CdpProxyAuthController, XhsCdpBackend, profile_is_locked,
                   sync_profile_webrtc_preferences)
-from .proxy import (HttpProxyAuthRelay, ProxyConfigError, ProxyPlan,
-                    Socks5AuthRelay, try_proxy_plan)
+from ..proxy import (HttpProxyAuthRelay, ProxyConfigError, ProxyPlan,
+                     Socks5AuthRelay, normalize_proxy, try_proxy_plan)  # noqa: F401 (normalize_proxy 向后兼容再导出)
 from .storage_state import capture_context_storage_state
 from .xhs_interaction import XhsInteractionPolicy, XhsVisibleActionGate
 
@@ -327,16 +327,6 @@ def _parse_proxy(s: str) -> Optional[Dict[str, str]]:
     """把标准代理 URL 或服务商导出格式解析成 Patchright proxy 配置。"""
     plan = try_proxy_plan(s)
     return plan.playwright() if plan else None
-
-
-def normalize_proxy(s: str) -> str:
-    """把用户输入规范成带协议头的代理 URL(httpx 必须带 scheme)。
-    服务商导出格式统一为 URL；裸 host:port 默认 HTTP；保留账号密码。
-    无效或有歧义的输入原样返回，由调用方执行校验。
-    例:'1.2.3.4:8080' -> 'http://1.2.3.4:8080'。"""
-    s = (s or "").strip()
-    plan = try_proxy_plan(s)
-    return plan.normalized if plan else s
 
 
 def _sanitize_cookies(cookies: List[dict]) -> List[dict]:

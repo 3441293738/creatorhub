@@ -989,7 +989,7 @@ def persist_refreshed_session(
                     from app.platforms.youtube.protocol import cookie_str_from_state as yt_cookie_str
                     account.cookie = yt_cookie_str(state_dict)
                 elif pf == "bilibili":
-                    from app.platforms.bilibili.client import cookie_str_from_state as bili_cookie_str
+                    from app.platforms.bilibili.protocol import cookie_str_from_state as bili_cookie_str
                     account.cookie = bili_cookie_str(state_dict)
                 elif pf == "instagram":
                     from app.platforms.instagram.extract import cookie_str_from_state as ig_cookie_str

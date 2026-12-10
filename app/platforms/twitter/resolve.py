@@ -6,9 +6,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 from urllib.parse import urlsplit
 
-from curl_cffi.requests import AsyncSession
 
-from ...browser.manager import normalize_proxy
 from ...netfp import impersonate_for_ua
 from .urls import tweet_url
 
@@ -244,6 +242,7 @@ async def resolve_twitter_short_url(
     from ...netfp import curl_proxy_url
     norm_proxy = curl_proxy_url(proxy) if proxy else ""
     try:
+        from curl_cffi.requests import AsyncSession
         async with AsyncSession(
             impersonate=impersonate_for_ua(ua),
             trust_env=False,

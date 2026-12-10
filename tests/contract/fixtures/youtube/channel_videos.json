@@ -1,0 +1,69 @@
+{
+  "contents": {
+    "twoColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "content": {
+              "richGridRenderer": {
+                "contents": [
+                  {
+                    "richItemRenderer": {
+                      "content": {
+                        "videoRenderer": {
+                          "videoId": "vid000001",
+                          "title": {
+                            "runs": [
+                              { "text": "First Video" }
+                            ]
+                          },
+                          "descriptionSnippet": {
+                            "runs": [
+                              { "text": "desc one" }
+                            ]
+                          },
+                          "thumbnail": {
+                            "thumbnails": [
+                              {
+                                "url": "https://i.ytimg.com/vi/vid000001/hqdefault.jpg",
+                                "width": 480,
+                                "height": 360
+                              }
+                            ]
+                          },
+                          "lengthText": { "simpleText": "1:25" },
+                          "viewCountText": { "simpleText": "1,234 views" },
+                          "publishedTimeText": { "simpleText": "2 days ago" },
+                          "ownerText": {
+                            "runs": [
+                              {
+                                "text": "Channel A",
+                                "navigationEndpoint": {
+                                  "browseEndpoint": {
+                                    "browseId": "UC123",
+                                    "canonicalBaseUrl": "/@channel-a"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                ],
+                "continuations": [
+                  {
+                    "nextContinuationData": {
+                      "continuation": "NEXT_TOKEN_1"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

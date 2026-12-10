@@ -8,9 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from curl_cffi.requests import AsyncSession
 
-from ...browser.manager import normalize_proxy
 from ...netfp import impersonate_for_ua
 
 _ID_RE = r"[0-9a-fA-F]{24}"
@@ -53,6 +51,7 @@ async def _follow_short(text: str, user_agent: str, proxy: str = "") -> Optional
     from ...netfp import curl_proxy_url
     norm_proxy = curl_proxy_url(proxy) or None
     try:
+        from curl_cffi.requests import AsyncSession
         async with AsyncSession(
             impersonate=impersonate_for_ua(user_agent),
             proxy=norm_proxy,

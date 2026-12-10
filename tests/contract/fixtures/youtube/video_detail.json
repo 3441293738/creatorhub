@@ -1,0 +1,102 @@
+{
+  "initial_data": {
+    "contents": {
+      "twoColumnWatchNextResults": {
+        "results": {
+          "results": {
+            "contents": [
+              {
+                "videoPrimaryInfoRenderer": {
+                  "videoOwnerRenderer": {
+                    "thumbnail": {
+                      "thumbnails": [
+                        { "url": "https://yt3.ggpht.com/detail-avatar.jpg" }
+                      ]
+                    },
+                    "navigationEndpoint": {
+                      "browseEndpoint": {
+                        "canonicalBaseUrl": "/@detail-channel"
+                      }
+                    }
+                  },
+                  "likeButtonViewModel": {
+                    "toggleButtonViewModel": {
+                      "toggleButtonViewModel": {
+                        "defaultButtonViewModel": {
+                          "buttonViewModel": {
+                            "title": "1.2K"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "engagementPanels": [
+      {
+        "engagementPanelSectionListRenderer": {
+          "panelIdentifier": "engagement-panel-comments-section",
+          "header": {
+            "engagementPanelTitleHeaderRenderer": {
+              "contextualInfo": { "simpleText": "42 Comments" }
+            }
+          },
+          "content": {
+            "sectionListRenderer": {
+              "targetId": "comments-section",
+              "contents": [
+                {
+                  "continuationItemRenderer": {
+                    "continuationEndpoint": {
+                      "continuationCommand": {
+                        "token": "COMMENT_DETAIL_TOKEN"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  },
+  "player_response": {
+    "videoDetails": {
+      "videoId": "detailvid01",
+      "title": "Detail Video",
+      "shortDescription": "A detailed description",
+      "author": "Detail Author",
+      "channelId": "UCDETAIL",
+      "lengthSeconds": "125",
+      "viewCount": "12345",
+      "keywords": ["tag1", "tag2"],
+      "thumbnail": {
+        "thumbnails": [
+          { "url": "https://i.ytimg.com/vi/detailvid01/maxresdefault.jpg" }
+        ]
+      }
+    },
+    "microformat": {
+      "playerMicroformatRenderer": {
+        "publishDate": "2025-11-01T12:00:00Z",
+        "ownerProfileUrl": "https://www.youtube.com/@detail-channel"
+      }
+    },
+    "streamingData": {
+      "formats": [
+        {
+          "url": "https://cdn.example.com/video.mp4",
+          "qualityLabel": "720p",
+          "mimeType": "video/mp4",
+          "height": 720
+        }
+      ]
+    }
+  }
+}

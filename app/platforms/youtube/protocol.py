@@ -371,6 +371,79 @@ def build_innertube_context(
     return {"client": client_obj}
 
 
+def build_innertube_headers(
+    *,
+    user_agent: str = "",
+    accept_language: str = "en-US,en;q=0.9",
+    referer: str = "https://www.youtube.com/",
+    client_version: str = "2.20250115.01.00",
+    visitor_data: str = "",
+    auth: str = "",
+    origin: str = "https://www.youtube.com",
+) -> Dict[str, str]:
+    """构造 YouTube Web `/youtubei/v1/*` 请求头（可选注入访客 ID 与 SAPISIDHASH）。"""
+    headers: Dict[str, str] = {
+        "User-Agent": (user_agent or DEFAULT_YOUTUBE_UA).strip(),
+        "Accept": "*/*",
+        "Accept-Language": accept_language or "en-US,en;q=0.9",
+        "Content-Type": "application/json",
+        "Origin": origin,
+        "Referer": referer or "https://www.youtube.com/",
+        "X-YouTube-Client-Name": "1",
+        "X-YouTube-Client-Version": client_version or "2.20250115.01.00",
+        "X-Origin": origin,
+    }
+    if visitor_data:
+        headers["X-Goog-Visitor-Id"] = visitor_data
+    if auth:
+        headers["Authorization"] = auth
+        headers["X-Goog-AuthUser"] = "0"
+    return headers
+
+
+def parse_innertube_error(data: Mapping[str, Any]) -> str:
+    """将 Innertube 响应中的 `error` 对象映射为 CreatorHub 统一错误前缀。"""
+    err = data.get("error") if isinstance(data, Mapping) else None
+    if not isinstance(err, Mapping):
+        return ""
+    msg = str(err.get("message") or err.get("status") or "innertube_error")
+    try:
+        code = int(err.get("code") or 0)
+    except (TypeError, ValueError):
+        code = 0
+    if code == 401:
+        return f"logged_out:{msg}"
+    if code == 429:
+        return f"rate_limit:{msg}"
+    return f"api_error:{msg}"
+
+
+def classify_youtube_payload_error(status_code: int, final_url: str = "", body: str = "") -> str:
+    """将 YouTube HTTP 状态码、重定向落点与页面文案映射为 CreatorHub 统一风控前缀。"""
+    url_low = str(final_url or "").lower()
+    body_low = str(body or "")[:8000].lower()
+
+    if "youtube.com/oops" in url_low or "/disabled/" in url_low:
+        return f"verification_required:YouTube 账号已被限制或停用({final_url})"
+    if "accounts.google.com/signin/challenge" in url_low or "accounts.google.com/v3/signin/challenge" in url_low:
+        return f"verification_required:Google 账号触发安全验证或二次校验({final_url})"
+    if "accounts.google.com/cookiemismatch" in url_low:
+        return "logged_out:YouTube Cookie 状态不匹配或已过期，请重新登录"
+    if "accounts.google.com" in url_low and ("servicelogin" in url_low or "/signin" in url_low):
+        return "logged_out:YouTube / Google 登录态已失效，请重新登录"
+    if "consent.youtube.com" in url_low or "consent.google.com" in url_low:
+        return "verification_required:当前代理地区触发 YouTube Consent 页面，请使用浏览器完成一次确认"
+    if status_code == 401:
+        return "logged_out:YouTube 会话未认证(http_401)"
+    if status_code == 429 or "too many requests" in body_low or "unusual traffic from your computer network" in body_low:
+        return f"rate_limit:YouTube 请求触发限流或异常流量检测(http_{status_code or 429})"
+    if status_code == 404:
+        return "not_found:目标 YouTube 频道或视频不存在"
+    if status_code >= 400:
+        return f"http_{status_code}"
+    return ""
+
+
 def compute_totp(
     secret_key: str,
     *,
