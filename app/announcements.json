@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "seq": 2,
-  "revision": "2026-12-08-v0.10.0",
-  "updated_at": "2026-12-08",
+  "seq": 3,
+  "revision": "2026-12-10-v0.11.0",
+  "updated_at": "2026-12-10",
   "auto_popup": true,
   "items": [
     {
@@ -73,14 +73,73 @@
       ]
     },
     {
-      "id": "update-v0.10.0",
+      "id": "update-v0.11.0",
       "category": "update",
       "severity": "info",
       "pinned": false,
       "auto_popup": true,
+      "published_at": "2026-12-10",
+      "version": "0.11.0",
+      "badge": "v0.11.0 更新",
+      "title": "AI 生图生视频无限画布与资产库、AdsPower 指纹托管、Liquid Glass 全站焕新",
+      "summary": "视频二创全新上线多厂商 AI 生图/生视频、节点式无限画布与持久化角色/产品/场景资产库；正式接入 AdsPower 指纹浏览器并全面落地 Apple HIG + Liquid Glass 液态玻璃动效，同时新增视频号合集与链接挂载、飞书机器人通知、推送历史及采集评论统一分页。",
+      "points": [
+        {
+          "tag": "AI 画布",
+          "tone": "info",
+          "title": "多厂商 AI 生图/生视频、节点式无限画布与持久化资产库",
+          "body": "原生支持即梦官方 / 火山方舟 Seedance、MiniMax 海螺 H3、快手可灵及聚合中转网关，提供首尾帧链式连贯的节点式无限画布与分镜双向同步；新增跨镜复用角色/产品/场景资产库，支持「先出首帧关键帧 → 再图生视频」两段式可控出片。",
+          "action": {
+            "label": "前往视频二创",
+            "tab": "remix-studio"
+          }
+        },
+        {
+          "tag": "AdsPower",
+          "tone": "info",
+          "title": "AdsPower 指纹浏览器托管、SSE 连接池与 Windows 断连加固",
+          "body": "正式切换至 AdsPower Local API 集成，支持环境列表搜索筛选与十一平台免扫码导入托管并移除比特浏览器；为全局进度与私信 SSE 流增加单端并发限流防止卡死接口，并修复 Windows 客户端断连引发的 Proactor 报错刷屏。",
+          "action": {
+            "label": "前往浏览器内核",
+            "tab": "accounts",
+            "section": "runtime"
+          }
+        },
+        {
+          "tag": "视觉与发布",
+          "tone": "info",
+          "title": "Apple HIG + Liquid Glass 全站焕新 & 视频号合集与链接挂载",
+          "body": "全站工作台、弹窗抽屉、AI 助手浮窗与桌面启动中心统一升级液态玻璃分层与流体弹簧动效（完整保留多平台品牌色并适配减弱动效）；视频号发布与矩阵群发新增合集选择、剧集/小程序短剧/小程序/公众号文章等链接挂载及失败保护。",
+          "action": {
+            "label": "前往内容发布",
+            "tab": "publish"
+          }
+        },
+        {
+          "tag": "通知与评论",
+          "tone": "info",
+          "title": "飞书机器人通知、Webhook 事件中心重构与采集评论统一分页",
+          "body": "新增飞书机器人交互卡片推送、全渠道推送记录/重发/草稿直测及 Webhook 24 小时统计与自定义请求头；重构全平台采集与作品评论弹窗布局并补齐统一后端分页，修复抖音单条视频评论监控标题与头像解析问题。",
+          "action": {
+            "label": "前往通知中心",
+            "tab": "notifications"
+          }
+        }
+      ],
+      "link": {
+        "label": "查看 Releases 与完整更新日志",
+        "url": "https://github.com/3441293738/creatorhub/releases"
+      }
+    },
+    {
+      "id": "update-v0.10.0",
+      "category": "update",
+      "severity": "info",
+      "pinned": false,
+      "auto_popup": false,
       "published_at": "2026-12-08",
       "version": "0.10.0",
-      "badge": "v0.10.0 更新",
+      "badge": "v0.10.0",
       "title": "AdsPower 外部指纹托管、小红书防风控加固与任务队列一键清理",
       "summary": "正式接入 AdsPower Local API 与全平台免扫码导入，完成小红书全链路防风控加固，新增系统公告中心与任务队列卡死恢复/一键清理，并全面升级 YouTube 监控实时入库与多平台自定义封面上传。",
       "points": [

@@ -110,6 +110,65 @@
     { id: "default", name: "原片白金（大众默认）", description: "纯净无框大字 + 柔和暗角 + 极简琥珀点缀，适合绝大多数干货、Vlog 与口播。", header_theme: "clean_editorial", subtitle_preset: "douyin_bold_yellow", bg_color: "#141413", primary_color: "#FAFAF8", highlight_color: "#ECC268", default_footer_text: "", builtin: true },
     { id: "crimson_viral", name: "朱砂燃点（爆款观点）", description: "低饱和漆红小徽标 + 宣纸白无框大字，告别廉价荧光粉，适合测评、避坑与热点拆解。", header_theme: "crimson_pop", subtitle_preset: "douyin_bold_yellow", bg_color: "#171314", primary_color: "#FAF7F2", highlight_color: "#E57A66", default_footer_text: "", builtin: true },
   ];
+  const demoMediaGenPresets = {
+    volcengine_jimeng: {
+      provider_type: "volcengine_jimeng", label: "即梦 AI 视觉官方 (AK/SK)", badge: "官方直连 · 720P/1080P",
+      description: "火山引擎智能视觉即梦 AI 官方接口（AK/SK V4 签名），支持即梦 3.0 720P / 1080P / Pro 视频与生图。",
+      default_base_url: "https://visual.volcengineapi.com", alt_base_urls: ["https://visual.volcengineapi.com"], auth_mode: "volc_v4",
+      video_models: [
+        { id: "jimeng_t2v_v30", label: "即梦 3.0 720P（最省 · 文生/图生自动适配）" },
+        { id: "jimeng_t2v_v30_1080p", label: "即梦 3.0 1080P（高清）" },
+        { id: "jimeng_ti2v_v30_pro", label: "即梦 3.0 Pro 1080P" },
+      ],
+      image_models: [{ id: "jimeng_t2i_v30", label: "即梦 3.0 文生图" }],
+      resolutions: ["720P", "1080P"], durations: [5, 10], supports_audio: false, supports_last_frame: true, supports_multimodal_ref: false,
+    },
+    minimax_h3: {
+      provider_type: "minimax_h3", label: "MiniMax 海螺视频 H3", badge: "音画同构 · 12素材参考",
+      description: "MiniMax 官方海螺 H3（支持文生/首尾帧/多模态参考与原生音效）及 image-01 生图。",
+      default_base_url: "https://api.minimaxi.com", alt_base_urls: ["https://api.minimaxi.com", "https://api.minimax.io"], auth_mode: "bearer",
+      video_models: [
+        { id: "MiniMax-H3", label: "MiniMax-H3（旗舰 · 768P/2K · 音画同构）" },
+        { id: "MiniMax-H3-Highspeed", label: "MiniMax-H3-Highspeed（极速版）" },
+      ],
+      image_models: [{ id: "image-01", label: "MiniMax image-01" }],
+      resolutions: ["768P", "2K", "1080P"], durations: [5, 6, 8, 10, 12, 15], supports_audio: true, supports_last_frame: true, supports_multimodal_ref: true,
+    },
+    volcengine_ark: {
+      provider_type: "volcengine_ark", label: "即梦 / 火山方舟 Seedance", badge: "中文指令极强 · 音画同步",
+      description: "字节火山方舟 Ark 官方接口（Seedance 2.5 / 2.0 视频与 Seedream 生图），支持首尾帧与多图参考。",
+      default_base_url: "https://ark.cn-beijing.volces.com/api/v3", alt_base_urls: ["https://ark.cn-beijing.volces.com/api/v3"], auth_mode: "bearer",
+      video_models: [
+        { id: "doubao-seedance-2-0-260128", label: "Seedance 2.0（旗舰 · 支持音画同步）" },
+        { id: "doubao-seedance-2-5-260628", label: "Seedance 2.5（长镜头升级版）" },
+      ],
+      image_models: [{ id: "doubao-seedream-4-5-251128", label: "Seedream 4.5" }],
+      resolutions: ["720p", "1080p", "480p"], durations: [4, 5, 8, 10, 12, 15], supports_audio: true, supports_last_frame: true, supports_multimodal_ref: true,
+    },
+    kling: {
+      provider_type: "kling", label: "可灵 Kling AI 官方", badge: "大片运镜 · 物理一致",
+      description: "快手可灵官方开放平台（自动签发 HS256 JWT，也兼容单 Bearer 中转），擅长大运镜与首尾帧衔接。",
+      default_base_url: "https://api-beijing.klingai.com", alt_base_urls: ["https://api-beijing.klingai.com", "https://api.klingai.com"], auth_mode: "ak_sk_jwt",
+      video_models: [
+        { id: "kling-v3", label: "Kling v3（最新旗舰 · 音画升级）" },
+        { id: "kling-v2-6", label: "Kling v2.6（原生音效与高动态）" },
+      ],
+      image_models: [{ id: "kling-v2", label: "Kling Image v2" }],
+      resolutions: ["pro", "std"], durations: [5, 10], supports_audio: true, supports_last_frame: true, supports_multimodal_ref: false,
+    },
+    openai_compatible: {
+      provider_type: "openai_compatible", label: "聚合中转 / 兼容 API 网关", badge: "一 Key 通调全模型",
+      description: "兼容 New-API / DMXAPI / AiHubMix / OpenAI Videos 等聚合中转网关。",
+      default_base_url: "https://api.openai.com/v1", alt_base_urls: [], auth_mode: "bearer",
+      video_models: [
+        { id: "MiniMax-H3", label: "MiniMax-H3（中转）" },
+        { id: "doubao-seedance-2-0-260128", label: "Seedance 2.0（即梦中转）" },
+        { id: "kling-v3", label: "Kling v3（可灵中转）" },
+      ],
+      image_models: [{ id: "gpt-image-1", label: "gpt-image-1" }],
+      resolutions: ["1080p", "720p", "2K"], durations: [4, 5, 6, 8, 10, 15], supports_audio: true, supports_last_frame: true, supports_multimodal_ref: true,
+    },
+  };
   const demoRemixSettings = {
     tts_enabled: false, tts_provider: "siliconflow", tts_source: "custom", tts_channel_id: "",
     tts_base_url: "https://api.siliconflow.cn/v1", tts_api_path_mode: "auto",
@@ -118,6 +177,8 @@
     director_enabled: true, director_channel_id: "", director_model: "", vlm_channel_id: "", vlm_model: "",
     output_dir: "media/remix", cache_dir: "media/remix/.cache", hw_accel: "auto", jianying_drafts_dir: "",
     custom_recipes: [], brand_kits: [], custom_voices: [], bgm_library: [], broll_dirs: [],
+    mediagen_channels: [], mediagen_presets: demoMediaGenPresets,
+    mediagen_default_video_channel_id: "", mediagen_default_image_channel_id: "",
     tts_api_key_set: false, ffmpeg_ready: true, hw_encoders: ["h264_nvenc", "libx264"], selected_encoder: "h264_nvenc",
     system_proxy_detected: "", jianying_detected_dir: "",
     fonts: [{ name: "Microsoft YaHei", label: "微软雅黑（推荐）" }],
@@ -141,9 +202,77 @@
     resolved: {
       tts: { ready: false, credentials_ready: false, enabled: false, source: "custom", provider: "siliconflow", model: "FunAudioLLM/CosyVoice2-0.5B", voice: "FunAudioLLM/CosyVoice2-0.5B:alex", label: "免配音原声重制模式" },
       director: { ready: false, channel_name: "示例默认渠道", model: "" },
+      mediagen: { ready: false, video_ready: false, image_ready: false, ready_count: 0, default_video_channel_id: "", default_image_channel_id: "", label: "未配置 AI 生视频渠道（支持即梦 / 可灵 / MiniMax H3 / 聚合中转）" },
       encoder: "h264_nvenc",
     },
   };
+  let demoRemixCanvasGraph = null;
+  function buildDemoRemixCanvasGraph() {
+    if (demoRemixCanvasGraph) return demoRemixCanvasGraph;
+    const scenes = demoRemixProject.spec.scenes || [];
+    const nodes = [
+      { id: "n_script", type: "script_hub", x: 40, y: 24, data: { title: demoRemixProject.title, aspect: "9:16", platform: "douyin", scenes_count: scenes.length, style_prompt: "电影级真实自然光影，主体清晰，画面干净无水印" } },
+      { id: "n_asset_global", type: "asset_ref", x: 360, y: 24, data: { title: "全局主体 / 产品参考图", role: "image_ref", path: "", preview_url: "", note: "上传角色定妆图或产品图，拖线连到分镜可锁一致性" } },
+    ];
+    const edges = [];
+    let prevId = "";
+    scenes.forEach((sc, idx) => {
+      const nid = `n_vid_${sc.id}`;
+      nodes.push({
+        id: nid, type: "video_gen", x: 40 + (idx % 3) * 320, y: 272 + Math.floor(idx / 3) * 304,
+        data: {
+          title: `#0${idx + 1} ${sc.label}`, scene_id: sc.id, narration: sc.narration.text,
+          prompt: sc.visual.shot_guide || sc.narration.text, negative_prompt: "",
+          channel_id: "", provider_type: "", model: "", aspect_ratio: "9:16", duration_sec: 5,
+          resolution: "", generate_audio: false, ref_inputs: [], active_task_id: null,
+          output_path: "", tail_frame_path: "", use_native_audio: false,
+        },
+      });
+      if (prevId) edges.push({ id: `e_chain_${prevId}_${nid}`, source: prevId, sourcePort: "tail_frame", target: nid, targetPort: "first_frame" });
+      edges.push({ id: `e_out_${nid}`, source: nid, sourcePort: "video", target: "n_compose", targetPort: "clips_in" });
+      prevId = nid;
+    });
+    nodes.push({ id: "n_compose", type: "compose_out", x: 40 + Math.min(3, Math.max(1, scenes.length)) * 320, y: 272, data: { title: "合片输出", target_platform: "douyin", aspect: "9:16", note: "汇总连入镜头并回写二创工程渲染成片或导出剪映" } });
+    demoRemixCanvasGraph = { version: 1, viewport: { x: 14, y: 24, zoom: 0.72 }, default_image_channel_id: "", default_image_model: "", nodes, edges };
+    return demoRemixCanvasGraph;
+  }
+  const demoRemixAssets = [
+    { id: 1, name: "女主 · 咖啡店日常穿搭", kind: "character", prompt_dna: "25岁东亚女性，齐肩深棕短发，米白色针织开衫，自然窗光电影感人像", voice_uri: "", notes: "示例角色资产（在线演示）", image_path: "", preview_url: "", created_at: iso(7200) + "Z", updated_at: iso(3600) + "Z" },
+    { id: 2, name: "手冲极简咖啡壶", kind: "product", prompt_dna: "哑光黑鹅颈手冲壶，胡桃木手柄，桌面自然光微距产品特写", voice_uri: "", notes: "示例产品资产（在线演示）", image_path: "", preview_url: "", created_at: iso(5400) + "Z", updated_at: iso(3200) + "Z" },
+  ];
+  const demoNotificationEvents = [
+    { key: "new_work", label: "主页新作品", desc: "主页监控发现新作品时提醒" },
+    { key: "new_comment", label: "新评论提醒", desc: "评论监控捕获到新评论时提醒" },
+    { key: "new_danmaku", label: "新弹幕提醒", desc: "弹幕监控捕获到新弹幕时提醒" },
+    { key: "publish_ok", label: "发布成功 / 存草稿", desc: "发布完成或暂存平台草稿箱时提醒" },
+    { key: "publish_fail", label: "发布失败 / 待确认", desc: "发布任务失败或结果需人工核对时告警" },
+    { key: "account_invalid", label: "账号登录失效", desc: "检测到账号登录态失效时立即告警" },
+    { key: "work_health", label: "作品异常 / 0播告警", desc: "检测到作品违规、限流或持续 0 播时告警" },
+  ];
+  const demoNotificationChannels = [
+    { id: 92, name: "飞书运营告警群（示例）", type: "feishu", enabled: true, events: ["account_invalid", "publish_fail", "publish_ok"], config: { webhook: "********", msg_type: "interactive", header_color: "auto", keyword: "CreatorHub" }, summary_tags: ["交互卡片", "关键词", "自动配色"], last_status: "ok", last_error: "", last_sent_at: iso(1800) + "Z", created_at: iso(86400) + "Z", updated_at: iso(1800) + "Z" },
+    { id: 91, name: "演示 Bark 推送", type: "bark", enabled: true, events: ["*"], config: { key: "********", server: "https://api.day.app", group: "CreatorHub" }, summary_tags: ["分组: CreatorHub"], last_status: "ok", last_error: "", last_sent_at: iso(3600) + "Z", created_at: iso(172800) + "Z", updated_at: iso(3600) + "Z" },
+  ];
+  const demoNotificationHistory = [
+    { id: 501, channel_id: 92, channel_name: "飞书运营告警群（示例）", channel_type: "feishu", event_type: "publish_ok", event_label: "发布成功 / 存草稿", title: "发布完成 · 抖音", body_preview: "示例账号 A 已完成作品发布（示例推送记录）", ok: true, detail: "飞书卡片发送成功", latency_ms: 186, created_at: iso(1800) + "Z" },
+    { id: 500, channel_id: 91, channel_name: "演示 Bark 推送", channel_type: "bark", event_type: "new_work", event_label: "主页新作品", title: "发现新作品 · 小红书", body_preview: "城市生活研究所 发布了新笔记《周末城市漫游路线分享》", ok: true, detail: "success", latency_ms: 142, created_at: iso(3600) + "Z" },
+  ];
+  const demoWebhookEventsMeta = [
+    { key: "account.operation", label: "账号执行日志", group: "账号与风控", desc: "账号操作记录、执行状态与风控信号" },
+    { key: "account.invalid", label: "账号登录失效", group: "账号与风控", desc: "检测到账号登录态失效时触发" },
+    { key: "publish.completed", label: "发布成功 / 存草稿", group: "发布与作品", desc: "作品发布完成或保存至平台草稿箱" },
+    { key: "publish.failed", label: "发布失败 / 待核对", group: "发布与作品", desc: "发布失败或结果需人工核对" },
+    { key: "work.health_alert", label: "作品异常 / 0播告警", group: "发布与作品", desc: "作品状态异常、违规或持续 0 播告警" },
+    { key: "monitor.new_work", label: "主页监控新作品", group: "监控采集", desc: "监控创作者主页发现新发布作品" },
+    { key: "monitor.new_comment", label: "评论监控新评论", group: "监控采集", desc: "评论监控捕获到新评论" },
+    { key: "monitor.new_danmaku", label: "弹幕监控新弹幕", group: "监控采集", desc: "弹幕监控捕获到新弹幕" },
+  ];
+  const demoWebhookSubscriptions = [
+    { id: 1, name: "演示自动化中台 Webhook", url: "https://example.com/hooks/creatorhub", secret_configured: true, headers: { "X-Env": "********" }, headers_count: 1, timeout_seconds: 10, event_types: ["publish.completed", "account.invalid"], enabled: true, last_status: "delivered", last_status_code: 200, last_error: "", last_sent_at: iso(2400) + "Z", created_at: iso(86400) + "Z", updated_at: iso(2400) + "Z" },
+  ];
+  const demoWebhookEventLogs = [
+    { id: 701, event_type: "publish.completed", event_label: "发布成功 / 存草稿", aggregate_type: "publish_task", aggregate_id: "51", payload: { platform: "douyin", title: "夏日城市漫游", status: "done" }, status: "delivered", attempts: 1, delivered_count: 1, last_error: "", created_at: iso(2400) + "Z", delivered_at: iso(2399) + "Z" },
+  ];
   const demoRemixProject = {
     id: 301, title: "把普通的一天剪成电影感 Vlog（示例工程）", source_kind: "monitor", source_id: 101,
     platform: "douyin", target_platform: "douyin", aspect: "9:16", output_mode: "video",
@@ -765,7 +894,15 @@
     if (path === "/api/remix/recipes") return { items: demoRemixRecipes };
     if (path === "/api/remix/brand-kits") return { items: demoBrandKits };
     if (path === "/api/remix/projects") return { items: [demoRemixProject], total: 1, page: 1, page_size: 20, pages: 1 };
+    if (/^\/api\/remix\/projects\/\d+\/canvas$/.test(path)) return { ok: true, graph: buildDemoRemixCanvasGraph(), tasks: [] };
     if (/^\/api\/remix\/projects\/\d+$/.test(path)) return demoRemixProject;
+    if (path === "/api/remix/mediagen/tasks") return { items: [] };
+    if (path === "/api/remix/assets") {
+      const kind = (url.searchParams.get("kind") || "").trim().toLowerCase();
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const items = demoRemixAssets.filter(a => (!kind || a.kind === kind) && (!q || `${a.name} ${a.prompt_dna}`.toLowerCase().includes(q)));
+      return { ok: true, items };
+    }
     if (path === "/api/remix/jobs") return { items: [] };
     if (/^\/api\/remix\/jobs\/\d+$/.test(path)) return { id: Number(path.split("/").pop() || 1), project_id: demoRemixProject.id, status: "done", progress: 100, phase_label: "在线演示占位任务", output_path: "" };
     if (path === "/api/remix/replicate/candidates") {
@@ -777,9 +914,88 @@
         })),
       };
     }
+    if (/^\/api\/accounts\/\d+\/channels\/publish-meta$/.test(path)) {
+      return {
+        collections: [
+          { id: "demo_col_1", name: "城市露营 Vlog 合集（示例）", count: 12 },
+          { id: "demo_col_2", name: "手机电影感剪辑教程（示例）", count: 8 },
+        ],
+        capabilities: {
+          collection: true, mp_article: true, red_envelope: true,
+          native_drama: true, mini_drama: true, miniapp: true, finder_drama: null, course: null,
+        },
+        mark_tags: ["无需标注", "含AI生成内容", "内容为虚构剧情，仅供娱乐", "个人观点，仅供参考", "内容包含营销广告"],
+        link_types: [
+          { value: "none", label: "不挂载链接", video_only: false },
+          { value: "native_drama", label: "视频号剧集", video_only: true },
+          { value: "mini_drama", label: "小程序短剧", video_only: true },
+          { value: "miniapp", label: "小程序", video_only: false },
+          { value: "finder_drama", label: "付费合集·剧集", video_only: true },
+          { value: "course", label: "付费合集·课程", video_only: true },
+          { value: "mp_article", label: "公众号文章", video_only: false },
+          { value: "red_envelope", label: "红包封面", video_only: false },
+        ],
+      };
+    }
+    if (path === "/api/collections") {
+      const pf = url.searchParams.get("platform") || "douyin";
+      return [{
+        id: 401, platform: pf, source_type: "keyword", source_name: "城市露营、手机剪辑",
+        keywords: ["城市露营", "手机剪辑"], status: "done", content_count: 2, comment_count: 2,
+        downloaded_count: 2, processed_keyword_count: 2, current_step: "已完成",
+        account_id: platformAccount(pf).id, created_at: iso(3600) + "Z", finished_at: iso(1800) + "Z",
+      }];
+    }
+    if (/^\/api\/collections\/\d+\/contents$/.test(path)) {
+      const pf = url.searchParams.get("platform") || "douyin";
+      const rows = contents(pf).map((c, idx) => ({
+        ...c, job_id: 401, keyword: idx === 0 ? "城市露营" : "手机剪辑",
+        author_name: monitoredName[pf] || "示例创作者", comment_count: 1,
+        source_url: "", local_medias: [], remote_medias: [],
+      }));
+      const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || 20));
+      const total = rows.length, pages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.max(1, Math.min(pages, Number(url.searchParams.get("page") || 1)));
+      return { items: rows.slice((page - 1) * pageSize, page * pageSize), page, page_size: pageSize, total, pages, has_prev: page > 1, has_next: page < pages };
+    }
+    if (/^\/api\/collections\/\d+\/comments$/.test(path)) {
+      const pf = url.searchParams.get("platform") || "douyin";
+      let rows = comments(pf).map((c, idx) => ({
+        ...c, job_id: 401, content_id: 101 + idx, comment_id: `DEMO_CC_${idx + 1}`,
+        user_sec_uid: `DEMO_UID_${idx + 1}`, ip_label: idx === 0 ? "广东" : "上海",
+        reply_to: idx === 1 ? "DEMO_CC_1" : "", source_keyword: idx === 0 ? "城市露营" : "手机剪辑",
+        source_desc: "把普通的一天剪成一段小电影", source_author: monitoredName[pf] || "示例创作者", source_url: "",
+      }));
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const rt = url.searchParams.get("reply_type") || "";
+      if (q) rows = rows.filter(r => `${r.text} ${r.user_nickname} ${r.ip_label}`.toLowerCase().includes(q));
+      if (rt === "top") rows = rows.filter(r => !r.reply_to);
+      if (rt === "reply") rows = rows.filter(r => Boolean(r.reply_to));
+      const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || 20));
+      const total = rows.length, pages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.max(1, Math.min(pages, Number(url.searchParams.get("page") || 1)));
+      return { items: rows.slice((page - 1) * pageSize, page * pageSize), page, page_size: pageSize, total, pages, has_prev: page > 1, has_next: page < pages };
+    }
     if (path === "/api/share-download/history") return shareHistory;
     if (/^\/api\/share-download\/history\/\d+\/preview$/.test(path)) return { media_type: "video", cover_url: "", medias: [] };
-    if (path === "/api/notifications") return [{ id: 91, name: "演示通知渠道", type: "bark", enabled: true, config: {} }];
+    if (path === "/api/notifications/meta") return { channel_types: ["feishu", "dingtalk", "bark", "telegram"], events: demoNotificationEvents };
+    if (path === "/api/notifications/history") return {
+      items: demoNotificationHistory,
+      stats: { total_24h: demoNotificationHistory.length, ok_24h: demoNotificationHistory.filter(r => r.ok).length, failed_24h: demoNotificationHistory.filter(r => !r.ok).length },
+    };
+    if (path === "/api/notifications") return demoNotificationChannels;
+    if (path === "/api/webhooks/meta") return {
+      events: demoWebhookEventsMeta,
+      headers: [
+        { name: "X-CreatorHub-Event", desc: "事件类型，如 publish.completed / account.operation / webhook.test" },
+        { name: "X-CreatorHub-Delivery", desc: "唯一事件投递 ID（可用于接收端幂等去重）" },
+        { name: "X-CreatorHub-Timestamp", desc: "Unix 秒级时间戳" },
+        { name: "X-CreatorHub-Signature-256", desc: "HMAC-SHA256 签名，格式 sha256=<hex(HMAC_SHA256(secret, raw_body))>" },
+      ],
+    };
+    if (path === "/api/webhooks/stats") return { total_24h: 1, delivered_24h: 1, failed_24h: 0, skipped_24h: 0, pending_total: 0, failed_total: 0 };
+    if (path === "/api/webhooks") return demoWebhookSubscriptions;
+    if (path === "/api/webhook-events") return demoWebhookEventLogs;
     if (path === "/api/settings") return {
       download_dir: demoGeneralSettings.download_dir, video_quality: demoGeneralSettings.video_quality,
       download_cover: demoGeneralSettings.download_cover,
@@ -798,7 +1014,19 @@
     if (path === "/api/settings/transport-matrix") return transportMatrix();
     if (path === "/api/hub/summary") return { works: 3, following: 20, fans: 168, dm: 4 };
     if (path === "/api/account-works") return contents(platform).map((item, index) => ({ ...item, id: 201 + index, item_id: item.aweme_id, play_count: 6800 - index * 1200, comment_count: 32 - index * 7, status: "正常" }));
-    if (/^\/api\/account-works\/\d+\/comments$/.test(path)) return comments(platform).map((item) => ({ ...item, user_nickname: item.user_nickname }));
+    if (/^\/api\/account-works\/\d+\/comments$/.test(path)) {
+      let rows = comments(platform).map((item, idx) => ({ ...item, ip_label: idx === 0 ? "广东" : "浙江", reply_to: idx === 1 ? "DEMO_PARENT" : "" }));
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const rt = url.searchParams.get("reply_type") || "";
+      if (q) rows = rows.filter(r => `${r.text} ${r.user_nickname} ${r.ip_label}`.toLowerCase().includes(q));
+      if (rt === "top") rows = rows.filter(r => !r.reply_to);
+      if (rt === "reply") rows = rows.filter(r => Boolean(r.reply_to));
+      if (url.searchParams.get("paginate") !== "true") return rows;
+      const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || 20));
+      const total = rows.length, pages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.max(1, Math.min(pages, Number(url.searchParams.get("page") || 1)));
+      return { items: rows.slice((page - 1) * pageSize, page * pageSize), total, page, page_size: pageSize, pages, has_prev: page > 1, has_next: page < pages, platform };
+    }
     if (path === "/api/follows") return [{ id: 221, nickname: "示例好友", signature: "记录生活与创作", is_mutual: true, is_following: true, uid: "DEMO_UID", sec_uid: "DEMO_SEC_UID", avatar: "" }];
     if (path === "/api/dm/conversations") return [{ conv_id: "DEMO_CONVERSATION", peer_nickname: "示例联系人", peer_avatar: "", last_text: "最近一条消息预览", unread_count: 2, peer_uid: "DEMO_UID", peer_sec_uid: "DEMO_SEC_UID" }];
     if (path === "/api/dm/messages") return [{ id: 231, direction: "in", text: "你好，想了解一下这个功能。", create_time: now - 600 }, { id: 232, direction: "out", text: "你好，这里是在线演示界面。", create_time: now - 420 }];
@@ -1311,6 +1539,12 @@
     if (/^\/api\/accounts\/\d+\/keepalive$/.test(path)) return { ok: true, status: "active", refreshed: false, message: "在线演示：会话状态正常" };
     if (path === "/api/settings/ai-test") return { ok: false, error: "在线演示模式不连接外部大模型接口，请在本地运行后测试" };
     if (path === "/api/settings/ai-migrate-to-channel") return { ok: true, ai_channels: demoAiChannels };
+    if (path === "/api/notifications/test-draft" || /^\/api\/notifications\/history\/\d+\/resend$/.test(path)) {
+      return { ok: true, detail: "在线演示：通知草稿/重发示例成功（真实推送请在本地运行）", latency_ms: 120 };
+    }
+    if (path === "/api/webhooks/test-draft" || /^\/api\/webhooks\/\d+\/test$/.test(path)) {
+      return { ok: true, status_code: 200, detail: "在线演示：Webhook 示例连通", latency_ms: 95, subscription: demoWebhookSubscriptions[0] };
+    }
     if (/\/run-now$/.test(path)) return { ok: true, created: 1, candidates: 1, review: true, new: 1, new_comments: 1 };
     if (/\/sync$/.test(path)) return { ok: true, fetched: 3, added: 1, source: "api" };
     if (/\/test$/.test(path)) return { ok: true, detail: "在线演示" };
@@ -1401,6 +1635,13 @@
       } catch (_) {}
       return new Response(JSON.stringify({ ...demoRemixSettings }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
+    if (method === "PUT" && /^\/api\/remix\/projects\/\d+\/canvas$/.test(url.pathname)) {
+      try {
+        const body = JSON.parse(init && init.body ? init.body : "{}");
+        if (body && body.graph) demoRemixCanvasGraph = body.graph;
+      } catch (_) {}
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
     if (method === "PUT" && /^\/api\/remix\/projects\/\d+$/.test(url.pathname)) {
       try {
         const body = JSON.parse(init && init.body ? init.body : "{}");
@@ -1448,7 +1689,7 @@
       return new Response(JSON.stringify({
         ok: true,
         use_bundled: true,
-        app_version: "0.10.0 (demo)",
+        app_version: "0.11.0 (demo)",
         source: "bundled",
         remote_enabled: false,
         remote_status: "disabled",

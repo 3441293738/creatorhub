@@ -2,6 +2,42 @@
 
 此处记录各版本的用户可见变化；是否已经发布，以 GitHub Releases 中的正式安装包为准。
 
+## [0.11.0]
+
+### 视频二创 AI 生图/生视频、API 无限画布与持久化资产库
+
+- **多厂商 AI 生图 / 生视频统一引擎（`app/remix/mediagen.py`、`app/remix/config.py`、`app/api/remix.py`）**：原生接入即梦 AI 视觉官方（AK/SK V4 签名，免装 SDK）、即梦 / 火山方舟 Seedance（2.0 / 2.5 / 1.5）与 Seedream、MiniMax 海螺视频 H3（768P / 2K、音画同构与多模态参考）及 `image-01`、快手可灵 Kling（纯标准库 HS256 JWT AK/SK 鉴权，兼容单 Bearer 中转），以及 New-API / DMXAPI / AiHubMix / OpenAI Videos 等聚合中转网关；内置 SHA-256 防误扣费缓存、SSE 实时进度推送、自动抽取首帧缩略图与尾帧衔接锚点，并支持服务重启后单点刷新拉取远端已完成视频而免重复扣费。
+- **节点式 API 无限画布工作流（`frontend/matrix/remix-canvas.jsx`、`frontend/matrix/remix-gen-modal.jsx`）**：新增即梦/TapNow 风格的节点式画布编排，支持全局画风总纲、主体/产品参考图、分镜视频生成节点（支持上一镜尾帧衔接下一镜首帧）与合片输出节点拖拽连线，完整实现画布与 `RemixSpec` 分镜工程双向同步、批量分镜生成、AI 提示词优化与全新配置面板交互体验。
+- **持久化角色 / 产品 / 场景资产库与两段式出片（`frontend/matrix/remix-asset-vault-modal.jsx`、`RemixAsset`）**：新增跨工程复用的角色、产品与场景资产库（支持本地上传或 AI 直接生成标准定妆参考图，绑定外貌描述 DNA 与专属音色），可在无限画布中跨镜复用锁定主体一致性，并支持「先出首帧关键帧 → 再图生视频」两段式可控出片。
+
+### AdsPower 指纹浏览器接入与独立页签 / SSE / Windows 断连稳定性加固
+
+- **接入 AdsPower 指纹浏览器并移除比特浏览器（`app/browser/adspower.py`、`app/adspower_settings.py`、`app/api/browser_runtimes.py`）**：在「账号管理 → 浏览器内核」全面切换为 AdsPower Local API 集成，支持配置接口地址、可选 API Key 与空闲自动关闭，一键检测连通、搜索筛选环境列表、免扫码接管导入十一平台账号与多账号托管（自动识别并提示暂不支持 Firefox 内核环境），继续严格遵循不注入指纹 / 不覆写 Emulation / 不回滚 Cookie 三不原则；同步移除旧版比特浏览器模块与配置残留。
+- **独立页签优化、SSE 连接池限流与 Windows 断连防崩（`app/api/progress.py`、`app/api/messages.py`、`app/services/lifecycle.py`）**：优化工作台独立页签交互；为全局实时进度 SSE 流与私信实时 SSE 流新增单客户端并发上限（最多保留 2 条，超额旧流自动 `superseded` 退出），彻底避免浏览器同源 6 连接上限被多标签占满导致常规 API 卡死；在 Windows 下为 `asyncio` Proactor 传输安装安全断连关闭补丁与异常守卫，消除客户端断开引发的 `WinError 10054 / 10053` 刷屏报错与句柄泄漏。
+
+### 全站 Apple HIG + Liquid Glass 视觉与流体弹簧动效体系
+
+- **液态玻璃分层与流体弹簧动效统一推广（`DESIGN.md`、`app/web/appearance.css`、`app/web/workbench.css`、`frontend/ui/motion.js`、`frontend/desktop/style.css`）**：建立项目 `DESIGN.md` 设计规范，将去重框低对比细线、顶部镜面高光、Inset Grouped 分组与 `--spring-sheet` / `--spring-pop` 流体弹簧动效全面覆盖至主工作台、基础控件、抽屉弹窗、AI 助手浮窗及桌面启动中心外壳，同时完整保留十一平台品牌主题色体系，并兼容 `prefers-reduced-motion` 与降低透明度模式。
+- **多视口适配与交互细节打磨**：补齐顶部加载浮条灵动岛定位、全平台 AI 助手选项摘要、概览 7 日趋势图例及 Radix 标签页 / 分段控件 FLIP 滑动指示器；修复多档视口与深浅色模式下的设置标签裁切、风控表格溢出、API 画布 HUD 碰撞与参考操作行拥挤、触控端滞留气泡及悬浮按钮叠放问题，并合并指挥概览页头与快捷栏重复的发布主按钮。
+
+### 视频号发布合集、多类型链接挂载与失败保护
+
+- **视频号合集与扩展链接挂载（`app/platforms/channels/options.py`、`app/platforms/channels/publish.py`、`app/api/platform_tools.py`）**：新增 `/api/accounts/{account_id}/channels/publish-meta` 轻量接口自动获取账号已有合集列表与链接挂载权限；发布面板与矩阵群发新增支持视频号合集选择、视频号剧集 / 小程序短剧 / 小程序 / 付费合集（剧集与课程）/ 公众号文章 / 红包封面链接挂载以及内容标注声明，内置挂载校验与失败保护机制避免漏挂误发；同步移除发布面板旧版实验性文案并补充视频号能力说明。
+
+### 通知渠道与 Webhook 事件中心重构（新增飞书机器人与推送记录）
+
+- **新增飞书机器人通知与全渠道推送记录（`app/notifier/__init__.py`、`app/notification_config.py`、`app/api/notifications.py`）**：正式支持飞书自定义机器人推送（支持交互卡片 `interactive` / 文本 / 富文本、加签密钥、关键词、按告警级别自动切换卡片颜色、@所有人及常见错误码中文诊断）；全通知渠道（飞书 / 钉钉 / Bark / Telegram）统一支持事件订阅筛选、未保存草稿直测、持久化推送历史记录与 24 小时统计、失败记录一键重发与列表分页。
+- **Webhook 事件中心升级（`app/event_center.py`、`frontend/app/11-share-notifications.js`）**：新增 Webhook 事件元数据与签名头文档接口、24 小时投递统计、脱敏自定义请求头与超时配置、草稿与单订阅连通测试、列表分页及历史事件按范围一键清理。
+
+### 全平台采集评论 UI 布局与统一分页、单条视频监控标题修复
+
+- **采集与本账号作品评论展示重构与统一分页（`app/api/collections.py`、`app/api/account_works.py`、`app/services/collections.py`、`frontend/app/12-collections.js`）**：全面优化关键词采集与本账号作品评论弹窗的视觉层次与信息布局，补齐统一后端分页、关键词搜索、主评/子回复筛选、最新/最早/高赞排序及来源作者与原链接展示。
+- **抖音单条视频评论监控标题/头像解析修复与社区二维码更新（`app/engine/comment_watches.py`、`app/browser/fetcher.py`、`app/api/comments.py`）**：修复抖音单条视频评论监控无法解析视频标题与作者头像的问题，补齐多平台占位标题自动识别与回写；同步更新 CreatorHub 交流群 8 二维码。
+
+### 客户端健康检查、内置公告与升级说明
+
+- 同步更新内置系统公告至 `v0.11.0`（`seq=3`）并重新构建前端与桌面端资源；补齐桌面增量更新健康检查对多厂商 AI 生图生视频与无限画布、持久化资产库、视频号发布合集/链接挂载、飞书机器人与 Webhook 事件中心、评论监控占位标题回写、SSE 连接池限流、Windows Proactor 断连守卫及统一评论分页的校验，并完善静态在线预览的相应接口与界面演示兼容；v0.2.0 及以上 Windows 客户端可在启动中心检查更新，请先完成正在运行的任务，安装后手动启动服务。
+
 ## [0.10.0]
 
 ### 比特浏览器外部指纹托管与小红书全链路防风控加固

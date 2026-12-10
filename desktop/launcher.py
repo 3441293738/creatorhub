@@ -267,21 +267,39 @@ def update_health_check() -> int:
             from app.browser.manager import format_browser_launch_error, is_browser_launch_closed_error
             from app.engine import (
                 collection_comments as engine_collection_comments,
+                comment_watches as engine_comment_watches,
                 download_jobs as engine_download_jobs,
                 health_probes as engine_health_probes,
                 target_scans_social as engine_target_scans_social,
             )
-            from app.platforms.channels import open_or_focus_wechat
+            from app.platforms.channels import (
+                CHANNELS_LINK_TYPES,
+                CHANNELS_MARK_TAGS,
+                fetch_channels_publish_meta,
+                normalize_channels_options,
+                open_or_focus_wechat,
+                validate_channels_options,
+            )
             from app.platforms.channels.local_ca import LocalCaManager
             from app.platforms.channels.system_proxy import _sanitize_previous_for_self_chain
             from app.browser.human_interaction import HumanInteractionEngine
-            from app.services import collections as collections_service, login_sessions, session_keepalive, thumb_cache
+            from app.services import (
+                collections as collections_service,
+                lifecycle as lifecycle_service,
+                login_sessions,
+                session_keepalive,
+                thumb_cache,
+            )
             from app import (
                 ai_copywriting,
                 announcements as app_announcements,
                 adspower_settings,
                 douyin_cli_settings,
+                event_center,
                 media_tools,
+                models as app_models,
+                notification_config,
+                notifier as app_notifier,
                 pacing,
                 reporting,
                 risk,
@@ -303,6 +321,7 @@ def update_health_check() -> int:
                 compilers as remix_compilers,
                 config as remix_config,
                 director as remix_director,
+                mediagen as remix_mediagen,
                 overlay as remix_overlay,
                 pipeline as remix_pipeline,
                 probe as remix_probe,
@@ -314,11 +333,15 @@ def update_health_check() -> int:
             )
             from app.agent import mcp_server as agent_mcp_server, tools as agent_tools
             from app.api import (
+                account_works as api_account_works,
                 announcements as api_announcements,
                 browser_runtimes as api_browser_runtimes,
                 diagnostics as api_diagnostics,
                 douyin_cli as api_douyin_cli,
                 matrix as api_matrix,
+                messages as api_messages,
+                notifications as api_notifications,
+                platform_tools as api_platform_tools,
                 progress as api_progress,
                 remix as api_remix,
                 task_queue as api_task_queue,
@@ -349,25 +372,30 @@ def update_health_check() -> int:
             assert fingerprint_runtime_compat("150.0.7871.186").get("auto_disable_spoofing") == ("canvas",)
             assert ADSPOWER_BACKEND == "adspower" and AdsPowerClient and AdsPowerCdpBackend and adspower_settings.get_adspower_config and adspower_settings.public_adspower_config
             assert webrtc_disable_script and windowing.send_window_to_back and fetch_ks_creator_profile and _goto_login_page and _sanitize_previous_for_self_chain and media_tools.prepared_cover_file and media_tools.cover_to_data_uri
-            assert format_browser_launch_error and is_browser_launch_closed_error and engine_health_probes.HealthProbeMixin._keepalive_failure_backoff_until and collections_service._collection_verify_url
-            assert engine_download_jobs.MediaDownloadMixin.cancel_content_download and engine_collection_comments.CollectionCommentsMixin.cancel_collection_download and engine_target_scans_social.SocialTargetScanMixin._enrich_youtube_awemes and engine_target_scans_social.SocialTargetScanMixin._persist_social_records
-            assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account
-            assert api_browser_runtimes.get_adspower_browser_config and api_browser_runtimes.list_adspower_profiles and api_browser_runtimes.import_account_from_adspower and api_task_queue.batch_delete_tasks and api_task_queue.task_queue_clear_stats and api_task_queue.clear_task_queue
-            assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_announcements.router and app_announcements.build_announcements_response and app_announcements.BUNDLED_ANNOUNCEMENTS_PATH.is_file() and api_matrix and api_matrix.delete_media_hub_items and api_progress and api_transcripts and api_transcripts.cleanup_transcript_local_files and api_remix.router
+            assert format_browser_launch_error and is_browser_launch_closed_error and engine_health_probes.HealthProbeMixin._keepalive_failure_backoff_until and collections_service._collection_verify_url and collections_service._collection_content_url and collections_service._collection_comment_ordering and collections_service._collection_comment_query
+            assert engine_download_jobs.MediaDownloadMixin.cancel_content_download and engine_collection_comments.CollectionCommentsMixin.cancel_collection_download and engine_target_scans_social.SocialTargetScanMixin._enrich_youtube_awemes and engine_target_scans_social.SocialTargetScanMixin._persist_social_records and engine_comment_watches.is_placeholder_watch_title and engine_comment_watches.format_douyin_video_watch_meta and engine_comment_watches.douyin_video_author_payload
+            assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account and lifecycle_service._install_win32_proactor_disconnect_fix
+            assert api_browser_runtimes.get_adspower_browser_config and api_browser_runtimes.list_adspower_profiles and api_browser_runtimes.import_account_from_adspower and api_task_queue.batch_delete_tasks and api_task_queue.task_queue_clear_stats and api_task_queue.clear_task_queue and api_account_works.list_work_comments
+            assert CHANNELS_LINK_TYPES and CHANNELS_MARK_TAGS and normalize_channels_options and validate_channels_options and fetch_channels_publish_meta and api_platform_tools.get_channels_publish_meta
+            assert "feishu" in app_notifier.CHANNEL_TYPES and app_notifier.record_delivery and app_notifier.send_one and notification_config.NOTIFICATION_EVENTS and notification_config.validate_channel_config and notification_config.config_summary_tags and event_center.WEBHOOK_EVENTS and event_center.merge_and_validate_headers and event_center.test_webhook_subscription
+            assert api_notifications.notification_meta and api_notifications.list_notification_history and api_notifications.webhook_meta and api_notifications.webhook_stats and api_notifications.test_draft_webhook and app_models.NotificationDeliveryLog and app_models.RemixGenTask and app_models.RemixAsset
+            assert api_progress._register_progress_stream and api_progress._MAX_PROGRESS_STREAMS_PER_CLIENT >= 2 and api_messages._register_dm_stream and api_messages._MAX_DM_STREAMS_PER_CLIENT >= 2
+            assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_announcements.router and app_announcements.build_announcements_response and app_announcements.BUNDLED_ANNOUNCEMENTS_PATH.is_file() and api_matrix and api_matrix.delete_media_hub_items and api_progress and api_transcripts and api_transcripts.cleanup_transcript_local_files and api_remix.router and api_remix.submit_mediagen_task_endpoint and api_remix.get_project_canvas_endpoint and api_remix.list_remix_assets_endpoint and api_remix.generate_asset_image_endpoint
             assert transcript_config.public_transcript_settings and transcript_config.classify_model_id and transcript_media_prep.probe_media_streams and transcript_asr.test_asr_connection and transcript_analyzer.analyze_transcript and transcript_export.build_transcripts_workbook and transcript_pipeline.recover_interrupted_transcripts
-            assert remix_config.all_recipes and remix_schema.RemixPatch and remix_probe.select_video_encoder and remix_probe.detect_ffmpeg_filters and remix_probe.ffmpeg_supports_filter and remix_overlay.render_frame_chrome_png and remix_overlay.render_subtitle_overlay_concat and remix_subtitle.export_spec_to_srt and remix_subtitle.build_subtitle_cue_items and remix_tts.enroll_custom_voice_sample and remix_tts.delete_cloud_custom_voice and remix_director.generate_spec_with_director and remix_replicate.generate_replication_plan and remix_toolkit.analyze_highlight_chapters and remix_pipeline.enqueue_render_job
+            assert remix_config.all_recipes and remix_config.MEDIAGEN_PROVIDER_PRESETS and remix_config.MediaGenChannel and remix_config.resolve_runtime_mediagen_channel and remix_config.serialize_public_mediagen_channel and remix_schema.RemixPatch and remix_probe.select_video_encoder and remix_probe.detect_ffmpeg_filters and remix_probe.ffmpeg_supports_filter and remix_overlay.render_frame_chrome_png and remix_overlay.render_subtitle_overlay_concat and remix_subtitle.export_spec_to_srt and remix_subtitle.build_subtitle_cue_items and remix_tts.enroll_custom_voice_sample and remix_tts.delete_cloud_custom_voice and remix_director.generate_spec_with_director and remix_replicate.generate_replication_plan and remix_toolkit.analyze_highlight_chapters and remix_pipeline.enqueue_render_job
+            assert remix_mediagen.test_mediagen_channel and remix_mediagen.enqueue_mediagen_task and remix_mediagen.optimize_mediagen_prompt and remix_mediagen.build_default_canvas_graph_from_spec and remix_mediagen.sync_canvas_graph_to_spec and remix_mediagen.list_remix_assets and remix_mediagen.create_remix_asset and remix_mediagen.build_asset_portrait_prompt
             assert remix_compilers.FFmpegVideoCompiler and remix_compilers.JianyingDraftCompiler and remix_compilers.CarouselCompiler and remix_compilers.MatrixVariantCompiler
             assert agent_tools.list_media_transcripts and agent_tools.get_media_transcript and "list_media_transcripts" in agent_mcp_server.ALLOWED_TOOLS
             assert websockets.asyncio.client and Controller and ShellServer and SHELL_ASSET_TYPES.get("app.css") and webview
             assert httpx and socksio and Path(certifi.where()).is_file() and build_ssl_context().cert_store_stats().get("x509_ca", 0) > 0
             assert yt_dlp and yt_dlp_ejs_solver.core() and yt_dlp_ejs_solver.lib()
             assert render_brand_icon(32).size == (32, 32)
-            for web_asset in ("index.html", "app.js", "engine-settings.js", "workbench.js", "workbench.css", "agent.css"):
+            for web_asset in ("index.html", "app.js", "appearance.js", "appearance.css", "engine-settings.js", "workbench.js", "workbench.css", "agent.css"):
                 assert (WEB_DIR / web_asset).is_file(), web_asset
             assert (channels_js / "finder_proxy_bridge.js").is_file()
             assert (channels_js / "finder_native_protocol.js").is_file()
             assert (channels_js / "finder_protocol_browser_bootstrap.js").is_file()
-            for name in ("desktop/web/app.js", "desktop/web/index.html", "config.example.yaml", "LICENSE"):
+            for name in ("desktop/web/app.js", "desktop/web/app.css", "desktop/web/index.html", "config.example.yaml", "LICENSE"):
                 assert (resources() / name).is_file(), name
             assert all(Path(path).is_file() for path in compute_driver_executable())
             assert Path(get_ffmpeg_exe()).is_file()
