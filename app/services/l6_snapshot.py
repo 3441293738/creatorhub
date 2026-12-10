@@ -22,6 +22,117 @@ def _rows(session, sql: str, params: dict | None = None) -> list[dict]:
     return [dict(row) for row in session.execute(text(sql), params or {}).mappings()]
 
 
+def _json_value(value: str, fallback):
+    try:
+        return json.loads(value or "")
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _json_dict(value: str) -> dict:
+    parsed = _json_value(value, {})
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _json_list(value: str) -> list:
+    parsed = _json_value(value, [])
+    return parsed if isinstance(parsed, list) else []
+
+
+def _read_json_object(path: Path) -> dict | None:
+    try:
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            return None
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _rsi_data_dir(session) -> Path:
+    override = os.environ.get("WANGPO_RSI_DATA_DIR")
+    if override:
+        return Path(override).expanduser()
+    row = session.execute(text("PRAGMA database_list")).mappings().first()
+    filename = str(row["file"] or "") if row is not None else ""
+    if filename:
+        return Path(filename).resolve().parent / "rsi"
+    return Path("data/rsi")
+
+
+def _rsi_snapshot(session) -> dict:
+    empty = {
+        "available": False,
+        "policy_revision": 0,
+        "active_cooling_count": 0,
+        "winner_count": 0,
+        "amplification_task_count": 0,
+        "cooling_set": [],
+        "top_roi_works": [],
+        "amplification_tasks": [],
+        "latest_cycle": None,
+        "schedule": {"nightly_review": "21:00", "morning_brief": "09:30", "timezone": "Asia/Shanghai"},
+        "external_execution": "disabled",
+        "requires_review": True,
+    }
+    has_policy_table = session.execute(text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rsi_policy'")).first()
+    if not has_policy_table:
+        return empty
+    policies = _rows(session, "SELECT * FROM rsi_policy ORDER BY active DESC, id LIMIT 1")
+    if not policies:
+        return empty
+    policy = policies[0]
+    values = {key: _json_dict(policy[key + "_json"]) for key in ("targets", "constraints", "scoring")}
+    values.update({key: _json_list(policy[key + "_json"]) for key in ("candidate_actions", "cooling_set", "top_roi_works", "amplification_tasks")})
+    latest_cycle = None
+    has_cycle_table = session.execute(text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rsi_cycle_log'")).first()
+    if has_cycle_table:
+        cycles = _rows(session, "SELECT * FROM rsi_cycle_log WHERE policy_id = :policy_id ORDER BY id DESC LIMIT 1", {"policy_id": policy["id"]})
+        if cycles:
+            cycle = cycles[0]
+            latest_cycle = {
+                "id": int(cycle["id"]),
+                "trigger_kind": cycle["trigger_kind"],
+                "schedule_key": cycle["schedule_key"],
+                "triggered_at": cycle["triggered_at"],
+                "status": cycle["status"],
+                "dry_run": bool(cycle["dry_run"]),
+                "result": _json_dict(cycle["result_json"]),
+                "learning_delta": _json_dict(cycle["learning_delta_json"]),
+            }
+    directory = _rsi_data_dir(session)
+    return {
+        **empty,
+        "available": True,
+        "policy_key": policy["policy_key"],
+        "policy_revision": int(policy["revision"]),
+        "active": bool(policy["active"]),
+        "roi_threshold": float(policy["roi_threshold"]),
+        "engagement_baseline": float(policy["engagement_baseline"]),
+        "dispatch_boost": float(policy["dispatch_boost"]),
+        "last_reviewed_at": policy["last_reviewed_at"],
+        "active_cooling_count": len(values["cooling_set"]),
+        "winner_count": len(values["top_roi_works"]),
+        "amplification_task_count": len(values["amplification_tasks"]),
+        **values,
+        "latest_cycle": latest_cycle,
+        "tomorrow_strategy": _read_json_object(directory / "tomorrow_strategy.json"),
+        "morning_brief": _read_json_object(directory / "morning_brief.json"),
+    }
+
+
+def _rsi_contract(data: dict) -> dict:
+    return {
+        "available": bool(data.get("available")),
+        "policy_revision": int(data.get("policy_revision", 0) or 0),
+        "active_cooling_count": int(data.get("active_cooling_count", 0) or 0),
+        "winner_count": int(data.get("winner_count", 0) or 0),
+        "amplification_task_count": int(data.get("amplification_task_count", 0) or 0),
+        "external_execution": "disabled",
+        "requires_review": True,
+    }
+
+
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -236,6 +347,7 @@ def build_l6_snapshot(session, *, window_days: int = 7, region: str = "all", dai
         "l1_top_signals": signals, "l4_pending_drafts": inbox, "l4_pending_count": len(inbox),
         "analytics_7d": analytics, "growth": growth,
         "goals_progress": growth["goals_progress"], "roi_summary": growth["roi_summary"],
+        "rsi": _rsi_snapshot(session),
     }
 
 
@@ -248,6 +360,7 @@ def snapshot_contract(snapshot: dict) -> dict:
         "analytics": {key: {name: snapshot["analytics_7d"]["battle_regions"][key]["totals"][name] for name in ("posts", "impressions", "engagements", "clicks")} for key in ("cn", "en")},
         "legacy_totals": {name: snapshot["analytics_7d"]["legacy_battle"]["totals"][name] for name in ("posts", "impressions", "engagements", "clicks")},
         "growth": growth_contract(snapshot["growth"]),
+        "rsi": _rsi_contract(snapshot.get("rsi") or {}),
     }
 
 
