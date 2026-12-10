@@ -1,4 +1,5 @@
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
@@ -10,7 +11,7 @@ from app.models import (
     RsiCycleLog, RsiPolicy, WorkMetricsSnapshot, WpApiSpendLedger,
 )
 from app.services.rsi_cycle_log import nightly_review, run_due
-from app.services.rsi_policy import morning_brief
+from app.services.rsi_policy import morning_brief, rsi_data_dir
 
 
 def client():
@@ -178,3 +179,31 @@ def test_nightly_review_to_morning_brief_is_idempotent(tmp_path, monkeypatch):
         cycles = session.exec(select(RsiCycleLog)).all()
         assert len(cycles) == 2
         assert {item.trigger_kind for item in cycles} == {"nightly", "morning"}
+
+
+def test_rsi_data_dir_without_file_database_uses_writable_user_home(tmp_path, monkeypatch):
+    monkeypatch.delenv("WANGPO_RSI_DATA_DIR", raising=False)
+    user_home = tmp_path / "user-home"
+    bundle = tmp_path / "frozen-bundle"
+    monkeypatch.setenv("WANGPOHUB_HOME", str(user_home))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    init_db(":memory:")
+    with get_session() as session:
+        assert rsi_data_dir(session) == user_home / "data" / "rsi"
+    assert rsi_data_dir() == user_home / "data" / "rsi"
+    assert not rsi_data_dir().is_relative_to(bundle)
+
+
+def test_playbook_prefers_frozen_resource(tmp_path, monkeypatch):
+    frozen = tmp_path / "frozen-resources"
+    frozen.mkdir()
+    (frozen / "RSI-PLAYBOOK.md").write_text(
+        "# 冻结包 RSI 手册\n\n连续 3 篇低表现作品进入冷却，09:30 生成交接。\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "_MEIPASS", str(frozen), raising=False)
+    response = client().get("/api/l5/rsi/playbook")
+    assert response.status_code == 200, response.text
+    assert "冻结包 RSI 手册" in response.text
+    assert "连续 3 篇" in response.text and "09:30" in response.text

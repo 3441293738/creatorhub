@@ -10,6 +10,7 @@ from pathlib import Path
 from sqlalchemy import text
 
 from app.services.growth_core import contract as growth_contract
+from app.services.rsi_policy import rsi_data_dir
 
 PENDING_STATES = ("SCHEDULED", "RETRY_WAIT", "LEASED", "SUBMITTING")
 ATTENTION_STATES = ("FAILED", "FAILED_BUDGET", "AUTH_PAUSED", "UNCERTAIN")
@@ -47,17 +48,6 @@ def _read_json_object(path: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
-
-
-def _rsi_data_dir(session) -> Path:
-    override = os.environ.get("WANGPO_RSI_DATA_DIR")
-    if override:
-        return Path(override).expanduser()
-    row = session.execute(text("PRAGMA database_list")).mappings().first()
-    filename = str(row["file"] or "") if row is not None else ""
-    if filename:
-        return Path(filename).resolve().parent / "rsi"
-    return Path("data/rsi")
 
 
 def _rsi_snapshot(session) -> dict:
@@ -100,7 +90,7 @@ def _rsi_snapshot(session) -> dict:
                 "result": _json_dict(cycle["result_json"]),
                 "learning_delta": _json_dict(cycle["learning_delta_json"]),
             }
-    directory = _rsi_data_dir(session)
+    directory = rsi_data_dir(session)
     return {
         **empty,
         "available": True,

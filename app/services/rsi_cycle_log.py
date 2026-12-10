@@ -87,7 +87,7 @@ def nightly_review(session, *, output_dir: Path | None = None, now: datetime | N
     local_date = current.astimezone(LOCAL_TZ).date().isoformat()
     schedule_key = f"nightly:{local_date}"
     existing = session.exec(select(RsiCycleLog).where(RsiCycleLog.schedule_key == schedule_key)).first()
-    directory = output_dir or rsi_data_dir()
+    directory = output_dir or rsi_data_dir(session)
     strategy_path = directory / "tomorrow_strategy.json"
     if existing is not None and strategy_path.is_file():
         from app.services.rsi_policy import read_json_file

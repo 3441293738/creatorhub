@@ -40,8 +40,17 @@ def _privacy_scan(value: Any) -> None:
         raise ValueError("RSI 策略不得包含 PII、凭据或本机私有路径")
 
 
-def rsi_data_dir() -> Path:
-    return Path(os.environ.get("WANGPO_RSI_DATA_DIR") or Path(__file__).resolve().parents[2] / "data" / "rsi")
+def rsi_data_dir(session=None) -> Path:
+    override = os.environ.get("WANGPO_RSI_DATA_DIR")
+    if override:
+        return Path(override).expanduser()
+    if session is not None:
+        row = session.execute(text("PRAGMA database_list")).mappings().first()
+        filename = str(row["file"] or "") if row is not None else ""
+        if filename:
+            return Path(filename).resolve().parent / "rsi"
+    from desktop.platform_support import default_home
+    return default_home() / "data" / "rsi"
 
 
 def atomic_json_write(path: Path, payload: dict) -> None:
@@ -302,8 +311,8 @@ def cycle_dict(cycle: RsiCycleLog) -> dict:
 def rsi_state(session) -> dict:
     policy = ensure_default_policy(session)
     cycles = session.exec(select(RsiCycleLog).where(RsiCycleLog.policy_id == policy.id).order_by(RsiCycleLog.id.desc()).limit(12)).all()
-    strategy = read_json_file(rsi_data_dir() / "tomorrow_strategy.json")
-    brief = read_json_file(rsi_data_dir() / "morning_brief.json")
+    strategy = read_json_file(rsi_data_dir(session) / "tomorrow_strategy.json")
+    brief = read_json_file(rsi_data_dir(session) / "morning_brief.json")
     return {
         "ok": True, "policy": policy_dict(policy), "recent_cycles": [cycle_dict(item) for item in cycles],
         "tomorrow_strategy": strategy, "morning_brief": brief,
@@ -320,7 +329,7 @@ def rsi_state(session) -> dict:
 
 def morning_brief(session, *, output_dir: Path | None = None, now: datetime | None = None) -> dict:
     current = (now or utc_now()).astimezone(timezone.utc)
-    directory = output_dir or rsi_data_dir()
+    directory = output_dir or rsi_data_dir(session)
     strategy = read_json_file(directory / "tomorrow_strategy.json")
     if strategy is None:
         return {"ok": False, "status": "missing_strategy", "brief": None}

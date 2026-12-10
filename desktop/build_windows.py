@@ -54,6 +54,7 @@ def main():
         raise SystemExit("Build the desktop renderer first: npm run build:desktop")
     for source, destination in ((ROOT / "config.example.yaml", "."),
                                 (ROOT / "LICENSE", "."),
+                                (ROOT / "RSI-PLAYBOOK.md", "."),
                                 node_module_data(ROOT),
                                 (helper, "desktop"),
                                 (ROOT / "desktop" / "languages" / "ChineseSimplified-LICENSE.txt", "desktop/licenses"),

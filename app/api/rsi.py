@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,7 +16,12 @@ from app.services.rsi_cycle_log import run_rsi_cycle
 from app.services.rsi_policy import PolicyIn, policy_dict, rsi_state, upsert_policy
 
 router = APIRouter()
-PLAYBOOK_PATH = Path(__file__).resolve().parents[2] / "RSI-PLAYBOOK.md"
+
+
+def playbook_path() -> Path:
+    repository_root = Path(__file__).resolve().parents[2]
+    bundled = Path(getattr(sys, "_MEIPASS", repository_root)) / "RSI-PLAYBOOK.md"
+    return bundled if bundled.is_file() else repository_root / "RSI-PLAYBOOK.md"
 
 
 class CycleIn(BaseModel):
@@ -107,6 +113,7 @@ def save_rsi_policy(body: PolicyIn, request: Request):
 
 @router.get("/api/l5/rsi/playbook", response_class=HTMLResponse)
 def get_rsi_playbook():
-    if not PLAYBOOK_PATH.is_file():
+    path = playbook_path()
+    if not path.is_file():
         raise HTTPException(404, "RSI-PLAYBOOK.md 不存在")
-    return HTMLResponse(render_playbook(PLAYBOOK_PATH.read_text(encoding="utf-8")))
+    return HTMLResponse(render_playbook(path.read_text(encoding="utf-8")))

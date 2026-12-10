@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -11,9 +12,11 @@ from app.models import (
     CommentTask, ContentAsset, ContentVariant, DispatchJob, DouyinAccount,
     SignalItem, SignalPool, WorkMetricsSnapshot, WpApiSpendLedger,
 )
+from app.services import rsi_policy
 from app.services.l6_snapshot import (
     build_l6_snapshot, render_daily_markdown, render_l6_html, snapshot_contract,
 )
+from app.services.rsi_cycle_log import nightly_review
 
 
 def _seed(session, now):
@@ -79,6 +82,56 @@ def test_l6_snapshot_matches_real_autopilot_dashboard(tmp_path, monkeypatch):
     assert snapshot_contract(hub)["spend_today_usd"] == 0.045
     assert snapshot_contract(hub)["analytics"]["cn"]["impressions"] == 200
     assert snapshot_contract(hub)["legacy_totals"] == {"posts": 2, "impressions": 600, "engagements": 72, "clicks": 8}
+
+
+def test_rsi_strategy_uses_physical_database_across_repositories(tmp_path, monkeypatch):
+    monkeypatch.delenv("WANGPO_RSI_DATA_DIR", raising=False)
+    monkeypatch.setenv("WANGPO_PAUSE_SENTINEL", str(tmp_path / "not-paused"))
+    hub_db = (tmp_path / "hub_db").resolve()
+    work_dir = tmp_path / "work_dir"
+    code_root = tmp_path / "checkout"
+    hub_db.mkdir()
+    work_dir.mkdir()
+    physical_db = hub_db / "creatorhub.db"
+    linked_db = work_dir / "creatorhub.db"
+    linked_db.symlink_to(physical_db)
+    monkeypatch.setattr(rsi_policy, "__file__", str(code_root / "app/services/rsi_policy.py"))
+    init_db(str(linked_db))
+    night = datetime.now(timezone.utc).replace(microsecond=0)
+    with get_session() as session:
+        reviewed = nightly_review(session, now=night)
+        assert reviewed["status"] == "reviewed"
+        strategy = reviewed["strategy"]
+        strategy_path = hub_db / "rsi" / "tomorrow_strategy.json"
+        assert rsi_policy.rsi_data_dir(session) == hub_db / "rsi"
+        assert strategy_path.is_file()
+        assert json.loads(strategy_path.read_text(encoding="utf-8")) == strategy
+        assert not (work_dir / "rsi" / "tomorrow_strategy.json").exists()
+        assert not (work_dir / "data/rsi/tomorrow_strategy.json").exists()
+        assert not (code_root / "data/rsi/tomorrow_strategy.json").exists()
+        assert rsi_policy.rsi_state(session)["tomorrow_strategy"] == strategy
+        hub = build_l6_snapshot(session, now=night, sentinel_path=tmp_path / "not-paused")
+        assert hub["rsi"]["tomorrow_strategy"] == strategy
+
+    sys.path.insert(0, str(_autopilot_source()))
+    from wangpo import db as autopilot_db
+    from wangpo.l6_contract import dashboard_contract
+    from wangpo.rsi import morning_handoff
+    from wangpo.visuals.dashboard import build_dashboard_data
+    conn = autopilot_db.connect(linked_db)
+    try:
+        autopilot = build_dashboard_data(conn)
+        available_at = datetime.fromisoformat(strategy["available_at"].replace("Z", "+00:00"))
+        handoff = morning_handoff(conn, now=available_at)
+    finally:
+        conn.close()
+    assert autopilot["rsi"]["tomorrow_strategy"] == strategy
+    assert handoff["status"] == "ready"
+    assert handoff["strategy_date"] == strategy["strategy_date"]
+    assert handoff["policy_revision"] == strategy["policy_revision"]
+    assert handoff["cooling_set"] == strategy["cooling_set"]
+    assert handoff["amplification_tasks"] == strategy["amplification_tasks"]
+    assert snapshot_contract(hub) == dashboard_contract(autopilot)
 
 
 def test_l6_http_rendering_is_zero_script(tmp_path, monkeypatch):
