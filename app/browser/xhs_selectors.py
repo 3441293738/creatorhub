@@ -88,6 +88,7 @@ SELECTOR_GROUPS: Mapping[str, tuple[SelectorCandidate, ...]] = MappingProxyType(
         _text("publish_note_text", "发布笔记"),
     ),
     "publish.draft": (
+        _css("publish_draft_web_component", 'xhs-publish-btn[is-save-draft="true"], xhs-publish-btn, rednote-publish-btn'),
         _css("publish_draft_leave_btn", 'button:has-text("暂存离开")'),
         _css("publish_draft_save_btn", 'button:has-text("存草稿")'),
         _css("publish_draft_save2_btn", 'button:has-text("保存草稿")'),

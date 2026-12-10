@@ -114,11 +114,11 @@ def wechat_mp_setting_url(token: str) -> str:
 
 def wechat_mp_draft_url(token: str = "") -> str:
     suffix = f"&token={token}" if token else ""
-    return f"https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_list&action=list{suffix}&lang=zh_CN"
+    return f"https://mp.weixin.qq.com/cgi-bin/appmsg?begin=0&count=10&type=77&action=list_card{suffix}&lang=zh_CN"
 
 
 def wechat_mp_compose_url(token: str) -> str:
-    return f"https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&token={token}&lang=zh_CN&type=10"
+    return f"https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit&isNew=1&type=77&createType=8&token={token}&lang=zh_CN"
 
 
 async def interactive_wechat_mp_login(

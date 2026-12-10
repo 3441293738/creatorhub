@@ -13,6 +13,7 @@ from app.main import app
 from app.models import DouyinAccount, PublishTask
 from app.platforms.douyin import publish as douyin_publish
 from app.platforms.wechat_mp import publish as wechat_publish
+from app.platforms.wechat_mp.login import wechat_mp_compose_url, wechat_mp_draft_url
 
 
 def with_loopback_peer(application):
@@ -332,7 +333,7 @@ def test_wechat_composer_uses_visible_title_body_and_meta_select_all(tmp_path, m
 
     assert ok is True, (error, page.insertions, page.presses)
     assert error == ""
-    assert "appmsg_list" in result_url
+    assert "action=list_card" in result_url
     assert page.insertions == [("title-prosemirror", "公开测试标题"), ("body-prosemirror", "公开测试正文")]
     assert page.presses.count("Meta+A") == 2
     assert page.presses.count("Escape") >= 1
@@ -490,7 +491,7 @@ def test_wechat_autosave_change_is_a_valid_draft_receipt(tmp_path, monkeypatch):
 
     assert ok is True
     assert error == ""
-    assert "appmsg_list" in result_url
+    assert "action=list_card" in result_url
 
 
 def test_wechat_missing_cover_error_is_returned_promptly(tmp_path, monkeypatch):
@@ -513,3 +514,95 @@ def test_wechat_missing_cover_error_is_returned_promptly(tmp_path, monkeypatch):
     assert result_url == ""
     assert error.startswith("write_uncertain:")
     assert "请上传封面后再保存草稿" in error
+
+
+def test_wechat_create_type_8_editor_and_draft_urls():
+    editor_url = wechat_mp_compose_url("123456")
+    draft_url = wechat_mp_draft_url("123456")
+
+    assert "appmsg_edit_v2" in editor_url
+    assert "createType=8" in editor_url
+    assert "type=77" in editor_url
+    assert "token=123456" in editor_url
+    assert "begin=0&count=10&type=77&action=list_card" in draft_url
+    assert "token=123456" in draft_url
+
+
+def test_wechat_operate_appmsg_response_confirms_draft(tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(b"png-for-isolated-test")
+    manager = receipt_manager()
+    page = manager.context.page
+    listeners = {}
+
+    def on(event, callback):
+        listeners[event] = callback
+
+    def remove_listener(event, callback):
+        listeners.pop(event, None)
+
+    page.on = on
+    page.remove_listener = remove_listener
+    response = SimpleNamespace(
+        url="https://mp.weixin.qq.com/cgi-bin/operate_appmsg",
+        status=200,
+        request=SimpleNamespace(method="POST"),
+        json=AsyncMock(return_value={"base_resp": {"ret": 0}, "appMsgId": "public-draft-id"}),
+    )
+
+    async def click(locator, **kwargs):
+        page.active = locator.name
+        if locator.name == "save":
+            await listeners["response"](response)
+
+    monkeypatch.setattr(wechat_publish.DEFAULT_HUMAN_ENGINE, "click_locator", click)
+    monkeypatch.setattr(wechat_publish, "human_wait", AsyncMock())
+
+    ok, result_url, error = asyncio.run(wechat_publish.publish_wechat_mp(
+        manager, object(), "", "images", "公开测试标题", "公开测试正文", [image],
+    ))
+
+    assert ok is True
+    assert error == ""
+    assert "action=list_card" in result_url
+    assert listeners == {}
+
+
+def test_wechat_visible_save_success_receipt(tmp_path, monkeypatch):
+    image = tmp_path / "image.png"
+    image.write_bytes(b"png-for-isolated-test")
+    manager = receipt_manager()
+    page = manager.context.page
+    success = MpElement("save-success")
+    success.text = "已保存"
+    original_locator = page.locator
+
+    def locator(selector):
+        if selector == "#js_save_success":
+            return MpCollection([success])
+        return original_locator(selector)
+
+    page.locator = locator
+
+    async def click(locator, **kwargs):
+        page.active = locator.name
+
+    monkeypatch.setattr(wechat_publish.DEFAULT_HUMAN_ENGINE, "click_locator", click)
+    monkeypatch.setattr(wechat_publish, "human_wait", AsyncMock())
+
+    ok, result_url, error = asyncio.run(wechat_publish.publish_wechat_mp(
+        manager, object(), "", "images", "公开测试标题", "公开测试正文", [image],
+    ))
+
+    assert ok is True
+    assert error == ""
+    assert "action=list_card" in result_url
+
+
+def test_wechat_autosave_text_is_not_an_error():
+    page = ReceiptPage("自动保存")
+
+    assert asyncio.run(wechat_publish._draft_error_text(page)) == ""
+
+    page.error_node.text = "请上传封面后再保存草稿"
+    assert "请上传封面" in asyncio.run(wechat_publish._draft_error_text(page))

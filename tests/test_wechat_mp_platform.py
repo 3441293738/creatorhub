@@ -269,7 +269,7 @@ def test_publish_validation_and_no_mass_send(tmp_path):
     assert ok is False
     assert url == ""
     assert "仅支持保存为草稿" in error
-    assert "appmsg_list" in wechat_mp_draft_url("123456")
+    assert "action=list_card" in wechat_mp_draft_url("123456")
 
 
 def test_publish_route_forces_platform_draft(isolated_db, client, tmp_path):
@@ -412,7 +412,7 @@ def test_mocked_composer_only_clicks_save_draft_once(tmp_path, monkeypatch):
 
     assert ok is True
     assert error == ""
-    assert "appmsg_list" in result_url
+    assert "action=list_card" in result_url
     assert submitted == [True]
     assert len(clicks) == 1
     assert ("textarea", "公开测试标题") in saved_values
@@ -490,7 +490,7 @@ def test_composer_without_token_visits_home_before_editor(tmp_path, monkeypatch)
     assert error == ""
     assert visited == [MP_HOME_URL, wechat_mp_compose_url("123456")]
     assert all("token=&" not in url for url in visited)
-    assert "appmsg_list" in result_url
+    assert "action=list_card" in result_url
 
 
 def test_wechat_profile_rejects_template_avatar_urls():

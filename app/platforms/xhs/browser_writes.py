@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import math
 import random
+import re
 import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass
@@ -69,7 +70,7 @@ def _node_text(node: dict) -> str:
     return value + "".join(_node_text(child) for child in _node_children(node))
 
 
-def _find_publish_component_button(root: dict) -> dict | None:
+def _find_publish_component_button(root: dict, *, save_as_draft: bool = False) -> dict | None:
     """Return the real button even when it lives in a closed shadow root."""
     hosts: list[dict] = []
 
@@ -100,6 +101,15 @@ def _find_publish_component_button(root: dict) -> dict | None:
             button for button in buttons
             if "disabled" not in _node_attributes(button)
         ] or buttons
+        if save_as_draft:
+            for button in enabled:
+                text = _node_text(button).strip().lower()
+                classes = _node_attributes(button).get("class", "").lower()
+                if any(marker in text for marker in ("暂存", "草稿", "draft", "save")):
+                    return button
+                if "white" in classes and "bg-red" not in classes and not any(marker in text for marker in ("发布", "publish")):
+                    return button
+            return None
         for button in enabled:
             txt_low = _node_text(button).strip().lower()
             if "发布" in txt_low or "publish" in txt_low or "post" in txt_low:
@@ -145,15 +155,17 @@ def _sample_quad_point(
     return round(px, 2), round(py, 2)
 
 
-async def _click_closed_shadow_publish_button(page: Any) -> None:
+async def _click_closed_shadow_publish_button(page: Any, *, save_as_draft: bool = False) -> None:
     """Dispatch one trusted human-curved click to the closed-shadow publish button."""
     session = await page.context.new_cdp_session(page)
     try:
         await session.send("DOM.enable")
         document = await session.send(
             "DOM.getDocument", {"depth": -1, "pierce": True})
-        button = _find_publish_component_button(document.get("root") or {})
+        button = _find_publish_component_button(document.get("root") or {}, save_as_draft=save_as_draft)
         if button is None:
+            if save_as_draft:
+                raise RuntimeError("新版发布组件的暂存草稿按钮尚未就绪")
             raise RuntimeError("新版发布组件的内部按钮尚未就绪")
         backend_node_id = button.get("backendNodeId")
         if backend_node_id is None:
@@ -236,20 +248,23 @@ async def _click_closed_shadow_publish_button(page: Any) -> None:
 class _PublishWebComponentLocator:
     """Locator facade for the creator-center closed-shadow publish control."""
 
-    def __init__(self, page: Any, host: Any):
+    def __init__(self, page: Any, host: Any, *, save_as_draft: bool = False):
         self._page = page
         self._host = host
+        self._save_as_draft = save_as_draft
 
     def __getattr__(self, name: str):
         return getattr(self._host, name)
 
     async def is_enabled(self) -> bool:
         try:
+            disabled_name = "save-disabled" if self._save_as_draft else "submit-disabled"
+            loading_name = "save-loading" if self._save_as_draft else "submit-loading"
             disabled = str(
-                await self._host.get_attribute("submit-disabled") or ""
+                await self._host.get_attribute(disabled_name) or ""
             ).strip().lower()
             loading = str(
-                await self._host.get_attribute("submit-loading") or ""
+                await self._host.get_attribute(loading_name) or ""
             ).strip().lower()
             return disabled not in {"true", "1"} and loading not in {
                 "true", "1"}
@@ -257,7 +272,7 @@ class _PublishWebComponentLocator:
             return True
 
     async def click(self, *_args, **_kwargs):
-        await _click_closed_shadow_publish_button(self._page)
+        await _click_closed_shadow_publish_button(self._page, save_as_draft=self._save_as_draft)
 
 
 @dataclass(frozen=True)
@@ -485,6 +500,36 @@ async def _prepare_publish_button(page: Any, publish_button: Any) -> None:
             await publish_button.evaluate("el => el.scrollIntoView({block: 'center', inline: 'center'})")
 
 
+async def _read_draft_count(page: Any) -> int | None:
+    for selector in (".header-draft", ".draft-title"):
+        try:
+            locator = page.locator(selector).first
+            if not await locator.count() or not await locator.is_visible():
+                continue
+            text = str(await locator.inner_text() or "").replace(",", "")
+            match = re.search(r"\d+", text)
+            if match:
+                return int(match.group())
+        except Exception:
+            continue
+    return None
+
+
+async def _draft_saved_by_count(page: Any, before: int | None) -> bool:
+    try:
+        title_input, _ = await find_visible(page, "publish.title")
+    except Exception:
+        return False
+    if title_input is not None:
+        return False
+    current = await _read_draft_count(page)
+    if current is None:
+        return False
+    if before is None or before == 0:
+        return current >= 1
+    return current > before
+
+
 def _publish_response_handler(evidence: dict, submitted: dict, *, save_as_draft: bool = False):
     def on_response(response):
         try:
@@ -493,7 +538,7 @@ def _publish_response_handler(evidence: dict, submitted: dict, *, save_as_draft:
             method = str(getattr(request, "method", "") or "").upper()
             status = int(response.status)
             markers = (
-                ("/draft", "/save_draft", "/note/draft", "/web_api/sns/v2/note")
+                ("/draft", "/save_draft", "/note/draft", "/web_api/sns/v2/note", "/web_api/sns/v1/note", "/api/galaxy/creator/")
                 if save_as_draft
                 else ("/publish", "/note/create", "/web_api/sns/v2/note", "/api/galaxy/creator/", "/sns/v1/note", "/sns/v2/note")
             )
@@ -1303,9 +1348,9 @@ async def publish_xhs_browser(
                 diagnostic = await selector_diagnostic(page, submit_group)
                 return XhsWriteOutcome(
                     "failed", error=f"未找到「{action_label}」按钮(发布页可能改版)；{diagnostic}")
-            if not save_as_draft and publish_selector == "publish_web_component":
+            if publish_selector in {"publish_web_component", "publish_draft_web_component"}:
                 publish_button = _PublishWebComponentLocator(
-                    page, publish_button)
+                    page, publish_button, save_as_draft=save_as_draft)
             if not await _wait_until_enabled(
                     publish_button, interaction,
                     attempts=max(4, min(120, timeout_seconds * 2))):
@@ -1318,6 +1363,7 @@ async def publish_xhs_browser(
                 pass
             # 发布前模拟人工核对预览停顿，避免刚填完最后一个控件毫秒级点击提交
             await interaction.pause(1.8, 3.6)
+            draft_count_before = await _read_draft_count(page) if save_as_draft else None
             try:
                 await interaction.click_visible(
                     _SubmitLocator(publish_button, submitted, on_submit))
@@ -1343,6 +1389,10 @@ async def publish_xhs_browser(
                         "success",
                         result=f"https://www.xiaohongshu.com/explore/{accepted_note_id}",
                     )
+                if save_as_draft and await _visible_success(page, save_as_draft=True):
+                    return XhsWriteOutcome("success", result=PUBLISH_MANAGER_URL)
+                if save_as_draft and await _draft_saved_by_count(page, draft_count_before):
+                    return XhsWriteOutcome("success", result=PUBLISH_MANAGER_URL)
                 if not verify_notified:
                     verify_detail = evidence["verify_hint"] or await _visible_verify_text(page)
                     if verify_detail:

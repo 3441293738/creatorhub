@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import inspect
+import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_wait
 from app.browser.identity import Identity
@@ -158,13 +161,14 @@ async def _autosave_text(page) -> str:
 
 
 async def _draft_error_text(page) -> str:
-    for selector in ('.weui-desktop-tips', '.page_msg', '.weui-dialog__bd', '[role="dialog"]'):
+    ignored = {"自动保存", "已保存", "保存成功", "正在保存", "保存中"}
+    for selector in ('.page_tips.error', '.weui-desktop-dialog__wrp [role="dialog"]', '.weui-dialog__bd', '.page_msg'):
         try:
             locator = page.locator(selector).first
             if not await locator.count() or not await locator.is_visible():
                 continue
             text = re.sub(r"\s+", " ", str(await locator.inner_text() or "")).strip()
-            if text:
+            if text and text not in ignored:
                 return text[:500]
         except Exception:
             continue
@@ -194,6 +198,26 @@ async def publish_wechat_mp(
     body = str(desc or "").strip() or final_title
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
+    api_saved = {"value": False}
+
+    async def on_save_response(response):
+        try:
+            if "/cgi-bin/operate_appmsg" not in str(response.url or "").lower():
+                return
+            if str(getattr(response.request, "method", "") or "").upper() != "POST":
+                return
+            if not 200 <= int(response.status) < 300:
+                return
+            with suppress(Exception):
+                payload = await response.json()
+                base_resp = payload.get("base_resp") or {}
+                ret = base_resp.get("ret", payload.get("ret"))
+                appmsgid = payload.get("appMsgId") or payload.get("appmsgid")
+                if ret in (0, "0") or str(appmsgid or "").strip():
+                    api_saved["value"] = True
+        except Exception:
+            pass
+
     try:
         await _notify(on_stage, "正在打开微信公众号图文编辑器…")
         token = ""
@@ -219,24 +243,35 @@ async def publish_wechat_mp(
         if not await file_input.count():
             return False, "", "未找到微信公众号配图上传控件"
         await file_input.set_input_files([str(path) for path in paths])
+        await human_wait(page, 3000)
         await _dismiss_editor_guide(page)
         await _notify(on_stage, "正在填写标题与正文…")
         await _dismiss_editor_guide(page)
-        title_ok = await _fill_editor(page, ('textarea#title[name="title"]', '.js_title', 'input[name="title"]', '#title', 'input[placeholder*="标题"]'), final_title)
+        title_ok = await _fill_editor(page, (
+            '.ProseMirror[contenteditable="true"][placeholder*="标题"]',
+            '.ProseMirror[contenteditable="true"][data-placeholder*="标题"]',
+            'textarea#title[name="title"]', '.js_title', 'input[name="title"]', '#title', 'input[placeholder*="标题"]',
+        ), final_title)
         if not title_ok:
             title_ok = await _fill_editor(page, ('.ProseMirror[contenteditable="true"]',), final_title)
         await _dismiss_editor_guide(page)
         body_candidates = await _visible_editors(page, ('.ProseMirror[contenteditable="true"]',))
         if body_candidates:
-            await DEFAULT_HUMAN_ENGINE.click_locator(body_candidates[-1], page=page, timeout=2500)
+            try:
+                await DEFAULT_HUMAN_ENGINE.click_locator(body_candidates[-1], page=page, timeout=2500)
+            except Exception:
+                pass
         body_ok = await _fill_editor(page, (
+            '.ProseMirror[contenteditable="true"]:has-text("填写描述信息")',
+            '.ProseMirror[contenteditable="true"][placeholder*="填写描述信息"]',
+            '.ProseMirror[contenteditable="true"][data-placeholder*="填写描述信息"]',
             '.ProseMirror[contenteditable="true"]:has-text("从这里开始写正文")',
             '.ProseMirror[contenteditable="true"][data-placeholder*="从这里开始写正文"]',
             '.ProseMirror[contenteditable="true"][placeholder*="从这里开始写正文"]',
             'textarea[name="content"]', '#ueditor_0',
         ), body)
         if not body_ok:
-            body_ok = await _fill_editor(page, ('.ProseMirror[contenteditable="true"]:not(.js_title):not(#title)',), body, last_match=True)
+            body_ok = await _fill_editor(page, ('.ProseMirror[contenteditable="true"]:not(.js_title):not(#title):not([placeholder*="标题"]):not([data-placeholder*="标题"])',), body, last_match=True)
         if not title_ok or not body_ok:
             return False, "", "微信公众号编辑器缺少标题或正文输入框，未执行草稿保存"
         await _notify(on_stage, "正在保存到微信公众号草稿箱…")
@@ -257,24 +292,46 @@ async def publish_wechat_mp(
         if save_button is None:
             return False, "", "未找到「保存为草稿」按钮，未执行群发或其他写操作"
         autosave_before = await _autosave_text(page)
+        before_url = str(page.url or "")
+        before_appmsgid = parse_qs(urlsplit(before_url).query).get("appmsgid", [""])[0]
+        with suppress(Exception):
+            page.on("response", on_save_response)
         await _notify_submit(on_submit)
         await DEFAULT_HUMAN_ENGINE.click_locator(save_button, page=page, timeout=5000)
         for _ in range(40):
             current = str(page.url or "").lower()
-            if "appmsg_list" in current or "draft" in current:
+            if api_saved["value"] or "appmsg_list" in current or "action=list_card" in current:
                 return True, wechat_mp_draft_url(wechat_mp_token(current) or token), ""
+            current_appmsgid = parse_qs(urlsplit(str(page.url or "")).query).get("appmsgid", [""])[0]
+            if not before_appmsgid and current_appmsgid:
+                return True, wechat_mp_draft_url(wechat_mp_token(current) or token), ""
+            for selector in ('#js_save_success', '.page_tips.success'):
+                try:
+                    node = page.locator(selector).first
+                    if await node.count() and await node.is_visible():
+                        text = str(await node.inner_text() or "")
+                        if any(marker in text for marker in DRAFT_SUCCESS_TEXTS):
+                            return True, wechat_mp_draft_url(token), ""
+                except Exception:
+                    continue
             autosave = await _autosave_text(page)
             if autosave != autosave_before and any(text in autosave for text in DRAFT_SUCCESS_TEXTS):
                 return True, wechat_mp_draft_url(token), ""
-            for text in DRAFT_SUCCESS_TEXTS[:-1]:
-                if await page.get_by_text(text, exact=False).count():
-                    return True, wechat_mp_draft_url(token), ""
+            for text in DRAFT_SUCCESS_TEXTS:
+                try:
+                    node = page.get_by_text(text, exact=False).first
+                    if await node.count() and await node.is_visible():
+                        return True, wechat_mp_draft_url(token), ""
+                except Exception:
+                    continue
             error_hint = await _draft_error_text(page)
             if error_hint:
                 return False, "", f"write_uncertain:公众号草稿保存未确认：{error_hint}。请检查封面/正文并到草稿箱核对，系统不会自动重试"
             await human_wait(page, 500)
         return False, "", "write_uncertain:已点击「保存为草稿」但未捕获成功回执，请到公众号草稿箱核对"
     finally:
+        with suppress(Exception):
+            page.remove_listener("response", on_save_response)
         try:
             await page.close()
         except Exception:
