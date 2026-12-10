@@ -58,16 +58,22 @@ def test_real_feed_twice_and_promote(tmp_path, monkeypatch, client):
     monkeypatch.setattr(app_runtime, "login_tasks", {})
     monkeypatch.setenv("WANGPOHUB_DISABLE_X_SYNC", "1")
     monkeypatch.setenv("WANGPO_VAULT_ROOT", str(tmp_path / "vault"))
+    feed_items = [json.loads(line) for line in Path(FEED).read_text().splitlines() if line.strip()]
+    unique_by_pool = {}
+    for item in feed_items:
+        pool = item.get("pool_key") or "baixiaosheng:ai-cn"
+        unique_by_pool.setdefault(pool, set()).add(item.get("canonical_url") or item.get("external_id"))
+    expected_total = sum(len(keys) for keys in unique_by_pool.values())
     with get_session() as session:
         first = sync_feed(session, FEED)
         second = sync_feed(session, FEED)
-        assert first["created"] == 7
+        assert first["created"] == expected_total
         assert second["created"] == 0
-        assert second["updated"] == 7
+        assert second["updated"] == expected_total
         pools = session.exec(select(SignalPool).order_by(SignalPool.pool_key)).all()
-        assert {pool.pool_key for pool in pools} == {"baixiaosheng:ai-cn", "baixiaosheng:global-en"}
+        assert {pool.pool_key for pool in pools} == set(unique_by_pool)
         for pool in pools:
-            expected_count = 4 if pool.pool_key == "baixiaosheng:global-en" else 3
+            expected_count = len(unique_by_pool[pool.pool_key])
             assert len(session.exec(select(SignalItem).where(SignalItem.pool_id == pool.id)).all()) == expected_count
         first_signal = session.exec(select(SignalItem).order_by(SignalItem.heat_score.desc())).first()
         signal_id = first_signal.id
@@ -95,7 +101,7 @@ def test_real_feed_twice_and_promote(tmp_path, monkeypatch, client):
 
     response = client.get("/api/l1/signals?region=all&page_size=20")
     assert response.status_code == 200
-    assert response.json()["total"] == 7
+    assert response.json()["total"] == expected_total
     assert any(item["status"] == "promoted" for item in response.json()["items"])
 
 

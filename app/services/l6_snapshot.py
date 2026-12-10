@@ -9,6 +9,8 @@ from pathlib import Path
 
 from sqlalchemy import text
 
+from app.services.growth_core import contract as growth_contract
+
 PENDING_STATES = ("SCHEDULED", "RETRY_WAIT", "LEASED", "SUBMITTING")
 ATTENTION_STATES = ("FAILED", "FAILED_BUDGET", "AUTH_PAUSED", "UNCERTAIN")
 PILLARS = ("audit", "build_in_public", "product")
@@ -46,7 +48,7 @@ def _aggregate(rows: list[dict], region: str | None = None) -> dict:
     return by_pillar
 
 
-def _recommended(by_pillar: dict, total_posts: int = 5) -> tuple[dict, dict]:
+def _recommended(by_pillar: dict, total_posts: int = 5, performance: dict | None = None) -> tuple[dict, dict]:
     base = dict(zip(PILLARS, (0.4, 0.4, 0.2)))
     efficiencies = {key: (item["engagements"] + item["clicks"] * 1.5) / item["impressions"] for key, item in by_pillar.items() if key in base and item["impressions"]}
     if efficiencies:
@@ -68,7 +70,11 @@ def _recommended(by_pillar: dict, total_posts: int = 5) -> tuple[dict, dict]:
     while sum(slots.values()) > total_posts:
         candidates = [key for key in PILLARS if slots[key] > 0]
         slots[min(candidates, key=slots.get)] -= 1
-    return {key: rounded[key] / 100.0 for key in PILLARS}, slots
+    weights = {key: rounded[key] / 100.0 for key in PILLARS}
+    if performance is not None:
+        from app.services.growth_core import boost_mix
+        return boost_mix(weights, slots, performance, total_posts)
+    return weights, slots
 
 
 def _totals(by_pillar: dict) -> dict:
@@ -150,12 +156,14 @@ def build_l6_snapshot(session, *, window_days: int = 7, region: str = "all", dai
     latest = {}
     for row in metric_rows:
         latest.setdefault(row["remote_post_id"], row)
+    from app.services.growth_metrics import snapshot as growth_snapshot
+    growth = growth_snapshot(session, window_days=window_days, region=region)
     battle_regions = {}
     format_rank = {}
     for key in ("cn", "en"):
         rows = [{**row, "pillar": row["asset_pillar"] or row["pillar"] or "uncategorized"} for row in latest.values() if row["region"] == key]
         pillars = _aggregate(rows)
-        mix, slots = _recommended(pillars)
+        mix, slots = _recommended(pillars, performance=growth["pillar_performance"][key])
         by_format = {}
         for row in rows:
             fmt = row["content_format"] or "unclassified"
@@ -226,7 +234,8 @@ def build_l6_snapshot(session, *, window_days: int = 7, region: str = "all", dai
         "succeeded_count": state_counts.get("SUCCEEDED", 0), "attention_count": sum(state_counts.get(key, 0) for key in ATTENTION_STATES),
         "dispatches_cn": dispatches["cn"], "dispatches_en": dispatches["en"],
         "l1_top_signals": signals, "l4_pending_drafts": inbox, "l4_pending_count": len(inbox),
-        "analytics_7d": analytics,
+        "analytics_7d": analytics, "growth": growth,
+        "goals_progress": growth["goals_progress"], "roi_summary": growth["roi_summary"],
     }
 
 
@@ -238,6 +247,7 @@ def snapshot_contract(snapshot: dict) -> dict:
         "x_api": {key: snapshot[key] for key in ("scheduled_count", "succeeded_count", "attention_count")},
         "analytics": {key: {name: snapshot["analytics_7d"]["battle_regions"][key]["totals"][name] for name in ("posts", "impressions", "engagements", "clicks")} for key in ("cn", "en")},
         "legacy_totals": {name: snapshot["analytics_7d"]["legacy_battle"]["totals"][name] for name in ("posts", "impressions", "engagements", "clicks")},
+        "growth": growth_contract(snapshot["growth"]),
     }
 
 
@@ -248,6 +258,16 @@ def render_daily_markdown(snapshot: dict) -> str:
         total = snapshot["analytics_7d"]["battle_regions"][region]["totals"]
         mix = snapshot["analytics_7d"]["battle_regions"][region]["recommended_mix"]
         lines += [f"## {label}", "", f"今日已发 {kpi['today_sent']} · 待发 {kpi['pending']} · 待处理 {kpi['attention']}。", "", f"作品 {total['posts']} · 曝光 {total['impressions']} · 互动 {total['engagements']} · 点击 {total['clicks']}。", "", "次日 4-4-2 建议：" + " / ".join(f"{PILLAR_LABELS[key]} {round(mix[key] * 100)}%" for key in PILLARS), ""]
+    growth = snapshot.get("growth") or {}
+    for region, label in (("cn", "CN 中文赛区"), ("en", "EN 英文出海赛区")):
+        item = growth.get("by_region", {}).get(region, {})
+        roi = item.get("roi_summary", {})
+        lines += [f"## {label} · 四大目标", "", f"净涨粉 {item.get('followers_gained', 0)} · 软件净营收 ${roi.get('net_revenue_usd', 0):.2f} · ROI {roi.get('roi_display', '0.00x')}。", ""]
+        for goal in growth.get("goals_progress", []):
+            if goal.get("region") not in {region, "all"}:
+                continue
+            actual, targets, progress = goal["actual"], {"followers_gained": goal["followers_gain_target"], "impressions": goal["impressions_target"], "engagements": goal["engagements_target"], "conversions": goal["conversions_target"]}, goal["progress"]
+            lines += [f"### {goal['label']}", "", f"涨粉 {actual['followers_gained']} / {targets['followers_gained']}（{progress['followers_gained'] or 0}%） · 阅读 {actual['impressions']} / {targets['impressions']}（{progress['impressions'] or 0}%） · 互动 {actual['engagements']} / {targets['engagements']}（{progress['engagements'] or 0}%） · 购买 {actual['conversions']} / {targets['conversions']}（{progress['conversions'] or 0}%）。", ""]
     lines += ["## 待办", "", f"情报待立项 {snapshot['funnel_6layer'][0]['count']} · 待审互动 {snapshot['l4_pending_count']}。", "", "所有互动草稿须经人工批准后才会进入发送队列。"]
     return "\n".join(lines) + "\n"
 
@@ -265,6 +285,12 @@ def render_l6_html(snapshot: dict, *, daily: bool = False) -> str:
         kpi = snapshot["region_kpis"][region]
         total = snapshot["analytics_7d"]["battle_regions"][region]["totals"]
         parts.append(f"<section><h2>{label}</h2><div class='kpis'><span><b>{kpi['today_sent']}</b>今日已发</span><span><b>{kpi['pending']}</b>待发</span><span><b>{total['impressions']}</b>曝光</span><span><b>{total['engagements']}</b>互动</span></div><p class='muted'>窗口内 {total['posts']} 份作品 · 点击 {total['clicks']} · 待处理 {kpi['attention']}</p></section>")
+    growth = snapshot.get("growth") or {}
+    goal_cards = []
+    for goal in growth.get("goals_progress", []):
+        actual, progress = goal["actual"], goal["progress"]
+        goal_cards.append(f"<div class='card'><b>{html.escape(goal['label'])}</b><p>净涨粉 {actual['followers_gained']} / {goal['followers_gain_target']} · 阅读 {actual['impressions']} / {goal['impressions_target']}</p><p>互动 {actual['engagements']} / {goal['engagements_target']} · 购买 {actual['conversions']} / {goal['conversions_target']}</p><p>净营收 ${actual['net_revenue_usd']:.2f} · ROI {growth.get('by_region', {}).get(goal['region'], {}).get('roi_summary', {}).get('roi_display', '0.00x')}</p></div>")
+    parts.append("<section><h2>四大运维目标与软件购买 ROI</h2><p>总净涨粉 " + str(growth.get("followers_gained", 0)) + " · 净营收 $" + f"{growth.get('roi_summary', {}).get('net_revenue_usd', 0):.2f}" + " · ROI " + html.escape(growth.get("roi_summary", {}).get("roi_display", "0.00x")) + "</p><div class='grid'>" + ("".join(goal_cards) or "<p class='muted'>尚未设置目标</p>") + "</div></section>")
     parts.append("<section><h2>六层流水线</h2><div class='grid'>" + "".join(f"<div class='card'><b>{html.escape(item['name'])} · {item['count']}</b><p class='muted'>{html.escape(item['note'])}</p></div>" for item in snapshot["funnel_6layer"]) + "</div></section>")
     parts.append("<section><h2>需要你处理</h2><ul>" + "".join(f"<li>{html.escape(item['title'])} · {html.escape(item['pool_key'])} · 热度 {item['heat_score']:g}</li>" for item in snapshot["l1_top_signals"]) + "".join(f"<li>{item['item_key']} · {html.escape(item.get('draft_reply') or '')[:120]} · 待人工批准</li>" for item in snapshot["l4_pending_drafts"]) + "</ul></section>")
     if daily:

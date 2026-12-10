@@ -1378,6 +1378,63 @@ class WorkMetricsSnapshot(SQLModel, table=True):
     bucket_date: str
 
 
+class GrowthGoal(SQLModel, table=True):
+    __tablename__ = "growth_goal"
+    __table_args__ = (
+        CheckConstraint("scope_kind IN ('region', 'account', 'global')", name="ck_growth_goal_scope"),
+        CheckConstraint("region IN ('cn', 'en', 'all')", name="ck_growth_goal_region"),
+        CheckConstraint("period_kind IN ('weekly', 'monthly')", name="ck_growth_goal_period"),
+        Index("ix_growth_goal_scope", "scope_kind", "region", "account_id", "active"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    scope_kind: str = "region"
+    region: str = "all"
+    account_id: Optional[int] = Field(default=None, foreign_key="douyinaccount.id")
+    period_kind: str = "monthly"
+    period_label: str = ""
+    window_days: int = 30
+    followers_gain_target: int = 0
+    impressions_target: int = 0
+    engagements_target: int = 0
+    conversions_target: int = 0
+    revenue_usd_target: float = 0.0
+    min_roi_target: float = 0.0
+    active: bool = True
+    created_at: str = Field(default_factory=_utc_iso)
+    updated_at: str = Field(default_factory=_utc_iso)
+
+
+class ConversionEvent(SQLModel, table=True):
+    __tablename__ = "conversion_event"
+    __table_args__ = (
+        CheckConstraint("event_kind IN ('landing_click', 'trial_download', 'checkout_init', 'purchase', 'refund')", name="ck_conversion_event_kind"),
+        CheckConstraint("region IN ('cn', 'en', '')", name="ck_conversion_event_region"),
+        Index("ix_conversion_event_window", "occurred_at", "region", "event_kind"),
+        Index("ix_conversion_event_asset", "asset_id", "dispatch_job_id"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    dedup_key: str = Field(unique=True)
+    product_code: str
+    event_kind: str
+    region: str = ""
+    platform: str = ""
+    account_id: Optional[int] = Field(default=None, foreign_key="douyinaccount.id")
+    asset_id: Optional[int] = Field(default=None, foreign_key="content_asset.id")
+    variant_id: Optional[int] = Field(default=None, foreign_key="content_variant.id")
+    dispatch_job_id: Optional[int] = Field(default=None, foreign_key="dispatch_job.id")
+    utm_source: str = ""
+    utm_medium: str = ""
+    utm_campaign: str = ""
+    utm_content: str = ""
+    quantity: int = 1
+    gross_usd: float = 0.0
+    net_usd: float = 0.0
+    currency: str = "USD"
+    external_ref: str = ""
+    occurred_at: str = Field(default_factory=_utc_iso, index=True)
+    created_at: str = Field(default_factory=_utc_iso)
+
+
 class WpSchemaMeta(SQLModel, table=True):
     __tablename__ = "wp_schema_meta"
     key: str = Field(primary_key=True)

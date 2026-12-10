@@ -263,6 +263,9 @@ def init_db(db_path: str):
     _seed_account_id_watermark(_engine)
     _seed_monitor_id_watermark(_engine)
     _seed_watch_id_watermarks(_engine)
+    from .services.growth_core import seed_growth_goals
+    with _engine.begin() as connection:
+        seed_growth_goals(connection.connection)
     return _engine
 
 

@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import select
 
 from app.db import get_session
-from app.models import ContentAsset, DispatchJob, DouyinAccount, WorkMetricsSnapshot
+from app.local_access import local_request
+from app.models import ContentAsset, ConversionEvent, DispatchJob, DouyinAccount, GrowthGoal, WorkMetricsSnapshot
+from app.services.growth_metrics import ConversionBatchIn, GoalIn, ingest_conversions, snapshot as growth_snapshot
 
 router = APIRouter()
 PILLARS = ("audit", "build_in_public", "product")
@@ -37,7 +39,7 @@ def _region_filter(region: str) -> str:
     return "" if region == "all" else " AND l.region = :region"
 
 
-def _recommend(rows: list[dict], total_posts: int = 5) -> dict:
+def _recommend(rows: list[dict], total_posts: int = 5, performance: dict | None = None) -> dict:
     by_pillar = {pillar: {"impressions": 0, "engagements": 0, "clicks": 0, "posts": 0} for pillar in PILLARS}
     for row in rows:
         pillar = row["pillar"] if row["pillar"] in by_pillar else "uncategorized"
@@ -70,7 +72,11 @@ def _recommend(rows: list[dict], total_posts: int = 5) -> dict:
     while sum(slots.values()) > total_posts:
         candidates = [key for key in PILLARS if slots[key] > 0]
         slots[min(candidates, key=slots.get)] -= 1
-    return {"weights": {key: rounded[key] / 100.0 for key in PILLARS}, "slots": slots, "by_pillar": by_pillar}
+    weights = {key: rounded[key] / 100.0 for key in PILLARS}
+    if performance is not None:
+        from app.services.growth_core import boost_mix
+        weights, slots = boost_mix(weights, slots, performance, total_posts)
+    return {"weights": weights, "slots": slots, "by_pillar": by_pillar}
 
 
 @router.get("/api/l5/analytics/summary")
@@ -117,7 +123,12 @@ def analytics_summary(window_days: int = 7, region: str = "all"):
             existing["accounts"] += 1
             for key in ("posts", "impressions", "engagements", "clicks"):
                 existing[key] += int(row[key] or 0)
-        recommended = {region_key: _recommend([row for row in by_format if row["region"] == region_key]) for region_key in ("cn", "en")}
+        growth = growth_snapshot(session, window_days=window_days, region=region)
+        recommended = {region_key: _recommend([row for row in by_format if row["region"] == region_key], performance=growth["pillar_performance"][region_key]) for region_key in ("cn", "en")}
+        for row in by_region:
+            row["followers_gained"] = growth["by_region"].get(row["region"], {}).get("followers_gained", 0)
+        for row in by_account:
+            row["followers_gained"] = growth["followers_by_account"].get(row["account_id"], {}).get("followers_gained", 0)
         top_sql = LATEST_CTE + """
             SELECT l.platform, l.account_id, l.region, l.remote_post_id,
                    COALESCE(a.title, l.remote_post_id) AS title, l.impressions,
@@ -131,7 +142,10 @@ def analytics_summary(window_days: int = 7, region: str = "all"):
         return {
             "window_days": window_days, "by_region": by_region, "by_account": by_account,
             "by_format": by_format, "by_pillar": by_format, "recommended_mix": recommended,
-            "top_works": top_works,
+            "top_works": top_works, "followers_gained": growth["followers_gained"],
+            "goals_progress": growth["goals_progress"], "roi_summary": growth["roi_summary"],
+            "conversion_funnel": growth["conversion_funnel"], "top_roi_works": growth["top_roi_works"],
+            "growth": growth,
         }
 
 
@@ -156,6 +170,76 @@ def analytics_asset(asset_id: int):
             FROM work_metrics_snapshot WHERE asset_id = :asset_id ORDER BY captured_at, id
         """), {"asset_id": asset_id}).mappings()]
         return {"asset": {"id": asset.id, "title": asset.title, "region": asset.region, "content_format": asset.content_format, "pillar": asset.pillar}, "cross_platform_matrix": matrix, "trend": trend}
+
+
+def goal_dict(goal: GrowthGoal) -> dict:
+    return goal.model_dump()
+
+
+@router.get("/api/l5/goals")
+def list_goals(active_only: bool = False):
+    with get_session() as session:
+        query = select(GrowthGoal)
+        if active_only:
+            query = query.where(GrowthGoal.active == True)  # noqa: E712
+        items = session.exec(query.order_by(GrowthGoal.region, GrowthGoal.id)).all()
+        return {"items": [goal_dict(item) for item in items], "total": len(items)}
+
+
+@router.post("/api/l5/goals")
+def create_goal(body: GoalIn):
+    with get_session() as session:
+        goal = GrowthGoal(**body.model_dump())
+        session.add(goal)
+        session.commit()
+        session.refresh(goal)
+        return goal_dict(goal)
+
+
+@router.put("/api/l5/goals/{goal_id}")
+def update_goal(goal_id: int, body: dict):
+    allowed = set(GoalIn.model_fields)
+    if set(body) - allowed - {"id", "created_at", "updated_at"}:
+        raise HTTPException(422, "目标包含不支持的字段")
+    with get_session() as session:
+        goal = session.get(GrowthGoal, int(goal_id))
+        if goal is None:
+            raise HTTPException(404, "目标不存在")
+        try:
+            values = GoalIn(**{**{key: value for key, value in goal_dict(goal).items() if key in allowed}, **{key: value for key, value in body.items() if key in allowed}}).model_dump()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        for key, value in values.items():
+            setattr(goal, key, value)
+        goal.updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        session.add(goal)
+        session.commit()
+        session.refresh(goal)
+        return goal_dict(goal)
+
+
+@router.post("/api/l5/conversions/ingest")
+def ingest_conversion_events(body: ConversionBatchIn, request: Request):
+    if not local_request(request):
+        raise HTTPException(403, "转化回传仅限本机回环")
+    with get_session() as session:
+        return ingest_conversions(session, body)
+
+
+@router.get("/api/l5/conversions")
+def list_conversion_events(region: str = "", product_code: str = "", event_kind: str = "", window_days: int = 30, page: int = 1, page_size: int = 50):
+    with get_session() as session:
+        query = select(ConversionEvent).where(ConversionEvent.occurred_at >= _since(window_days))
+        if region and region != "all":
+            query = query.where(ConversionEvent.region == region)
+        if product_code:
+            query = query.where(ConversionEvent.product_code == product_code)
+        if event_kind:
+            query = query.where(ConversionEvent.event_kind == event_kind)
+        rows = session.exec(query.order_by(ConversionEvent.occurred_at.desc(), ConversionEvent.id.desc())).all()
+        page, page_size = max(1, page), max(1, min(100, page_size))
+        start = (page - 1) * page_size
+        return {"items": [row.model_dump() for row in rows[start:start + page_size]], "total": len(rows), "pages": (len(rows) + page_size - 1) // page_size}
 
 
 class HarvestNowIn(BaseModel):

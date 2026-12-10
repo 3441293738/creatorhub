@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Icon, SelectBox } from "../ui/primitives";
 import { PF_MAP, matrixApi, matrixToast, fmtCount, fmtShortTime, publicHttpUrl } from "./constants";
+import { GrowthGoals, RoiFunnel } from "./phase4-growth";
 
 const FORMATS = [
   ["short_text", "短文"], ["long_text", "长文"], ["image_set", "图文"],
@@ -176,6 +177,7 @@ export function VaultWorkspace({ ctx }) {
   const [accountMap, setAccountMap] = useState({});
   const [schedule, setSchedule] = useState(localSchedule);
   const [publishAction, setPublishAction] = useState("publish");
+  const [autoUtm, setAutoUtm] = useState(false);
   const [preflight, setPreflight] = useState([]);
   const openAsset = useCallback(async id => {
     if (!id) return;
@@ -222,7 +224,7 @@ export function VaultWorkspace({ ctx }) {
       const check = await matrixApi("/api/l3/dispatch/preflight", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ asset_id: activeId, targets }) });
       setPreflight(check.results || []);
       if (!check.ok) { setError("预检未通过：请修正赛区、语言、DLP 或重复排期问题，未创建派发任务。"); return; }
-      const result = await matrixApi("/api/l3/dispatch/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ asset_id: activeId, targets }) });
+      const result = await matrixApi("/api/l3/dispatch/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ asset_id: activeId, targets, auto_utm: autoUtm }) });
       setMessage(`已创建 ${result.created_jobs?.length || 0} 条真实派发任务${result.rejected?.length ? `，${result.rejected.length} 条重复任务未入队` : ""}。`);
       window.CreatorHubBridge?.navigate?.("dispatch", true);
     } catch (e) { setError(e.message); }
@@ -246,6 +248,7 @@ export function VaultWorkspace({ ctx }) {
         </Section>
         <Section title="一键多端派发" aside={<Pill tone="info">先预检，后入队</Pill>}>
           <div className="wp3-form-grid"><label>统一排期（本机时间）<input type="datetime-local" value={schedule} onChange={e => setSchedule(e.target.value)} /></label><label>发布方式<SelectBox full value={publishAction} onChange={setPublishAction} options={[option("publish", "公开发布"), option("draft", "存平台草稿箱")]} ariaLabel="发布方式" /></label></div>
+          <label className="wp3-confirm"><input type="checkbox" checked={autoUtm} onChange={e => setAutoUtm(e.target.checked)} />为首评中的公开产品链接补充本任务 UTM 归因（不改共享母稿）</label>
           {!selectedVariants.length ? <p className="wp3-muted">请先在上方勾选要派发的派生稿。X 走官方 API，其余平台走浏览器队列。</p> : selectedVariants.map(id => { const item = detail.variants.find(v => v.id === id); const choices = accountItems.filter(a => a.platform === item.platform && a.region === detail.asset.region && a.status === "active"); return <div className="wp3-dispatch-target" key={id}><span>{pfName(item.platform)} · 派生 #{id}</span><SelectBox value={accountMap[id] || ""} onChange={value => setAccountMap(map => ({ ...map, [id]: Number(value) }))} placeholder={choices.length ? "选择同赛区账号" : "暂无同赛区可用账号"} options={choices.map(a => option(a.id, `#${a.id} ${a.display_name} · ${a.douyin_id || "未登记 handle"}`))} ariaLabel={`${pfName(item.platform)}派发账号`} /></div>; })}
           <div className="wp3-form-actions"><button type="button" onClick={dispatch} disabled={busy === "dispatch" || !selectedVariants.length || regionMismatch}>{busy === "dispatch" ? "预检与入队中…" : "预检并创建派发任务"}</button></div>
           {preflight.length > 0 && <div className="wp3-preflight">{preflight.map(row => <p key={row.variant_id} className={row.errors.length ? "wp3-action-error" : "wp3-success"}>派生 #{row.variant_id}：{row.errors.length ? row.errors.map(e => `${e.gate || e.code} ${e.message || e.code}`).join("；") : "赛区、语言、DLP 与去重检查通过"}</p>)}</div>}
@@ -350,6 +353,8 @@ export function AnalyticsBattleWorkspace({ ctx }) {
   };
   const analytics = resource.data?.analytics_7d;
   return <Workspace kind="analytics" title="让下一条内容有依据" description="同一作品窗口内只取最新快照；CN / EN 独立计算体裁、支柱与 4-4-2 配比，无曝光平台不伪造互动率。" loading={resource.loading} hasData={!!resource.data} error={resource.error} retry={() => { resource.reload(); loadDaily(); }} actions={<><button type="button" className="ghost sm" onClick={() => window.open(`/api/l6/report/render?format=daily_html&window_days=7&region=${encodeURIComponent(region)}`, "_blank", "noopener")}><Icon name="external" />21:00 HTML 战报</button><button type="button" className="ghost sm" onClick={() => { const a = document.createElement("a"); a.href = `/api/l6/report/render?format=daily_md&window_days=7&region=${encodeURIComponent(region)}`; a.download = `wangpo-daily-${region}.md`; a.click(); }}><Icon name="download" />下载 Markdown</button></>}>
+    <GrowthGoals snapshot={resource.data} loading={resource.loading} error={resource.error} onSaved={resource.reload} />
+    <RoiFunnel growth={resource.data?.growth} />
     <div className="wp3-region-kpis">{["cn", "en"].map(key => { const totals = analytics?.battle_regions?.[key]?.totals || {}; const kpi = resource.data?.region_kpis?.[key] || {}; return <section key={key} className={`wp3-battle ${key}`}><div className="wp3-section-head"><h4>{key === "cn" ? "CN 中文赛区" : "EN 英文出海赛区"}</h4><RegionBadge region={key} /></div><div className="wp3-metrics compact"><div><span>曝光</span><b>{fmtCount(totals.impressions)}</b></div><div><span>互动</span><b>{fmtCount(totals.engagements)}</b></div><div><span>点击</span><b>{fmtCount(totals.clicks)}</b></div><div><span>今日已发 / 待发</span><b>{kpi.today_sent || 0} / {kpi.pending || 0}</b></div></div><div className="wp3-mix">{PILLARS.map(([pillar, label]) => <div key={pillar}><span>{label} · 建议 {Math.round((analytics?.battle_regions?.[key]?.recommended_mix?.[pillar] || 0) * 100)}%</span><div><i style={{ width: `${Math.round((analytics?.battle_regions?.[key]?.recommended_mix?.[pillar] || 0) * 100)}%` }} /></div></div>)}</div></section>; })}</div>
     <Section title="账号 × 5 体裁 × 内容支柱" aside={<span className="wp3-muted">曝光为 0 / unknown 时互动率显示 —</span>}><div className="wp3-table-wrap"><table className="wp3-table"><thead><tr><th>赛区 / 账号</th><th>平台</th><th>作品</th><th>曝光</th><th>互动</th><th>互动率</th></tr></thead><tbody>{(analytics?.by_account || []).map(row => <tr key={`${row.region}-${row.account_id}`}><td><RegionBadge region={row.region} /> {row.account_name || `#${row.account_id}`}</td><td>{pfName(row.platform)}</td><td>{row.posts}</td><td>{fmtCount(row.impressions)}</td><td>{fmtCount(row.engagements)}</td><td>{row.engagement_rate == null ? "—" : `${(row.engagement_rate * 100).toFixed(2)}%`}</td></tr>)}</tbody></table>{resource.data && !(analytics?.by_account || []).length && <Empty title="窗口内还没有指标快照" detail="先让已发作品完成指标采集；空数据不会被填成虚假的零曝光互动率。" />}</div></Section>
     <Section title="体裁与支柱归因"><div className="wp3-table-wrap"><table className="wp3-table"><thead><tr><th>赛区</th><th>体裁</th><th>支柱</th><th>作品</th><th>曝光 / 互动</th><th>加权效率</th></tr></thead><tbody>{(analytics?.by_format || []).map((row, index) => <tr key={`${row.region}-${row.content_format}-${row.pillar}-${index}`}><td><RegionBadge region={row.region} /></td><td>{FORMATS.find(([key]) => key === row.content_format)?.[1] || row.content_format}</td><td>{PILLARS.find(([key]) => key === row.pillar)?.[1] || row.pillar}</td><td>{row.posts}</td><td>{fmtCount(row.impressions)} / {fmtCount(row.engagements)}</td><td>{row.efficiency_score == null ? "—" : Number(row.efficiency_score).toFixed(4)}</td></tr>)}</tbody></table></div></Section>

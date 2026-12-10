@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -13,6 +15,7 @@ from sqlmodel import select
 
 from app.db import get_session
 from app.models import ContentAsset, ContentMediaFile, ContentVariant, DispatchJob, DouyinAccount, PublishTask, WpApiSpendLedger, WpSystemFlag
+from app.services.growth_core import add_utm, utm_text
 from app.services.region_guard import assert_region_isolation
 from app.services.vault_fs import VaultFS
 from app.api.vault import DEFAULT_VAULT_ROOT
@@ -26,11 +29,23 @@ class DispatchTargetIn(BaseModel):
     scheduled_at: str
     publish_action: str = "publish"
     stagger_minutes: int = 0
+    auto_utm: bool = False
 
 
 class DispatchBatchIn(BaseModel):
     asset_id: int
     targets: list[DispatchTargetIn] = Field(default_factory=list)
+    auto_utm: bool = False
+
+
+class UtmLinkIn(BaseModel):
+    url: str
+    asset_id: int
+    variant_id: Optional[int] = None
+    dispatch_job_id: int
+    platform: str
+    region: str
+    content_format: str
 
 
 class CancelIn(BaseModel):
@@ -182,6 +197,48 @@ def _browser_task(asset: ContentAsset, variant: ContentVariant, account: DouyinA
     return task
 
 
+def _auto_utm_enabled(enabled: bool, text: str) -> bool:
+    if enabled:
+        return True
+    domains = {item.strip().lower() for item in os.environ.get("WANGPO_PUBLIC_PRODUCT_DOMAINS", "").split(",") if item.strip()}
+    return any(urlsplit(url).hostname in domains for url in re.findall(r"https?://[^\s<>\]\)\"']+", text or ""))
+
+
+def _job_variant(asset: ContentAsset, variant: ContentVariant, account: DouyinAccount, job_id: int, enabled: bool, session) -> ContentVariant:
+    if not _auto_utm_enabled(enabled, variant.first_comment_text):
+        return variant
+    text = utm_text(variant.first_comment_text, asset_uid=asset.asset_uid, job_id=job_id,
+                    platform=account.platform, region=asset.region, content_format=asset.content_format)
+    if text == variant.first_comment_text:
+        return variant
+    values = variant.model_dump(exclude={"id", "legacy_variant_id", "created_at", "updated_at"})
+    options = json.loads(values.get("platform_options_json") or "{}")
+    options["followup_text"] = text
+    values["first_comment_text"] = text
+    values["platform_options_json"] = json.dumps(options, ensure_ascii=False)
+    values["legacy_variant_id"] = None
+    clone = ContentVariant(**values)
+    session.add(clone)
+    session.flush()
+    return clone
+
+
+@router.post("/api/l3/dispatch/utm-link")
+def utm_link(body: UtmLinkIn):
+    with get_session() as session:
+        asset = session.get(ContentAsset, body.asset_id)
+        job = session.get(DispatchJob, body.dispatch_job_id)
+        if asset is None or job is None or job.asset_id != asset.id or (body.variant_id and job.variant_id != body.variant_id):
+            raise HTTPException(422, "asset、variant 与 dispatch job 必须匹配")
+        if body.region != asset.region or body.platform != job.platform:
+            raise HTTPException(422, "UTM 赛区与平台必须和派发任务一致")
+        try:
+            url = add_utm(body.url, asset_uid=asset.asset_uid, job_id=job.id, platform=body.platform, region=body.region, content_format=body.content_format)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"ok": True, "url": url, "asset_id": asset.id, "dispatch_job_id": job.id}
+
+
 @router.post("/api/l3/dispatch/batch")
 def batch(body: DispatchBatchIn):
     created = []
@@ -208,8 +265,6 @@ def batch(body: DispatchBatchIn):
                 continue
             key, slot = _key(account.id, asset.content_hash, scheduled_iso)
             publish_task = None
-            if channel == "hub_browser_publish":
-                publish_task = _browser_task(asset, variant, account, target, scheduled, session)
             job = DispatchJob(
                 asset_id=asset.id, variant_id=variant.id, account_id=account.id,
                 region=asset.region, platform=account.platform, execution_channel=channel,
@@ -220,6 +275,13 @@ def batch(body: DispatchBatchIn):
             )
             session.add(job)
             session.flush()
+            variant = _job_variant(asset, variant, account, job.id, target.auto_utm or body.auto_utm, session)
+            job.variant_id = variant.id
+            session.add(job)
+            if channel == "hub_browser_publish":
+                publish_task = _browser_task(asset, variant, account, target, scheduled, session)
+                job.publish_task_id = publish_task.id
+                session.add(job)
             if publish_task is not None:
                 publish_task.dispatch_job_id = job.id
                 session.add(publish_task)
