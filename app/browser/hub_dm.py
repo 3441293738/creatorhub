@@ -304,7 +304,7 @@ async def fetch_dm_conversations(mgr: BrowserManager, identity, platform: str,
         from app.platforms.twitter import TwitterClient
         from app.browser.twitter_fetcher import fetch_twitter_dm_conversations
         force_browser = (
-            str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+            str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
             or str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
         )
         cookie_s = "" if force_browser else await _twitter_cookie_str(mgr, identity)
@@ -821,7 +821,7 @@ async def fetch_dm_history(mgr: BrowserManager, identity, platform: str,
         from app.platforms.twitter import TwitterClient
         from app.browser.twitter_fetcher import fetch_twitter_dm_history
         force_browser = (
-            str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+            str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
             or str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
         )
         cookie_s = "" if force_browser else await _twitter_cookie_str(mgr, identity)

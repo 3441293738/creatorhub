@@ -60,9 +60,9 @@ class EngineConfig:
     fingerprint_chromium_root: str = ""     # 多内核扫描根目录；递归发现 chrome/chrome.exe
     fingerprint_chromium_allow_headless: bool = False  # 上游无头画像不完整，默认强制有头
     fingerprint_chromium_platform: str = "auto"       # auto | windows | linux | macos
-    bitbrowser_api_url: str = "http://127.0.0.1:54345"  # 比特浏览器 Local API 地址
-    bitbrowser_api_key: str = ""                        # 比特浏览器 API Key（x-api-key，可选）
-    bitbrowser_close_on_idle: bool = True               # 空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口
+    adspower_api_url: str = "http://127.0.0.1:50325"    # AdsPower Local API 地址
+    adspower_api_key: str = ""                          # AdsPower API Key（Bearer Token，可选）
+    adspower_close_on_idle: bool = True                 # 空闲回收时自动关闭由 CreatorHub 拉起的 AdsPower 环境窗口
     # 小红书浏览器:默认优先连接 CreatorHub 管理的每账号系统 Chrome CDP。
     xhs_browser_mode: str = "auto"          # auto | cdp | patchright
     # 账号浏览器默认常驻并复用同一 Profile/任务页；空闲后统一回收。旧配置

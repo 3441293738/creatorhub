@@ -27,10 +27,10 @@ _log = logging.getLogger("creatorhub.browser.manager")
 
 from ..windowing import (CHROMIUM_WINDOW_CLASSES, bring_window_to_front,
                          capture_window_snapshot, send_window_to_back)
-from .bitbrowser import BitBrowserCdpBackend, BitBrowserError
+from .adspower import AdsPowerCdpBackend, AdsPowerError
 from .backends import (
     ACCOUNT_BROWSER_BACKENDS,
-    BITBROWSER_BACKEND,
+    ADSPOWER_BACKEND,
     DEFAULT_BACKEND,
     FINGERPRINT_CHROMIUM_BACKEND,
     LOCAL_BACKEND,
@@ -430,17 +430,17 @@ class BrowserManager:
                  fingerprint_chromium_platform: str = "auto",
                  fingerprint_chromium_runtimes: list[dict] | None = None,
                  fingerprint_default_runtime_id: str = "",
-                 bitbrowser_api_url: str = "http://127.0.0.1:54345",
-                 bitbrowser_api_key: str = "",
-                 bitbrowser_close_on_idle: bool = True,
+                 adspower_api_url: str = "http://127.0.0.1:50325",
+                 adspower_api_key: str = "",
+                 adspower_close_on_idle: bool = True,
                  douyin_read_session_callback=None):
         self.default_ua = default_ua
         self.profiles_root = profiles_root
         self.max_live = max(1, max_live)
         self.force_headed = bool(force_headed)
-        self.bitbrowser_api_url = str(bitbrowser_api_url or "http://127.0.0.1:54345").strip().rstrip("/")
-        self.bitbrowser_api_key = str(bitbrowser_api_key or "").strip()
-        self.bitbrowser_close_on_idle = bool(bitbrowser_close_on_idle)
+        self.adspower_api_url = str(adspower_api_url or "http://127.0.0.1:50325").strip().rstrip("/")
+        self.adspower_api_key = str(adspower_api_key or "").strip()
+        self.adspower_close_on_idle = bool(adspower_close_on_idle)
         self._native_ua_callback = native_ua_callback
         self._douyin_read_session_callback = douyin_read_session_callback
         # ``playwright`` 是 1.61 以前配置文件使用的后端名；读取时平滑
@@ -512,7 +512,7 @@ class BrowserManager:
         self._startup_pages: Dict[Any, tuple] = {}
         self._douyin_api_observers: Dict[Any, tuple] = {}
         self._cdp_sessions: Dict[Any, Any] = {}
-        self._bitbrowser_sessions: Dict[Any, Any] = {}
+        self._adspower_sessions: Dict[Any, Any] = {}
         self._external_preexisting_pages: Dict[Any, tuple] = {}
         self._backend_by_key: Dict[Any, str] = {}
         self._headless_by_key: Dict[Any, bool] = {}
@@ -525,7 +525,7 @@ class BrowserManager:
         self._proxy_relays: Dict[Any, HttpProxyAuthRelay | Socks5AuthRelay] = {}
         self._profile_process_locks: Dict[Any, _ProfileProcessLock] = {}
         self._cdp_backend = None
-        self._bitbrowser_backend: BitBrowserCdpBackend | None = None
+        self._adspower_backend: AdsPowerCdpBackend | None = None
         self.xhs_interaction = XhsInteractionPolicy()
         self._xhs_visible_gate = XhsVisibleActionGate()
         self._xhs_page_locks: Dict[Any, asyncio.Lock] = {}
@@ -541,17 +541,17 @@ class BrowserManager:
         # 一旦触发降级重试并成功，本进程后续启动自动跳过沙箱避免反复崩溃。
         self._win_sandbox_disabled: bool = False
 
-    def configure_bitbrowser(
+    def configure_adspower(
             self, *, api_url: str, api_key: str = "",
             close_on_idle: bool = True) -> None:
-        self.bitbrowser_api_url = str(api_url or "http://127.0.0.1:54345").strip().rstrip("/")
-        self.bitbrowser_api_key = str(api_key or "").strip()
-        self.bitbrowser_close_on_idle = bool(close_on_idle)
-        if self._bitbrowser_backend is not None:
-            self._bitbrowser_backend.configure(
-                api_url=self.bitbrowser_api_url,
-                api_key=self.bitbrowser_api_key,
-                close_on_idle=self.bitbrowser_close_on_idle,
+        self.adspower_api_url = str(api_url or "http://127.0.0.1:50325").strip().rstrip("/")
+        self.adspower_api_key = str(api_key or "").strip()
+        self.adspower_close_on_idle = bool(close_on_idle)
+        if self._adspower_backend is not None:
+            self._adspower_backend.configure(
+                api_url=self.adspower_api_url,
+                api_key=self.adspower_api_key,
+                close_on_idle=self.adspower_close_on_idle,
             )
 
     def register_fingerprint_runtime(
@@ -694,7 +694,7 @@ class BrowserManager:
         next visible user session show the diagnostic page again.
         """
         effective = self.effective_browser_backend(identity)
-        enabled = effective in {FINGERPRINT_CHROMIUM_BACKEND, BITBROWSER_BACKEND}
+        enabled = effective in {FINGERPRINT_CHROMIUM_BACKEND, ADSPOWER_BACKEND}
         base: Dict[str, Any] = {
             "enabled": enabled,
             "provider": "environment-check",
@@ -705,7 +705,7 @@ class BrowserManager:
         }
         if not enabled:
             return base
-        if effective == BITBROWSER_BACKEND:
+        if effective == ADSPOWER_BACKEND:
             base["reason"] = "manual_only"
             return base
         marker_path = self._environment_check_marker_path(identity)
@@ -784,11 +784,11 @@ class BrowserManager:
         self._chrome_major = await self._detect_chrome_major()
         self._cdp_backend = XhsCdpBackend(
             self._pw, self.profiles_root)
-        self._bitbrowser_backend = BitBrowserCdpBackend(
+        self._adspower_backend = AdsPowerCdpBackend(
             self._pw,
-            api_url=self.bitbrowser_api_url,
-            api_key=self.bitbrowser_api_key,
-            close_on_idle=self.bitbrowser_close_on_idle,
+            api_url=self.adspower_api_url,
+            api_key=self.adspower_api_key,
+            close_on_idle=self.adspower_close_on_idle,
         )
 
     async def _detect_chrome_major(self) -> Optional[int]:
@@ -840,14 +840,14 @@ class BrowserManager:
         backend = self._backend_by_key.get(identity.key)
         if backend is None:
             effective = self.effective_browser_backend(identity)
-            if effective == BITBROWSER_BACKEND:
-                backend = BITBROWSER_BACKEND
+            if effective == ADSPOWER_BACKEND:
+                backend = ADSPOWER_BACKEND
             elif effective == FINGERPRINT_CHROMIUM_BACKEND:
                 backend = FINGERPRINT_CHROMIUM_BACKEND
             else:
                 backend = "cdp" if self._uses_xhs_cdp(identity) else "patchright"
         is_cdp = backend == "cdp"
-        is_bitbrowser = backend == BITBROWSER_BACKEND
+        is_adspower = backend == ADSPOWER_BACKEND
         is_fingerprint = backend == FINGERPRINT_CHROMIUM_BACKEND
         runtime_id = ""
         runtime_version = ""
@@ -875,13 +875,13 @@ class BrowserManager:
             r"(https?|socks5)://[^/@\s]+@", r"\1://***@",
             fallback_reason, flags=re.IGNORECASE)
         fallback = bool(fallback_reason)
-        bitbrowser_label = (
-            f"比特浏览器 · {external_profile_name or external_profile_id}"
+        adspower_label = (
+            f"AdsPower · {external_profile_name or external_profile_id}"
             if (external_profile_name or external_profile_id)
-            else "比特浏览器"
+            else "AdsPower"
         )
         backend_label = (
-            bitbrowser_label if is_bitbrowser
+            adspower_label if is_adspower
             else "系统 Chrome · CDP" if is_cdp
             else runtime_label if is_fingerprint
             else "Patchright Chromium · 回退" if fallback
@@ -889,28 +889,28 @@ class BrowserManager:
         )
         snapshot = {
             "browser": (
-                "bitbrowser" if is_bitbrowser
+                "adspower" if is_adspower
                 else "chrome" if is_cdp
                 else "fingerprint-chromium" if is_fingerprint
                 else (self._browser_channel or "chromium")
             ),
             "chrome_major": (
-                None if is_bitbrowser
+                None if is_adspower
                 else int(runtime_version.split(".", 1)[0])
                 if is_fingerprint and runtime_version.split(".", 1)[0].isdigit()
                 else None if is_fingerprint else self._chrome_major),
             "headless": (
-                False if (is_cdp or is_bitbrowser or self.force_headed)
+                False if (is_cdp or is_adspower or self.force_headed)
                 else bool(headless and fingerprint_backend.allow_headless)
                 if is_fingerprint else bool(headless)
             ),
             "identity_mode": identity.identity_mode,
             "profile_dir": (
-                "" if is_bitbrowser
+                "" if is_adspower
                 else str(self._runtime_profile_dir(identity, runtime_id))
                 if is_fingerprint else identity.profile_dir),
-            "has_proxy": True if is_bitbrowser else bool(str(identity.proxy or "").strip()),
-            "external_managed": is_bitbrowser,
+            "has_proxy": True if is_adspower else bool(str(identity.proxy or "").strip()),
+            "external_managed": is_adspower,
             "backend": backend,
             "backend_label": backend_label,
             "fallback": fallback,
@@ -924,7 +924,7 @@ class BrowserManager:
                 compat["auto_disable_spoofing"])
             snapshot["compat_note"] = str(compat["note"] or "")
             snapshot["compat_warnings"] = list(compat["warnings"])
-        if is_bitbrowser:
+        if is_adspower:
             snapshot["external_profile_id"] = external_profile_id
             snapshot["external_profile_name"] = external_profile_name
         return snapshot
@@ -1014,7 +1014,16 @@ class BrowserManager:
         try:
             pages = list(ctx.pages)
             if pages:
-                probe_page = pages[0]
+                probe_page = next(
+                    (
+                        p for p in pages
+                        if not p.is_closed()
+                        and not str(getattr(p, "url", "") or "").lower().startswith(
+                            ("devtools://", "chrome-extension://")
+                        )
+                    ),
+                    pages[0],
+                )
             else:
                 probe_page = await ctx.new_page()
                 created_probe = True
@@ -1083,13 +1092,13 @@ class BrowserManager:
             )
         else:
             name = value
-        if name == BITBROWSER_BACKEND:
-            configured = bool(self.bitbrowser_api_url)
+        if name == ADSPOWER_BACKEND:
+            configured = bool(self.adspower_api_url)
             return {
-                "name": BITBROWSER_BACKEND,
+                "name": ADSPOWER_BACKEND,
                 "external_profile_id": str(external_profile_id or "").strip(),
                 "available": configured,
-                "detail": "" if configured else "请先配置比特浏览器 Local API 地址",
+                "detail": "" if configured else "请先配置 AdsPower Local API 地址",
             }
         if name == FINGERPRINT_CHROMIUM_BACKEND:
             selected_id = str(runtime_id or self.default_fingerprint_runtime_id).strip()
@@ -1152,18 +1161,18 @@ class BrowserManager:
                         FINGERPRINT_CHROMIUM_BACKEND)["detail"],
                 },
                 {
-                    "name": BITBROWSER_BACKEND,
-                    "label": "比特浏览器（指纹浏览器）",
-                    "available": bool(self.bitbrowser_api_url),
-                    "detail": "" if self.bitbrowser_api_url else "请先配置比特浏览器 Local API",
+                    "name": ADSPOWER_BACKEND,
+                    "label": "AdsPower（指纹浏览器）",
+                    "available": bool(self.adspower_api_url),
+                    "detail": "" if self.adspower_api_url else "请先配置 AdsPower Local API",
                 },
             ],
             "default_runtime_id": self.default_fingerprint_runtime_id,
             "runtimes": self.fingerprint_runtime_catalog(),
-            "bitbrowser": {
-                "api_url": self.bitbrowser_api_url,
-                "api_key_set": bool(self.bitbrowser_api_key),
-                "close_on_idle": self.bitbrowser_close_on_idle,
+            "adspower": {
+                "api_url": self.adspower_api_url,
+                "api_key_set": bool(self.adspower_api_key),
+                "close_on_idle": self.adspower_close_on_idle,
             },
         }
 
@@ -1397,9 +1406,9 @@ class BrowserManager:
         # Gate tests and queued task projections may pass a lightweight account
         # view, so resolving the backend must not require full profile fields.
         effective_backend = self.effective_browser_backend(account)
-        if effective_backend == BITBROWSER_BACKEND:
+        if effective_backend == ADSPOWER_BACKEND:
             if not str(getattr(account, "external_profile_id", "") or "").strip():
-                return "write_env_blocked:比特浏览器账号尚未绑定窗口 ID"
+                return "write_env_blocked:AdsPower 账号尚未绑定环境 ID"
             return ""
         fingerprint_status = self.backend_status(
             effective_backend,
@@ -1813,7 +1822,7 @@ class BrowserManager:
         ctx = self._contexts.pop(key, None)
         self._startup_pages.pop(key, None)
         session = self._cdp_sessions.pop(key, None)
-        bitbrowser_session = self._bitbrowser_sessions.pop(key, None)
+        adspower_session = self._adspower_sessions.pop(key, None)
         preexisting_pages = self._external_preexisting_pages.pop(key, ())
         owned_task_page = self._task_pages.pop(key, None)
         self._last_used.pop(key, None)
@@ -1828,10 +1837,10 @@ class BrowserManager:
         try:
             if ctx is not None:
                 await self._flush_douyin_api_observer(key, ctx)
-            if bitbrowser_session is not None and self._bitbrowser_backend is not None:
-                # 若接管的是用户原本已经手动打开的比特浏览器窗口，仅关闭由本程序创建的任务页后断开连接。
+            if adspower_session is not None and self._adspower_backend is not None:
+                # 若接管的是用户原本已经手动打开的 AdsPower 窗口，仅关闭由本程序创建的任务页后断开连接。
                 if (
-                    not bitbrowser_session.started_by_us
+                    not adspower_session.started_by_us
                     and owned_task_page is not None
                     and not any(owned_task_page is p for p in preexisting_pages)
                 ):
@@ -1839,7 +1848,7 @@ class BrowserManager:
                         if not owned_task_page.is_closed():
                             await owned_task_page.close()
                 with suppress(Exception):
-                    await self._bitbrowser_backend.close(bitbrowser_session)
+                    await self._adspower_backend.close(adspower_session)
                 return
             if session is not None and self._cdp_backend is not None:
                 with suppress(Exception):
@@ -1953,7 +1962,7 @@ class BrowserManager:
             self._contexts.pop(key, None)
             self._startup_pages.pop(key, None)
             self._cdp_sessions.pop(key, None)
-            self._bitbrowser_sessions.pop(key, None)
+            self._adspower_sessions.pop(key, None)
             self._external_preexisting_pages.pop(key, None)
             self._task_pages.pop(key, None)
             self._last_used.pop(key, None)
@@ -1994,7 +2003,7 @@ class BrowserManager:
                 self._startup_pages,
                 self._douyin_api_observers,
                 self._cdp_sessions,
-                self._bitbrowser_sessions,
+                self._adspower_sessions,
                 self._external_preexisting_pages,
                 self._task_pages,
                 self._last_used,
@@ -2037,53 +2046,53 @@ class BrowserManager:
             )
             ctx = self._contexts.get(key)
             session = self._cdp_sessions.get(key)
-            bitbrowser_session = self._bitbrowser_sessions.get(key)
+            adspower_session = self._adspower_sessions.get(key)
             if ctx is not None and (
                     self._proxy_signature_by_key.get(key) != signature):
                 await self._close_key_unlocked(key)
                 ctx = None
                 session = None
-                bitbrowser_session = None
+                adspower_session = None
             elif session is not None and not self._cdp_session_healthy(session):
                 await self._close_key_unlocked(key)
                 ctx = None
                 session = None
-            elif bitbrowser_session is not None and not self._cdp_session_healthy(bitbrowser_session):
+            elif adspower_session is not None and not self._cdp_session_healthy(adspower_session):
                 await self._close_key_unlocked(key)
                 ctx = None
-                bitbrowser_session = None
+                adspower_session = None
             if ctx is None:
                 target_pdir = (
                     self._runtime_profile_dir(identity, runtime_id)
                     if effective_backend == FINGERPRINT_CHROMIUM_BACKEND
                     else Path(identity.profile_dir)
                 )
-                if effective_backend != BITBROWSER_BACKEND:
+                if effective_backend != ADSPOWER_BACKEND:
                     await self._close_same_profile_aliases_unlocked(
                         target_pdir, exclude_key=key)
                 await self._evict_if_needed()
-                if effective_backend == BITBROWSER_BACKEND:
-                    if self._bitbrowser_backend is None:
+                if effective_backend == ADSPOWER_BACKEND:
+                    if self._adspower_backend is None:
                         if self._pw is None:
-                            raise BitBrowserError("浏览器管理器尚未启动")
-                        self._bitbrowser_backend = BitBrowserCdpBackend(
+                            raise AdsPowerError("浏览器管理器尚未启动")
+                        self._adspower_backend = AdsPowerCdpBackend(
                             self._pw,
-                            api_url=self.bitbrowser_api_url,
-                            api_key=self.bitbrowser_api_key,
-                            close_on_idle=self.bitbrowser_close_on_idle,
+                            api_url=self.adspower_api_url,
+                            api_key=self.adspower_api_key,
+                            close_on_idle=self.adspower_close_on_idle,
                         )
-                    bitbrowser_session = await self._bitbrowser_backend.open(identity)
-                    ctx = bitbrowser_session.context
+                    adspower_session = await self._adspower_backend.open(identity)
+                    ctx = adspower_session.context
                     self._external_preexisting_pages[key] = tuple(
                         p for p in (getattr(ctx, "pages", ()) or ())
                         if not p.is_closed()
                     )
-                    # 三不原则：不注入指纹脚本、不下发 Emulation 覆写、不用旧 DB Cookie 覆盖比特浏览器实时登录态
+                    # 三不原则：不注入指纹脚本、不下发 Emulation 覆写、不用旧 DB Cookie 覆盖 AdsPower 实时登录态
                     await self._capture_context_ua(ctx, identity)
                     if identity.platform == "rednote":
                         await install_rednote_domain_guard(ctx)
-                    self._bitbrowser_sessions[key] = bitbrowser_session
-                    self._backend_by_key[key] = BITBROWSER_BACKEND
+                    self._adspower_sessions[key] = adspower_session
+                    self._backend_by_key[key] = ADSPOWER_BACKEND
                     self._headless_by_key[key] = False
                 elif self._uses_xhs_cdp(identity):
                     if self._cdp_backend is None:
@@ -2131,7 +2140,7 @@ class BrowserManager:
                     if effective_backend == FINGERPRINT_CHROMIUM_BACKEND:
                         self._runtime_by_key[key] = runtime_id
                 self._contexts[key] = ctx
-                if effective_backend != BITBROWSER_BACKEND:
+                if effective_backend != ADSPOWER_BACKEND:
                     self._profile_dir_by_key[key] = self._normalized_profile_dir(target_pdir)
                 self._startup_pages[key] = tuple(
                     page for page in (getattr(ctx, "pages", ()) or ())
@@ -2149,8 +2158,8 @@ class BrowserManager:
             self._last_used[key] = time.time()
             if key in self._cdp_sessions:
                 self._cdp_sessions[key].last_used = self._last_used[key]
-            if key in self._bitbrowser_sessions:
-                self._bitbrowser_sessions[key].last_used = self._last_used[key]
+            if key in self._adspower_sessions:
+                self._adspower_sessions[key].last_used = self._last_used[key]
             return ctx
 
     async def probe_browser_exit(self, identity: Identity,
@@ -2370,12 +2379,12 @@ class BrowserManager:
                 )
                 if page is None:
                     page = await ctx.new_page()
-        is_bitbrowser = self._backend_by_key.get(identity.key) == BITBROWSER_BACKEND
-        if is_bg_headed and not is_bitbrowser and identity.platform not in {"xhs", "rednote"}:
+        is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
+        if is_bg_headed and not is_adspower and identity.platform not in {"xhs", "rednote"}:
             with suppress(Exception):
                 await self._set_chromium_window_state(ctx, page, "minimized")
         if (
-            not is_bitbrowser
+            not is_adspower
             and self.effective_browser_backend(identity) == LOCAL_BACKEND
             and identity.identity_mode == "native"
         ):
@@ -2400,8 +2409,8 @@ class BrowserManager:
         """Return True iff *context* is still managed and has no non-startup tabs left."""
         if context is None or self._contexts.get(key) is not context:
             return False
-        if self._backend_by_key.get(key) == BITBROWSER_BACKEND:
-            session = self._bitbrowser_sessions.get(key)
+        if self._backend_by_key.get(key) == ADSPOWER_BACKEND:
+            session = self._adspower_sessions.get(key)
             if session is None or not session.started_by_us:
                 return False
         startup = self._startup_pages.get(key, ())
@@ -2540,14 +2549,14 @@ class BrowserManager:
             return candidate
 
         is_patchright = self._backend_by_key.get(identity.key) == "patchright"
-        is_bitbrowser = self._backend_by_key.get(identity.key) == BITBROWSER_BACKEND
+        is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
         preexisting = self._external_preexisting_pages.get(identity.key, ())
         if not is_patchright:
             for candidate in pages:
                 try:
                     if candidate.url != "about:blank" or candidate.is_closed():
                         continue
-                    if is_bitbrowser and any(candidate is ext for ext in preexisting) and len(pages) > 1:
+                    if is_adspower and any(candidate is ext for ext in preexisting) and len(pages) > 1:
                         continue
                 except Exception:
                     continue
@@ -2651,8 +2660,8 @@ class BrowserManager:
                     snapshot = capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
                 page = await self._visible_task_page(identity)
                 context = self._contexts.get(identity.key)
-                is_bitbrowser = self._backend_by_key.get(identity.key) == BITBROWSER_BACKEND
-                if not foreground and not is_bitbrowser:
+                is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
+                if not foreground and not is_adspower:
                     # Keep newly opened background browsers in normal (non-minimized)
                     # state tucked behind active windows so document.visibilityState
                     # stays visible and viewport bounds remain authentic, without
@@ -2818,7 +2827,7 @@ class BrowserManager:
         effective_backend = self.effective_browser_backend(identity)
         reuse_resident = (
             identity.platform in {"xhs", "rednote"}
-            or effective_backend == BITBROWSER_BACKEND
+            or effective_backend == ADSPOWER_BACKEND
             or (
                 identity.platform == "twitter"
                 and self.resident_sessions
@@ -2832,17 +2841,27 @@ class BrowserManager:
             )
             ctx = await self.context_for(identity)
             pages = list(getattr(ctx, "pages", ()) or ())
-            if minimized and effective_backend != BITBROWSER_BACKEND and identity.platform not in {"xhs", "rednote"}:
+            if minimized and effective_backend != ADSPOWER_BACKEND and identity.platform not in {"xhs", "rednote"}:
                 if pages:
                     await self._set_chromium_window_state(ctx, pages[0], "minimized")
             elif foreground:
                 self._background_headed_keys.discard(identity.key)
                 if pages:
-                    if await self._chromium_window_state(ctx, pages[0]) == "minimized":
-                        await self._set_chromium_window_state(ctx, pages[0], "normal")
-                    if effective_backend == BITBROWSER_BACKEND:
+                    focus_page = next(
+                        (
+                            p for p in reversed(pages)
+                            if not p.is_closed()
+                            and not str(getattr(p, "url", "") or "").lower().startswith(
+                                ("devtools://", "chrome-extension://")
+                            )
+                        ),
+                        pages[-1],
+                    )
+                    if await self._chromium_window_state(ctx, focus_page) == "minimized":
+                        await self._set_chromium_window_state(ctx, focus_page, "normal")
+                    if effective_backend == ADSPOWER_BACKEND:
                         with suppress(Exception):
-                            await pages[-1].bring_to_front()
+                            await focus_page.bring_to_front()
                 if snapshot is not None:
                     await asyncio.to_thread(bring_window_to_front, snapshot,
                                             CHROMIUM_WINDOW_CLASSES, "", 1.5)
@@ -2987,7 +3006,7 @@ class BrowserManager:
             *,
             reuse_task_page: bool = False):
         """Acquire or reuse a headed task page with locality alignment applied."""
-        is_bitbrowser = self._backend_by_key.get(identity.key) == BITBROWSER_BACKEND
+        is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
         page = None
         if reuse_task_page:
             owned = self._task_pages.get(identity.key)
@@ -3006,7 +3025,7 @@ class BrowserManager:
                 try:
                     if candidate.is_closed():
                         continue
-                    if is_bitbrowser and any(candidate is ext for ext in preexisting) and len(pages) > 1:
+                    if is_adspower and any(candidate is ext for ext in preexisting) and len(pages) > 1:
                         continue
                     cur_url = str(getattr(candidate, "url", "") or "")
                     if cur_url == "about:blank" or (
@@ -3023,7 +3042,7 @@ class BrowserManager:
         if reuse_task_page:
             self._task_pages[identity.key] = page
         if (
-            not is_bitbrowser
+            not is_adspower
             and self.effective_browser_backend(identity) == LOCAL_BACKEND
             and identity.identity_mode == "native"
         ):
@@ -3044,7 +3063,7 @@ class BrowserManager:
         retain = bool(keep_context) and bool(self.resident_sessions)
         effective_backend = self.effective_browser_backend(identity)
         try:
-            if effective_backend != BITBROWSER_BACKEND:
+            if effective_backend != ADSPOWER_BACKEND:
                 should_overwrite = (
                     bool(overwrite_cookies)
                     if overwrite_cookies is not None
@@ -3066,7 +3085,7 @@ class BrowserManager:
                     live_pages = []
                 if live_pages and self._contexts.get(identity.key) is ctx:
                     self._last_used[identity.key] = time.time()
-                    if effective_backend != BITBROWSER_BACKEND and identity.platform not in {"xhs", "rednote"}:
+                    if effective_backend != ADSPOWER_BACKEND and identity.platform not in {"xhs", "rednote"}:
                         with suppress(Exception):
                             await self._set_chromium_window_state(ctx, live_pages[0], "minimized")
                     kept = True

@@ -180,8 +180,8 @@ class PublishJobMixin:
         if pf == "rednote":
             return self._rednote_publish_mode() == "api"
         if pf == "xhs":
-            is_bitbrowser = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "bitbrowser"
-            return (not is_bitbrowser) and acc.identity_mode != "native" and self._xhs_publish_mode() == "api"
+            is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
+            return (not is_adspower) and acc.identity_mode != "native" and self._xhs_publish_mode() == "api"
         return False
 
     @staticmethod
@@ -574,8 +574,8 @@ class PublishJobMixin:
                 return {"ok": False, "error": decision.reason}
             # 发布用创作平台态;一次扫码已把创作 cookie 并入 storage_state,故回退它
             state = acc.creator_storage_state or acc.storage_state or ""
-            is_bitbrowser = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "bitbrowser"
-            native_mode = (acc.identity_mode == "native") or is_bitbrowser
+            is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
+            native_mode = (acc.identity_mode == "native") or is_adspower
             identity = (None if dy_publish_transport and
                         dy_publish_transport["effective_mode"] == "unavailable"
                         else (self.browser.identity_for(acc)
@@ -764,7 +764,7 @@ class PublishJobMixin:
                 cover_path=cover_path, save_as_draft=save_to_platform_draft,
                 yt_options=yt_options, headed=True, channel="browser")
 
-        if not state and not is_bitbrowser:
+        if not state and not is_adspower:
             return await self._finish_publish(
                 task_id, False, "", "该账号未完成小红书「创作者登录」,请先在账号页点「创作者登录」",
                 platform="xhs")

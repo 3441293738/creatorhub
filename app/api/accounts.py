@@ -251,7 +251,7 @@ async def list_accounts(platform: str | None = None):
                 ),
                 "proxy_warnings": (
                     []
-                    if str(a.browser_backend or "").strip().lower() == "bitbrowser"
+                    if str(a.browser_backend or "").strip().lower() == "adspower"
                     else inspect_account_proxy_risk(
                         s,
                         platform=a.platform,
@@ -551,8 +551,8 @@ async def set_account_browser_backend(
     external_profile_name = str(body.external_profile_name or "").strip()[:120]
     if requested not in ACCOUNT_BROWSER_BACKENDS:
         raise HTTPException(400, "浏览器后端取值无效")
-    if requested == "bitbrowser" and not external_profile_id:
-        raise HTTPException(400, "切换至比特浏览器时必须选择或填写一个比特浏览器窗口 ID")
+    if requested == "adspower" and not external_profile_id:
+        raise HTTPException(400, "切换至 AdsPower 时必须选择或填写一个 AdsPower 环境 ID")
     status = browser_runtimes_service._browser_backend_status(requested, runtime_id)
     if not status["available"]:
         raise HTTPException(
@@ -562,19 +562,19 @@ async def set_account_browser_backend(
         account = session.get(DouyinAccount, account_id)
         if account is None:
             raise HTTPException(404, "账号不存在")
-        if requested == "bitbrowser":
+        if requested == "adspower":
             conflict = session.exec(
                 select(DouyinAccount).where(
                     DouyinAccount.id != account_id,
                     DouyinAccount.platform == account.platform,
-                    DouyinAccount.browser_backend == "bitbrowser",
+                    DouyinAccount.browser_backend == "adspower",
                     DouyinAccount.external_profile_id == external_profile_id,
                 )
             ).first()
             if conflict is not None:
                 raise HTTPException(
                     409,
-                    f"比特浏览器窗口 {external_profile_name or external_profile_id} 已绑定给同平台账号「{conflict.nickname or conflict.id}」，请为每个同平台账号使用独立窗口防关联",
+                    f"AdsPower 环境 {external_profile_name or external_profile_id} 已绑定给同平台账号「{conflict.nickname or conflict.id}」，请为每个同平台账号使用独立环境防关联",
                 )
 
     # A user-held headed context owns the same profile and must be released
@@ -594,9 +594,9 @@ async def set_account_browser_backend(
         account.browser_runtime_id = (
             runtime_id if requested == "fingerprint_chromium" else "")
         account.external_profile_id = (
-            external_profile_id if requested == "bitbrowser" else "")
+            external_profile_id if requested == "adspower" else "")
         account.external_profile_name = (
-            external_profile_name if requested == "bitbrowser" else "")
+            external_profile_name if requested == "adspower" else "")
         session.add(account)
         session.commit()
         session.refresh(account)

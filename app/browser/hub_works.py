@@ -382,7 +382,7 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
             from app.platforms.twitter import TwitterClient, parse_twitter_creator_work
             from app.browser.twitter_fetcher import fetch_twitter_self_profile, fetch_twitter_user_tweets
             force_browser = (
-                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
                 or str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
             )
             cookie_s = "" if force_browser else await _twitter_cookie_str(mgr, identity)

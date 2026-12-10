@@ -6,6 +6,8 @@ from datetime import datetime
 from pathlib import Path
 import asyncio
 import logging
+import socket
+import sys
 
 from fastapi import FastAPI
 
@@ -15,7 +17,7 @@ from app.account_merge import (
     cleanup_orphan_profiles,
     reconcile_platform_accounts,
 )
-from app.bitbrowser_settings import get_bitbrowser_config
+from app.adspower_settings import get_adspower_config
 from app.browser import BrowserManager
 from app.channels_settings import load_persisted_channels_settings
 from app.douyin_cli_settings import load_persisted_douyin_cli_settings
@@ -37,6 +39,74 @@ from app.services import watch_records as watch_records_service
 log = logging.getLogger("creatorhub.startup")
 
 
+def _install_win32_proactor_disconnect_fix(loop: asyncio.AbstractEventLoop) -> None:
+    """修复 Windows + Python 3.10 Proactor 传输层对端已断开时 shutdown() 抛 WinError 10054 的问题。
+
+    Python 3.10 的 `_ProactorBasePipeTransport._call_connection_lost` 未捕获 `self._sock.shutdown()`
+    抛出的 `ConnectionResetError(10054)`，不仅会刷屏 ERROR 日志，还会跳过后续 `self._sock.close()`
+    与 `server._detach()`（CPython 3.11+ 已在标准库修复）。此处仅在 Windows 上做幂等兼容处理。
+    """
+    if sys.platform != "win32":
+        return
+
+    try:
+        from asyncio.proactor_events import _ProactorBasePipeTransport
+
+        if not getattr(_ProactorBasePipeTransport, "_creatorhub_safe_close_patched", False):
+            def _safe_call_connection_lost(self, exc):  # type: ignore[no-untyped-def]
+                if getattr(self, "_called_connection_lost", False):
+                    return
+                try:
+                    if getattr(self, "_protocol", None) is not None:
+                        self._protocol.connection_lost(exc)
+                finally:
+                    sock = getattr(self, "_sock", None)
+                    if sock is not None:
+                        try:
+                            if hasattr(sock, "shutdown") and sock.fileno() != -1:
+                                sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            # 对端已复位/关闭连接（如 WinError 10054/10053/10057），跳过 shutdown 并继续关闭句柄
+                            pass
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                    self._sock = None
+                    server = getattr(self, "_server", None)
+                    if server is not None:
+                        server._detach()
+                        self._server = None
+                    self._called_connection_lost = True
+
+            _ProactorBasePipeTransport._call_connection_lost = _safe_call_connection_lost  # type: ignore[assignment]
+            _ProactorBasePipeTransport._creatorhub_safe_close_patched = True  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+    prev_handler = loop.get_exception_handler()
+    if getattr(prev_handler, "_creatorhub_win32_disconnect_guard", False):
+        return
+
+    def _win32_disconnect_exception_handler(
+        active_loop: asyncio.AbstractEventLoop,
+        context: dict,
+    ) -> None:
+        exc = context.get("exception")
+        winerror = getattr(exc, "winerror", None)
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)) or winerror in {10053, 10054}:
+            marker = f"{context.get('message') or ''} {context.get('handle') or ''}"
+            if "_call_connection_lost" in marker or "_ProactorBasePipeTransport" in marker:
+                return
+        if prev_handler is not None:
+            prev_handler(active_loop, context)
+        else:
+            active_loop.default_exception_handler(context)
+
+    _win32_disconnect_exception_handler._creatorhub_win32_disconnect_guard = True  # type: ignore[attr-defined]
+    loop.set_exception_handler(_win32_disconnect_exception_handler)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log_dir = configure_logging(app_runtime.cfg)
@@ -44,7 +114,9 @@ async def lifespan(app: FastAPI):
     loaded_overrides: list[str] = []
 
     try:
-        progress_hub.bind_loop(asyncio.get_running_loop())
+        running_loop = asyncio.get_running_loop()
+        _install_win32_proactor_disconnect_fix(running_loop)
+        progress_hub.bind_loop(running_loop)
         init_db(app_runtime.cfg.db_path)
         from app.agent.runtime import recover_interrupted, shutdown as shutdown_agent
         recover_interrupted()
@@ -147,7 +219,7 @@ async def lifespan(app: FastAPI):
             (item["runtime_id"] for item in runtime_specs
              if item.get("is_default") and item.get("enabled")), ""
         )
-        bitbrowser_cfg = get_bitbrowser_config(app_runtime.cfg)
+        adspower_cfg = get_adspower_config(app_runtime.cfg)
         app_runtime.browser = BrowserManager(
             app_runtime.cfg.engine.user_agent, app_runtime.cfg.engine.profiles_dir,
             app_runtime.cfg.engine.max_live_contexts, native_ua_callback=login_sessions_service._persist_native_ua,
@@ -170,9 +242,9 @@ async def lifespan(app: FastAPI):
                 app_runtime.cfg.engine.fingerprint_chromium_platform),
             fingerprint_chromium_runtimes=runtime_specs,
             fingerprint_default_runtime_id=default_runtime_id,
-            bitbrowser_api_url=bitbrowser_cfg["api_url"],
-            bitbrowser_api_key=bitbrowser_cfg["api_key"],
-            bitbrowser_close_on_idle=bitbrowser_cfg["close_on_idle"],
+            adspower_api_url=adspower_cfg["api_url"],
+            adspower_api_key=adspower_cfg["api_key"],
+            adspower_close_on_idle=adspower_cfg["close_on_idle"],
             douyin_read_session_callback=login_sessions_service._persist_douyin_read_session,
         )
         await app_runtime.browser.start()

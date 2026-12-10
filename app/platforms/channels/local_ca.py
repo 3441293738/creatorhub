@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -209,12 +210,18 @@ class LocalCaManager:
         self._lock = threading.Lock()
         self._leaf_dir: tempfile.TemporaryDirectory[str] | None = None
         self._contexts: dict[str, ssl.SSLContext] = {}
+        self._trust_cache: tuple[str, float, dict[str, Any]] | None = None
+
+    def invalidate_trust_cache(self) -> None:
+        with self._lock:
+            self._trust_cache = None
 
     def configure_data_dir(self, data_dir: Path) -> None:
         with self._lock:
             new_dir = Path(data_dir).expanduser()
             if new_dir != self._data_dir:
                 self._data_dir = new_dir
+                self._trust_cache = None
                 self._clear_leaf_cache_locked()
 
     @property
@@ -310,6 +317,7 @@ class LocalCaManager:
         )
         _write_private_file(self.ca_cert_path, cert_pem)
         _write_private_file(self.ca_key_path, key_pem)
+        self._trust_cache = None
         self._clear_leaf_cache_locked()
         thumb = cert.fingerprint(hashes.SHA1()).hex().upper()
         return cert, key, thumb
@@ -390,10 +398,11 @@ class LocalCaManager:
             self._contexts[host] = ctx
             return ctx
 
-    def trust_status(self) -> dict[str, Any]:
+    def trust_status(self, *, use_cache: bool = True, cache_ttl: float = 30.0) -> dict[str, Any]:
         with self._lock:
             existing = self._load_existing_ca_locked()
             if existing is None:
+                self._trust_cache = None
                 return {
                     "exists": False,
                     "thumbprint": "",
@@ -404,6 +413,11 @@ class LocalCaManager:
                 }
             cert, _ = existing
             thumb = cert.fingerprint(hashes.SHA1()).hex().upper()
+            cached = self._trust_cache
+            if use_cache and cached is not None:
+                cached_thumb, cached_at, cached_payload = cached
+                if cached_thumb == thumb and (time.monotonic() - cached_at) < max(1.0, float(cache_ttl)):
+                    return dict(cached_payload)
 
         trusted = False
         store = ""
@@ -420,7 +434,7 @@ class LocalCaManager:
                         break
                 except Exception:
                     continue
-        return {
+        payload = {
             "exists": True,
             "thumbprint": thumb,
             "trusted": trusted,
@@ -428,10 +442,13 @@ class LocalCaManager:
             "cert_path": str(self.ca_cert_path),
             "common_name": CA_COMMON_NAME,
         }
+        with self._lock:
+            self._trust_cache = (thumb, time.monotonic(), dict(payload))
+        return payload
 
     def install_trust(self) -> dict[str, Any]:
         cert_path, _, _ = self.ensure_ca()
-        status = self.trust_status()
+        status = self.trust_status(use_cache=False)
         if status["trusted"]:
             return {"ok": True, **status, "message": f"本机根证书已受信任（{status.get('store') or 'Root'}）"}
         if sys.platform != "win32":
@@ -449,13 +466,13 @@ class LocalCaManager:
         except subprocess.TimeoutExpired:
             return {
                 "ok": False,
-                **self.trust_status(),
+                **self.trust_status(use_cache=False),
                 "error": "等待系统根证书确认弹窗超时，请重试并在弹窗中点击「是」",
             }
         except Exception as exc:
-            return {"ok": False, **self.trust_status(), "error": f"调用 certutil 安装证书失败: {exc}"}
+            return {"ok": False, **self.trust_status(use_cache=False), "error": f"调用 certutil 安装证书失败: {exc}"}
 
-        after = self.trust_status()
+        after = self.trust_status(use_cache=False)
         if after["trusted"]:
             installed_store = after.get("store") or "CurrentUser\\Root"
             return {"ok": True, **after, "message": f"本地 CA 根证书已安装并受信任（{installed_store}）"}
@@ -463,7 +480,7 @@ class LocalCaManager:
         detail = "\n".join(part for part in (out.strip(), err.strip()) if part)
         if rc != 0 and _needs_elevation_fallback(detail):
             ok_uac, _, uac_err = _run_elevated_certutil(["-f", "-addstore", "Root", str(cert_path)])
-            after = self.trust_status()
+            after = self.trust_status(use_cache=False)
             if after["trusted"]:
                 installed_store = after.get("store") or "LocalMachine\\Root"
                 return {
@@ -483,7 +500,7 @@ class LocalCaManager:
         }
 
     def uninstall_trust(self) -> dict[str, Any]:
-        status = self.trust_status()
+        status = self.trust_status(use_cache=False)
         thumb = status.get("thumbprint") or ""
         if not thumb or not status["trusted"]:
             return {"ok": True, **status, "message": "本地根证书当前未安装"}
@@ -497,7 +514,7 @@ class LocalCaManager:
                 rc, out, err = _run_certutil(["-user", "-delstore", "Root", thumb], timeout=30.0)
                 if rc != 0:
                     detail = "\n".join(part for part in (out.strip(), err.strip()) if part)
-            after = self.trust_status()
+            after = self.trust_status(use_cache=False)
             if after["trusted"] and after.get("store") == "LocalMachine\\Root":
                 rc2, out2, err2 = _run_certutil(["-delstore", "Root", thumb], timeout=30.0)
                 if rc2 != 0:
@@ -509,9 +526,9 @@ class LocalCaManager:
                     else:
                         detail = detail2
         except Exception as exc:
-            return {"ok": False, **self.trust_status(), "error": f"卸载根证书失败: {exc}"}
+            return {"ok": False, **self.trust_status(use_cache=False), "error": f"卸载根证书失败: {exc}"}
 
-        after = self.trust_status()
+        after = self.trust_status(use_cache=False)
         if not after["trusted"]:
             return {"ok": True, **after, "message": "已从本机受信任根证书存储卸载"}
         return {"ok": False, **after, "error": detail or "未能卸载根证书（若安装在本地计算机存储区需在 UAC 弹窗确认管理员权限）"}

@@ -159,7 +159,7 @@ async def sync_dm(account_id: int):
             tw_force_browser = (
                 identity is not None
                 and (
-                    str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                    str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
                     or (
                         bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
                         and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
@@ -257,26 +257,92 @@ async def sync_dm(account_id: int):
                                 if dm_transport else "browser")}
 
 
+_MAX_DM_STREAMS_PER_CLIENT = 2
+_ACTIVE_DM_STREAMS: dict[str, list[tuple[int, asyncio.Event]]] = {}
+
+
+def _dm_client_key(request: Request) -> str:
+    host = request.client.host if request.client else "local"
+    ua = (request.headers.get("user-agent") or "")[:160]
+    return f"{host}|{ua}"
+
+
+def _register_dm_stream(client_key: str, account_id: int) -> asyncio.Event:
+    stop_event = asyncio.Event()
+    bucket = _ACTIVE_DM_STREAMS.setdefault(client_key, [])
+    kept: list[tuple[int, asyncio.Event]] = []
+    for aid, ev in bucket:
+        if aid == account_id:
+            ev.set()
+        else:
+            kept.append((aid, ev))
+    kept.append((account_id, stop_event))
+    while len(kept) > _MAX_DM_STREAMS_PER_CLIENT:
+        _, oldest = kept.pop(0)
+        oldest.set()
+    _ACTIVE_DM_STREAMS[client_key] = kept
+    return stop_event
+
+
+def _unregister_dm_stream(client_key: str, stop_event: asyncio.Event) -> None:
+    bucket = _ACTIVE_DM_STREAMS.get(client_key)
+    if not bucket:
+        return
+    kept = [(aid, ev) for aid, ev in bucket if ev is not stop_event]
+    if kept:
+        _ACTIVE_DM_STREAMS[client_key] = kept
+    else:
+        _ACTIVE_DM_STREAMS.pop(client_key, None)
+
+
 @router.get("/api/dm/stream")
-async def dm_stream(account_id: int):
+async def dm_stream(request: Request, account_id: int):
     """私信实时事件流(SSE)。前端打开 DM 面板时订阅;订阅即为该账号拉起 frontier-im
     WS 长连接,新消息实时推来(也已入库)。最后一个订阅断开时自动停连。"""
     if app_runtime.im_receiver is None:
         raise HTTPException(503, "实时接收未就绪")
+    client_key = _dm_client_key(request)
+    stop_event = _register_dm_stream(client_key, account_id)
     q = await app_runtime.im_receiver.subscribe(account_id)
 
     async def gen():
         try:
             yield "retry: 3000\nevent: ready\ndata: {}\n\n"
             while True:
+                if stop_event.is_set():
+                    yield 'event: superseded\ndata: {"reason":"max_streams"}\n\n'
+                    break
+                if await request.is_disconnected():
+                    break
+                get_task = asyncio.create_task(q.get())
+                stop_task = asyncio.create_task(stop_event.wait())
                 try:
-                    evt = await asyncio.wait_for(q.get(), timeout=25)
-                    yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"     # 心跳,防代理断流
+                    done, pending = await asyncio.wait(
+                        {get_task, stop_task},
+                        timeout=25.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    if stop_task in done or stop_event.is_set():
+                        yield 'event: superseded\ndata: {"reason":"max_streams"}\n\n'
+                        break
+                    if get_task in done:
+                        evt = get_task.result()
+                        yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                    else:
+                        yield ": keepalive\n\n"     # 心跳,防代理断流
+                except asyncio.CancelledError:
+                    for task in (get_task, stop_task):
+                        if not task.done():
+                            task.cancel()
+                    raise
         except asyncio.CancelledError:
             pass
         finally:
+            _unregister_dm_stream(client_key, stop_event)
             app_runtime.im_receiver.unsubscribe(account_id, q)
 
     return StreamingResponse(gen(), media_type="text/event-stream",
@@ -353,7 +419,7 @@ async def fetch_dm_conversation_history(account_id: int, conv_id: str,
             platform == "twitter"
             and identity is not None
             and (
-                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
                 or (
                     bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
                     and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"

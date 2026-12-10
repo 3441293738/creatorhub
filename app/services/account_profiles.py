@@ -47,11 +47,11 @@ def _xhs_browser_reads_enabled(identity_or_account=None) -> bool:
         resolver = getattr(app_runtime.browser, "effective_browser_backend", None)
         if callable(resolver):
             try:
-                if resolver(identity_or_account) == "bitbrowser":
+                if resolver(identity_or_account) == "adspower":
                     return True
             except Exception:
                 pass
-        elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+        elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
             return True
         if (
             bool(getattr(app_runtime.cfg.engine, "xhs_publish_role_force_browser", True))
@@ -225,7 +225,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         tw_force_browser = (
             platform == "twitter"
             and (
-                str(getattr(a0, "browser_backend", "") or "").strip().lower() == "bitbrowser"
+                str(getattr(a0, "browser_backend", "") or "").strip().lower() == "adspower"
                 or (
                     bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
                     and str(getattr(a0, "account_role", "") or "").strip().lower() == "publish"

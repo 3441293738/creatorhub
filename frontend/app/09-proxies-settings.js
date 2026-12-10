@@ -1022,15 +1022,17 @@ async function refreshAiSharedChannels() {
     toast("已刷新共享模型渠道列表", "ok", 2200);
   } catch (e) { toast("刷新渠道失败：" + e.message, "err"); }
 }
-async function loadSettings() {
-  globalThis.CreatorHubEngineSettings?.load();
-  globalThis.CreatorHubDouyinCli?.load?.();
-  globalThis.CreatorHubChannelsProtocol?.load?.();
-  globalThis.CreatorHubDiagnostics?.load?.();
-  if (typeof loadTranscriptSettings === "function") loadTranscriptSettings();
-  refreshTransportMatrix();
+async function loadSettings({ full = true, quiet = false } = {}) {
+  if (full) {
+    globalThis.CreatorHubEngineSettings?.load();
+    globalThis.CreatorHubDouyinCli?.load?.();
+    globalThis.CreatorHubChannelsProtocol?.load?.();
+    globalThis.CreatorHubDiagnostics?.load?.();
+    if (typeof loadTranscriptSettings === "function") loadTranscriptSettings();
+    refreshTransportMatrix();
+  }
   try {
-    const s = await api("/api/settings");
+    const s = await api("/api/settings", quiet ? { quiet: true } : undefined);
     const assign = (id, property, value) => {
       if ($(id) && !globalThis.CreatorHubWorkbench?.isDirty?.(id)) $(id)[property] = value;
     };

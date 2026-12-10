@@ -197,8 +197,16 @@ export function VideoRemixStudio({ ctx }) {
     }
   }, [ctx.globalMode, ctx.platform, loadProjectDetail, loadSettingsAndList]);
 
-  // Initial load & cross-module preset / SSE listeners
+  // Lazy-load initial project data only once the user actually visits remix-studio
+  // (avoids preloading hidden <video> streams on #accounts/#overview and hogging HTTP/1.1 sockets).
+  const initialLoadedRef = useRef(false);
   useEffect(() => {
+    if (initialLoadedRef.current) return undefined;
+    const hasPendingIntent = Boolean(
+      window.__chReplicatePreset || window.__chRemixPreset || window.__chRemixProjectId
+    );
+    if (ctx.tab !== "remix-studio" && !hasPendingIntent) return undefined;
+    initialLoadedRef.current = true;
     let mounted = true;
     (async () => {
       const { projects: initialList } = await loadSettingsAndList();
@@ -222,7 +230,7 @@ export function VideoRemixStudio({ ctx }) {
       }
     })();
     return () => { mounted = false; };
-  }, []);
+  }, [ctx.tab, createFromPresetPayload, loadProjectDetail, loadSettingsAndList]);
 
   useEffect(() => {
     const onPreset = e => {

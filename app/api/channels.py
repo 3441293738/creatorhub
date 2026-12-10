@@ -82,7 +82,7 @@ def _channels_status_payload() -> dict[str, Any]:
 @router.get("/api/channels/protocol/status")
 async def channels_protocol_status(probe: bool = False):
     """查询视频号本地微信 Finder 原生协议通道配置与(可选)实时握手状态。"""
-    result = _channels_status_payload()
+    result = await asyncio.to_thread(_channels_status_payload)
     if probe:
         client = ChannelsProtocolClient.from_config(app_runtime.cfg)
         if client is None:
@@ -100,10 +100,11 @@ async def channels_protocol_status(probe: bool = False):
 async def get_channels_protocol_config():
     """读取视频号本机微信协议通道可视化配置(不包含 Cookie 明文或口令 URL)。"""
     app_runtime.channels_proxy.configure_data_dir(Path(app_runtime.cfg.db_path).resolve().parent)
+    proxy_state = await asyncio.to_thread(app_runtime.channels_proxy.status)
     return {
         "config": export_channels_settings(app_runtime.cfg),
         "bridge": app_runtime.channels_bridge.status(include_processes=False),
-        "proxy": app_runtime.channels_proxy.status(),
+        "proxy": proxy_state,
     }
 
 
@@ -125,7 +126,7 @@ async def put_channels_protocol_config(body: Any = Body(...)):
         raise HTTPException(503, "视频号通道配置尚未保存，请稍后重试") from None
     if app_runtime.channels_proxy.running and not saved.get("proxy_enabled"):
         await app_runtime.channels_proxy.stop()
-    return _channels_status_payload()
+    return await asyncio.to_thread(_channels_status_payload)
 
 
 @router.delete("/api/channels/protocol/config")
@@ -134,7 +135,7 @@ async def delete_channels_protocol_config():
     saved = reset_channels_settings(app_runtime.cfg)
     if app_runtime.channels_proxy.running and not saved.get("proxy_enabled"):
         await app_runtime.channels_proxy.stop()
-    return _channels_status_payload()
+    return await asyncio.to_thread(_channels_status_payload)
 
 
 @router.post("/api/channels/protocol/probe")
@@ -211,7 +212,7 @@ async def probe_channels_protocol(body: ChannelsProbeIn = Body(default_factory=C
         "error": str(probe_result.get("error") or ""),
     }
     if use_proxy:
-        resp_payload["proxy"] = app_runtime.channels_proxy.status()
+        resp_payload["proxy"] = await asyncio.to_thread(app_runtime.channels_proxy.status)
     return resp_payload
 
 
@@ -264,7 +265,7 @@ async def start_channels_protocol_bridge(
                 "channels_cdp_endpoint_file": str(app_runtime.channels_bridge.endpoint_file),
             },
         )
-    payload = _channels_status_payload()
+    payload = await asyncio.to_thread(_channels_status_payload)
     payload["bridge"] = bridge_state
     return {"ok": True, **payload}
 
@@ -280,7 +281,7 @@ async def stop_channels_protocol_bridge():
                 save_channels_settings(app_runtime.cfg, {"channels_cdp_endpoint_file": ""})
         except OSError:
             pass
-    payload = _channels_status_payload()
+    payload = await asyncio.to_thread(_channels_status_payload)
     payload["bridge"] = bridge_state
     return {"ok": True, **payload}
 
@@ -333,7 +334,7 @@ async def start_channels_protocol_proxy(
                 "channels_proxy_manage_sysproxy": bool(body.enable_system_proxy),
             },
         )
-    payload = _channels_status_payload()
+    payload = await asyncio.to_thread(_channels_status_payload)
     payload["proxy"] = proxy_state
     payload["cert_installed_now"] = cert_installed_now
     return {"ok": True, **payload}
@@ -347,7 +348,7 @@ async def stop_channels_protocol_proxy(
     proxy_state = await app_runtime.channels_proxy.stop()
     if body.disable_auto_start and bool(getattr(app_runtime.cfg.engine, "channels_proxy_enabled", False)):
         save_channels_settings(app_runtime.cfg, {"connection_mode": "none"})
-    payload = _channels_status_payload()
+    payload = await asyncio.to_thread(_channels_status_payload)
     payload["proxy"] = proxy_state
     return {"ok": True, **payload}
 
@@ -356,7 +357,7 @@ async def stop_channels_protocol_proxy(
 async def open_channels_desktop_wechat():
     """唤起或启动本机桌面微信主窗口，免除浏览器自定义协议确认弹窗。"""
     res = await asyncio.to_thread(open_or_focus_wechat)
-    return {**res, "proxy": app_runtime.channels_proxy.status()}
+    return {**res, "proxy": await asyncio.to_thread(app_runtime.channels_proxy.status)}
 
 
 @router.post("/api/channels/protocol/wechat/restart")
@@ -365,7 +366,7 @@ async def restart_channels_desktop_wechat():
     res = await asyncio.to_thread(restart_wechat)
     if res.get("ok"):
         app_runtime.channels_proxy.clear_wechat_preexisting()
-    return {**res, "proxy": app_runtime.channels_proxy.status()}
+    return {**res, "proxy": await asyncio.to_thread(app_runtime.channels_proxy.status)}
 
 
 @router.post("/api/channels/protocol/proxy/cert/install")
@@ -375,7 +376,7 @@ async def install_channels_proxy_cert():
     res = await asyncio.to_thread(app_runtime.channels_proxy.ca.install_trust)
     return {
         **res,
-        "proxy": app_runtime.channels_proxy.status(),
+        "proxy": await asyncio.to_thread(app_runtime.channels_proxy.status),
     }
 
 
@@ -386,7 +387,7 @@ async def uninstall_channels_proxy_cert():
     res = await asyncio.to_thread(app_runtime.channels_proxy.ca.uninstall_trust)
     return {
         **res,
-        "proxy": app_runtime.channels_proxy.status(),
+        "proxy": await asyncio.to_thread(app_runtime.channels_proxy.status),
     }
 
 

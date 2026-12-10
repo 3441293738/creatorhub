@@ -3,12 +3,13 @@
 let qrTimer = null;
 let preLoginBrowserBackend = "default";
 let preLoginBrowserCatalog = null;
+const ADSPOWER_REFERRAL_URL = "https://www.adspower.net/share/creatorhub";
 function browserChoiceParts(choice) {
   const parts = String(choice || "default").split("::");
   const backend = parts[0] || "default";
-  if (backend === "bitbrowser") {
+  if (backend === "adspower") {
     return {
-      backend: "bitbrowser",
+      backend: "adspower",
       runtimeId: "",
       externalProfileId: parts[1] || "",
       externalProfileName: parts.slice(2).join("::") || "",
@@ -16,12 +17,12 @@ function browserChoiceParts(choice) {
   }
   return { backend, runtimeId: parts[1] || "", externalProfileId: "", externalProfileName: "" };
 }
-function browserChoiceOptions(catalog, { localOnly = false, includeBitbrowser = true } = {}) {
+function browserChoiceOptions(catalog, { localOnly = false, includeAdspower = true } = {}) {
   const backends = catalog.backends || [];
   const defaultBackend = backends.find(item => item.name === catalog.default);
   const local = backends.find(item => item.name === "local");
   const fingerprint = backends.find(item => item.name === "fingerprint_chromium");
-  const bitbrowser = backends.find(item => item.name === "bitbrowser");
+  const adspower = backends.find(item => item.name === "adspower");
   const runtimes = catalog.runtimes || [];
   const options = [];
   if (!localOnly || catalog.default === "local") options.push({
@@ -44,10 +45,10 @@ function browserChoiceOptions(catalog, { localOnly = false, includeBitbrowser = 
     label: fingerprint.label + (fingerprint.available ? "" : ` · 不可用：${fingerprint.detail || "未配置"}`),
     disabled: !fingerprint.available,
   });
-  if (!localOnly && includeBitbrowser && bitbrowser) options.push({
-    value: "bitbrowser",
-    label: "比特浏览器（接管外部已养窗口）" + (bitbrowser.available ? "" : ` · 不可用：${bitbrowser.detail || "未配置"}`),
-    disabled: !bitbrowser.available,
+  if (!localOnly && includeAdspower && adspower) options.push({
+    value: "adspower",
+    label: "AdsPower（接管外部指纹环境）" + (adspower.available ? "" : ` · 不可用：${adspower.detail || "未配置"}`),
+    disabled: !adspower.available,
   });
   return options;
 }
@@ -721,12 +722,12 @@ async function configurePreLoginFingerprint(browserBackend, platform = PLATFORM)
   if (!action) return null;
   return action.action === "auto" ? "" : action.data;
 }
-function bitbrowserShortId(profileId) {
+function adspowerShortId(profileId) {
   const pid = String(profileId || "").trim();
   if (pid.length <= 14) return pid;
   return `${pid.slice(0, 8)}…${pid.slice(-4)}`;
 }
-function bitbrowserProfileDisplay(item) {
+function adspowerProfileDisplay(item) {
   const pid = String(item?.profile_id || "").trim();
   const rawName = String(item?.name || "").trim();
   const seq = String(item?.serial_number || "").trim();
@@ -738,20 +739,20 @@ function bitbrowserProfileDisplay(item) {
   const isRawIdName = !rawName || rawName.toLowerCase() === pid.toLowerCase();
   const title = !isRawIdName
     ? rawName
-    : (remark ? remark : (seq ? `窗口 #${seq}` : `窗口 ${bitbrowserShortId(pid)}`));
+    : (remark ? remark : (seq ? `环境 #${seq}` : `环境 ${adspowerShortId(pid)}`));
   const saveName = !isRawIdName
     ? rawName
-    : (remark ? remark : (seq ? `窗口 #${seq}` : bitbrowserShortId(pid)));
+    : (remark ? remark : (seq ? `环境 #${seq}` : adspowerShortId(pid)));
   const subParts = [];
-  if (pid) subParts.push(`ID ${bitbrowserShortId(pid)}`);
+  if (pid) subParts.push(`ID ${adspowerShortId(pid)}`);
   if (groupName) subParts.push(groupName);
   if (remark && remark !== title) subParts.push(remark);
   if (proxyLabel) subParts.push(proxyLabel);
   else if (ip) subParts.push(`IP ${ip}`);
-  else subParts.push("窗口内托管网络");
+  else subParts.push("环境内托管网络");
   return {
     pid,
-    shortId: bitbrowserShortId(pid),
+    shortId: adspowerShortId(pid),
     seq,
     title,
     saveName,
@@ -765,13 +766,13 @@ function bitbrowserProfileDisplay(item) {
       .filter(Boolean).join(" ").toLowerCase(),
   };
 }
-function bitbrowserGeoLooksMainland(ipCountry) {
+function adspowerGeoLooksMainland(ipCountry) {
   const txt = String(ipCountry || "").trim();
   if (!txt) return null;
   const first = txt.split(/[·/\s,-]+/).filter(Boolean)[0] || txt;
   return isMainlandGeoClient(first, txt, txt);
 }
-function mountBitbrowserPickerControl(container, {
+function mountAdspowerPickerControl(container, {
   platform = PLATFORM,
   excludeAccountId = null,
   initialProfileId = "",
@@ -792,47 +793,47 @@ function mountBitbrowserPickerControl(container, {
   let selectedName = String(initialProfileName || "").trim();
   let manualOpen = false;
 
-  container.innerHTML = `<div class="pxp-wrap bitp-wrap">
+  container.innerHTML = `<div class="pxp-wrap adsp-wrap">
     <div class="pxp-toolbar">
       <div class="pxp-filters">
-        <button type="button" class="pxp-flt-btn active" data-bitp-flt="all" id="bitp-flt-all">全部</button>
-        <button type="button" class="pxp-flt-btn" data-bitp-flt="available" id="bitp-flt-avail">本平台可用</button>
+        <button type="button" class="pxp-flt-btn active" data-adsp-flt="all" id="adsp-flt-all">全部</button>
+        <button type="button" class="pxp-flt-btn" data-adsp-flt="available" id="adsp-flt-avail">本平台可用</button>
       </div>
-      <div class="bitp-tools-right">
-        <input id="bitp-search" class="pxp-search" type="search" placeholder="搜索 #序号、名称、地区、分组或 ID…" aria-label="搜索比特浏览器窗口" autocomplete="off">
-        <button type="button" class="ghost sm bitp-refresh-btn" id="bitp-refresh" title="重新从比特浏览器 Local API 读取窗口列表">${ic("i-refresh")}刷新</button>
+      <div class="adsp-tools-right">
+        <input id="adsp-search" class="pxp-search" type="search" placeholder="搜索 #序号、名称、地区、分组或 ID…" aria-label="搜索 AdsPower 环境" autocomplete="off">
+        <button type="button" class="ghost sm adsp-refresh-btn" id="adsp-refresh" title="重新从 AdsPower Local API 读取环境列表">${ic("i-refresh")}刷新</button>
       </div>
     </div>
-    <div id="bitp-list" class="pxp-list bitp-list" role="listbox" aria-label="比特浏览器窗口列表"></div>
-    <div id="bitp-warn" hidden></div>
-    <div class="bitp-manual-bar">
-      <button type="button" class="ghost sm bitp-manual-toggle" id="bitp-manual-toggle" aria-expanded="false">手动填写窗口 ID</button>
-      <span class="mut bitp-tip">网络代理、WebRTC 与硬件指纹由所选比特窗口全权托管</span>
+    <div id="adsp-list" class="pxp-list adsp-list" role="listbox" aria-label="AdsPower 环境列表"></div>
+    <div id="adsp-warn" hidden></div>
+    <div class="adsp-manual-bar">
+      <button type="button" class="ghost sm adsp-manual-toggle" id="adsp-manual-toggle" aria-expanded="false">手动填写环境 ID</button>
+      <span class="mut adsp-tip">需使用 SunBrowser（Chrome 内核）；网络代理、WebRTC 与硬件指纹由所选 AdsPower 环境全权托管</span>
     </div>
-    <div id="bitp-manual-panel" class="pxp-card bitp-manual-panel" hidden>
+    <div id="adsp-manual-panel" class="pxp-card adsp-manual-panel" hidden>
       <div class="form-grid cols-2">
         <div class="form-field">
-          <label for="bitp-manual-id">窗口 ID（id）</label>
-          <input id="bitp-manual-id" value="${esc(selectedId)}" placeholder="粘贴比特浏览器窗口 ID" autocomplete="off">
+          <label for="adsp-manual-id">环境 ID（user_id）</label>
+          <input id="adsp-manual-id" value="${esc(selectedId)}" placeholder="粘贴 AdsPower 环境 ID，如 k1ih6t35" autocomplete="off">
         </div>
         <div class="form-field">
-          <label for="bitp-manual-name">窗口备注名（可选）</label>
-          <input id="bitp-manual-name" value="${esc(selectedName)}" placeholder="便于账号列表展示，如 窗口 #22" autocomplete="off">
+          <label for="adsp-manual-name">环境备注名（可选）</label>
+          <input id="adsp-manual-name" value="${esc(selectedName)}" placeholder="便于账号列表展示，如 环境 #56" autocomplete="off">
         </div>
       </div>
     </div>
   </div>`;
 
-  const fltAllBtn = container.querySelector("#bitp-flt-all");
-  const fltAvailBtn = container.querySelector("#bitp-flt-avail");
-  const searchInp = container.querySelector("#bitp-search");
-  const refreshBtn = container.querySelector("#bitp-refresh");
-  const listEl = container.querySelector("#bitp-list");
-  const warnEl = container.querySelector("#bitp-warn");
-  const manualToggle = container.querySelector("#bitp-manual-toggle");
-  const manualPanel = container.querySelector("#bitp-manual-panel");
-  const manualIdInp = container.querySelector("#bitp-manual-id");
-  const manualNameInp = container.querySelector("#bitp-manual-name");
+  const fltAllBtn = container.querySelector("#adsp-flt-all");
+  const fltAvailBtn = container.querySelector("#adsp-flt-avail");
+  const searchInp = container.querySelector("#adsp-search");
+  const refreshBtn = container.querySelector("#adsp-refresh");
+  const listEl = container.querySelector("#adsp-list");
+  const warnEl = container.querySelector("#adsp-warn");
+  const manualToggle = container.querySelector("#adsp-manual-toggle");
+  const manualPanel = container.querySelector("#adsp-manual-panel");
+  const manualIdInp = container.querySelector("#adsp-manual-id");
+  const manualNameInp = container.querySelector("#adsp-manual-name");
 
   const boundStateFor = item => {
     const allBound = Array.isArray(item.bound_accounts) ? item.bound_accounts : [];
@@ -850,23 +851,23 @@ function mountBitbrowserPickerControl(container, {
     if (manualPanel) manualPanel.hidden = !manualOpen;
     if (manualToggle) {
       manualToggle.setAttribute("aria-expanded", manualOpen ? "true" : "false");
-      manualToggle.textContent = manualOpen ? "收起手动填写" : "手动填写窗口 ID";
+      manualToggle.textContent = manualOpen ? "收起手动填写" : "手动填写环境 ID";
     }
   };
 
   const emitSummary = () => {
     if (typeof onSummary !== "function") return;
     if (!selectedId) {
-      onSummary("请从上方列表选择一个比特浏览器窗口（或点击「手动填写窗口 ID」）");
+      onSummary("请从上方列表选择一个 AdsPower 环境（或点击「手动填写环境 ID」）");
       return;
     }
     const found = profiles.find(p => p.profile_id === selectedId);
     if (found) {
-      const m = bitbrowserProfileDisplay(found);
+      const m = adspowerProfileDisplay(found);
       const seqPrefix = m.seq && !m.title.includes(`#${m.seq}`) ? `#${m.seq} ` : "";
-      onSummary(`已选比特窗口：${seqPrefix}${m.title}${m.ipCountry ? ` · ${m.ipCountry}` : ""}`);
+      onSummary(`已选 AdsPower 环境：${seqPrefix}${m.title}${m.ipCountry ? ` · ${m.ipCountry}` : ""}`);
     } else {
-      onSummary(`已填写比特窗口 ID：${bitbrowserShortId(selectedId)}`);
+      onSummary(`已填写 AdsPower 环境 ID：${adspowerShortId(selectedId)}`);
     }
   };
 
@@ -874,31 +875,31 @@ function mountBitbrowserPickerControl(container, {
     const decorated = profiles.map((item, idx) => ({
       item,
       idx,
-      meta: bitbrowserProfileDisplay(item),
+      meta: adspowerProfileDisplay(item),
       bound: boundStateFor(item),
     }));
     const availableCount = decorated.filter(x => !x.bound.boundSameOther).length;
     if (fltAllBtn) fltAllBtn.textContent = loaded ? `全部 (${decorated.length})` : "全部";
     if (fltAvailBtn) fltAvailBtn.textContent = loaded ? `本平台可用 (${availableCount})` : "本平台可用";
-    container.querySelectorAll("[data-bitp-flt]").forEach(btn => {
-      btn.classList.toggle("active", btn.dataset.bitpFlt === filter);
+    container.querySelectorAll("[data-adsp-flt]").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.adspFlt === filter);
     });
     if (refreshBtn) refreshBtn.disabled = loading;
 
     if (loading && !loaded) {
-      listEl.innerHTML = `<div class="pxp-empty"><span>正在连接比特浏览器 Local API 读取窗口列表…</span></div>`;
+      listEl.innerHTML = `<div class="pxp-empty"><span>正在连接 AdsPower Local API 读取环境列表…</span></div>`;
     } else if (loadError) {
       listEl.innerHTML = `<div class="pxp-empty">
-        <span>无法读取比特浏览器窗口：${esc(loadError)}</span>
-        <span class="mut" style="font-size:11px">请确认比特浏览器已启动并登录，在「账号管理 → 浏览器内核」核对 Local API 地址/Token，或直接下方手动填写窗口 ID。</span>
-        <button type="button" class="ghost sm" id="bitp-retry-btn">${ic("i-refresh")}重新连接</button>
+        <span>无法读取 AdsPower 环境：${esc(loadError)}</span>
+        <span class="mut" style="font-size:11px">请确认 AdsPower 已启动并开启 API，在「账号矩阵 → AdsPower」核对接口地址与 API Key，或前往 <a class="adsp-inline-link" href="${ADSPOWER_REFERRAL_URL}" target="_blank" rel="noopener noreferrer">获取 AdsPower ${ic("i-external")}</a>。</span>
+        <button type="button" class="ghost sm" id="adsp-retry-btn">${ic("i-refresh")}重新连接</button>
       </div>`;
-      const retryBtn = listEl.querySelector("#bitp-retry-btn");
+      const retryBtn = listEl.querySelector("#adsp-retry-btn");
       if (retryBtn) retryBtn.onclick = () => fetchProfiles(true);
     } else if (!decorated.length) {
       listEl.innerHTML = `<div class="pxp-empty">
-        <span>未读取到比特浏览器窗口</span>
-        <span class="mut" style="font-size:11px">请先在比特浏览器客户端创建窗口后点击刷新，或在下方手动粘贴窗口 ID。</span>
+        <span>未读取到 AdsPower 环境</span>
+        <span class="mut" style="font-size:11px">请先在 AdsPower 客户端创建 SunBrowser（Chrome 内核）环境后点击刷新，或前往 <a class="adsp-inline-link" href="${ADSPOWER_REFERRAL_URL}" target="_blank" rel="noopener noreferrer">AdsPower 官网 ${ic("i-external")}</a>。</span>
       </div>`;
     } else {
       const q = query.trim().toLowerCase();
@@ -915,10 +916,10 @@ function mountBitbrowserPickerControl(container, {
 
       if (!sorted.length) {
         listEl.innerHTML = `<div class="pxp-empty">
-          <span>没有匹配「${esc(query.trim() || "本平台可用")}」的比特浏览器窗口</span>
-          <button type="button" class="ghost sm" id="bitp-reset-flt">显示全部窗口 (${decorated.length})</button>
+          <span>没有匹配「${esc(query.trim() || "本平台可用")}」的 AdsPower 环境</span>
+          <button type="button" class="ghost sm" id="adsp-reset-flt">显示全部环境 (${decorated.length})</button>
         </div>`;
-        const rst = listEl.querySelector("#bitp-reset-flt");
+        const rst = listEl.querySelector("#adsp-reset-flt");
         if (rst) rst.onclick = () => { filter = "all"; query = ""; if (searchInp) searchInp.value = ""; render(); };
       } else {
         listEl.innerHTML = sorted.map(({ meta, bound }) => {
@@ -933,14 +934,14 @@ function mountBitbrowserPickerControl(container, {
             : "";
           const availBadge = !isDis ? `<span class="pill active bare">可用</span>` : "";
           const showSeq = meta.seq && !meta.title.includes(`#${meta.seq}`);
-          const cls = ["pxp-item", "bitp-item", isSel ? "selected" : "", isDis ? "disabled-node bitp-disabled" : ""]
+          const cls = ["pxp-item", "adsp-item", isSel ? "selected" : "", isDis ? "disabled-node adsp-disabled" : ""]
             .filter(Boolean).join(" ");
-          return `<div class="${cls}" data-bitp-id="${esc(meta.pid)}" role="option" tabindex="${isDis ? "-1" : "0"}" aria-selected="${isSel ? "true" : "false"}" aria-disabled="${isDis ? "true" : "false"}">
+          return `<div class="${cls}" data-adsp-id="${esc(meta.pid)}" role="option" tabindex="${isDis ? "-1" : "0"}" aria-selected="${isSel ? "true" : "false"}" aria-disabled="${isDis ? "true" : "false"}">
             <div class="pxp-main">
               <span class="pxp-radio" aria-hidden="true"></span>
               <div class="pxp-copy">
                 <div class="pxp-title-line">
-                  ${showSeq ? `<span class="pxp-proto bitp-seq">#${esc(meta.seq)}</span>` : ""}
+                  ${showSeq ? `<span class="pxp-proto adsp-seq">#${esc(meta.seq)}</span>` : ""}
                   <span class="pxp-name" title="${esc(meta.title)}">${esc(meta.title)}</span>
                   ${meta.ipCountry ? `<span class="pxp-geo" title="${esc(meta.ipCountry)}">${esc(meta.ipCountry)}</span>` : ""}
                 </div>
@@ -951,12 +952,12 @@ function mountBitbrowserPickerControl(container, {
           </div>`;
         }).join("");
 
-        listEl.querySelectorAll("[data-bitp-id]").forEach(row => {
+        listEl.querySelectorAll("[data-adsp-id]").forEach(row => {
           if (row.getAttribute("aria-disabled") === "true") return;
           const pick = () => {
-            const pid = row.dataset.bitpId || "";
+            const pid = row.dataset.adspId || "";
             const found = profiles.find(p => p.profile_id === pid);
-            const m = found ? bitbrowserProfileDisplay(found) : null;
+            const m = found ? adspowerProfileDisplay(found) : null;
             selectedId = pid;
             selectedName = m ? m.saveName : "";
             if (manualIdInp) manualIdInp.value = selectedId;
@@ -974,12 +975,12 @@ function mountBitbrowserPickerControl(container, {
     if (warnEl) {
       const picked = profiles.find(p => p.profile_id === selectedId);
       const geo = picked ? String(picked.ip_country || "").trim() : "";
-      const isMainland = bitbrowserGeoLooksMainland(geo);
+      const isMainland = adspowerGeoLooksMainland(geo);
       let warnMsg = "";
       if (geo && domestic && isMainland === false) {
-        warnMsg = `提示：该窗口上次记录出口地区为「${geo}」，国内平台（${pfName}）使用境外出口可能触发异地风控或验证码，请确认是否符合运营预期（不拦截启动）。`;
+        warnMsg = `提示：该环境上次记录出口地区为「${geo}」，国内平台（${pfName}）使用境外出口可能触发异地风控或验证码，请确认是否符合运营预期（不拦截启动）。`;
       } else if (geo && !domestic && isMainland === true) {
-        warnMsg = `提示：该窗口上次记录出口地区为「${geo}」，海外平台（${pfName}）使用大陆出口可能无法直连，请确认窗口内代理设置（不拦截启动）。`;
+        warnMsg = `提示：该环境上次记录出口地区为「${geo}」，海外平台（${pfName}）使用大陆出口可能无法直连，请确认环境内代理设置（不拦截启动）。`;
       }
       warnEl.hidden = !warnMsg;
       warnEl.innerHTML = warnMsg
@@ -996,7 +997,7 @@ function mountBitbrowserPickerControl(container, {
     loadError = "";
     render();
     try {
-      const res = await api("/api/external-browsers/bitbrowser/profiles?page=1&page_size=100");
+      const res = await api("/api/external-browsers/adspower/profiles?page=1&page_size=100");
       profiles = res.profiles || [];
       loaded = true;
       loadError = "";
@@ -1012,8 +1013,8 @@ function mountBitbrowserPickerControl(container, {
     }
   };
 
-  container.querySelectorAll("[data-bitp-flt]").forEach(btn => {
-    btn.addEventListener("click", () => { filter = btn.dataset.bitpFlt; render(); });
+  container.querySelectorAll("[data-adsp-flt]").forEach(btn => {
+    btn.addEventListener("click", () => { filter = btn.dataset.adspFlt; render(); });
   });
   if (searchInp) {
     searchInp.addEventListener("input", () => { query = searchInp.value; render(); });
@@ -1032,7 +1033,7 @@ function mountBitbrowserPickerControl(container, {
       selectedId = manualIdInp.value.trim();
       const found = profiles.find(p => p.profile_id === selectedId);
       if (found && manualNameInp && !manualNameInp.value.trim()) {
-        selectedName = bitbrowserProfileDisplay(found).saveName;
+        selectedName = adspowerProfileDisplay(found).saveName;
       }
       render();
     });
@@ -1051,7 +1052,7 @@ function mountBitbrowserPickerControl(container, {
       const pid = String((manualIdInp ? manualIdInp.value : selectedId) || "").trim();
       const found = profiles.find(p => p.profile_id === pid);
       const customName = String((manualNameInp ? manualNameInp.value : selectedName) || "").trim();
-      const resolvedName = customName || (found ? bitbrowserProfileDisplay(found).saveName : "");
+      const resolvedName = customName || (found ? adspowerProfileDisplay(found).saveName : "");
       return { profileId: pid, profileName: resolvedName };
     },
     emitSummary,
@@ -1074,9 +1075,9 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     toast("读取登录环境失败：" + e.message, "err");
     return null;
   }
-  const backendOpts = browserChoiceOptions(catalog, { localOnly: false, includeBitbrowser: true });
-  const initialRaw = browserChoiceParts(preLoginBrowserBackend).backend === "bitbrowser"
-    ? "bitbrowser" : preLoginBrowserBackend;
+  const backendOpts = browserChoiceOptions(catalog, { localOnly: false, includeAdspower: true });
+  const initialRaw = browserChoiceParts(preLoginBrowserBackend).backend === "adspower"
+    ? "adspower" : preLoginBrowserBackend;
   const initialBackend = initialRaw;
   const effectiveFor = val => {
     const parts = browserChoiceParts(val);
@@ -1098,7 +1099,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
           ${backendOpts.map(o => `<option value="${esc(o.value)}"${o.value === initialBackend ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`).join("")}
         </select>
         <p class="prelogin-env-hint">${isXhs
-          ? "单号推荐使用系统 Chrome/CDP 原生环境；同机多小红书号推荐 Fingerprint Chromium 或直接接管比特浏览器独立窗口。"
+          ? "单号推荐使用系统 Chrome/CDP 原生环境；同机多小红书号推荐 Fingerprint Chromium 或直接接管 AdsPower 独立环境。"
           : "扫码、Cookie 落地与后续任务共用同一独立 Profile，确保登录态与环境一致。"}</p>
         <p class="prelogin-env-hint" id="pl-compat-note" hidden style="color:var(--warn,#d97706)"></p>
         <div class="prelogin-fp-row" id="pl-fp-row" hidden>
@@ -1112,12 +1113,12 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
           </div>
         </div>
       </div>
-      <div class="prelogin-section" id="pl-bitbrowser-section" hidden style="margin-bottom:0">
+      <div class="prelogin-section" id="pl-adspower-section" hidden style="margin-bottom:0">
         <div class="prelogin-sec-head">
-          <span class="prelogin-sec-title">${ic("i-monitor")}<span>选择比特浏览器窗口</span></span>
-          <span class="mut" style="font-size:11px">已登录窗口也可在「浏览器内核」免扫码导入</span>
+          <span class="prelogin-sec-title">${ic("i-monitor")}<span>选择 AdsPower 环境</span></span>
+          <a class="adsp-inline-link" style="font-size:11px" href="${ADSPOWER_REFERRAL_URL}" target="_blank" rel="noopener noreferrer">获取 AdsPower ${ic("i-external")}</a>
         </div>
-        <div id="pl-bitbrowser-mount"></div>
+        <div id="pl-adspower-mount"></div>
       </div>
       <div class="prelogin-section" id="pl-proxy-section" style="margin-bottom:0">
         <div class="prelogin-sec-head">
@@ -1131,13 +1132,13 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     enhanceSelect(backendSel);
     const fpRow = $("pl-fp-row");
     const compatNoteEl = $("pl-compat-note");
-    const bitSection = $("pl-bitbrowser-section");
+    const adsSection = $("pl-adspower-section");
     const proxySection = $("pl-proxy-section");
 
-    const bitPicker = mountBitbrowserPickerControl($("pl-bitbrowser-mount"), {
+    const adsPicker = mountAdspowerPickerControl($("pl-adspower-mount"), {
       platform: pf,
       onSummary: text => {
-        if (!_uiBusy && $("ui-feedback") && effectiveFor(backendSel.value) === "bitbrowser") {
+        if (!_uiBusy && $("ui-feedback") && effectiveFor(backendSel.value) === "adspower") {
           uiEditorNotice(text, false);
         }
       },
@@ -1153,11 +1154,11 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     const syncOkLabel = () => {
       const eff = effectiveFor(backendSel.value);
       const isFp = eff === "fingerprint_chromium";
-      const isBit = eff === "bitbrowser";
+      const isAds = eff === "adspower";
       if (fpRow) fpRow.hidden = !isFp;
-      if (bitSection) bitSection.hidden = !isBit;
-      if (proxySection) proxySection.hidden = isBit;
-      if (isBit) bitPicker.ensureLoaded();
+      if (adsSection) adsSection.hidden = !isAds;
+      if (proxySection) proxySection.hidden = isAds;
+      if (isAds) adsPicker.ensureLoaded();
       if (compatNoteEl) {
         const rt = selectedRuntimeFor(backendSel.value);
         const note = rt && rt.compat_note ? String(rt.compat_note) : "";
@@ -1165,8 +1166,8 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
         compatNoteEl.hidden = !note;
       }
       if (!_uiBusy && $("ui-feedback")) {
-        if (isBit) {
-          bitPicker.emitSummary();
+        if (isAds) {
+          adsPicker.emitSummary();
         } else if (latestSummary) {
           uiEditorNotice(latestSummary, false);
         }
@@ -1175,7 +1176,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       if (okBtn && !_uiBusy) {
         const nextTxt = (isFp && fpMode === "custom")
           ? "下一步：配置指纹"
-          : (isBit ? "启动比特浏览器并登录" : "开始扫码登录");
+          : (isAds ? "启动 AdsPower 并登录" : "开始扫码登录");
         okBtn.innerHTML = `<svg aria-hidden="true"><use href="#${(isFp && fpMode === "custom") ? "i-fingerprint" : "i-qr"}"/></svg>${esc(nextTxt)}`;
       }
     };
@@ -1196,7 +1197,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       isAccountEdit: false,
       onSummary: text => {
         latestSummary = text;
-        if (!_uiBusy && $("ui-feedback") && effectiveFor(backendSel.value) !== "bitbrowser") {
+        if (!_uiBusy && $("ui-feedback") && effectiveFor(backendSel.value) !== "adspower") {
           uiEditorNotice(text, false);
         }
       },
@@ -1205,18 +1206,18 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     _uiGetVal = () => {
       const eff = effectiveFor(backendSel.value);
       let resolvedBackend = backendSel.value;
-      let bitId = "";
-      if (eff === "bitbrowser") {
-        const picked = bitPicker.getValue();
-        bitId = picked.profileId;
-        resolvedBackend = `bitbrowser::${picked.profileId}::${picked.profileName}`;
+      let adsId = "";
+      if (eff === "adspower") {
+        const picked = adsPicker.getValue();
+        adsId = picked.profileId;
+        resolvedBackend = `adspower::${picked.profileId}::${picked.profileName}`;
       }
       return {
         browserBackend: resolvedBackend,
-        isBitBrowser: eff === "bitbrowser",
-        bitId,
+        isAdsPower: eff === "adspower",
+        adsId,
         fpMode: eff === "fingerprint_chromium" ? fpMode : "off",
-        choice: eff === "bitbrowser" ? { proxy: "", mode: "direct" } : picker.getValue(),
+        choice: eff === "adspower" ? { proxy: "", mode: "direct" } : picker.getValue(),
       };
     };
     _uiOpen(
@@ -1231,9 +1232,9 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
         busyText: "准备中",
         noticeText: latestSummary,
         submit: async payload => {
-          if (payload.isBitBrowser) {
-            if (!payload.bitId) {
-              throw new Error("请先选择一个比特浏览器窗口或手动输入窗口 ID");
+          if (payload.isAdsPower) {
+            if (!payload.adsId) {
+              throw new Error("请先选择一个 AdsPower 环境或手动输入环境 ID");
             }
             return;
           }
@@ -1245,8 +1246,8 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
   });
 
   if (!result) return null;
-  preLoginBrowserBackend = result.isBitBrowser ? "bitbrowser" : result.browserBackend;
-  if (!result.isBitBrowser) notifyProxyChoiceRisk(result.choice, pf);
+  preLoginBrowserBackend = result.isAdsPower ? "adspower" : result.browserBackend;
+  if (!result.isAdsPower) notifyProxyChoiceRisk(result.choice, pf);
   let fingerprint = "";
   if (result.fpMode === "custom") {
     fingerprint = await configurePreLoginFingerprint(result.browserBackend, pf);
@@ -1260,10 +1261,10 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
 }
 function loginStartUrl(path, proxy, browserBackend) {
   const choice = browserChoiceParts(browserBackend);
-  let url = path + "?proxy=" + encodeURIComponent(choice.backend === "bitbrowser" ? "" : proxy)
+  let url = path + "?proxy=" + encodeURIComponent(choice.backend === "adspower" ? "" : proxy)
     + "&browser_backend=" + encodeURIComponent(choice.backend)
     + "&browser_runtime_id=" + encodeURIComponent(choice.runtimeId);
-  if (choice.backend === "bitbrowser" && choice.externalProfileId) {
+  if (choice.backend === "adspower" && choice.externalProfileId) {
     url += "&external_profile_id=" + encodeURIComponent(choice.externalProfileId)
       + "&external_profile_name=" + encodeURIComponent(choice.externalProfileName || "");
   }
@@ -1294,8 +1295,8 @@ function loginEnvironmentText(env) {
   if (!env || !env.backend_label) return "";
   let text = env.backend_label;
   if (env.runtime_version && !text.includes(env.runtime_version)) text += " · " + env.runtime_version;
-  text += env.browser === "bitbrowser"
-    ? " · 窗口独立代理/指纹"
+  text += env.browser === "adspower"
+    ? " · 环境独立代理/指纹"
     : (env.has_proxy ? " · 账号代理" : " · 本机直连");
   if (env.fallback_reason) text += "（" + env.fallback_reason + "）";
   return text;
@@ -1380,8 +1381,8 @@ async function startXhsLogin() {
     if (res.reused) {
       $("qrstatus").innerHTML = `${ic("i-eye")} <b>已有小红书扫码窗口</b>，已尝试切换到前台，请直接在该窗口继续。`;
       toast("已有扫码窗口，已切换到前台", "info");
-    } else if (browserChoiceParts(browserBackend).backend === "bitbrowser") {
-      $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在调用比特浏览器打开窗口…</b><br>首次启动新内核或代理测速可能需要 10~90 秒，窗口拉起后会自动打开小红书页面。`;
+    } else if (browserChoiceParts(browserBackend).backend === "adspower") {
+      $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在调用 AdsPower 启动环境窗口…</b><br>首次启动新内核或代理测速可能需要 10~90 秒，窗口拉起后会自动打开小红书页面。`;
     } else {
       $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在启动小红书登录窗口…</b><br>窗口弹出后请在页面中点击「登录」并使用小红书 App 扫码。`;
     }

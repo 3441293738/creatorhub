@@ -2967,6 +2967,70 @@ button.smart-target-action:active:not(:disabled) { transform:translateY(-50%) sc
   border:1px solid var(--surface-quiet-border);
   box-shadow:inset 0 1px 0 var(--glass-rim);
 }
+[data-panel="accounts"] .rt-card-head {
+  align-items:center;
+}
+[data-panel="accounts"] .rt-card-head .px-head-main {
+  flex:1 1 360px;
+}
+[data-panel="accounts"] #runtime-table td.acttd button,
+[data-panel="accounts"] #adspower-profiles-table td.acttd button {
+  vertical-align:middle;
+}
+[data-panel="accounts"] .rt-meta-bar {
+  border-radius:14px;
+  background:var(--surface-quiet-fill);
+  border:1px solid var(--surface-quiet-border);
+  box-shadow:inset 0 1px 0 var(--glass-rim);
+}
+[data-panel="accounts"] .adsp-config-panel {
+  border-radius:16px;
+  background:var(--surface-quiet-fill);
+  border:1px solid var(--surface-quiet-border);
+  box-shadow:inset 0 1px 0 var(--glass-rim);
+}
+[data-panel="accounts"] .adsp-config-panel .form-field input,
+[data-panel="accounts"] .adsp-search-wrap input,
+[data-panel="accounts"] .adsp-import-controls select,
+[data-panel="accounts"] .adsp-import-controls .cs-trg {
+  background:var(--surface);
+  border-color:var(--surface-quiet-border);
+}
+[data-panel="accounts"] .adsp-config-panel .form-field input:focus,
+[data-panel="accounts"] .adsp-search-wrap input:focus,
+[data-panel="accounts"] .adsp-import-controls select:focus,
+[data-panel="accounts"] .adsp-import-controls .cs-trg:focus-visible {
+  border-color:color-mix(in srgb,var(--acc) 55%,var(--surface-quiet-border));
+  box-shadow:0 0 0 3px var(--acc-ring);
+}
+[data-panel="accounts"] .adsp-config-actions button {
+  height:42px;
+  min-height:42px;
+  padding:0 15px;
+  border-radius:11px;
+  font-size:13px;
+}
+[data-panel="accounts"] .adsp-switch-row {
+  background:var(--surface);
+  border-color:var(--surface-quiet-border);
+}
+[data-panel="accounts"] .adsp-switch-row:hover {
+  background:var(--surface);
+  border-color:var(--surface-quiet-border-hover);
+}
+[data-panel="accounts"] .adsp-switch-row:has(input:checked) {
+  background:var(--surface);
+  border-color:var(--surface-quiet-border-hover);
+}
+[data-panel="accounts"] .adsp-profiles-wrap .table-wrap {
+  background:var(--surface);
+  border-radius:14px;
+  border:1px solid var(--surface-quiet-border);
+}
+@media(pointer:coarse) {
+  [data-panel="accounts"] .adsp-ref-link,
+  [data-panel="accounts"] .adsp-config-actions button { min-height:44px; }
+}
 [data-panel="accounts"] .px-quick-grid .form-field > label {
   flex-wrap:wrap;
   row-gap:2px;

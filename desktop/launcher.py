@@ -259,8 +259,8 @@ def update_health_check() -> int:
                 youtube_actions,
                 youtube_fetcher,
             )
-            from app.browser.backends import BITBROWSER_BACKEND, fingerprint_runtime_compat
-            from app.browser.bitbrowser import BitBrowserCdpBackend, BitBrowserClient
+            from app.browser.backends import ADSPOWER_BACKEND, fingerprint_runtime_compat
+            from app.browser.adspower import AdsPowerCdpBackend, AdsPowerClient
             from app.browser.identity import webrtc_disable_script
             from app.browser.ks_fetcher import fetch_ks_creator_profile
             from app.browser.login_common import _goto_login_page
@@ -279,7 +279,7 @@ def update_health_check() -> int:
             from app import (
                 ai_copywriting,
                 announcements as app_announcements,
-                bitbrowser_settings,
+                adspower_settings,
                 douyin_cli_settings,
                 media_tools,
                 pacing,
@@ -347,12 +347,12 @@ def update_health_check() -> int:
             assert channels_fetcher.fetch_channels_works and channels_fetcher.fetch_channels_self_profile and tiktok_fetcher.fetch_tiktok_profile_works
             assert HumanInteractionEngine and browser_storage_state.capture_context_storage_state and thumb_cache and session_keepalive and ai_copywriting and pacing.PagePacer and reporting._clean_xml_text and risk.classify_platform_error and risk_admin and progress_hub and progress_hub.update_if_exists and progress_hub.remove_by_account
             assert fingerprint_runtime_compat("150.0.7871.186").get("auto_disable_spoofing") == ("canvas",)
-            assert BITBROWSER_BACKEND == "bitbrowser" and BitBrowserClient and BitBrowserCdpBackend and bitbrowser_settings.get_bitbrowser_config and bitbrowser_settings.public_bitbrowser_config
+            assert ADSPOWER_BACKEND == "adspower" and AdsPowerClient and AdsPowerCdpBackend and adspower_settings.get_adspower_config and adspower_settings.public_adspower_config
             assert webrtc_disable_script and windowing.send_window_to_back and fetch_ks_creator_profile and _goto_login_page and _sanitize_previous_for_self_chain and media_tools.prepared_cover_file and media_tools.cover_to_data_uri
             assert format_browser_launch_error and is_browser_launch_closed_error and engine_health_probes.HealthProbeMixin._keepalive_failure_backoff_until and collections_service._collection_verify_url
             assert engine_download_jobs.MediaDownloadMixin.cancel_content_download and engine_collection_comments.CollectionCommentsMixin.cancel_collection_download and engine_target_scans_social.SocialTargetScanMixin._enrich_youtube_awemes and engine_target_scans_social.SocialTargetScanMixin._persist_social_records
             assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account
-            assert api_browser_runtimes.get_bitbrowser_browser_config and api_browser_runtimes.list_bitbrowser_profiles and api_browser_runtimes.import_account_from_bitbrowser and api_task_queue.batch_delete_tasks and api_task_queue.task_queue_clear_stats and api_task_queue.clear_task_queue
+            assert api_browser_runtimes.get_adspower_browser_config and api_browser_runtimes.list_adspower_profiles and api_browser_runtimes.import_account_from_adspower and api_task_queue.batch_delete_tasks and api_task_queue.task_queue_clear_stats and api_task_queue.clear_task_queue
             assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_announcements.router and app_announcements.build_announcements_response and app_announcements.BUNDLED_ANNOUNCEMENTS_PATH.is_file() and api_matrix and api_matrix.delete_media_hub_items and api_progress and api_transcripts and api_transcripts.cleanup_transcript_local_files and api_remix.router
             assert transcript_config.public_transcript_settings and transcript_config.classify_model_id and transcript_media_prep.probe_media_streams and transcript_asr.test_asr_connection and transcript_analyzer.analyze_transcript and transcript_export.build_transcripts_workbook and transcript_pipeline.recover_interrupted_transcripts
             assert remix_config.all_recipes and remix_schema.RemixPatch and remix_probe.select_video_encoder and remix_probe.detect_ffmpeg_filters and remix_probe.ffmpeg_supports_filter and remix_overlay.render_frame_chrome_png and remix_overlay.render_subtitle_overlay_concat and remix_subtitle.export_spec_to_srt and remix_subtitle.build_subtitle_cue_items and remix_tts.enroll_custom_voice_sample and remix_tts.delete_cloud_custom_voice and remix_director.generate_spec_with_director and remix_replicate.generate_replication_plan and remix_toolkit.analyze_highlight_chapters and remix_pipeline.enqueue_render_job

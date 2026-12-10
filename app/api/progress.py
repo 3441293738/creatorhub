@@ -12,6 +12,39 @@ from app.progress_hub import progress_hub
 
 router = APIRouter()
 
+# Chrome / WebView2 对 HTTP/1.1 同源连接上限为 6；单浏览器最多保留 2 条进度 SSE，
+# 即使存在未刷新的旧标签页或多窗口并开，也确保至少 4 条连接始终可供普通 API 使用。
+_MAX_PROGRESS_STREAMS_PER_CLIENT = 2
+_ACTIVE_PROGRESS_STREAMS: dict[str, list[asyncio.Event]] = {}
+
+
+def _stream_client_key(request: Request) -> str:
+    host = request.client.host if request.client else "local"
+    ua = (request.headers.get("user-agent") or "")[:160]
+    return f"{host}|{ua}"
+
+
+def _register_progress_stream(client_key: str) -> asyncio.Event:
+    stop_event = asyncio.Event()
+    bucket = _ACTIVE_PROGRESS_STREAMS.setdefault(client_key, [])
+    bucket.append(stop_event)
+    while len(bucket) > _MAX_PROGRESS_STREAMS_PER_CLIENT:
+        oldest = bucket.pop(0)
+        oldest.set()
+    return stop_event
+
+
+def _unregister_progress_stream(client_key: str, stop_event: asyncio.Event) -> None:
+    bucket = _ACTIVE_PROGRESS_STREAMS.get(client_key)
+    if not bucket:
+        return
+    try:
+        bucket.remove(stop_event)
+    except ValueError:
+        pass
+    if not bucket:
+        _ACTIVE_PROGRESS_STREAMS.pop(client_key, None)
+
 
 def _all_tasks_snapshot() -> list[dict]:
     items = progress_hub.snapshot()
@@ -30,6 +63,8 @@ async def list_progress_tasks():
 @router.get("/api/progress/stream")
 async def progress_stream(request: Request):
     """全站统一实时进度 SSE 流：建连即发快照，后续增量推送节流后的进度事件。"""
+    client_key = _stream_client_key(request)
+    stop_event = _register_progress_stream(client_key)
     queue = await progress_hub.subscribe()
 
     async def gen():
@@ -41,23 +76,47 @@ async def progress_stream(request: Request):
             )
             yield f"retry: 2500\nevent: snapshot\ndata: {snapshot_payload}\n\n"
             while True:
+                if stop_event.is_set():
+                    yield 'event: superseded\ndata: {"reason":"max_streams"}\n\n'
+                    break
                 if await request.is_disconnected():
                     break
+                get_task = asyncio.create_task(queue.get())
+                stop_task = asyncio.create_task(stop_event.wait())
                 try:
-                    packet = await asyncio.wait_for(queue.get(), timeout=20.0)
-                    ev = str(packet.get("event") or "task")
-                    seq = int(packet.get("id") or 0)
-                    payload = json.dumps(
-                        packet.get("data"),
-                        ensure_ascii=False,
-                        separators=(",", ":"),
+                    done, pending = await asyncio.wait(
+                        {get_task, stop_task},
+                        timeout=20.0,
+                        return_when=asyncio.FIRST_COMPLETED,
                     )
-                    yield f"id: {seq}\nevent: {ev}\ndata: {payload}\n\n"
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    if stop_task in done or stop_event.is_set():
+                        yield 'event: superseded\ndata: {"reason":"max_streams"}\n\n'
+                        break
+                    if get_task in done:
+                        packet = get_task.result()
+                        ev = str(packet.get("event") or "task")
+                        seq = int(packet.get("id") or 0)
+                        payload = json.dumps(
+                            packet.get("data"),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                        yield f"id: {seq}\nevent: {ev}\ndata: {payload}\n\n"
+                    else:
+                        yield ": keepalive\n\n"
+                except asyncio.CancelledError:
+                    for task in (get_task, stop_task):
+                        if not task.done():
+                            task.cancel()
+                    raise
         except asyncio.CancelledError:
             pass
         finally:
+            _unregister_progress_stream(client_key, stop_event)
             progress_hub.unsubscribe(queue)
 
     return StreamingResponse(

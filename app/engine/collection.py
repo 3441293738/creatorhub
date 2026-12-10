@@ -66,11 +66,11 @@ class KeywordCollector(
             resolver = getattr(self.browser, "effective_browser_backend", None)
             if callable(resolver):
                 try:
-                    if resolver(identity_or_account) == "bitbrowser":
+                    if resolver(identity_or_account) == "adspower":
                         return True
                 except Exception:
                     pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
                 return True
             if (
                 bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
@@ -91,11 +91,11 @@ class KeywordCollector(
             resolver = getattr(self.browser, "effective_browser_backend", None)
             if callable(resolver):
                 try:
-                    if resolver(identity_or_account) == "bitbrowser":
+                    if resolver(identity_or_account) == "adspower":
                         return "browser"
                 except Exception:
                     pass
-            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "bitbrowser":
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
                 return "browser"
             if (
                 bool(getattr(self.cfg.engine, "twitter_publish_role_force_browser", True))

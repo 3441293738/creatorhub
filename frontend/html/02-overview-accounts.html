@@ -111,58 +111,95 @@
       <div class="table-wrap mini-table"><table id="acc-table" aria-label="平台账号列表"><thead><tr><th>账号与环境</th><th>状态与负载</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
     </div>
 
-    <!-- 指纹 Chromium 多版本内核 -->
+    <!-- 本地指纹浏览器内核管理 -->
     <div class="card" data-section="runtime">
-      <div class="card-head">
-        <span class="card-ic"><svg><use href="#i-film"/></svg></span>
-        <h2>浏览器内核 <span class="sub">多版本管理 · 账号固定绑定</span></h2>
-      </div>
-      <p class="mut" style="font-size:12px;margin:-4px 0 12px">
-        扫描当前机器的 Chromium 安装目录，或手动添加 <code>chrome.exe</code> / <code>chrome</code>。
-        每台机器可以使用不同路径；每个账号可在上方「环境」中固定选择一个版本，不同版本使用独立 Profile。
-        新指纹环境首次登录或手动打开时会附带环境体检标签；外部检测页会读取当前出口 IP 与浏览器特征。
-        <br>当前扫描目录：<code id="runtime-root">读取中…</code>
-      </p>
-      <div class="form-actions">
-        <button class="ghost" onclick="scanBrowserRuntimes()"><svg><use href="#i-eye"/></svg>扫描内核目录</button>
-        <button class="ghost" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
-      </div>
-      <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
-
-      <!-- 比特浏览器外部指纹浏览器接入 -->
-      <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line)">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <div class="card-head px-card-head rt-card-head">
+        <div class="px-head-main">
+          <span class="card-ic"><svg><use href="#i-film"/></svg></span>
           <div>
-            <b style="font-size:14px">比特浏览器（BitBrowser）外部指纹浏览器</b>
-            <span class="pill bare" id="bitbrowser-status-pill" style="margin-left:8px">未检测</span>
+            <h2>浏览器内核 <span class="sub">多版本 Chromium 管理 · 账号固定绑定</span></h2>
+            <p class="mut proxy-pool-intro">扫描本机 Chromium 内核目录或手动添加 <code>chrome.exe</code>，支持按账号固定绑定版本。</p>
           </div>
-          <span class="mut" style="font-size:12px">接管本机已养好的比特浏览器窗口（指纹/代理/WebRTC 全权由比特浏览器托管，支持免扫码导入）</span>
         </div>
-        <div class="form-grid cols-2" style="margin-bottom:10px">
+        <div class="px-head-actions">
+          <button type="button" class="ghost sm" onclick="scanBrowserRuntimes()"><svg><use href="#i-eye"/></svg>扫描内核目录</button>
+          <button type="button" class="ghost sm" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
+        </div>
+      </div>
+
+      <div class="rt-meta-bar">
+        <span class="rt-meta-item"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>当前扫描目录：</span><code id="runtime-root">读取中…</code></span>
+        <span class="rt-meta-note">新指纹环境首次打开将附带 BrowserScan 环境体检标签</span>
+      </div>
+
+      <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+    </div>
+
+    <!-- AdsPower 外部指纹浏览器独立工作台 -->
+    <div class="card" data-section="adspower">
+      <div class="card-head px-card-head adsp-card-head">
+        <div class="px-head-main">
+          <span class="card-ic"><svg><use href="#i-fingerprint"/></svg></span>
+          <div>
+            <h2 class="adsp-card-title">AdsPower <span class="sub">外部指纹浏览器 · 免扫码导入</span> <span class="pill bare" id="adspower-status-pill">未检测</span></h2>
+            <p class="mut proxy-pool-intro">接管本机已养好的 SunBrowser（Chrome 内核）环境，硬件指纹、代理与 WebRTC 全权由 AdsPower 托管，支持一键免扫码导入账号。</p>
+          </div>
+        </div>
+        <div class="px-head-actions">
+          <a class="adsp-ref-link" href="https://www.adspower.net/share/creatorhub" target="_blank" rel="noopener noreferrer" title="前往 AdsPower 官网注册并下载客户端">
+            <svg aria-hidden="true"><use href="#i-external"/></svg>
+            <span>获取 AdsPower</span>
+          </a>
+        </div>
+      </div>
+
+      <div class="adsp-config-panel">
+        <div class="adsp-config-grid">
           <div class="form-field">
-            <label for="bitbrowser-api-url">Local API 地址</label>
-            <input id="bitbrowser-api-url" placeholder="http://127.0.0.1:54345" value="http://127.0.0.1:54345">
+            <label for="adspower-api-url">Local API 地址</label>
+            <input id="adspower-api-url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                   placeholder="http://127.0.0.1:50325" value="http://127.0.0.1:50325"
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();loadAdspowerProfiles();}">
           </div>
           <div class="form-field">
-            <label for="bitbrowser-api-key">API Token / x-api-key（可选，留空表示不修改/免密）</label>
-            <input id="bitbrowser-api-key" type="password" autocomplete="off" placeholder="未开启接口 Token 校验可留空">
+            <div class="adsp-label-row">
+              <label for="adspower-api-key">API Key <span class="mut" style="font-weight:400">（Bearer Token）</span></label>
+              <span class="adsp-key-meta">
+                <span class="pill active bare" id="adspower-key-badge" hidden>已保存</span>
+                <button type="button" class="adsp-text-btn" id="adspower-clear-key-btn" hidden onclick="clearAdspowerApiKey()">清除</button>
+              </span>
+            </div>
+            <div class="input-affix">
+              <input id="adspower-api-key" type="password" autocomplete="new-password"
+                     placeholder="在 AdsPower「API」页复制，免密可留空"
+                     onkeydown="if(event.key==='Enter'){event.preventDefault();loadAdspowerProfiles();}">
+              <button class="input-action" id="adspower-key-eye" type="button" onclick="toggleSecretInput('adspower-api-key',this)" aria-label="显示 API Key" aria-pressed="false" title="显示或隐藏 API Key"><svg><use href="#i-eye"/></svg></button>
+            </div>
+          </div>
+          <div class="adsp-config-actions">
+            <button type="button" class="ghost" onclick="saveAdspowerConfig()"><svg><use href="#i-check"/></svg>保存</button>
+            <button type="button" class="ghost" onclick="testAdspowerConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
+            <button type="button" onclick="loadAdspowerProfiles()"><svg><use href="#i-refresh"/></svg>拉取环境列表</button>
           </div>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
-            <input id="bitbrowser-close-idle" type="checkbox" checked>
-            <span>空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口（不会关闭你手动打开的窗口）</span>
-          </label>
-          <div class="form-actions" style="margin:0">
-            <button type="button" class="ghost sm" onclick="saveBitbrowserConfig()"><svg><use href="#i-check"/></svg>保存配置</button>
-            <button type="button" class="ghost sm" onclick="testBitbrowserConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
-            <button type="button" class="ghost sm" onclick="loadBitbrowserProfiles()"><svg><use href="#i-refresh"/></svg>拉取窗口列表</button>
+
+        <label class="switch-row adsp-switch-row">
+          <input id="adspower-close-idle" type="checkbox" checked onchange="saveAdspowerConfig({ silent: true })">
+          <span class="switch-copy">
+            <b>空闲回收时自动关闭由 CreatorHub 拉起的 AdsPower 窗口</b>
+            <span>仅回收本程序自动启动的环境窗口，不会关闭你手动打开的窗口</span>
+          </span>
+        </label>
+      </div>
+
+      <div id="adspower-profiles-wrap" class="adsp-profiles-wrap" hidden>
+        <div class="adsp-profiles-bar">
+          <div class="adsp-search-wrap">
+            <svg aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="adspower-profile-search" type="search" placeholder="筛选环境名称 / #序号 / ID / 分组 / IP…" oninput="renderAdspowerProfiles()">
           </div>
-        </div>
-        <div id="bitbrowser-profiles-wrap" hidden>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <input id="bitbrowser-profile-search" placeholder="筛选窗口名称 / 序号 / ID / 分组 / IP…" style="flex:1;min-width:180px" oninput="renderBitbrowserProfiles()">
-            <select id="bitbrowser-import-platform" aria-label="导入目标平台" style="min-width:130px">
+          <div class="adsp-import-controls">
+            <select id="adspower-import-platform" aria-label="导入目标平台">
               <option value="xhs">导入为小红书</option>
               <option value="douyin">导入为抖音</option>
               <option value="rednote">导入为海外小红书</option>
@@ -175,14 +212,14 @@
               <option value="facebook">导入为 Facebook</option>
               <option value="youtube">导入为 YouTube</option>
             </select>
-            <select id="bitbrowser-import-role" aria-label="导入账号角色" style="min-width:120px">
+            <select id="adspower-import-role" aria-label="导入账号角色">
               <option value="publish">发布主号（推荐）</option>
               <option value="hybrid">综合账号</option>
               <option value="crawler">采集小号</option>
             </select>
           </div>
-          <div class="table-wrap mini-table"><table id="bitbrowser-profiles-table" aria-label="比特浏览器窗口列表"><thead><tr><th>比特浏览器窗口</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
         </div>
+        <div class="table-wrap mini-table"><table id="adspower-profiles-table" aria-label="AdsPower 环境列表"><thead><tr><th>AdsPower 环境</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
       </div>
     </div>
 

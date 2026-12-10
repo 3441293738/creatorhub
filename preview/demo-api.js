@@ -3,7 +3,7 @@
 
   let demoDiagLevel = "info";
   const demoGeneralSettings = { download_dir: "data/media", video_quality: "highest", download_cover: true };
-  const demoBitBrowser = { api_url: "http://127.0.0.1:54345", api_key_set: false, close_on_idle: true };
+  const demoAdsPower = { api_url: "http://127.0.0.1:50325", api_key_set: false, close_on_idle: true, referral_url: "https://www.adspower.net/share/creatorhub" };
   const demoDeletedMediaUids = new Set();
   const realFetch = window.fetch.bind(window);
   const now = Math.floor(Date.now() / 1000);
@@ -632,28 +632,28 @@
       backends: [
         { name: "local", label: "本地 Patchright / 系统 Chrome", available: true, detail: "" },
         { name: "fingerprint_chromium", label: "开源指纹内核（Fingerprint Chromium）", available: false, detail: "在线演示未扫描本机内核" },
-        { name: "bitbrowser", label: "比特浏览器（指纹浏览器）", available: Boolean(demoBitBrowser.api_url), detail: "" },
+        { name: "adspower", label: "AdsPower（指纹浏览器）", available: Boolean(demoAdsPower.api_url), detail: "" },
       ],
       default_runtime_id: "",
       runtimes: [],
-      bitbrowser: { ...demoBitBrowser },
+      adspower: { ...demoAdsPower },
     };
     if (path === "/api/browser-runtimes") return { root: "", scan_roots: [], default_runtime_id: "", runtimes: [] };
-    if (path === "/api/external-browsers/bitbrowser/config") return { ...demoBitBrowser };
-    if (path === "/api/external-browsers/bitbrowser/profiles") return {
+    if (path === "/api/external-browsers/adspower/config") return { ...demoAdsPower };
+    if (path === "/api/external-browsers/adspower/profiles") return {
       ok: true,
-      api_url: demoBitBrowser.api_url,
+      api_url: demoAdsPower.api_url,
       profiles: [
         {
-          profile_id: "demo-bit-xhs-01", seq: "101", name: "小红书主力号 · 上海住宅",
-          remark: "已养号 90 天，独立住宅代理（示例窗口）", group_id: "g1", group_name: "小红书主力矩阵",
-          proxy_type: "http", ip: "113.***.***.26", ip_country: "CN",
+          profile_id: "demo-ads-xhs-01", serial_number: "101", name: "小红书主力号 · 上海住宅",
+          remark: "已养号 90 天，独立住宅代理（示例环境）", group_id: "g1", group_name: "小红书主力矩阵",
+          proxy_type: "http", proxy_label: "http 113.***.***.26:8080", ip: "113.***.***.26", ip_country: "CN",
           bound_accounts: [{ id: 2, platform: "xhs", nickname: "小红书示例号" }],
         },
         {
-          profile_id: "demo-bit-yt-02", seq: "102", name: "YouTube 出海频道 · 美西",
-          remark: "洛杉矶静态住宅出口（示例窗口）", group_id: "g2", group_name: "海外社媒矩阵",
-          proxy_type: "socks5", ip: "75.***.***.84", ip_country: "US",
+          profile_id: "demo-ads-yt-02", serial_number: "102", name: "YouTube 出海频道 · 美西",
+          remark: "洛杉矶静态住宅出口（示例环境）", group_id: "g2", group_name: "海外社媒矩阵",
+          proxy_type: "socks5", proxy_label: "socks5 75.***.***.84:1080", ip: "75.***.***.84", ip_country: "US",
           bound_accounts: [],
         },
       ],
@@ -1082,19 +1082,19 @@
     if (typeof rawBody === "string" && rawBody.trim()) {
       try { body = JSON.parse(rawBody); } catch (_) {}
     }
-    if (path === "/api/external-browsers/bitbrowser/test") {
-      return { ok: true, message: "在线演示：比特浏览器 Local API 示例连通（真实接管请在本地运行并打开比特浏览器）" };
+    if (path === "/api/external-browsers/adspower/test") {
+      return { ok: true, message: "在线演示：AdsPower Local API 示例连通（真实接管请在本地运行并打开 AdsPower）" };
     }
-    if (path === "/api/external-browsers/bitbrowser/import-account") {
+    if (path === "/api/external-browsers/adspower/import-account") {
       return {
         ok: true,
         account: {
           id: 99,
           platform: body.platform || "xhs",
-          nickname: body.profile_name || "比特浏览器示例账号",
-          browser_backend: "bitbrowser",
-          external_profile_id: body.profile_id || "demo-bit-xhs-01",
-          external_profile_name: body.profile_name || "比特浏览器示例窗口",
+          nickname: body.profile_name || "AdsPower 示例账号",
+          browser_backend: "adspower",
+          external_profile_id: body.profile_id || "demo-ads-xhs-01",
+          external_profile_name: body.profile_name || "AdsPower 示例环境",
           account_role: body.account_role || "publish",
         },
       };
@@ -1456,15 +1456,15 @@
         read_state: { last_seen_seq: 0, last_seen_revision: "", read_ids: [] },
       }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
-    if (method === "PUT" && url.pathname === "/api/external-browsers/bitbrowser/config") {
+    if (method === "PUT" && url.pathname === "/api/external-browsers/adspower/config") {
       try {
         const body = JSON.parse(init && init.body ? init.body : "{}");
-        if (typeof body.api_url === "string" && body.api_url.trim()) demoBitBrowser.api_url = body.api_url.trim();
-        if (body.clear_api_key) demoBitBrowser.api_key_set = false;
-        else if (typeof body.api_key === "string" && body.api_key.trim()) demoBitBrowser.api_key_set = true;
-        if (typeof body.close_on_idle === "boolean") demoBitBrowser.close_on_idle = body.close_on_idle;
+        if (typeof body.api_url === "string" && body.api_url.trim()) demoAdsPower.api_url = body.api_url.trim();
+        if (body.clear_api_key) demoAdsPower.api_key_set = false;
+        else if (typeof body.api_key === "string" && body.api_key.trim()) demoAdsPower.api_key_set = true;
+        if (typeof body.close_on_idle === "boolean") demoAdsPower.close_on_idle = body.close_on_idle;
       } catch (_) {}
-      return new Response(JSON.stringify({ ok: true, config: { ...demoBitBrowser } }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+      return new Response(JSON.stringify({ ok: true, config: { ...demoAdsPower } }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "POST" && url.pathname === "/api/youtube/channels") {
       return new Response(JSON.stringify({

@@ -14,12 +14,12 @@ import {
   safeThumb,
 } from "./constants";
 
-const bitProfileLabel = acc => {
+const adsProfileLabel = acc => {
   const name = String(acc?.external_profile_name || "").trim();
   const pid = String(acc?.external_profile_id || "").trim();
   if (name && name.toLowerCase() !== pid.toLowerCase()) return name;
   if (pid.length > 14) return `${pid.slice(0, 8)}…${pid.slice(-4)}`;
-  return pid || "独立窗口";
+  return pid || "独立环境";
 };
 
 const HEALTH_FILTERS = [
@@ -608,11 +608,11 @@ export function AccountMatrixCenter({ ctx }) {
       return;
     }
     const opts = typeof window.browserChoiceOptions === "function"
-      ? window.browserChoiceOptions(catalog, { localOnly: false, includeBitbrowser: false })
+      ? window.browserChoiceOptions(catalog, { localOnly: false, includeAdspower: false })
       : [{ value: "default", label: "跟随全局默认" }, { value: "local", label: "系统 Chrome / Patchright" }];
     const selected = await window.uiSelect?.({
       title: `批量切换浏览器内核（已选 ${selectedIds.size} 个账号）`,
-      hint: "支持批量切换本地 Chrome/Patchright 或 Fingerprint Chromium；比特浏览器需在单个账号中逐一绑定独立窗口 ID。",
+      hint: "支持批量切换本地 Chrome/Patchright 或 Fingerprint Chromium；AdsPower 需在单个账号中逐一绑定独立环境 ID。",
       options: opts,
       value: "default",
     });
@@ -747,7 +747,7 @@ export function AccountMatrixCenter({ ctx }) {
     }
     items.push({ key: "fp", icon: "fingerprint", label: "设备指纹配置", onSelect: () => actions?.manageFingerprint?.(acc.id) });
     items.push({ key: "backend", icon: "settings", label: "切换浏览器内核", onSelect: () => actions?.setBrowserBackend?.(acc.id) });
-    if (acc.browser_backend === "fingerprint_chromium" || acc.browser_backend === "bitbrowser") {
+    if (acc.browser_backend === "fingerprint_chromium" || acc.browser_backend === "adspower") {
       items.push({ key: "env-check", icon: "shield", label: "打开环境检测页", onSelect: () => actions?.checkEnvironment?.(acc.id) });
     }
     items.push({ type: "separator" });
@@ -1366,10 +1366,10 @@ export function AccountMatrixCenter({ ctx }) {
                                 </div>
 
                               <div className="mx-acc-env-line">
-                                {acc.browser_backend === "bitbrowser" ? (
-                                  <span title={`网络代理与硬件指纹由比特浏览器独立窗口托管（ID: ${acc.external_profile_id || "-"}）`}>
+                                {acc.browser_backend === "adspower" ? (
+                                  <span title={`网络代理与硬件指纹由 AdsPower 独立环境托管（ID: ${acc.external_profile_id || "-"}）`}>
                                     <Icon name="monitor" />
-                                    比特浏览器 · {bitProfileLabel(acc)}
+                                    AdsPower · {adsProfileLabel(acc)}
                                   </span>
                                 ) : (
                                   <span title={(acc.proxy_warnings && acc.proxy_warnings.length) ? acc.proxy_warnings.join("；") : (acc.proxy || "当前走本机直连")}>
@@ -1511,11 +1511,11 @@ export function AccountMatrixCenter({ ctx }) {
                         {acc.risk_reason && <div className="mut" style={{ fontSize: "11px", marginTop: "3px" }} title={acc.risk_reason}>{acc.risk_reason.slice(0, 28)}</div>}
                       </td>
                       <td>
-                        {acc.browser_backend === "bitbrowser" ? (
-                          <div title={`网络与指纹由比特浏览器窗口托管（ID: ${acc.external_profile_id || "-"}）`}>
-                            <span className="mx-mini-tag info">比特浏览器托管</span>
+                        {acc.browser_backend === "adspower" ? (
+                          <div title={`网络与指纹由 AdsPower 环境托管（ID: ${acc.external_profile_id || "-"}）`}>
+                            <span className="mx-mini-tag info">AdsPower 托管</span>
                             <div className="mut" style={{ fontSize: "11px", marginTop: "2px" }}>
-                              {bitProfileLabel(acc)}
+                              {adsProfileLabel(acc)}
                             </div>
                           </div>
                         ) : acc.has_proxy ? (
@@ -1627,7 +1627,7 @@ export function AccountMatrixCenter({ ctx }) {
                   </div>
                   <div className="mx-bcard-main">
                     <b>{acc.display_name}</b>
-                    <small>{acc.group_name ? `${acc.group_name} · ` : ""}{acc.browser_backend === "bitbrowser" ? `比特浏览器 · ${bitProfileLabel(acc)}` : (acc.has_proxy ? acc.proxy : "本机网络")}</small>
+                    <small>{acc.group_name ? `${acc.group_name} · ` : ""}{acc.browser_backend === "adspower" ? `AdsPower · ${adsProfileLabel(acc)}` : (acc.has_proxy ? acc.proxy : "本机网络")}</small>
                   </div>
                   <div className="mx-bcard-actions">
                     <button type="button" className="ghost sm" onClick={() => actions?.openBrowser?.(acc.id)}>

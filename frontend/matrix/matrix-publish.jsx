@@ -68,7 +68,7 @@ export function MatrixBatchPublisher({ ctx }) {
   }, []);
 
   useEffect(() => {
-    loadAccounts();
+    if (ctx.tab === "publish") loadAccounts();
     const applyPreset = preset => {
       if (!preset) return;
       if (Array.isArray(preset.accountIds)) {
@@ -112,14 +112,16 @@ export function MatrixBatchPublisher({ ctx }) {
       window.__chPublishMediaPreset = null;
     }
     const onPreset = e => applyPreset(e.detail);
-    const onRefresh = () => loadAccounts();
+    const onRefresh = () => {
+      if (ctx.tab === "publish") loadAccounts();
+    };
     window.addEventListener("creatorhub:publish-preset", onPreset);
     window.addEventListener("creatorhub:matrix:refresh", onRefresh);
     return () => {
       window.removeEventListener("creatorhub:publish-preset", onPreset);
       window.removeEventListener("creatorhub:matrix:refresh", onRefresh);
     };
-  }, [loadAccounts]);
+  }, [ctx.tab, loadAccounts]);
 
   const pfMeta = PF_MAP[ctx.platform] || PLATFORMS[0];
   const pfName = pfMeta.name;

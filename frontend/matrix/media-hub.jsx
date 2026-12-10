@@ -212,11 +212,13 @@ export function MediaHubGallery({ ctx }) {
   }, []);
 
   useEffect(() => {
-    loadTranscriptMeta();
-    const onSettingsUpdated = () => loadTranscriptMeta();
+    if (ctx.tab === "media-hub") loadTranscriptMeta();
+    const onSettingsUpdated = () => {
+      if (ctx.tab === "media-hub") loadTranscriptMeta();
+    };
     window.addEventListener("creatorhub:transcript-settings:updated", onSettingsUpdated);
     return () => window.removeEventListener("creatorhub:transcript-settings:updated", onSettingsUpdated);
-  }, [loadTranscriptMeta]);
+  }, [ctx.tab, loadTranscriptMeta]);
 
   useEffect(() => {
     const nextScope = `${ctx.globalMode ? "all" : ctx.platform}`;

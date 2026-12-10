@@ -81,6 +81,13 @@ def _configured_secrets() -> tuple[str, ...]:
             secrets_list.append(ai_key)
     except Exception:
         pass
+    try:
+        from app.adspower_settings import get_adspower_config
+        ads_key = str(get_adspower_config(app_runtime.cfg).get("api_key") or "").strip()
+        if ads_key and len(ads_key) >= 6:
+            secrets_list.append(ads_key)
+    except Exception:
+        pass
     return tuple(secrets_list)
 
 

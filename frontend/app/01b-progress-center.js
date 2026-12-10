@@ -483,13 +483,128 @@
     } catch (_) {}
   }
 
-  function connect() {
+  let hiddenCloseTimer = null;
+  let leaderHeartbeatTimer = null;
+  let followerWatchdogTimer = null;
+  let syncReplyTimer = null;
+  let isLeader = false;
+  let bc = null;
+  const TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const LEADER_STORAGE_KEY = "creatorhub-progress-leader-v1";
+  const LEADER_TTL_MS = 6500;
+  const LEADER_HEARTBEAT_MS = 2500;
+
+  function readLeaderLease() {
+    try {
+      const raw = localStorage.getItem(LEADER_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed.id === "string" ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeLeaderLease(hidden = false) {
+    try {
+      localStorage.setItem(
+        LEADER_STORAGE_KEY,
+        JSON.stringify({ id: TAB_ID, ts: Date.now(), hidden: Boolean(hidden) }),
+      );
+    } catch (_) {}
+  }
+
+  function clearOwnLeaderLease() {
+    try {
+      const cur = readLeaderLease();
+      if (cur && cur.id === TAB_ID) localStorage.removeItem(LEADER_STORAGE_KEY);
+    } catch (_) {}
+  }
+
+  function postChannel(msg) {
+    if (!bc) return;
+    try { bc.postMessage({ ...msg, from: TAB_ID }); } catch (_) {}
+  }
+
+  function broadcastSseEvent(kind, payload) {
+    if (!isLeader) return;
+    postChannel({ type: "sse", kind, payload });
+  }
+
+  function handleIncomingSseMessage(kind, payload) {
+    if (kind === "snapshot") {
+      connected = true;
+      if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+      applySnapshot(Array.isArray(payload?.tasks) ? payload.tasks : []);
+      if (drawerOpen) renderDrawer();
+      return;
+    }
+    if (kind === "task") {
+      connected = true;
+      if (payload) applyTask(payload);
+      return;
+    }
+    if (kind === "remove") {
+      if (payload?.task_key && tasks.delete(payload.task_key)) notify(null, "remove");
+      return;
+    }
+    if (kind === "clear_finished") {
+      (payload?.task_keys || []).forEach(k => tasks.delete(k));
+      notify(null, "clear_finished");
+      return;
+    }
+    if (kind === "event") {
+      if (payload?.name) emitBusinessEvent(payload.name, payload.payload || {});
+    }
+  }
+
+  function stopLeaderTimers() {
+    if (leaderHeartbeatTimer) { clearInterval(leaderHeartbeatTimer); leaderHeartbeatTimer = null; }
+  }
+
+  function stopFollowerTimers() {
+    clearTimeout(syncReplyTimer);
+    syncReplyTimer = null;
+    if (followerWatchdogTimer) { clearInterval(followerWatchdogTimer); followerWatchdogTimer = null; }
+  }
+
+  function disconnect({ releaseLease = true } = {}) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    clearTimeout(hiddenCloseTimer);
+    hiddenCloseTimer = null;
+    stopLeaderTimers();
+    if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+    if (es) { try { es.close(); } catch (_) {} es = null; }
+    const wasLeader = isLeader;
+    isLeader = false;
+    if (releaseLease) {
+      clearOwnLeaderLease();
+      if (wasLeader) postChannel({ type: "leader_release" });
+    }
+    connected = false;
+  }
+
+  function connectAsLeader() {
     if (document.documentElement?.dataset?.preview === "true") return;
+    if (document.hidden) return;
+    clearTimeout(hiddenCloseTimer);
+    hiddenCloseTimer = null;
+    stopFollowerTimers();
+    isLeader = true;
+    writeLeaderLease(false);
+    if (!leaderHeartbeatTimer) {
+      leaderHeartbeatTimer = setInterval(() => {
+        if (!isLeader || document.hidden) return;
+        writeLeaderLease(false);
+      }, LEADER_HEARTBEAT_MS);
+    }
     if (typeof EventSource === "undefined") {
       fetchSnapshotFallback();
       if (!fallbackTimer) fallbackTimer = setInterval(fetchSnapshotFallback, 3000);
       return;
     }
+    if (es && es.readyState !== 2) return;
     if (es) { try { es.close(); } catch (_) {} es = null; }
     clearTimeout(reconnectTimer);
     try {
@@ -500,16 +615,22 @@
         try {
           const data = JSON.parse(e.data || "{}");
           applySnapshot(data.tasks || []);
+          broadcastSseEvent("snapshot", data);
         } catch (_) {}
       });
       es.addEventListener("task", e => {
         connected = true;
-        try { applyTask(JSON.parse(e.data || "{}")); } catch (_) {}
+        try {
+          const data = JSON.parse(e.data || "{}");
+          applyTask(data);
+          broadcastSseEvent("task", data);
+        } catch (_) {}
       });
       es.addEventListener("remove", e => {
         try {
           const data = JSON.parse(e.data || "{}");
           if (data.task_key && tasks.delete(data.task_key)) notify(null, "remove");
+          broadcastSseEvent("remove", data);
         } catch (_) {}
       });
       es.addEventListener("clear_finished", e => {
@@ -517,21 +638,31 @@
           const data = JSON.parse(e.data || "{}");
           (data.task_keys || []).forEach(k => tasks.delete(k));
           notify(null, "clear_finished");
+          broadcastSseEvent("clear_finished", data);
         } catch (_) {}
       });
       es.addEventListener("event", e => {
         try {
           const data = JSON.parse(e.data || "{}");
           if (data.name) emitBusinessEvent(data.name, data.payload || {});
+          broadcastSseEvent("event", data);
         } catch (_) {}
+      });
+      es.addEventListener("superseded", () => {
+        // 服务端已切换主连接到更活跃的标签页，主动让权避免重连风暴
+        disconnect({ releaseLease: false });
+        if (!document.hidden) {
+          reconnectTimer = setTimeout(() => electOrFollow(), 4500);
+        }
       });
       es.onerror = () => {
         connected = false;
         if (drawerOpen) renderDrawer();
         if (es) { try { es.close(); } catch (_) {} es = null; }
+        if (document.hidden || !isLeader) return;
         if (!fallbackTimer) fallbackTimer = setInterval(fetchSnapshotFallback, 4000);
         clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(connect, 3500);
+        reconnectTimer = setTimeout(() => electOrFollow(), 3500);
       };
     } catch (_) {
       connected = false;
@@ -539,9 +670,104 @@
     }
   }
 
+  function startFollowing() {
+    if (es) { try { es.close(); } catch (_) {} es = null; }
+    stopLeaderTimers();
+    isLeader = false;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+    postChannel({ type: "sync_request" });
+    clearTimeout(syncReplyTimer);
+    syncReplyTimer = setTimeout(() => {
+      syncReplyTimer = null;
+      if (!document.hidden && !isLeader && !connected) {
+        electOrFollow({ forceClaim: true });
+      }
+    }, 1500);
+    if (!followerWatchdogTimer) {
+      followerWatchdogTimer = setInterval(() => {
+        if (document.hidden || isLeader) return;
+        const lease = readLeaderLease();
+        if (!lease || lease.hidden || (Date.now() - Number(lease.ts || 0)) >= LEADER_TTL_MS) {
+          electOrFollow({ forceClaim: true });
+        }
+      }, 4500);
+    }
+  }
+
+  function electOrFollow({ forceClaim = false } = {}) {
+    if (document.documentElement?.dataset?.preview === "true") return;
+    if (document.hidden) {
+      disconnect({ releaseLease: true });
+      stopFollowerTimers();
+      return;
+    }
+    if (!bc || forceClaim) {
+      postChannel({ type: "leader_claim" });
+      connectAsLeader();
+      return;
+    }
+    const lease = readLeaderLease();
+    const alive = lease && !lease.hidden && (Date.now() - Number(lease.ts || 0)) < LEADER_TTL_MS;
+    if (alive && lease.id !== TAB_ID) {
+      startFollowing();
+      return;
+    }
+    postChannel({ type: "leader_claim" });
+    connectAsLeader();
+  }
+
+  function initBroadcastChannel() {
+    if (bc || typeof BroadcastChannel !== "function") return;
+    try {
+      bc = new BroadcastChannel("creatorhub-progress-v1");
+      bc.onmessage = e => {
+        const msg = e?.data;
+        if (!msg || msg.from === TAB_ID) return;
+        if (msg.type === "sse") {
+          clearTimeout(syncReplyTimer);
+          syncReplyTimer = null;
+          handleIncomingSseMessage(msg.kind, msg.payload);
+          return;
+        }
+        if (msg.type === "sync_request") {
+          if (isLeader) {
+            postChannel({
+              type: "sse",
+              kind: "snapshot",
+              payload: { tasks: [...tasks.values()] },
+            });
+          }
+          return;
+        }
+        if (msg.type === "leader_claim") {
+          // 并发竞选时按 TAB_ID 字典序确定唯一 Leader，避免多标签同时持有 SSE 连接
+          if (isLeader && String(msg.from) > TAB_ID) {
+            disconnect({ releaseLease: false });
+            if (!document.hidden) startFollowing();
+          } else if (!isLeader && !document.hidden) {
+            startFollowing();
+          }
+          return;
+        }
+        if (msg.type === "leader_release") {
+          if (!document.hidden && !isLeader) {
+            clearTimeout(reconnectTimer);
+            const jitter = 80 + Math.floor(Math.random() * 180);
+            reconnectTimer = setTimeout(() => electOrFollow(), jitter);
+          }
+        }
+      };
+    } catch (_) {
+      bc = null;
+    }
+  }
+
   function start() {
     if (started) return;
     started = true;
+    initBroadcastChannel();
     document.addEventListener("click", e => {
       if (!drawerOpen) return;
       const drawer = $("activity-drawer");
@@ -561,7 +787,24 @@
         if (tasks.size > 0) toggleDrawer(true);
       });
     }
-    connect();
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        clearTimeout(hiddenCloseTimer);
+        stopFollowerTimers();
+        // 后台标签页延迟 2.5 秒主动释放 SSE 连接并将主权让给其他可见标签页，
+        // 避免 HTTP/1.1 同源 6 连接上限被多标签占满导致普通接口排队卡死
+        hiddenCloseTimer = setTimeout(() => {
+          if (document.hidden) disconnect({ releaseLease: true });
+        }, 2500);
+      } else {
+        clearTimeout(hiddenCloseTimer);
+        hiddenCloseTimer = null;
+        electOrFollow();
+      }
+    });
+    window.addEventListener("pagehide", () => { stopFollowerTimers(); disconnect({ releaseLease: true }); });
+    window.addEventListener("beforeunload", () => { stopFollowerTimers(); disconnect({ releaseLease: true }); });
+    if (!document.hidden) electOrFollow();
   }
 
   window.CreatorHubProgress = {

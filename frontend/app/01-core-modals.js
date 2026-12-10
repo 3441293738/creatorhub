@@ -162,19 +162,22 @@ function apiUploadWithProgress(path, formData, { onProgress = null, signal = nul
 window.apiUploadWithProgress = apiUploadWithProgress;
 
 const api = async (path, opts) => {
-  const workbenchRequest = globalThis.CreatorHubWorkbench?.requestStarted?.({ path, method: (opts?.method || "GET").toUpperCase() });
-  _apiActive++; _barSync();
+  opts = { ...(opts || {}) };
+  const quiet = Boolean(opts.quiet);
+  delete opts.quiet;
+  const method = (opts.method || "GET").toUpperCase();
+  const workbenchRequest = globalThis.CreatorHubWorkbench?.requestStarted?.({ path, method });
+  if (!quiet) { _apiActive++; _barSync(); }
   let timeout = null, timedOut = false;
   try {
-    opts = { ...(opts || {}) };
-    if (typeof navigator !== "undefined" && !navigator.onLine && opts.method && opts.method.toUpperCase() !== "GET") {
+    if (typeof navigator !== "undefined" && !navigator.onLine && method !== "GET") {
       throw new Error("当前离线，内容已保留；连接恢复后请手动提交");
     }
     // Bound read-only refreshes; never abort a write and imply it was not sent.
-    if ((!opts.method || opts.method.toUpperCase() === "GET") && !opts.signal) {
+    if (method === "GET" && !opts.signal) {
       const controller = new AbortController();
       opts.signal = controller.signal;
-      timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 60000);
+      timeout = setTimeout(() => { timedOut = true; controller.abort(); }, quiet ? 30000 : 60000);
     }
     const headers = new Headers(opts.headers || {});
     try {
@@ -195,14 +198,17 @@ const api = async (path, opts) => {
       return await r.json();
     };
     const result = window.CreatorHubSubmissions ? await window.CreatorHubSubmissions.run(path, opts, send) : await send(opts);
-    globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: true, method: (opts.method || "GET").toUpperCase() });
+    globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: true, method });
     return result;
   } catch (e) {
     _apiFailures++;
-    globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: false, method: (opts?.method || "GET").toUpperCase() });
+    globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: false, method });
     if (timedOut) throw new Error("读取超时，请稍后重试");
     throw e;
-  } finally { clearTimeout(timeout); _apiActive--; _barSync(); }
+  } finally {
+    clearTimeout(timeout);
+    if (!quiet) { _apiActive = Math.max(0, _apiActive - 1); _barSync(); }
+  }
 };
 
 // ─── UI helpers ───

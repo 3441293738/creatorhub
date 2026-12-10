@@ -1056,8 +1056,19 @@ function switchTab(name, pushHistory = false) {
     const title = $("page-title");
     if (title && (!activePanel || !activePanel.contains(document.activeElement))) title.focus({ preventScroll: true });
   });
-  if (name === "hub") { refreshHubSummary(); refreshHubPanel(); }
+  if (name === "hub") {
+    if (typeof TRANSPORT_MATRIX !== "undefined" && !TRANSPORT_MATRIX && typeof refreshTransportMatrix === "function") refreshTransportMatrix();
+    refreshHubSummary();
+    refreshHubPanel();
+  }
   else stopDmStream();   // 离开本账号管理即断开私信实时流
+  if (name === "accounts") {
+    if (typeof refreshBrowserRuntimes === "function") refreshBrowserRuntimes();
+    if (typeof refreshProxies === "function") refreshProxies();
+  }
+  if (name === "settings" && typeof loadSettings === "function") {
+    loadSettings({ full: true });
+  }
   if (name === "share-download") {
     loadShareAccounts();
     refreshShareHistory();
@@ -1068,7 +1079,7 @@ function switchTab(name, pushHistory = false) {
   if (name === "queue") refreshTaskQueue();
   if (name === "risk-control") refreshRiskCenter();
   if (name === "notifications") { refreshChannels(); refreshNotificationHistory(true); refreshWebhooks(); }
-  if (changed && !["hub", "share-download", "collections", "queue", "risk-control", "notifications"].includes(name)) loop();
+  if (changed && !["hub", "share-download", "collections", "queue", "risk-control", "notifications", "settings"].includes(name)) loop();
 }
 
 

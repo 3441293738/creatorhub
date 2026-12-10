@@ -336,9 +336,9 @@ class HealthProbeMixin:
                     if not self._xhs_browser_reads_enabled(identity):
                         return {"ok": False, "indeterminate": True,
                                 "error": "浏览器读取能力未就绪，已跳过账号探测"}
-                    is_bitbrowser = (
+                    is_adspower = (
                         callable(getattr(self.browser, "effective_browser_backend", None))
-                        and self.browser.effective_browser_backend(identity) == "bitbrowser"
+                        and self.browser.effective_browser_backend(identity) == "adspower"
                     )
                     try:
                         cookies = json.loads(state or "{}").get("cookies", [])
@@ -347,7 +347,7 @@ class HealthProbeMixin:
                             for cookie in cookies if isinstance(cookie, dict))
                     except (ValueError, TypeError, AttributeError):
                         has_web_session = False
-                    if creator_state and not has_web_session and not is_bitbrowser:
+                    if creator_state and not has_web_session and not is_adspower:
                         from app.browser import fetch_xhs_creator_profile
                         u, err = await fetch_xhs_creator_profile(self.browser, identity)
                         if u:
@@ -360,17 +360,17 @@ class HealthProbeMixin:
                                 keepalive_notes.append("小红书创作者浏览器登录态已同步")
                     else:
                         u, err = await fetch_xhs_self_profile(self.browser, identity)
-                        if not u and is_bitbrowser and creator_state and err == "logged_out":
+                        if not u and is_adspower and creator_state and err == "logged_out":
                             from app.browser import fetch_xhs_creator_profile
                             u, err = await fetch_xhs_creator_profile(self.browser, identity)
                             if u:
                                 if await self._sync_browser_session_state(
                                     aid, "xhs", identity, state,
                                     expected_creator_state=creator_state,
-                                    scope="creator", note="小红书比特浏览器创作者态已同步",
+                                    scope="creator", note="小红书 AdsPower 创作者态已同步",
                                 ):
                                     cookie_refreshed = True
-                                    keepalive_notes.append("小红书比特浏览器创作者态已同步")
+                                    keepalive_notes.append("小红书 AdsPower 创作者态已同步")
                         elif u:
                             if await self._sync_browser_session_state(
                                 aid, "xhs", identity, state,

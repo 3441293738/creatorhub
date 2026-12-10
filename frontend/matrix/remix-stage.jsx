@@ -1024,7 +1024,7 @@ export function RemixStage({
                   poster={isSourceLive ? (sourceFrameUrl || undefined) : undefined}
                   controls
                   playsInline
-                  preload="auto"
+                  preload="metadata"
                   className={`rx-stage-video fit-${isSourceLive ? (canvas.fit_mode || "blur_bg_card") : "contain_pad"}`}
                   style={
                     liveZoom > 1.01 || liveMirror

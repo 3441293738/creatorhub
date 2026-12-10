@@ -229,7 +229,7 @@ class Identity:
     platform: str = ""
     # fingerprint_chromium 下绑定的具体本地内核；空表示跟随默认内核。
     browser_runtime_id: str = ""
-    # 外部指纹浏览器（比特浏览器）绑定的窗口 ID 与名称。
+    # 外部指纹浏览器（AdsPower）绑定的环境 ID 与名称。
     external_profile_id: str = ""
     external_profile_name: str = ""
     # 账号职能角色（publish | crawler | hybrid），用于发布主号隔离策略。

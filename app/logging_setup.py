@@ -415,6 +415,22 @@ def _prune_housekeeping_files(log_dir: Path, cfg: "Config | None" = None) -> Non
         pass
 
 
+class _BenignAsyncioNoiseFilter(logging.Filter):
+    """过滤 Python 3.10 Windows Proactor/SSL 传输层已知无害的底层提示，避免污染错误日志。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name != "asyncio":
+            return True
+        if record.levelno == logging.WARNING:
+            msg = record.getMessage()
+            if "returning true from eof_received() has no effect when using ssl" in msg:
+                return False
+        return True
+
+
+_ASYNCIO_NOISE_FILTER = _BenignAsyncioNoiseFilter()
+
+
 def _quiet_third_party_loggers() -> None:
     # 彻底关闭 uvicorn 默认访问日志(高频轮询噪声源头)，改由 RequestLoggingMiddleware 精简记录
     access_logger = logging.getLogger("uvicorn.access")
@@ -440,6 +456,10 @@ def _quiet_third_party_loggers() -> None:
         "hpack",
     ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    asyncio_logger = logging.getLogger("asyncio")
+    if _ASYNCIO_NOISE_FILTER not in asyncio_logger.filters:
+        asyncio_logger.addFilter(_ASYNCIO_NOISE_FILTER)
 
 
 def configure_logging(cfg: "Config | None" = None, *, persisted_level: str = "") -> Path:
@@ -754,11 +774,11 @@ class RequestLoggingMiddleware:
             raise
         finally:
             duration_ms = int((time.monotonic() - started) * 1000)
+            cfg = self._cfg_getter() if callable(self._cfg_getter) else None
+            slow_ms = int(getattr(getattr(cfg, "logging", None), "slow_request_ms", 3000) or 0)
+            log_mutations = bool(getattr(getattr(cfg, "logging", None), "log_mutations", True))
+            is_stream = any(h in path for h in _STREAMING_PATH_HINTS)
             if response_started:
-                cfg = self._cfg_getter() if callable(self._cfg_getter) else None
-                slow_ms = int(getattr(getattr(cfg, "logging", None), "slow_request_ms", 3000) or 0)
-                log_mutations = bool(getattr(getattr(cfg, "logging", None), "log_mutations", True))
-                is_stream = any(h in path for h in _STREAMING_PATH_HINTS)
                 is_Slow = bool(slow_ms > 0 and duration_ms >= slow_ms and not is_stream)
 
                 if status_code >= 500:
@@ -785,4 +805,9 @@ class RequestLoggingMiddleware:
                         "%s %s -> %d (%dms)",
                         method, self._display_target(scope), status_code, duration_ms,
                     )
+            elif slow_ms > 0 and duration_ms >= slow_ms and not is_stream:
+                self._http_log.warning(
+                    "慢请求未响应即中断 %s %s (%dms)",
+                    method, self._display_target(scope), duration_ms,
+                )
             request_id_var.reset(token)

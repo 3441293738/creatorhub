@@ -135,11 +135,11 @@ class DouyinAccount(SQLModel, table=True):
     write_paused_until: Optional[datetime] = None  # 平台风控后暂停自动写操作
     write_pause_reason: str = ""                    # 最近一次暂停原因
     identity_mode: str = "legacy"                  # legacy=保留存量画像 | native=浏览器原生画像
-    # default=跟随全局；local=现有 Patchright/CDP；fingerprint_chromium=开源内核；bitbrowser=外部比特浏览器。
+    # default=跟随全局；local=现有 Patchright/CDP；fingerprint_chromium=开源内核；adspower=外部 AdsPower 指纹浏览器。
     browser_backend: str = "default"
     # fingerprint_chromium 下绑定的具体内核运行时；空=跟随默认内核。
     browser_runtime_id: str = ""
-    # 外部指纹浏览器（比特浏览器）绑定的窗口 ID 与备注名。
+    # 外部指纹浏览器（AdsPower）绑定的环境 ID 与备注名。
     external_profile_id: str = ""
     external_profile_name: str = ""
     # ── 矩阵组织、职能角色与展示排序 ──

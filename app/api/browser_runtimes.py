@@ -12,14 +12,14 @@ from pydantic import BaseModel
 from sqlmodel import select
 
 from app import runtime as app_runtime
-from app.bitbrowser_settings import (
-    get_bitbrowser_config,
-    normalize_bitbrowser_api_url,
-    public_bitbrowser_config,
-    save_bitbrowser_config,
+from app.adspower_settings import (
+    get_adspower_config,
+    normalize_adspower_api_url,
+    public_adspower_config,
+    save_adspower_config,
 )
-from app.browser.bitbrowser import BitBrowserClient, BitBrowserError, BitBrowserUnavailableError
-from app.browser.backends import BITBROWSER_BACKEND
+from app.browser.adspower import AdsPowerClient, AdsPowerError, AdsPowerUnavailableError
+from app.browser.backends import ADSPOWER_BACKEND
 from app.browser.identity import Identity, generate_identity_fields
 from app.browser.runtime_catalog import discover_chromium_runtimes, runtime_metadata
 from app.browser.storage_state import capture_context_storage_state
@@ -359,7 +359,7 @@ async def delete_browser_runtime(runtime_id: str):
     return {"ok": True, "default_runtime_id": default_id}
 
 
-# ─────────────────── 比特浏览器外部指纹浏览器接入 ───────────────────
+# ─────────────────── AdsPower 外部指纹浏览器接入 ───────────────────
 
 _SUPPORTED_IMPORT_PLATFORMS = {
     "douyin": ("抖音账号", "https://www.douyin.com/"),
@@ -447,34 +447,34 @@ def _has_platform_auth_cookies(platform: str, cookies: list[dict]) -> tuple[bool
     return False, False
 
 
-class BitBrowserConfigIn(BaseModel):
+class AdsPowerConfigIn(BaseModel):
     api_url: str | None = None
     api_key: str | None = None
     clear_api_key: bool = False
     close_on_idle: bool | None = None
 
 
-class BitBrowserTestIn(BaseModel):
+class AdsPowerTestIn(BaseModel):
     api_url: str | None = None
     api_key: str | None = None
 
 
-class BitBrowserImportIn(BaseModel):
+class AdsPowerImportIn(BaseModel):
     profile_id: str
     profile_name: str = ""
     platform: str = "xhs"
     account_role: str = "publish"
 
 
-@router.get("/api/external-browsers/bitbrowser/config")
-async def get_bitbrowser_browser_config():
-    return public_bitbrowser_config(app_runtime.cfg)
+@router.get("/api/external-browsers/adspower/config")
+async def get_adspower_browser_config():
+    return public_adspower_config(app_runtime.cfg)
 
 
-@router.put("/api/external-browsers/bitbrowser/config")
-async def update_bitbrowser_browser_config(body: BitBrowserConfigIn):
+@router.put("/api/external-browsers/adspower/config")
+async def update_adspower_browser_config(body: AdsPowerConfigIn):
     try:
-        saved = save_bitbrowser_config(
+        saved = save_adspower_config(
             api_url=body.api_url,
             api_key=body.api_key,
             clear_api_key=body.clear_api_key,
@@ -483,21 +483,21 @@ async def update_bitbrowser_browser_config(body: BitBrowserConfigIn):
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if app_runtime.browser is not None and hasattr(app_runtime.browser, "configure_bitbrowser"):
-        app_runtime.browser.configure_bitbrowser(
+    if app_runtime.browser is not None and hasattr(app_runtime.browser, "configure_adspower"):
+        app_runtime.browser.configure_adspower(
             api_url=saved["api_url"],
             api_key=saved["api_key"],
             close_on_idle=saved["close_on_idle"],
         )
-    return {"ok": True, "config": public_bitbrowser_config(app_runtime.cfg)}
+    return {"ok": True, "config": public_adspower_config(app_runtime.cfg)}
 
 
-@router.post("/api/external-browsers/bitbrowser/test")
-async def test_bitbrowser_browser_connection(body: BitBrowserTestIn | None = None):
-    current = get_bitbrowser_config(app_runtime.cfg)
+@router.post("/api/external-browsers/adspower/test")
+async def test_adspower_browser_connection(body: AdsPowerTestIn | None = None):
+    current = get_adspower_config(app_runtime.cfg)
     try:
         api_url = (
-            normalize_bitbrowser_api_url(body.api_url)
+            normalize_adspower_api_url(body.api_url)
             if (body and body.api_url is not None and body.api_url.strip())
             else current["api_url"]
         )
@@ -508,23 +508,23 @@ async def test_bitbrowser_browser_connection(body: BitBrowserTestIn | None = Non
         if (body and body.api_key is not None and body.api_key.strip())
         else current["api_key"]
     )
-    client = BitBrowserClient(api_url=api_url, api_key=api_key, timeout=10.0)
+    client = AdsPowerClient(api_url=api_url, api_key=api_key, timeout=10.0)
     try:
         result = await client.status()
-    except (BitBrowserUnavailableError, BitBrowserError) as exc:
+    except (AdsPowerUnavailableError, AdsPowerError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return result
 
 
-@router.get("/api/external-browsers/bitbrowser/profiles")
-async def list_bitbrowser_profiles(
+@router.get("/api/external-browsers/adspower/profiles")
+async def list_adspower_profiles(
     page: int = 1,
     page_size: int = 100,
     group_id: str = "",
     search: str = "",
 ):
-    cfg = get_bitbrowser_config(app_runtime.cfg)
-    client = BitBrowserClient(api_url=cfg["api_url"], api_key=cfg["api_key"])
+    cfg = get_adspower_config(app_runtime.cfg)
+    client = AdsPowerClient(api_url=cfg["api_url"], api_key=cfg["api_key"])
     try:
         profiles = await client.list_profiles(
             page=page,
@@ -532,14 +532,14 @@ async def list_bitbrowser_profiles(
             group_id=group_id,
             search=search,
         )
-    except (BitBrowserUnavailableError, BitBrowserError) as exc:
+    except (AdsPowerUnavailableError, AdsPowerError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
     bound_by_pid: dict[str, list[dict]] = {}
     with get_session() as session:
         rows = session.exec(
             select(DouyinAccount).where(
-                DouyinAccount.browser_backend == BITBROWSER_BACKEND,
+                DouyinAccount.browser_backend == ADSPOWER_BACKEND,
                 DouyinAccount.external_profile_id != "",
             )
         ).all()
@@ -561,9 +561,9 @@ async def list_bitbrowser_profiles(
     }
 
 
-@router.post("/api/external-browsers/bitbrowser/import-account")
-async def import_account_from_bitbrowser(body: BitBrowserImportIn):
-    """直接接管比特浏览器中已登录对应平台的窗口并导入为 CreatorHub 账号（免二次扫码）。"""
+@router.post("/api/external-browsers/adspower/import-account")
+async def import_account_from_adspower(body: AdsPowerImportIn):
+    """直接接管 AdsPower 中已登录对应平台的环境并导入为 CreatorHub 账号（免二次扫码）。"""
     if app_runtime.browser is None:
         raise HTTPException(503, "浏览器未就绪")
     profile_id = str(body.profile_id or "").strip()
@@ -573,7 +573,7 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
     if account_role not in {"publish", "crawler", "hybrid"}:
         account_role = "publish"
     if not profile_id:
-        raise HTTPException(400, "请选择要导入的比特浏览器窗口")
+        raise HTTPException(400, "请选择要导入的 AdsPower 环境")
     if platform not in _SUPPORTED_IMPORT_PLATFORMS:
         raise HTTPException(400, f"暂不支持导入平台：{platform}")
 
@@ -581,14 +581,14 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
         conflict = session.exec(
             select(DouyinAccount).where(
                 DouyinAccount.platform == platform,
-                DouyinAccount.browser_backend == BITBROWSER_BACKEND,
+                DouyinAccount.browser_backend == ADSPOWER_BACKEND,
                 DouyinAccount.external_profile_id == profile_id,
             )
         ).first()
         if conflict is not None:
             raise HTTPException(
                 409,
-                f"比特浏览器窗口「{profile_name or profile_id}」已导入为同平台账号「{conflict.nickname or conflict.id}」",
+                f"AdsPower 环境「{profile_name or profile_id}」已导入为同平台账号「{conflict.nickname or conflict.id}」",
             )
 
     default_name, home_url = _SUPPORTED_IMPORT_PLATFORMS[platform]
@@ -598,7 +598,7 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
         account_id=None,
         profile_dir=tmp_profile,
         identity_mode="native",
-        browser_backend=BITBROWSER_BACKEND,
+        browser_backend=ADSPOWER_BACKEND,
         external_profile_id=profile_id,
         external_profile_name=profile_name,
         platform=platform,
@@ -625,7 +625,7 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
         cookies = list((state or {}).get("cookies") or [])
         has_read, has_creator = _has_platform_auth_cookies(platform, cookies)
 
-        # 对小红书或尚未加载当前域 localStorage/Cookie 的窗口，轻开一个探测标签验证非游客登录态
+        # 对小红书或尚未加载当前域 localStorage/Cookie 的环境，轻开一个探测标签验证非游客登录态
         if platform == "xhs" or (not has_read and not has_creator):
             probe_page = await ctx.new_page()
             if platform == "xhs":
@@ -663,10 +663,10 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
             )
             cookies = list((state or {}).get("cookies") or [])
             has_read, has_creator = _has_platform_auth_cookies(platform, cookies)
-    except (BitBrowserUnavailableError, BitBrowserError) as exc:
+    except (AdsPowerUnavailableError, AdsPowerError) as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(500, f"连接比特浏览器窗口读取登录态失败：{type(exc).__name__}: {exc}") from exc
+        raise HTTPException(500, f"连接 AdsPower 环境读取登录态失败：{type(exc).__name__}: {exc}") from exc
     finally:
         if probe_page is not None:
             with suppress(Exception):
@@ -678,20 +678,20 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
             await app_runtime.browser.close_context(temp_key)
             raise HTTPException(
                 400,
-                "该比特浏览器窗口当前触发了小红书设备安全验证，请先在比特浏览器客户端内打开窗口完成人工验证后再导入",
+                "该 AdsPower 环境当前触发了小红书设备安全验证，请先在 AdsPower 客户端内打开环境完成人工验证后再导入",
             )
         authenticated = bool(observed_xhs) or has_creator
         if not authenticated:
             await app_runtime.browser.close_context(temp_key)
             raise HTTPException(
                 400,
-                "该比特浏览器窗口尚未登录小红书（或当前为游客态），请先在比特浏览器窗口内登录小红书后重试，或点击「扫码登录」并选择此比特浏览器窗口",
+                "该 AdsPower 环境尚未登录小红书（或当前为游客态），请先在 AdsPower 环境内登录小红书后重试，或点击「扫码登录」并选择此 AdsPower 环境",
             )
     elif not has_read and not has_creator:
         await app_runtime.browser.close_context(temp_key)
         raise HTTPException(
             400,
-            f"该比特浏览器窗口尚未登录目标平台（{default_name}），请先在比特浏览器窗口内完成登录后重试，或通过扫码登录流程绑定此窗口",
+            f"该 AdsPower 环境尚未登录目标平台（{default_name}），请先在 AdsPower 环境内完成登录后重试，或通过扫码登录流程绑定此环境",
         )
 
     state_json = json.dumps(state or {"cookies": [], "origins": []}, ensure_ascii=False)
@@ -719,7 +719,7 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
             ),
             status="active",
             profile_dir=tmp_profile,
-            browser_backend=BITBROWSER_BACKEND,
+            browser_backend=ADSPOWER_BACKEND,
             external_profile_id=profile_id,
             external_profile_name=profile_name,
             account_role=account_role,
@@ -752,7 +752,7 @@ async def import_account_from_bitbrowser(body: BitBrowserImportIn):
             "id": acc_id,
             "platform": platform,
             "nickname": nickname,
-            "browser_backend": BITBROWSER_BACKEND,
+            "browser_backend": ADSPOWER_BACKEND,
             "external_profile_id": profile_id,
             "external_profile_name": profile_name,
             "account_role": account_role,

@@ -66,7 +66,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
     new_fields = None
     fingerprint_fields = None
     is_fingerprint_environment = False
-    is_bitbrowser_login = False
+    is_adspower_login = False
     login_environment = {}
     nm = ("小红书账号" if platform == "xhs"
           else "海外小红书账号" if platform == "rednote"
@@ -128,9 +128,9 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             requested_backend = str(browser_backend or "default").strip().lower()
             if requested_backend not in ACCOUNT_BROWSER_BACKENDS:
                 requested_backend = "default"
-            ext_profile_id = str(external_profile_id or "").strip() if requested_backend == "bitbrowser" else ""
-            ext_profile_name = str(external_profile_name or "").strip()[:120] if requested_backend == "bitbrowser" else ""
-            if requested_backend == "bitbrowser":
+            ext_profile_id = str(external_profile_id or "").strip() if requested_backend == "adspower" else ""
+            ext_profile_name = str(external_profile_name or "").strip()[:120] if requested_backend == "adspower" else ""
+            if requested_backend == "adspower":
                 proxy = ""
                 proxy_warning = ""
                 if proxy_reservation_key:
@@ -151,7 +151,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 browser_runtime_id = ""
                 fingerprint_overrides = None
             # 配置了代理或使用指纹内核时，探测真实出口归属地并对齐时区/语言/经纬度
-            if (proxy or is_fingerprint_environment) and effective_backend != "bitbrowser":
+            if (proxy or is_fingerprint_environment) and effective_backend != "adspower":
                 geo = await proxies_service._proxy_geo(proxy, timeout=6)
                 if geo and geo.get("ip"):
                     fingerprint_fields = derive_ip_fingerprint(
@@ -204,15 +204,15 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
         login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
         if proxy_warning and isinstance(login_environment, dict):
             login_environment = {**login_environment, "proxy_warning": proxy_warning}
-        is_bitbrowser_login = (
-            app_runtime.browser.effective_browser_backend(identity) == "bitbrowser"
+        is_adspower_login = (
+            app_runtime.browser.effective_browser_backend(identity) == "adspower"
         )
         app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
             status="opening", platform=platform, creator=creator,
             account_id=account_id, environment=login_environment,
             hint=(
-                "正在调用比特浏览器打开窗口（首次启动新内核或代理检测可能需要 10~90 秒，请稍候）…"
-                if is_bitbrowser_login else "正在启动独立浏览器窗口，请稍候…"
+                "正在调用 AdsPower 启动环境窗口（首次启动新内核或代理检测可能需要 10~90 秒，请稍候）…"
+                if is_adspower_login else "正在启动独立浏览器窗口，请稍候…"
             ),
             warning=proxy_warning)
 
@@ -229,8 +229,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 yield guarded
 
         async with _login_guard():
-            if is_bitbrowser_login:
-                # 先真正拉起并附着比特浏览器 CDP，再把前端状态切换为 waiting("浏览器已打开")
+            if is_adspower_login:
+                # 先真正拉起并附着 AdsPower CDP，再把前端状态切换为 waiting("浏览器已打开")
                 await app_runtime.browser.open_headed(identity, foreground=True)
                 login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
                 if proxy_warning and isinstance(login_environment, dict):
@@ -604,7 +604,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 e,
                 platform=platform,
                 has_proxy=bool(proxy),
-                is_bitbrowser=is_bitbrowser_login,
+                is_adspower=is_adspower_login,
             ),
             environment=login_environment)
     finally:
@@ -617,17 +617,46 @@ def _friendly_login_error(
     *,
     platform: str = "",
     has_proxy: bool = False,
-    is_bitbrowser: bool = False,
+    is_adspower: bool = False,
 ) -> str:
     """Translate raw Playwright/Chromium network errors into actionable Chinese hints."""
-    from ..browser.bitbrowser import BitBrowserError, BitBrowserUnavailableError
+    from ..browser.adspower import AdsPowerError, AdsPowerUnavailableError
     raw = str(exc or "").strip()
-    if isinstance(exc, (BitBrowserError, BitBrowserUnavailableError)):
-        return raw or "比特浏览器连接或启动窗口失败，请确认比特浏览器客户端已启动并登录。"
+    if isinstance(exc, (AdsPowerError, AdsPowerUnavailableError)):
+        return raw or "AdsPower 连接或启动环境失败，请确认 AdsPower 客户端已启动、登录并开启 Local API。"
     upper = raw.upper()
     pf = str(platform or "").strip().lower()
     domestic = pf in DOMESTIC_PLATFORMS
     overseas = pf in OVERSEAS_PLATFORMS
+
+    if "ERR_BLOCKED_BY_ADMINISTRATOR" in upper:
+        if is_adspower and domestic:
+            return (
+                "AdsPower 浏览器策略拦截了该国内站点（ERR_BLOCKED_BY_ADMINISTRATOR）："
+                "AdsPower 默认对抖音/小红书等中国大陆站点启用访问限制，请在 AdsPower 客户端「设置 → 我的账户」"
+                "绑定中国大陆手机号或完成实名认证（同时检查「全局设置 → 网址黑名单」），"
+                "然后彻底关闭并重开该环境窗口即可。"
+            )
+        if is_adspower:
+            return (
+                "AdsPower 浏览器策略拦截了该页面（ERR_BLOCKED_BY_ADMINISTRATOR）："
+                "请在 AdsPower 客户端检查「全局设置 → 网址管理/黑名单」或账户合规认证状态，修改后重开该环境窗口。"
+            )
+        return (
+            "浏览器企业策略拦截了该网址（ERR_BLOCKED_BY_ADMINISTRATOR）："
+            "请检查浏览器 chrome://policy 中的 URLBlocklist 或系统策略配置。"
+        )
+
+    if "ERR_HTTP_RESPONSE_CODE_FAILURE" in upper:
+        if is_adspower:
+            return (
+                "目标平台返回了空错误响应（ERR_HTTP_RESPONSE_CODE_FAILURE，常见于 HTTP 429 频率限制或出口 IP 被风控拦截）："
+                "请在 AdsPower 客户端更换更纯净的住宅代理出口 IP 或稍后重试。"
+            )
+        return (
+            "目标平台返回了空错误响应（ERR_HTTP_RESPONSE_CODE_FAILURE，常见于 HTTP 429 频率限制或当前出口 IP 被风控拦截）："
+            "建议切换更纯净的独立代理节点（避免共享/机房出口 IP）或稍后重试。"
+        )
 
     if any(code in upper for code in (
         "ERR_SOCKS_CONNECTION_FAILED",
@@ -640,11 +669,11 @@ def _friendly_login_error(
             else "ERR_PROXY_CONNECTION_FAILED" if "ERR_PROXY_CONNECTION_FAILED" in upper
             else "ERR_TUNNEL_CONNECTION_FAILED"
         )
-        if is_bitbrowser:
+        if is_adspower:
             return (
-                f"比特浏览器窗口代理连接失败（{code_hint}）："
-                "请在比特浏览器客户端检查该窗口的代理协议、账密、白名单与节点连通性"
-                "（比特浏览器模式下不使用 CreatorHub 代理池）。"
+                f"AdsPower 环境代理连接失败（{code_hint}）："
+                "请在 AdsPower 客户端检查该环境的代理协议、账密、白名单与节点连通性"
+                "（AdsPower 模式下不使用 CreatorHub 代理池）。"
             )
         if domestic:
             return (
@@ -658,15 +687,15 @@ def _friendly_login_error(
         )
 
     if "ERR_PROXY_AUTH" in upper or "HTTP 407" in upper:
-        if is_bitbrowser:
-            return "比特浏览器窗口代理身份认证失败（407）：请在比特浏览器客户端检查该窗口代理的用户名与密码。"
+        if is_adspower:
+            return "AdsPower 环境代理身份认证失败（407）：请在 AdsPower 客户端检查该环境代理的用户名与密码。"
         return "代理身份认证失败（407）：请检查该代理节点的用户名与密码是否有效。"
 
     if any(code in upper for code in ("ERR_TIMED_OUT", "TIMEOUT")):
-        if is_bitbrowser:
+        if is_adspower:
             return (
-                "打开登录页超时：当前比特浏览器窗口代理响应过慢或无法直达目标站点，"
-                "请在比特浏览器客户端检测该窗口代理速度或更换更快节点后重试。"
+                "打开登录页超时：当前 AdsPower 环境代理响应过慢或无法直达目标站点，"
+                "请在 AdsPower 客户端检测该环境代理速度或更换更快节点后重试。"
             )
         if overseas and not has_proxy:
             return "打开海外平台登录页超时：当前为「本机直连」，可能受本地网络环境限制，建议绑定境外独立代理后重试。"
@@ -675,8 +704,8 @@ def _friendly_login_error(
         return "打开登录页面超时，请检查本机网络连接后重试。"
 
     if any(code in upper for code in ("ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET", "ERR_EMPTY_RESPONSE")):
-        if is_bitbrowser:
-            return "比特浏览器窗口访问目标站点时连接中断：请检查比特浏览器该窗口的代理节点稳定性或切换节点后重试。"
+        if is_adspower:
+            return "AdsPower 环境访问目标站点时连接中断：请检查 AdsPower 该环境的代理节点稳定性或切换节点后重试。"
         if has_proxy and domestic:
             return (
                 "目标页面连接被重置或中断：所选代理可能拦截了国内站点流量或节点不稳定，"
@@ -701,23 +730,23 @@ def _validate_login_browser_backend(
     ext_id = str(external_profile_id or "").strip()
     if requested not in ACCOUNT_BROWSER_BACKENDS:
         raise HTTPException(400, "浏览器环境取值无效")
-    if requested == "bitbrowser":
+    if requested == "adspower":
         if not ext_id:
-            raise HTTPException(400, "使用比特浏览器登录时必须选择一个比特浏览器窗口")
+            raise HTTPException(400, "使用 AdsPower 登录时必须选择一个 AdsPower 环境")
         if platform:
             from sqlmodel import select
             with get_session() as s:
                 conflict = s.exec(
                     select(DouyinAccount).where(
                         DouyinAccount.platform == platform,
-                        DouyinAccount.browser_backend == "bitbrowser",
+                        DouyinAccount.browser_backend == "adspower",
                         DouyinAccount.external_profile_id == ext_id,
                     )
                 ).first()
                 if conflict is not None:
                     raise HTTPException(
                         409,
-                        f"该比特浏览器窗口已绑定给同平台账号「{conflict.nickname or conflict.id}」，请更换窗口或直接打开原账号重新登录",
+                        f"该 AdsPower 环境已绑定给同平台账号「{conflict.nickname or conflict.id}」，请更换环境或直接打开原账号重新登录",
                     )
     status = browser_runtimes_service._browser_backend_status(requested, runtime_id)
     if not status["available"]:

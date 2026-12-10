@@ -153,8 +153,8 @@ class CommentTaskRunnerMixin:
             proxy = acc.proxy or ""
             ua = self._direct_request_ua(acc)
             direct_environment = douyin_client_environment(acc)
-            is_bitbrowser = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "bitbrowser"
-            native_mode = (acc.identity_mode == "native") or is_bitbrowser
+            is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
+            native_mode = (acc.identity_mode == "native") or is_adspower
             # API-only 评论不启动账号浏览器；hybrid/browser 保留页面回退所需身份。
             identity = (
                 None if api_only

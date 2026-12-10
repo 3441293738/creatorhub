@@ -47,9 +47,13 @@ const CreatorHubChannelsProtocol = (() => {
 
   function isCardVisibleForPoll() {
     if (typeof document === "undefined" || document.visibilityState === "hidden") return false;
+    if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB !== "settings") return false;
     const card = $("channels-protocol-card");
     if (!card || card.hidden) return false;
     if (typeof card.closest === "function" && card.closest("[hidden]")) return false;
+    const panel = typeof card.closest === "function" ? card.closest("[data-panel]") : null;
+    if (panel && panel.style && panel.style.display === "none") return false;
+    if ("offsetParent" in card && card.offsetParent === null) return false;
     return true;
   }
 
@@ -64,7 +68,7 @@ const CreatorHubChannelsProtocol = (() => {
     }
     pollInFlight = true;
     try {
-      const data = await api("/api/channels/protocol/status");
+      const data = await api("/api/channels/protocol/status", { quiet: true });
       const wasWaiting = prevReadyPages === 0;
       const nowReady = Number(data?.proxy?.ready_pages || 0);
       applyConfigToForm(data, false);

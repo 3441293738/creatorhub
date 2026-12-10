@@ -1436,30 +1436,150 @@
     padding:22px 14px; border:1px dashed var(--line); border-radius:var(--r-sm);
     text-align:center; color:var(--mut); font-size:12px; display:grid; gap:8px; justify-items:center;
   }
-  /* ── 比特浏览器窗口可视化选择器（复用 pxp 视觉体系） ── */
-  #uimodal .bitp-wrap { gap:9px; }
-  #uimodal .bitp-tools-right { display:flex; align-items:center; gap:6px; flex:1 1 210px; justify-content:flex-end; }
-  #uimodal .bitp-tools-right .pxp-search { flex:1 1 160px; max-width:250px; }
-  #uimodal .bitp-refresh-btn { min-height:30px; padding:4px 10px; font-size:11.5px; flex:0 0 auto; }
-  #uimodal .bitp-list { max-height:236px; }
-  #uimodal .bitp-seq {
+  /* ── 浏览器内核与 AdsPower 外部指纹浏览器面板 ── */
+  .rt-meta-bar {
+    display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+    padding:9px 13px; margin:0 0 12px; border-radius:12px;
+    background:var(--surface-quiet-fill, rgba(118,118,128,.055));
+    border:1px solid var(--surface-quiet-border, color-mix(in srgb,var(--line) 46%,transparent));
+    font-size:12px; color:var(--mut);
+  }
+  .rt-meta-item { display:inline-flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap; }
+  .rt-meta-item svg { width:14px; height:14px; color:var(--acc); flex:none; }
+  .rt-meta-item code { font-size:11.5px; word-break:break-all; }
+  .rt-meta-note { font-size:11.5px; color:var(--mut-2); }
+  .adsp-card-title {
+    display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;
+  }
+  .adsp-config-panel {
+    padding:16px 18px;
+    border-radius:16px;
+    background:var(--surface-quiet-fill, rgba(118,118,128,.055));
+    border:1px solid var(--surface-quiet-border, color-mix(in srgb,var(--line) 46%,transparent));
+    box-shadow:inset 0 1px 0 var(--glass-rim, rgba(255,255,255,.32));
+    display:grid; gap:14px;
+  }
+  .adsp-config-grid {
+    display:grid;
+    grid-template-columns:minmax(185px,.82fr) minmax(260px,1.38fr) auto;
+    gap:12px; align-items:end;
+  }
+  .adsp-config-grid .form-field { margin:0; min-width:0; }
+  .adsp-label-row {
+    display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;
+  }
+  .adsp-label-row label { margin:0; }
+  .adsp-key-meta { display:inline-flex; align-items:center; gap:6px; }
+  .adsp-key-meta .pill { padding:1px 7px; font-size:11px; min-height:20px; }
+  .adsp-text-btn {
+    border:0; background:transparent; padding:1px 4px; min-height:0;
+    font-size:11.5px; font-weight:560; color:var(--mut); border-radius:6px;
+    transition:color 160ms ease, background-color 160ms ease, transform 180ms var(--spring-sheet, cubic-bezier(.32,.72,0,1));
+  }
+  .adsp-text-btn:hover { color:var(--danger); background:var(--danger-soft); transform:none; }
+  .adsp-text-btn:active { transform:scale(.95); }
+  .adsp-config-actions {
+    display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end;
+  }
+  .adsp-config-actions button {
+    height:42px; min-height:42px; padding:0 14px; white-space:nowrap;
+  }
+  .adsp-switch-row {
+    margin:0;
+    border-radius:13px;
+    background:var(--surface, #fff);
+    border:1px solid var(--surface-quiet-border, color-mix(in srgb,var(--line) 46%,transparent));
+  }
+  .adsp-profiles-wrap {
+    margin-top:16px;
+    display:grid; gap:12px;
+  }
+  .adsp-profiles-bar {
+    display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  }
+  .adsp-search-wrap {
+    position:relative; flex:1 1 240px; min-width:190px;
+  }
+  .adsp-search-wrap svg {
+    position:absolute; left:11px; top:50%; transform:translateY(-50%);
+    width:14px; height:14px; color:var(--mut-2); pointer-events:none;
+  }
+  .adsp-search-wrap input { width:100%; padding-left:32px; }
+  .adsp-import-controls {
+    display:flex; align-items:center; gap:8px; flex:0 0 auto; flex-wrap:nowrap;
+  }
+  .adsp-import-controls select,
+  .adsp-import-controls .cs { width:160px; min-width:148px; flex:0 0 auto; }
+  @media (max-width: 1120px) {
+    .adsp-config-grid { grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); }
+    .adsp-config-actions { grid-column:1 / -1; justify-content:flex-end; }
+  }
+  @media (max-width: 720px) {
+    .adsp-config-panel { padding:14px; border-radius:14px; }
+    .adsp-config-grid { grid-template-columns:minmax(0,1fr); }
+    .adsp-config-actions { justify-content:stretch; }
+    .adsp-config-actions button { flex:1 1 auto; }
+    .adsp-import-controls { width:100%; flex:1 1 100%; flex-wrap:wrap; }
+    .adsp-import-controls select,
+    .adsp-import-controls .cs { flex:1 1 140px; width:auto; }
+  }
+  .adsp-ref-link {
+    display:inline-flex; align-items:center; gap:5px;
+    padding:6px 13px; border-radius:999px; flex:none;
+    font-size:12px; font-weight:600; line-height:1.3; text-decoration:none;
+    color:var(--acc);
+    background:var(--acc-soft);
+    border:1px solid color-mix(in srgb,var(--acc) 26%,transparent);
+    box-shadow:inset 0 1px 0 var(--glass-rim, rgba(255,255,255,.35));
+    transition:transform 220ms var(--spring-sheet, cubic-bezier(.32,.72,0,1)),
+      background-color 180ms ease, border-color 180ms ease, box-shadow 200ms ease;
+  }
+  .adsp-ref-link svg { width:13px; height:13px; flex:none; }
+  .adsp-ref-link:hover {
+    transform:translateY(-1px);
+    background:color-mix(in srgb,var(--acc) 16%,transparent);
+    border-color:color-mix(in srgb,var(--acc) 42%,transparent);
+  }
+  .adsp-ref-link:active { transform:scale(.96); }
+  .adsp-inline-link {
+    color:var(--acc); text-decoration:none; font-weight:560;
+    display:inline-flex; align-items:center; gap:3px;
+  }
+  .adsp-inline-link:hover { text-decoration:underline; }
+  .adsp-inline-link svg { width:12px; height:12px; }
+  @media (prefers-reduced-motion: reduce) {
+    .adsp-ref-link, .adsp-text-btn { transition:none; }
+    .adsp-ref-link:hover, .adsp-ref-link:active, .adsp-text-btn:active { transform:none; }
+  }
+  html[data-motion="reduced"] .adsp-ref-link,
+  html[data-motion="reduced"] .adsp-text-btn { transition:none; }
+  html[data-motion="reduced"] .adsp-ref-link:hover,
+  html[data-motion="reduced"] .adsp-ref-link:active,
+  html[data-motion="reduced"] .adsp-text-btn:active { transform:none; }
+  #uimodal .adsp-wrap { gap:9px; }
+  #uimodal .adsp-tools-right { display:flex; align-items:center; gap:6px; flex:1 1 210px; justify-content:flex-end; }
+  #uimodal .adsp-tools-right .pxp-search { flex:1 1 160px; max-width:250px; }
+  #uimodal .adsp-refresh-btn { min-height:30px; padding:4px 10px; font-size:11.5px; flex:0 0 auto; }
+  #uimodal .adsp-list { max-height:236px; }
+  #uimodal .adsp-seq {
     color:var(--acc); border-color:color-mix(in srgb,var(--acc) 26%,transparent);
     background:var(--acc-soft); font-weight:700; min-width:30px; text-align:center;
+    font-variant-numeric:tabular-nums;
   }
-  #uimodal .bitp-item .pxp-geo {
+  #uimodal .adsp-item .pxp-geo {
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:150px;
   }
-  #uimodal .bitp-item.bitp-disabled { cursor:not-allowed; opacity:.58; }
-  #uimodal .bitp-item.bitp-disabled:hover { border-color:var(--line-soft); background:var(--surface); }
-  #uimodal .bitp-manual-bar {
+  #uimodal .adsp-item.adsp-disabled { cursor:not-allowed; opacity:.58; }
+  #uimodal .adsp-item.adsp-disabled:hover { border-color:var(--line-soft); background:var(--surface); }
+  #uimodal .adsp-manual-bar {
     display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
     padding-top:2px;
   }
-  #uimodal .bitp-manual-toggle { min-height:26px; padding:3px 9px; font-size:11.5px; }
-  #uimodal .bitp-tip { font-size:11px; line-height:1.45; }
-  #uimodal .bitp-manual-panel { padding:10px 12px; }
-  #uimodal .bitp-manual-panel .form-field { margin:0; }
-  #uimodal .bitp-manual-panel input { font-size:12px; }
+  #uimodal .adsp-manual-toggle { min-height:26px; padding:3px 9px; font-size:11.5px; }
+  #uimodal .adsp-tip { font-size:11px; line-height:1.45; }
+  #uimodal .adsp-manual-panel { padding:10px 12px; }
+  #uimodal .adsp-manual-panel .form-field { margin:0; }
+  #uimodal .adsp-manual-panel input { font-size:12px; }
   @media(max-width:600px) {
     .manage-toolbar input, .manage-toolbar select, .manage-toolbar .cs { flex:1 1 calc(50% - 8px); max-width:none; }
     .manage-toolbar input[type="search"] { min-width:0; }
@@ -1480,8 +1600,8 @@
     #uimodal .prelogin-fp-row { align-items:flex-start; flex-direction:column; gap:8px; }
     #uimodal .pxp-modes { grid-template-columns:repeat(2,minmax(0,1fr)); }
     #uimodal .pxp-search, #uimodal .pxp-label-inp { max-width:none; width:100%; }
-    #uimodal .bitp-tools-right { width:100%; flex:1 1 100%; }
-    #uimodal .bitp-tools-right .pxp-search { max-width:none; }
+    #uimodal .adsp-tools-right { width:100%; flex:1 1 100%; }
+    #uimodal .adsp-tools-right .pxp-search { max-width:none; }
     #uimodal .pxp-item { flex-direction:column; align-items:stretch; }
     #uimodal .pxp-badges { justify-content:flex-start; padding-left:24px; }
     #uimodal .pxp-custom-row { flex-direction:column; }
@@ -11959,58 +12079,95 @@
       <div class="table-wrap mini-table"><table id="acc-table" aria-label="平台账号列表"><thead><tr><th>账号与环境</th><th>状态与负载</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
     </div>
 
-    <!-- 指纹 Chromium 多版本内核 -->
+    <!-- 本地指纹浏览器内核管理 -->
     <div class="card" data-section="runtime">
-      <div class="card-head">
-        <span class="card-ic"><svg><use href="#i-film"/></svg></span>
-        <h2>浏览器内核 <span class="sub">多版本管理 · 账号固定绑定</span></h2>
-      </div>
-      <p class="mut" style="font-size:12px;margin:-4px 0 12px">
-        扫描当前机器的 Chromium 安装目录，或手动添加 <code>chrome.exe</code> / <code>chrome</code>。
-        每台机器可以使用不同路径；每个账号可在上方「环境」中固定选择一个版本，不同版本使用独立 Profile。
-        新指纹环境首次登录或手动打开时会附带环境体检标签；外部检测页会读取当前出口 IP 与浏览器特征。
-        <br>当前扫描目录：<code id="runtime-root">读取中…</code>
-      </p>
-      <div class="form-actions">
-        <button class="ghost" onclick="scanBrowserRuntimes()"><svg><use href="#i-eye"/></svg>扫描内核目录</button>
-        <button class="ghost" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
-      </div>
-      <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
-
-      <!-- 比特浏览器外部指纹浏览器接入 -->
-      <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--line)">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <div class="card-head px-card-head rt-card-head">
+        <div class="px-head-main">
+          <span class="card-ic"><svg><use href="#i-film"/></svg></span>
           <div>
-            <b style="font-size:14px">比特浏览器（BitBrowser）外部指纹浏览器</b>
-            <span class="pill bare" id="bitbrowser-status-pill" style="margin-left:8px">未检测</span>
+            <h2>浏览器内核 <span class="sub">多版本 Chromium 管理 · 账号固定绑定</span></h2>
+            <p class="mut proxy-pool-intro">扫描本机 Chromium 内核目录或手动添加 <code>chrome.exe</code>，支持按账号固定绑定版本。</p>
           </div>
-          <span class="mut" style="font-size:12px">接管本机已养好的比特浏览器窗口（指纹/代理/WebRTC 全权由比特浏览器托管，支持免扫码导入）</span>
         </div>
-        <div class="form-grid cols-2" style="margin-bottom:10px">
+        <div class="px-head-actions">
+          <button type="button" class="ghost sm" onclick="scanBrowserRuntimes()"><svg><use href="#i-eye"/></svg>扫描内核目录</button>
+          <button type="button" class="ghost sm" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
+        </div>
+      </div>
+
+      <div class="rt-meta-bar">
+        <span class="rt-meta-item"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>当前扫描目录：</span><code id="runtime-root">读取中…</code></span>
+        <span class="rt-meta-note">新指纹环境首次打开将附带 BrowserScan 环境体检标签</span>
+      </div>
+
+      <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+    </div>
+
+    <!-- AdsPower 外部指纹浏览器独立工作台 -->
+    <div class="card" data-section="adspower">
+      <div class="card-head px-card-head adsp-card-head">
+        <div class="px-head-main">
+          <span class="card-ic"><svg><use href="#i-fingerprint"/></svg></span>
+          <div>
+            <h2 class="adsp-card-title">AdsPower <span class="sub">外部指纹浏览器 · 免扫码导入</span> <span class="pill bare" id="adspower-status-pill">未检测</span></h2>
+            <p class="mut proxy-pool-intro">接管本机已养好的 SunBrowser（Chrome 内核）环境，硬件指纹、代理与 WebRTC 全权由 AdsPower 托管，支持一键免扫码导入账号。</p>
+          </div>
+        </div>
+        <div class="px-head-actions">
+          <a class="adsp-ref-link" href="https://www.adspower.net/share/creatorhub" target="_blank" rel="noopener noreferrer" title="前往 AdsPower 官网注册并下载客户端">
+            <svg aria-hidden="true"><use href="#i-external"/></svg>
+            <span>获取 AdsPower</span>
+          </a>
+        </div>
+      </div>
+
+      <div class="adsp-config-panel">
+        <div class="adsp-config-grid">
           <div class="form-field">
-            <label for="bitbrowser-api-url">Local API 地址</label>
-            <input id="bitbrowser-api-url" placeholder="http://127.0.0.1:54345" value="http://127.0.0.1:54345">
+            <label for="adspower-api-url">Local API 地址</label>
+            <input id="adspower-api-url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                   placeholder="http://127.0.0.1:50325" value="http://127.0.0.1:50325"
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();loadAdspowerProfiles();}">
           </div>
           <div class="form-field">
-            <label for="bitbrowser-api-key">API Token / x-api-key（可选，留空表示不修改/免密）</label>
-            <input id="bitbrowser-api-key" type="password" autocomplete="off" placeholder="未开启接口 Token 校验可留空">
+            <div class="adsp-label-row">
+              <label for="adspower-api-key">API Key <span class="mut" style="font-weight:400">（Bearer Token）</span></label>
+              <span class="adsp-key-meta">
+                <span class="pill active bare" id="adspower-key-badge" hidden>已保存</span>
+                <button type="button" class="adsp-text-btn" id="adspower-clear-key-btn" hidden onclick="clearAdspowerApiKey()">清除</button>
+              </span>
+            </div>
+            <div class="input-affix">
+              <input id="adspower-api-key" type="password" autocomplete="new-password"
+                     placeholder="在 AdsPower「API」页复制，免密可留空"
+                     onkeydown="if(event.key==='Enter'){event.preventDefault();loadAdspowerProfiles();}">
+              <button class="input-action" id="adspower-key-eye" type="button" onclick="toggleSecretInput('adspower-api-key',this)" aria-label="显示 API Key" aria-pressed="false" title="显示或隐藏 API Key"><svg><use href="#i-eye"/></svg></button>
+            </div>
+          </div>
+          <div class="adsp-config-actions">
+            <button type="button" class="ghost" onclick="saveAdspowerConfig()"><svg><use href="#i-check"/></svg>保存</button>
+            <button type="button" class="ghost" onclick="testAdspowerConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
+            <button type="button" onclick="loadAdspowerProfiles()"><svg><use href="#i-refresh"/></svg>拉取环境列表</button>
           </div>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
-            <input id="bitbrowser-close-idle" type="checkbox" checked>
-            <span>空闲回收时自动关闭由 CreatorHub 拉起的比特浏览器窗口（不会关闭你手动打开的窗口）</span>
-          </label>
-          <div class="form-actions" style="margin:0">
-            <button type="button" class="ghost sm" onclick="saveBitbrowserConfig()"><svg><use href="#i-check"/></svg>保存配置</button>
-            <button type="button" class="ghost sm" onclick="testBitbrowserConnection()"><svg><use href="#i-bolt"/></svg>检测连接</button>
-            <button type="button" class="ghost sm" onclick="loadBitbrowserProfiles()"><svg><use href="#i-refresh"/></svg>拉取窗口列表</button>
+
+        <label class="switch-row adsp-switch-row">
+          <input id="adspower-close-idle" type="checkbox" checked onchange="saveAdspowerConfig({ silent: true })">
+          <span class="switch-copy">
+            <b>空闲回收时自动关闭由 CreatorHub 拉起的 AdsPower 窗口</b>
+            <span>仅回收本程序自动启动的环境窗口，不会关闭你手动打开的窗口</span>
+          </span>
+        </label>
+      </div>
+
+      <div id="adspower-profiles-wrap" class="adsp-profiles-wrap" hidden>
+        <div class="adsp-profiles-bar">
+          <div class="adsp-search-wrap">
+            <svg aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="adspower-profile-search" type="search" placeholder="筛选环境名称 / #序号 / ID / 分组 / IP…" oninput="renderAdspowerProfiles()">
           </div>
-        </div>
-        <div id="bitbrowser-profiles-wrap" hidden>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <input id="bitbrowser-profile-search" placeholder="筛选窗口名称 / 序号 / ID / 分组 / IP…" style="flex:1;min-width:180px" oninput="renderBitbrowserProfiles()">
-            <select id="bitbrowser-import-platform" aria-label="导入目标平台" style="min-width:130px">
+          <div class="adsp-import-controls">
+            <select id="adspower-import-platform" aria-label="导入目标平台">
               <option value="xhs">导入为小红书</option>
               <option value="douyin">导入为抖音</option>
               <option value="rednote">导入为海外小红书</option>
@@ -12023,14 +12180,14 @@
               <option value="facebook">导入为 Facebook</option>
               <option value="youtube">导入为 YouTube</option>
             </select>
-            <select id="bitbrowser-import-role" aria-label="导入账号角色" style="min-width:120px">
+            <select id="adspower-import-role" aria-label="导入账号角色">
               <option value="publish">发布主号（推荐）</option>
               <option value="hybrid">综合账号</option>
               <option value="crawler">采集小号</option>
             </select>
           </div>
-          <div class="table-wrap mini-table"><table id="bitbrowser-profiles-table" aria-label="比特浏览器窗口列表"><thead><tr><th>比特浏览器窗口</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
         </div>
+        <div class="table-wrap mini-table"><table id="adspower-profiles-table" aria-label="AdsPower 环境列表"><thead><tr><th>AdsPower 环境</th><th>分组与出口</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
       </div>
     </div>
 
@@ -14151,7 +14308,7 @@
                 <div class="stack">
                   <div class="form-field">
                     <label for="engine-xhs_read_mode">作品与公开评论读取</label>
-                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="API 直连适合采集小号；发布主号与绑定比特浏览器的账号会自动优先走浏览器通道防风控">
+                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="API 直连适合采集小号；发布主号与绑定 AdsPower 的账号会自动优先走浏览器通道防风控">
                       <option value="api">API 直连（推荐采集小号 · 轻量不弹窗）</option>
                       <option value="browser">浏览器页面（推荐主号 · 协议完全一致）</option>
                     </select>

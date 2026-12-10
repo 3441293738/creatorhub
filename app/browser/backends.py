@@ -22,12 +22,12 @@ from .runtime_catalog import detect_chromium_version
 DEFAULT_BACKEND = "default"
 LOCAL_BACKEND = "local"
 FINGERPRINT_CHROMIUM_BACKEND = "fingerprint_chromium"
-BITBROWSER_BACKEND = "bitbrowser"
+ADSPOWER_BACKEND = "adspower"
 ACCOUNT_BROWSER_BACKENDS = {
     DEFAULT_BACKEND,
     LOCAL_BACKEND,
     FINGERPRINT_CHROMIUM_BACKEND,
-    BITBROWSER_BACKEND,
+    ADSPOWER_BACKEND,
 }
 WEBRTC_MODES = ("conceal", "disable", "allow")
 

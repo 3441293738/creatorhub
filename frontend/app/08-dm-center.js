@@ -3,6 +3,7 @@
 // ─── 私信实时接收(SSE):进 DM 面板订阅,新消息即时刷新;离开断开 ───
 let DM_SSE = null, DM_SSE_ACC = "", DM_AUTO_TASKS = [], DM_AUTO_RULES = [], DM_REFRESH_TIMER = null;
 function startDmStream() {
+  if (document.hidden) return;
   // 幂等:同账号已连就不重连(避免每次面板刷新/收到消息都断开重来)
   if ((DM_SSE || DM_REFRESH_TIMER) && DM_SSE_ACC === HUB_ACC &&
       (!DM_SSE || DM_SSE.readyState !== 2)) return;
@@ -20,13 +21,27 @@ function startDmStream() {
       else refreshDmConvs();
       if (PLATFORM === "xhs" && evt.type === "auto_reply") refreshDmAutomation();
     };
-    DM_SSE.onerror = () => { /* EventSource 自带重连 */ };
+    DM_SSE.addEventListener("superseded", () => { stopDmStream(); });
+    DM_SSE.onerror = () => {
+      if (document.hidden) stopDmStream();
+    };
   } catch (_) {}
 }
 function stopDmStream() {
   if (DM_SSE) { try { DM_SSE.close(); } catch (_) {} DM_SSE = null; }
   if (DM_REFRESH_TIMER) { clearInterval(DM_REFRESH_TIMER); DM_REFRESH_TIMER = null; }
   DM_SSE_ACC = "";
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopDmStream();
+    } else if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub" && typeof HUB_TAB !== "undefined" && HUB_TAB === "dm" && HUB_ACC) {
+      startDmStream();
+    }
+  });
+  window.addEventListener("pagehide", stopDmStream);
+  window.addEventListener("beforeunload", stopDmStream);
 }
 
 async function refreshDmConvs() {
@@ -533,9 +548,9 @@ async function setBrowserBackend(id) {
     return;
   }
   const isXhs = account.platform === "xhs";
-  const options = browserChoiceOptions(catalog, { localOnly: false, includeBitbrowser: true });
-  const currentChoice = account.browser_backend === "bitbrowser"
-    ? "bitbrowser"
+  const options = browserChoiceOptions(catalog, { localOnly: false, includeAdspower: true });
+  const currentChoice = account.browser_backend === "adspower"
+    ? "adspower"
     : account.browser_backend === "fingerprint_chromium" && account.browser_runtime_id
       ? `fingerprint_chromium::${account.browser_runtime_id}`
       : (account.browser_backend || "default");
@@ -551,44 +566,44 @@ async function setBrowserBackend(id) {
           ${options.map(o => `<option value="${esc(o.value)}"${o.value === currentChoice ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`).join("")}
         </select>
       </div>
-      <div class="prelogin-section" id="acc-be-bit-box" hidden style="margin-bottom:0">
+      <div class="prelogin-section" id="acc-be-ads-box" hidden style="margin-bottom:0">
         <div class="prelogin-sec-head">
-          <span class="prelogin-sec-title">${ic("i-monitor")}<span>绑定比特浏览器窗口</span></span>
-          <span class="mut" style="font-size:11px">小红书读写将自动走比特浏览器通道</span>
+          <span class="prelogin-sec-title">${ic("i-monitor")}<span>绑定 AdsPower 环境</span></span>
+          <a class="adsp-inline-link" style="font-size:11px" href="${ADSPOWER_REFERRAL_URL}" target="_blank" rel="noopener noreferrer">获取 AdsPower ${ic("i-external")}</a>
         </div>
-        <div id="acc-be-bit-mount"></div>
+        <div id="acc-be-ads-mount"></div>
       </div>`;
     const sel = $("acc-be-select");
-    const bitBox = $("acc-be-bit-box");
+    const adsBox = $("acc-be-ads-box");
     enhanceSelect(sel);
 
-    const bitPicker = mountBitbrowserPickerControl($("acc-be-bit-mount"), {
+    const adsPicker = mountAdspowerPickerControl($("acc-be-ads-mount"), {
       platform: account.platform,
       excludeAccountId: account.id,
       initialProfileId: account.external_profile_id || "",
       initialProfileName: account.external_profile_name || "",
       onSummary: text => {
-        if (!_uiBusy && $("ui-feedback") && browserChoiceParts(sel.value).backend === "bitbrowser") {
+        if (!_uiBusy && $("ui-feedback") && browserChoiceParts(sel.value).backend === "adspower") {
           uiEditorNotice(text, false);
         }
       },
     });
 
-    const syncBitBox = () => {
-      const isBit = browserChoiceParts(sel.value).backend === "bitbrowser";
-      bitBox.hidden = !isBit;
-      if (isBit) {
-        bitPicker.ensureLoaded();
-        bitPicker.emitSummary();
+    const syncAdsBox = () => {
+      const isAds = browserChoiceParts(sel.value).backend === "adspower";
+      adsBox.hidden = !isAds;
+      if (isAds) {
+        adsPicker.ensureLoaded();
+        adsPicker.emitSummary();
       } else if (!$("ui-feedback")?.hidden && !_uiBusy && $("ui-feedback")) {
         uiEditorNotice("", false);
       }
     };
-    sel.addEventListener("change", syncBitBox);
+    sel.addEventListener("change", syncAdsBox);
 
     _uiGetVal = () => {
       const choice = browserChoiceParts(sel.value);
-      const picked = choice.backend === "bitbrowser" ? bitPicker.getValue() : { profileId: "", profileName: "" };
+      const picked = choice.backend === "adspower" ? adsPicker.getValue() : { profileId: "", profileName: "" };
       return {
         browser_backend: choice.backend,
         browser_runtime_id: choice.runtimeId,
@@ -599,19 +614,19 @@ async function setBrowserBackend(id) {
     _uiOpen(
       "账号浏览器环境",
       isXhs
-        ? `${account.nickname} · 单号推荐系统 Chrome/CDP；多号推荐 Fingerprint Chromium 或绑定比特浏览器独立窗口。`
+        ? `${account.nickname} · 单号推荐系统 Chrome/CDP；多号推荐 Fingerprint Chromium 或绑定 AdsPower 独立环境。`
         : `${account.nickname} · 切换时会关闭该账号当前浏览器，下次任务使用新内核。`,
       {
         okText: "保存切换",
         wide: true,
         submit: async val => {
-          if (val.browser_backend === "bitbrowser" && !val.external_profile_id) {
-            throw new Error("请先选择或填写一个比特浏览器窗口 ID");
+          if (val.browser_backend === "adspower" && !val.external_profile_id) {
+            throw new Error("请先选择或填写一个 AdsPower 环境 ID");
           }
         },
       },
     );
-    syncBitBox();
+    syncAdsBox();
   });
   if (!payload) return;
   try {
@@ -628,69 +643,155 @@ async function setBrowserBackend(id) {
   }
 }
 
-let BITBROWSER_PROFILES = [];
-async function refreshBitbrowserPanel() {
-  const urlInput = $("bitbrowser-api-url");
+let ADSPOWER_PROFILES = [];
+let ADSPOWER_SAVED_CFG = {
+  api_url: "http://127.0.0.1:50325",
+  api_key_set: false,
+  close_on_idle: true,
+};
+
+function _readAdspowerFormState() {
+  const apiUrl = String(($("adspower-api-url") || {}).value || "").trim();
+  const apiKey = String(($("adspower-api-key") || {}).value || "").trim();
+  const closeIdle = Boolean(($("adspower-close-idle") || {}).checked);
+  return { apiUrl, apiKey, closeIdle };
+}
+
+function _hasUnsavedAdspowerChanges() {
+  const { apiUrl, apiKey, closeIdle } = _readAdspowerFormState();
+  if (apiKey) return true;
+  const savedUrl = String(ADSPOWER_SAVED_CFG.api_url || "http://127.0.0.1:50325").trim().replace(/\/+$/, "");
+  const curUrl = (apiUrl || "http://127.0.0.1:50325").replace(/\/+$/, "");
+  if (curUrl !== savedUrl) return true;
+  if (closeIdle !== Boolean(ADSPOWER_SAVED_CFG.close_on_idle)) return true;
+  return false;
+}
+
+function _applyAdspowerConfigUI(cfg) {
+  const next = {
+    api_url: (cfg && cfg.api_url) || "http://127.0.0.1:50325",
+    api_key_set: Boolean(cfg && cfg.api_key_set),
+    close_on_idle: !cfg || cfg.close_on_idle !== false,
+  };
+  ADSPOWER_SAVED_CFG = next;
+  const urlInput = $("adspower-api-url");
+  if (urlInput) urlInput.value = next.api_url;
+  const keyInput = $("adspower-api-key");
+  if (keyInput) {
+    keyInput.value = "";
+    keyInput.type = "password";
+    keyInput.placeholder = next.api_key_set
+      ? "已保存 API Key（留空保持不变）"
+      : "在 AdsPower「API」页复制，免密可留空";
+  }
+  const eyeBtn = $("adspower-key-eye");
+  if (eyeBtn) {
+    eyeBtn.setAttribute("aria-pressed", "false");
+    eyeBtn.setAttribute("aria-label", "显示 API Key");
+    eyeBtn.innerHTML = ic("i-eye");
+  }
+  const keyBadge = $("adspower-key-badge");
+  if (keyBadge) keyBadge.hidden = !next.api_key_set;
+  const clearBtn = $("adspower-clear-key-btn");
+  if (clearBtn) clearBtn.hidden = !next.api_key_set;
+  const closeIdle = $("adspower-close-idle");
+  if (closeIdle) closeIdle.checked = next.close_on_idle;
+}
+
+async function _persistAdspowerConfig({ clearApiKey = false } = {}) {
+  const { apiUrl, apiKey, closeIdle } = _readAdspowerFormState();
+  const res = await api("/api/external-browsers/adspower/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      api_url: apiUrl || "http://127.0.0.1:50325",
+      api_key: clearApiKey ? null : (apiKey || null),
+      clear_api_key: Boolean(clearApiKey),
+      close_on_idle: closeIdle,
+    }),
+  });
+  _applyAdspowerConfigUI(res.config || {
+    api_url: apiUrl || "http://127.0.0.1:50325",
+    api_key_set: clearApiKey ? false : (Boolean(apiKey) || ADSPOWER_SAVED_CFG.api_key_set),
+    close_on_idle: closeIdle,
+  });
+  return res;
+}
+
+async function refreshAdspowerPanel() {
+  const urlInput = $("adspower-api-url");
   if (!urlInput) return;
   try {
-    const cfg = await api("/api/external-browsers/bitbrowser/config");
-    urlInput.value = cfg.api_url || "http://127.0.0.1:54345";
-    const keyInput = $("bitbrowser-api-key");
-    if (keyInput) {
-      keyInput.value = "";
-      keyInput.placeholder = cfg.api_key_set ? "已保存 Token（留空保持不变）" : "未开启接口 Token 校验可留空";
-    }
-    const closeIdle = $("bitbrowser-close-idle");
-    if (closeIdle) closeIdle.checked = cfg.close_on_idle !== false;
+    const cfg = await api("/api/external-browsers/adspower/config");
+    _applyAdspowerConfigUI(cfg);
   } catch (e) {
     // 忽略初始化读取失败，保持默认值
   }
 }
 
-async function saveBitbrowserConfig() {
-  const button = evtBtn();
-  const apiUrl = ($("bitbrowser-api-url") || {}).value || "";
-  const apiKey = ($("bitbrowser-api-key") || {}).value || "";
-  const closeIdle = Boolean(($("bitbrowser-close-idle") || {}).checked);
-  await withBusy(button, "保存中", async () => {
+async function saveAdspowerConfig({ silent = false } = {}) {
+  const button = silent ? null : evtBtn();
+  const run = async () => {
     try {
-      await api("/api/external-browsers/bitbrowser/config", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          api_url: apiUrl.trim(),
-          api_key: apiKey.trim() || null,
-          close_on_idle: closeIdle,
-        }),
-      });
-      toast("比特浏览器配置已保存", "ok");
-      await refreshBitbrowserPanel();
+      await _persistAdspowerConfig();
+      if (!silent) toast("AdsPower 配置已保存", "ok");
     } catch (e) {
       toast("保存失败：" + e.message, "err");
+    }
+  };
+  if (button) await withBusy(button, "保存中", run);
+  else await run();
+}
+
+async function clearAdspowerApiKey() {
+  const button = evtBtn();
+  await withBusy(button, "清除中", async () => {
+    try {
+      await _persistAdspowerConfig({ clearApiKey: true });
+      const pill = $("adspower-status-pill");
+      if (pill) {
+        pill.className = "pill bare";
+        pill.textContent = "未检测";
+      }
+      toast("已清除保存的 AdsPower API Key", "info");
+    } catch (e) {
+      toast("清除失败：" + e.message, "err");
     }
   });
 }
 
-async function testBitbrowserConnection() {
+async function testAdspowerConnection() {
   const button = evtBtn();
-  const pill = $("bitbrowser-status-pill");
-  const apiUrl = ($("bitbrowser-api-url") || {}).value || "";
-  const apiKey = ($("bitbrowser-api-key") || {}).value || "";
+  const pill = $("adspower-status-pill");
+  const { apiUrl, apiKey } = _readAdspowerFormState();
+  const hadUnsaved = _hasUnsavedAdspowerChanges();
   await withBusy(button, "检测中", async () => {
     try {
-      const res = await api("/api/external-browsers/bitbrowser/test", {
+      const res = await api("/api/external-browsers/adspower/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          api_url: apiUrl.trim() || null,
-          api_key: apiKey.trim() || null,
+          api_url: apiUrl || null,
+          api_key: apiKey || null,
         }),
       });
+      let autoSaved = false;
+      if (hadUnsaved) {
+        try {
+          await _persistAdspowerConfig();
+          autoSaved = true;
+        } catch (_) {}
+      }
       if (pill) {
         pill.className = "pill active";
         pill.textContent = "已连接";
       }
-      toast(res.message || "比特浏览器 Local API 连接正常", "ok");
+      toast(
+        autoSaved
+          ? "AdsPower 连接通过，已自动保存接口与 API Key"
+          : (res.message || "AdsPower Local API 连接正常"),
+        "ok",
+      );
     } catch (e) {
       if (pill) {
         pill.className = "pill invalid";
@@ -701,12 +802,12 @@ async function testBitbrowserConnection() {
   });
 }
 
-function renderBitbrowserProfiles() {
-  const table = $("bitbrowser-profiles-table");
+function renderAdspowerProfiles() {
+  const table = $("adspower-profiles-table");
   if (!table) return;
-  const query = String(($("bitbrowser-profile-search") || {}).value || "").trim().toLowerCase();
-  const rows = BITBROWSER_PROFILES
-    .map(item => ({ item, meta: bitbrowserProfileDisplay(item) }))
+  const query = String(($("adspower-profile-search") || {}).value || "").trim().toLowerCase();
+  const rows = ADSPOWER_PROFILES
+    .map(item => ({ item, meta: adspowerProfileDisplay(item) }))
     .filter(({ meta }) => !query || meta.searchHay.includes(query));
   table.querySelector("tbody").innerHTML = rows.map(({ item, meta }) => {
     const boundHtml = (item.bound_accounts || []).map(
@@ -714,11 +815,11 @@ function renderBitbrowserProfiles() {
     ).join("");
     const safeId = esc(meta.pid);
     const showSeq = meta.seq && !meta.title.includes(`#${meta.seq}`);
-    const netText = [meta.ipCountry, meta.proxyLabel || meta.ip].filter(Boolean).join(" · ") || "代理由窗口内配置";
+    const netText = [meta.ipCountry, meta.proxyLabel || meta.ip].filter(Boolean).join(" · ") || "代理由环境内配置";
     return `<tr>
       <td>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${showSeq ? `<span class="pill bare" style="font-family:var(--mono);font-size:11px">#${esc(meta.seq)}</span>` : ""}
+          ${showSeq ? `<span class="pill bare" style="font-family:var(--mono);font-size:11px;font-variant-numeric:tabular-nums">#${esc(meta.seq)}</span>` : ""}
           <b>${esc(meta.title)}</b>
           <code style="font-size:11px" title="${safeId}">${esc(meta.shortId)}</code>
         </div>
@@ -730,51 +831,55 @@ function renderBitbrowserProfiles() {
         <div class="mut" style="font-size:11px;margin-top:2px">${esc(netText)}</div>
       </td>
       <td class="acttd">
-        <button type="button" class="ghost sm" data-bit-import-id="${safeId}" data-bit-import-name="${esc(meta.saveName)}" onclick="importBitbrowserAccount(this.dataset.bitImportId, this.dataset.bitImportName, this)">${ic("i-plus")}免扫码导入</button>
+        <button type="button" class="ghost sm" data-ads-import-id="${safeId}" data-ads-import-name="${esc(meta.saveName)}" onclick="importAdspowerAccount(this.dataset.adsImportId, this.dataset.adsImportName, this)">${ic("i-plus")}免扫码导入</button>
       </td>
     </tr>`;
-  }).join("") || empty(3, "未匹配到比特浏览器窗口", "i-inbox", "请确认比特浏览器已创建窗口或清空搜索词");
+  }).join("") || empty(3, "未匹配到 AdsPower 环境", "i-inbox", "请确认 AdsPower 已创建 SunBrowser 环境或清空搜索词");
 }
 
-async function loadBitbrowserProfiles({ silent = false } = {}) {
+async function loadAdspowerProfiles({ silent = false } = {}) {
   const button = silent ? null : evtBtn();
-  const wrap = $("bitbrowser-profiles-wrap");
-  const pill = $("bitbrowser-status-pill");
-  const pfSel = $("bitbrowser-import-platform");
+  const wrap = $("adspower-profiles-wrap");
+  const pill = $("adspower-status-pill");
+  const pfSel = $("adspower-import-platform");
   if (!silent && pfSel && typeof PLATFORM === "string" && [...pfSel.options].some(o => o.value === PLATFORM)) {
     pfSel.value = PLATFORM;
   }
   const run = async () => {
     try {
-      const res = await api("/api/external-browsers/bitbrowser/profiles?page=1&page_size=100");
-      BITBROWSER_PROFILES = res.profiles || [];
+      // 若输入框中刚填写了 API Key 或修改了地址但尚未点击「保存」，先自动保存再拉取，避免出现测通后拉取仍报 Require api-key。
+      if (!silent && _hasUnsavedAdspowerChanges()) {
+        await _persistAdspowerConfig();
+      }
+      const res = await api("/api/external-browsers/adspower/profiles?page=1&page_size=100");
+      ADSPOWER_PROFILES = res.profiles || [];
       if (wrap) wrap.hidden = false;
       if (pill) {
         pill.className = "pill active";
-        pill.textContent = `已连接 · ${BITBROWSER_PROFILES.length} 个窗口`;
+        pill.textContent = `已连接 · ${ADSPOWER_PROFILES.length} 个环境`;
       }
-      renderBitbrowserProfiles();
-      if (!silent) toast(`已读取 ${BITBROWSER_PROFILES.length} 个比特浏览器窗口`, "ok");
+      renderAdspowerProfiles();
+      if (!silent) toast(`已读取 ${ADSPOWER_PROFILES.length} 个 AdsPower 环境`, "ok");
     } catch (e) {
       if (pill) {
         pill.className = "pill invalid";
         pill.textContent = "连接失败";
       }
-      if (!silent) toast("拉取比特浏览器窗口失败：" + e.message, "err", 7000);
+      if (!silent) toast("拉取 AdsPower 环境失败：" + e.message, "err", 7000);
     }
   };
   if (button) await withBusy(button, "拉取中", run);
   else await run();
 }
 
-async function importBitbrowserAccount(profileId, profileName, button) {
-  const pfSel = $("bitbrowser-import-platform");
-  const roleSel = $("bitbrowser-import-role");
+async function importAdspowerAccount(profileId, profileName, button) {
+  const pfSel = $("adspower-import-platform");
+  const roleSel = $("adspower-import-role");
   const platform = (pfSel && pfSel.value) || (typeof PLATFORM === "string" ? PLATFORM : "xhs");
   const accountRole = (roleSel && roleSel.value) || "publish";
   await withBusy(button || evtBtn(), "导入中", async () => {
     try {
-      const res = await api("/api/external-browsers/bitbrowser/import-account", {
+      const res = await api("/api/external-browsers/adspower/import-account", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -785,10 +890,10 @@ async function importBitbrowserAccount(profileId, profileName, button) {
         }),
       });
       const acc = res.account || {};
-      toast(`已免扫码导入比特浏览器账号：${acc.nickname || profileId}`, "ok", 6000);
+      toast(`已免扫码导入 AdsPower 账号：${acc.nickname || profileId}`, "ok", 6000);
       await Promise.all([
         refreshAccounts(),
-        loadBitbrowserProfiles({ silent: true }),
+        loadAdspowerProfiles({ silent: true }),
       ]);
       window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
     } catch (e) {
@@ -798,7 +903,7 @@ async function importBitbrowserAccount(profileId, profileName, button) {
 }
 
 async function refreshBrowserRuntimes() {
-  refreshBitbrowserPanel();
+  refreshAdspowerPanel();
   const table = $("runtime-table");
   if (!table) return;
   try {
@@ -1129,8 +1234,8 @@ function uiFingerprintEditor(account, fp, options = {}) {
 async function manageFingerprint(id) {
   const account = findAnyAccount(id);
   if (!account) return;
-  if (account.browser_backend === "bitbrowser") {
-    toast("该账号已绑定比特浏览器独立窗口，硬件指纹与 WebRTC 由比特浏览器内核托管，请在比特浏览器客户端中修改窗口配置", "info", 6000);
+  if (account.browser_backend === "adspower") {
+    toast("该账号已绑定 AdsPower 独立环境，硬件指纹与 WebRTC 由 AdsPower 内核托管，请在 AdsPower 客户端中修改环境配置", "info", 6000);
     return;
   }
   let current;

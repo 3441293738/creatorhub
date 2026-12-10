@@ -748,9 +748,19 @@ async def interactive_instagram_login(
     logged, nickname, state_json = False, "", ""
 
     try:
-        nav_state = await _goto_login_page(
-            page, "https://www.instagram.com/accounts/login/", identity=identity
-        )
+        # Instagram 对 /accounts/login/ 的出口 IP 限流更严，共享/代理出口常直接返回 429 空响应
+        # （Chromium 报 net::ERR_HTTP_RESPONSE_CODE_FAILURE）；根首页在未登录态同样直接渲染完整登录表单。
+        try:
+            nav_state = await _goto_login_page(
+                page, "https://www.instagram.com/", identity=identity
+            )
+        except Exception as exc:
+            if "ERR_HTTP_RESPONSE_CODE_FAILURE" in str(exc or "").upper():
+                nav_state = await _goto_login_page(
+                    page, "https://www.instagram.com/accounts/login/", identity=identity
+                )
+            else:
+                raise
         if nav_state == "closed":
             return False, "", ""
         await _focus(page)
