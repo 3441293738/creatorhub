@@ -21,8 +21,8 @@ from app.engine.monitor_helpers import (
     _round_robin_by_account,
     log,
 )
-from app.models import ContentRecord, DouyinAccount, NotificationChannel, PublishTask
-from app.notifier import notify_all
+from app.models import ContentRecord, DouyinAccount, PublishTask
+from app.notifier import broadcast_notification
 from app.services.login_sessions import (
     close_open_browser_for_account,
     has_active_open_browser,
@@ -868,10 +868,12 @@ class PublishJobMixin:
                 failure = self.risk.record_failure(
                     account_id, OperationKind.PUBLISH, platform_error)
         is_platform_draft = False
+        task_title = ""
         with get_session() as s:
             t = s.get(PublishTask, task_id)
             if t:
                 account_id = t.account_id
+                task_title = (t.title or t.desc or "").strip()[:40]
                 is_platform_draft = (str(getattr(t, "publish_action", "publish") or "publish").strip().lower() == "draft")
                 if ok:
                     t.status = "done"
@@ -948,22 +950,49 @@ class PublishJobMixin:
             log.info("%s任务 #%s(%s, 账号#%s) 已完成%s", "平台草稿" if is_platform_draft else "发布", task_id, platform, account_id or "-", f": {url}" if url else "")
         else:
             log.warning("%s任务 #%s(%s, 账号#%s) 未完成: %s", "平台草稿" if is_platform_draft else "发布", task_id, platform, account_id or "-", err[:300])
+        pname = {"kuaishou": "快手", "douyin": "抖音",
+                 "shipinhao": "视频号", "tiktok": "TikTok",
+                 "bilibili": "哔哩哔哩", "rednote": "海外小红书", "instagram": "Instagram",
+                 "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube"}.get(
+                     platform, "小红书")
         if ok:
             try:
-                with get_session() as s:
-                    chans = s.exec(select(NotificationChannel)
-                                   .where(NotificationChannel.enabled == True)).all()  # noqa: E712
-                    channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
-                if channels:
-                    pname = {"kuaishou": "快手", "douyin": "抖音",
-                             "shipinhao": "视频号", "tiktok": "TikTok",
-                             "bilibili": "哔哩哔哩", "rednote": "海外小红书", "instagram": "Instagram",
-                             "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube"}.get(
-                                 platform, "小红书")
-                    if is_platform_draft:
-                        await notify_all(channels, f"{pname}已存平台草稿", url or "已保存一条作品到平台草稿箱")
-                    else:
-                        await notify_all(channels, f"{pname}发布成功", url or "已发布一条作品")
+                summary_lines = []
+                if task_title:
+                    summary_lines.append(f"作品：{task_title}")
+                if url:
+                    summary_lines.append(f"链接：{url}")
+                if is_platform_draft:
+                    body_text = "\n".join(summary_lines) or "已保存一条作品到平台草稿箱"
+                    await broadcast_notification(
+                        "publish_ok", f"{pname}已存平台草稿", body_text, level="success", url=url or ""
+                    )
+                else:
+                    body_text = "\n".join(summary_lines) or "已发布一条作品"
+                    await broadcast_notification(
+                        "publish_ok", f"{pname}发布成功", body_text, level="success", url=url or ""
+                    )
+            except Exception:
+                pass
+        elif final_hub_status in {"failed", "waiting_user"}:
+            try:
+                action_label = "暂存草稿" if is_platform_draft else "发布"
+                alert_title = (
+                    f"⚠️ {pname}{action_label}结果待核对"
+                    if uncertain else f"❌ {pname}{action_label}失败"
+                )
+                lines = []
+                if task_title:
+                    lines.append(f"作品：{task_title}")
+                lines.append(f"任务：#{task_id}")
+                if err:
+                    lines.append(f"原因：{err[:220]}")
+                await broadcast_notification(
+                    "publish_fail",
+                    alert_title,
+                    "\n".join(lines),
+                    level="warn" if uncertain else "error",
+                )
             except Exception:
                 pass
         return {"ok": ok, "url": url, "error": err}

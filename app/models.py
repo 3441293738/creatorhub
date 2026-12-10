@@ -309,10 +309,30 @@ class NotificationChannel(SQLModel, table=True):
     """外部消息通知渠道配置表。"""
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = ""
-    type: str = "bark"             # bark | dingtalk | telegram
-    config: str = ""              # JSON: 各渠道所需字段
+    type: str = "bark"             # bark | dingtalk | telegram | feishu
+    config: str = ""               # JSON: 各渠道所需字段
+    events: str = '["*"]'          # JSON: 订阅的通知事件列表（"*" 表示全部）
     enabled: bool = True
+    last_status: str = ""          # "" | ok | failed
+    last_error: str = ""           # 最近一次推送结果/脱敏错误摘要
+    last_sent_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: Optional[datetime] = None
+
+
+class NotificationDeliveryLog(SQLModel, table=True):
+    """通知渠道推送历史记录（自动裁剪保留近期记录，错误详情已脱敏）。"""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    channel_id: Optional[int] = Field(default=None, index=True)
+    channel_name: str = ""
+    channel_type: str = ""
+    event_type: str = Field(default="general", index=True)
+    title: str = ""
+    body_preview: str = ""
+    ok: bool = False
+    detail: str = ""
+    latency_ms: int = 0
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
 
 
 class ContentRecord(SQLModel, table=True):
@@ -626,13 +646,19 @@ class LiveLead(SQLModel, table=True):
 
 
 class WebhookSubscription(SQLModel, table=True):
-    """事件中心订阅；secret 仅用于 HMAC 签名且不通过读取 API 返回。"""
+    """事件中心订阅；secret 与自定义请求头值仅用于出站请求且不通过读取 API 返回明文。"""
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = ""
     url: str = ""
     secret: str = ""
+    headers_json: str = "{}"       # JSON: 自定义 HTTP 请求头（读取接口自动脱敏）
+    timeout_seconds: int = 10      # 单次投递超时秒数（3–30）
     event_types: str = "[]"
     enabled: bool = Field(default=True, index=True)
+    last_status: str = ""          # "" | ok | failed
+    last_status_code: int = 0      # 最近一次 HTTP 状态码（网络异常为 0）
+    last_error: str = ""           # 最近一次脱敏错误摘要
+    last_sent_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 

@@ -1,85 +1,667 @@
-"""消息通知推送模块（支持 Bark / 钉钉 / Telegram）。
+"""消息通知推送模块（支持 飞书 / 钉钉 / Bark / Telegram）。
 
 每个渠道 config 字段:
-  bark:     {"key": "设备key", "server": "https://api.day.app"(可选)}
+  feishu:   {"webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/xxx",
+             "secret": "签名密钥"(可选), "keyword": "自定义关键词"(可选),
+             "msg_type": "interactive|text|post"(默认 interactive),
+             "header_color": "auto|blue|green|orange|red|..."(可选),
+             "at_all": false(可选)}
   dingtalk: {"webhook": "https://oapi.dingtalk.com/robot/send?access_token=xxx",
-             "secret": "加签密钥"(可选), "keyword": "关键词"(可选)}
-  telegram: {"bot_token": "xxx", "chat_id": "xxx", "api_base": "https://api.telegram.org"(可选)}
+             "secret": "加签密钥"(可选), "keyword": "关键词"(可选),
+             "msg_type": "markdown|text"(可选), "at_all": false(可选),
+             "at_mobiles": "13800000000,..."(可选)}
+  bark:     {"key": "设备key", "server": "https://api.day.app"(可选),
+             "group": "CreatorHub"(可选), "level": "active|timeSensitive|passive|critical"(可选),
+             "sound": ""(可选), "icon": ""(可选), "url": ""(可选)}
+  telegram: {"bot_token": "xxx", "chat_id": "xxx", "api_base": "https://api.telegram.org"(可选),
+             "message_thread_id": ""(可选), "disable_notification": false(可选),
+             "proxy": "http://127.0.0.1:7890"(可选)}
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+from datetime import datetime, timedelta
 import hashlib
 import hmac
+import html
+import logging
+import re
 import time
 import urllib.parse
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import httpx
+from sqlmodel import select
+
+from app.notification_config import (
+    EVENT_LABELS,
+    channel_accepts_event,
+    parse_config,
+    redact_detail,
+)
+
+log = logging.getLogger("creatorhub.notifier")
 
 TIMEOUT = 12.0
+MAX_LOG_ROWS = 300
+_TRANSIENT_EXC = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+)
+_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+_FEISHU_ERR_HINTS = {
+    19021: "签名校验失败，请检查飞书加签密钥与本机系统时间",
+    19022: "当前出口 IP 不在飞书机器人 IP 白名单中",
+    19024: "消息未命中飞书机器人自定义关键词",
+    19001: "Webhook 地址或参数无效",
+    9499: "Webhook 地址无效或请求格式错误",
+    11232: "触发飞书机器人限频，请稍后重试",
+}
 
 
-async def _send_bark(cfg: dict, title: str, text: str) -> Tuple[bool, str]:
+class _RetryableStatusError(Exception):
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _ensure_keyword(keyword: str, title: str, text: str) -> str:
+    kw = (keyword or "").strip()
+    if not kw:
+        return title
+    if kw in (title or "") or kw in (text or ""):
+        return title
+    return f"[{kw}] {title}".strip()
+
+
+def _extract_url(url: str, text: str) -> str:
+    direct = (url or "").strip()
+    if direct.startswith(("http://", "https://")):
+        return direct
+    body = (text or "").strip()
+    if body.startswith(("http://", "https://")) and "\n" not in body and " " not in body:
+        return body.rstrip(".,;:!?)】）》」'\"")
+    match = _URL_RE.search(body)
+    return match.group(0).rstrip(".,;:!?)】）》」'\"") if match else ""
+
+
+def _feishu_template_color(cfg_color: str, event_type: str, level: str) -> str:
+    chosen = (cfg_color or "auto").strip().lower()
+    if chosen and chosen != "auto":
+        return chosen
+    if level == "error" or event_type in {"account_invalid", "publish_fail"}:
+        return "red"
+    if level == "warn" or event_type == "work_health":
+        return "orange"
+    if level == "success" or event_type in {"publish_ok", "test"}:
+        return "green"
+    if event_type in {"new_comment", "new_danmaku"}:
+        return "turquoise"
+    return "blue"
+
+
+def _local_clock_str() -> str:
+    return (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+async def _send_feishu(
+    cfg: dict,
+    title: str,
+    text: str,
+    *,
+    event_type: str = "general",
+    level: str = "info",
+    url: str = "",
+) -> Tuple[bool, str]:
+    webhook = (cfg.get("webhook") or "").strip()
+    if not webhook:
+        return False, "缺少飞书 webhook"
+    secret = (cfg.get("secret") or "").strip()
+    keyword = (cfg.get("keyword") or "").strip()
+    msg_type = (cfg.get("msg_type") or "interactive").strip().lower()
+    if msg_type not in {"interactive", "text", "post"}:
+        msg_type = "interactive"
+    at_all = _as_bool(cfg.get("at_all"))
+    final_title = _ensure_keyword(keyword, title or "CreatorHub 通知", text)
+    link_url = _extract_url(url, text)
+    event_label = EVENT_LABELS.get(event_type, "系统通知")
+
+    if msg_type == "text":
+        prefix = '<at user_id="all">所有人</at>\n' if at_all else ""
+        content_text = f"{prefix}{final_title}\n{text}".strip()
+        if link_url and link_url not in content_text:
+            content_text += f"\n{link_url}"
+        payload: dict[str, Any] = {
+            "msg_type": "text",
+            "content": {"text": content_text},
+        }
+    elif msg_type == "post":
+        paragraphs: list[list[dict[str, str]]] = []
+        if at_all:
+            paragraphs.append([{"tag": "at", "user_id": "all", "user_name": "所有人"}])
+        for line in (text or "").splitlines():
+            stripped = line.strip()
+            if stripped:
+                paragraphs.append([{"tag": "text", "text": stripped}])
+        if not paragraphs:
+            paragraphs.append([{"tag": "text", "text": final_title}])
+        if link_url and link_url not in (text or ""):
+            paragraphs.append([{"tag": "a", "text": "打开链接", "href": link_url}])
+        paragraphs.append([{"tag": "text", "text": f"来源：CreatorHub · {event_label} · {_local_clock_str()}"}])
+        payload = {
+            "msg_type": "post",
+            "content": {
+                "post": {
+                    "zh_cn": {
+                        "title": final_title,
+                        "content": paragraphs,
+                    }
+                }
+            },
+        }
+    else:
+        body_md = (text or "").strip() or final_title
+        if at_all:
+            body_md = f"<at id=all></at>\n{body_md}"
+        elements: list[dict[str, Any]] = [
+            {
+                "tag": "div",
+                "text": {
+                    "tag": "lark_md",
+                    "content": body_md,
+                },
+            }
+        ]
+        if link_url:
+            elements.append({
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": "查看详情"},
+                        "type": "primary",
+                        "url": link_url,
+                    }
+                ],
+            })
+        elements.append({"tag": "hr"})
+        elements.append({
+            "tag": "note",
+            "elements": [
+                {
+                    "tag": "plain_text",
+                    "content": f"CreatorHub · {event_label} · {_local_clock_str()}",
+                }
+            ],
+        })
+        payload = {
+            "msg_type": "interactive",
+            "card": {
+                "config": {"wide_screen_mode": True},
+                "header": {
+                    "title": {"tag": "plain_text", "content": final_title},
+                    "template": _feishu_template_color(
+                        str(cfg.get("header_color") or "auto"), event_type, level
+                    ),
+                },
+                "elements": elements,
+            },
+        }
+
+    if secret:
+        ts = str(int(time.time()))
+        string_to_sign = f"{ts}\n{secret}"
+        hmac_code = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
+        payload["timestamp"] = ts
+        payload["sign"] = base64.b64encode(hmac_code).decode("utf-8")
+
+    async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as c:
+        r = await c.post(webhook, json=payload)
+        if r.status_code >= 500:
+            raise _RetryableStatusError(r.status_code, f"HTTP {r.status_code} {r.text[:160]}")
+        try:
+            data = r.json()
+        except Exception:
+            return False, f"HTTP {r.status_code} {r.text[:160]}"
+        code = data.get("code", data.get("StatusCode", -1))
+        ok = r.status_code == 200 and code == 0
+        if ok:
+            return True, "飞书推送成功"
+        raw_msg = data.get("msg") or data.get("StatusMessage") or r.text[:120]
+        hint = _FEISHU_ERR_HINTS.get(code, "")
+        detail = f"code={code} {hint or raw_msg}".strip()
+        return False, detail
+
+
+async def _send_bark(
+    cfg: dict,
+    title: str,
+    text: str,
+    *,
+    event_type: str = "general",
+    level: str = "info",
+    url: str = "",
+) -> Tuple[bool, str]:
     key = (cfg.get("key") or "").strip()
     if not key:
         return False, "缺少 bark key"
-    server = (cfg.get("server") or "https://api.day.app").rstrip("/")
-    url = f"{server}/{key}/{urllib.parse.quote(title)}/{urllib.parse.quote(text)}"
+    server = (cfg.get("server") or "https://api.day.app").strip().rstrip("/")
+    group = (cfg.get("group") or "CreatorHub").strip()
+    payload: dict[str, Any] = {
+        "title": title or "CreatorHub 通知",
+        "body": text or title or "通知",
+        "group": group,
+    }
+    bark_level = (cfg.get("level") or "").strip()
+    if not bark_level and (level == "error" or event_type in {"account_invalid", "publish_fail"}):
+        bark_level = "timeSensitive"
+    if bark_level:
+        payload["level"] = bark_level
+    if cfg.get("sound"):
+        payload["sound"] = str(cfg["sound"]).strip()
+    if cfg.get("icon"):
+        payload["icon"] = str(cfg["icon"]).strip()
+    target_url = _extract_url(url or str(cfg.get("url") or ""), "")
+    if target_url:
+        payload["url"] = target_url
+
+    endpoint = f"{server}/{urllib.parse.quote(key, safe='')}"
     async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as c:
-        r = await c.get(url, params={"group": "douyin-monitor"})
-        return (r.status_code == 200), f"HTTP {r.status_code}"
+        r = await c.post(endpoint, json=payload)
+        if r.status_code >= 500:
+            raise _RetryableStatusError(r.status_code, f"HTTP {r.status_code} {r.text[:120]}")
+        try:
+            data = r.json()
+            code = data.get("code", 200 if r.status_code == 200 else r.status_code)
+            ok = r.status_code == 200 and code == 200
+            if ok:
+                return True, "Bark 推送成功"
+            return False, f"HTTP {r.status_code} {data.get('message') or r.text[:120]}"
+        except Exception:
+            return (r.status_code == 200), f"HTTP {r.status_code}"
 
 
-async def _send_dingtalk(cfg: dict, title: str, text: str) -> Tuple[bool, str]:
+def _append_query_params(url: str, extra: dict[str, str]) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    params = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    params.extend(extra.items())
+    return urllib.parse.urlunsplit((
+        parsed.scheme,
+        parsed.netloc,
+        parsed.path,
+        urllib.parse.urlencode(params),
+        parsed.fragment,
+    ))
+
+
+async def _send_dingtalk(
+    cfg: dict,
+    title: str,
+    text: str,
+    *,
+    event_type: str = "general",
+    level: str = "info",
+    url: str = "",
+) -> Tuple[bool, str]:
     webhook = (cfg.get("webhook") or "").strip()
     if not webhook:
         return False, "缺少 webhook"
     secret = (cfg.get("secret") or "").strip()
     keyword = (cfg.get("keyword") or "").strip()
+    msg_type = (cfg.get("msg_type") or "text").strip().lower()
+    at_all = _as_bool(cfg.get("at_all"))
+    raw_mobiles = cfg.get("at_mobiles") or ""
+    if isinstance(raw_mobiles, list):
+        at_mobiles = [str(m).strip() for m in raw_mobiles if str(m).strip()]
+    else:
+        at_mobiles = [m.strip() for m in str(raw_mobiles).replace("，", ",").split(",") if m.strip()]
+
     if secret:
         ts = str(round(time.time() * 1000))
-        sign = base64.b64encode(hmac.new(
-            secret.encode(), f"{ts}\n{secret}".encode(), hashlib.sha256).digest())
-        webhook += f"&timestamp={ts}&sign={urllib.parse.quote_plus(sign)}"
-    content = f"{keyword} {title}\n{text}".strip()
+        sign = base64.b64encode(
+            hmac.new(secret.encode("utf-8"), f"{ts}\n{secret}".encode("utf-8"), hashlib.sha256).digest()
+        ).decode("utf-8")
+        webhook = _append_query_params(webhook, {"timestamp": ts, "sign": sign})
+
+    final_title = _ensure_keyword(keyword, title or "CreatorHub 通知", text)
+    link_url = _extract_url(url, text)
+    at_payload: dict[str, Any] = {"isAtAll": at_all}
+    if at_mobiles:
+        at_payload["atMobiles"] = at_mobiles
+
+    if msg_type == "markdown":
+        lines = [f"### {final_title}"]
+        if text:
+            lines.append("")
+            lines.append(text.replace("\n", "  \n"))
+        if link_url and link_url not in (text or ""):
+            lines.append(f"\n[查看详情]({link_url})")
+        if at_mobiles:
+            lines.append("\n" + " ".join(f"@{m}" for m in at_mobiles))
+        payload: dict[str, Any] = {
+            "msgtype": "markdown",
+            "markdown": {
+                "title": final_title,
+                "text": "\n".join(lines),
+            },
+            "at": at_payload,
+        }
+    else:
+        content = f"{final_title}\n{text}".strip()
+        if link_url and link_url not in content:
+            content += f"\n{link_url}"
+        payload = {
+            "msgtype": "text",
+            "text": {"content": content},
+            "at": at_payload,
+        }
+
     async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as c:
-        r = await c.post(webhook, json={"msgtype": "text", "text": {"content": content}})
+        r = await c.post(webhook, json=payload)
+        if r.status_code >= 500:
+            raise _RetryableStatusError(r.status_code, f"HTTP {r.status_code} {r.text[:160]}")
         try:
-            ok = r.json().get("errcode", -1) == 0
+            data = r.json()
+            errcode = data.get("errcode", -1)
+            ok = r.status_code == 200 and errcode == 0
+            if ok:
+                return True, "钉钉推送成功"
+            errmsg = data.get("errmsg") or r.text[:120]
+            if errcode == 310000:
+                return False, f"errcode=310000 钉钉安全校验失败（请检查加签密钥或关键词）：{errmsg}"
+            return False, f"errcode={errcode} {errmsg}"
         except Exception:
-            ok = False
-        return ok, r.text[:120]
+            return False, f"HTTP {r.status_code} {r.text[:120]}"
 
 
-async def _send_telegram(cfg: dict, title: str, text: str) -> Tuple[bool, str]:
+async def _send_telegram(
+    cfg: dict,
+    title: str,
+    text: str,
+    *,
+    event_type: str = "general",
+    level: str = "info",
+    url: str = "",
+) -> Tuple[bool, str]:
     token = (cfg.get("bot_token") or "").strip()
     chat_id = (cfg.get("chat_id") or "").strip()
     if not token or not chat_id:
         return False, "缺少 bot_token / chat_id"
-    api = (cfg.get("api_base") or "https://api.telegram.org").rstrip("/")
-    async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as c:
-        r = await c.post(f"{api}/bot{token}/sendMessage",
-                         json={"chat_id": chat_id, "text": f"{title}\n{text}",
-                               "disable_web_page_preview": True})
-        return (r.status_code == 200), f"HTTP {r.status_code} {r.text[:80]}"
+    api = (cfg.get("api_base") or "https://api.telegram.org").strip().rstrip("/")
+    proxy = (cfg.get("proxy") or "").strip() or None
+    link_url = _extract_url(url, text)
+
+    html_parts = [f"<b>{html.escape(title or 'CreatorHub 通知')}</b>"]
+    if text:
+        html_parts.append(html.escape(text))
+    if link_url and link_url not in (text or ""):
+        safe_url = html.escape(link_url, quote=True)
+        html_parts.append(f'<a href="{safe_url}">查看详情</a>')
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": "\n".join(html_parts),
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if cfg.get("message_thread_id") not in (None, ""):
+        try:
+            payload["message_thread_id"] = int(str(cfg["message_thread_id"]).strip())
+        except ValueError:
+            pass
+    if _as_bool(cfg.get("disable_notification")):
+        payload["disable_notification"] = True
+
+    client_kwargs: dict[str, Any] = {"timeout": TIMEOUT, "trust_env": False}
+    if proxy:
+        client_kwargs["proxy"] = proxy
+    async with httpx.AsyncClient(**client_kwargs) as c:
+        r = await c.post(f"{api}/bot{token}/sendMessage", json=payload)
+        if r.status_code >= 500:
+            raise _RetryableStatusError(r.status_code, f"HTTP {r.status_code} {r.text[:120]}")
+        try:
+            data = r.json()
+            if r.status_code == 200 and data.get("ok") is True:
+                return True, "Telegram 推送成功"
+            return False, f"HTTP {r.status_code} {data.get('description') or r.text[:120]}"
+        except Exception:
+            return (r.status_code == 200), f"HTTP {r.status_code} {r.text[:80]}"
 
 
-_SENDERS = {"bark": _send_bark, "dingtalk": _send_dingtalk, "telegram": _send_telegram}
+_SENDERS = {
+    "feishu": _send_feishu,
+    "dingtalk": _send_dingtalk,
+    "bark": _send_bark,
+    "telegram": _send_telegram,
+}
 CHANNEL_TYPES = tuple(_SENDERS.keys())
 
 
-async def send_one(ch_type: str, config: dict, title: str, text: str) -> Tuple[bool, str]:
+async def send_one(
+    ch_type: str,
+    config: dict,
+    title: str,
+    text: str,
+    *,
+    event_type: str = "general",
+    level: str = "info",
+    url: str = "",
+) -> Tuple[bool, str]:
     fn = _SENDERS.get(ch_type)
     if not fn:
         return False, f"未知渠道类型: {ch_type}"
+    last_err = ""
+    for attempt in range(2):
+        try:
+            return await fn(config, title, text, event_type=event_type, level=level, url=url)
+        except _RetryableStatusError as exc:
+            last_err = exc.detail
+            if attempt == 0:
+                await asyncio.sleep(0.8)
+                continue
+            return False, last_err
+        except _TRANSIENT_EXC as exc:
+            last_err = f"网络异常：{type(exc).__name__}"
+            if attempt == 0:
+                await asyncio.sleep(0.8)
+                continue
+            return False, last_err
+        except Exception as exc:
+            return False, repr(exc)
+    return False, last_err or "推送失败"
+
+
+async def notify_all(
+    channels: List[dict],
+    title: str,
+    text: str,
+    *,
+    event_type: str = "general",
+    level: str = "info",
+    url: str = "",
+) -> List[dict]:
+    """channels: [{id?, name?, type, config(dict)} ...]。并发发送，单个失败不影响其它。"""
+    if not channels:
+        return []
+
+    async def _run_one(ch: dict) -> dict:
+        ch_type = ch["type"]
+        cfg = ch.get("config") or {}
+        started = time.perf_counter()
+        ok, detail = await send_one(
+            ch_type,
+            cfg,
+            title,
+            text,
+            event_type=event_type,
+            level=level,
+            url=url,
+        )
+        latency_ms = max(1, int((time.perf_counter() - started) * 1000))
+        safe_detail = redact_detail(ch_type, cfg, detail)
+        if not ok:
+            log.warning(
+                "通知渠道推送失败 [%s/%s] event=%s: %s",
+                ch_type,
+                ch.get("name") or ch.get("id") or "-",
+                event_type,
+                safe_detail,
+            )
+        return {
+            "channel_id": ch.get("id"),
+            "channel_name": ch.get("name") or ch_type,
+            "channel_type": ch_type,
+            "ok": ok,
+            "detail": safe_detail,
+            "latency_ms": latency_ms,
+        }
+
+    return list(await asyncio.gather(*(_run_one(ch) for ch in channels)))
+
+
+def record_delivery(
+    *,
+    channel_id: int | None,
+    channel_name: str,
+    channel_type: str,
+    event_type: str,
+    title: str,
+    text: str,
+    ok: bool,
+    detail: str,
+    latency_ms: int,
+    update_channel: bool = True,
+) -> None:
+    """持久化通知投递结果并刷新渠道最近推送状态（自动裁剪历史记录）。"""
+    from app.db import get_session
+    from app.models import NotificationChannel, NotificationDeliveryLog
+
+    now = datetime.utcnow()
+    preview = (text or "").strip().replace("\r\n", "\n")[:500]
+    safe_detail = str(detail or "")[:500]
     try:
-        return await fn(config, title, text)
-    except Exception as e:
-        return False, repr(e)
+        with get_session() as s:
+            if update_channel and channel_id is not None:
+                row = s.get(NotificationChannel, channel_id)
+                if row is not None:
+                    row.last_status = "ok" if ok else "failed"
+                    row.last_error = "" if ok else safe_detail[:300]
+                    row.last_sent_at = now
+                    s.add(row)
+            s.add(NotificationDeliveryLog(
+                channel_id=channel_id,
+                channel_name=(channel_name or channel_type)[:120],
+                channel_type=channel_type[:40],
+                event_type=(event_type or "general")[:40],
+                title=(title or "")[:200],
+                body_preview=preview,
+                ok=bool(ok),
+                detail=safe_detail,
+                latency_ms=max(0, int(latency_ms or 0)),
+                created_at=now,
+            ))
+            s.commit()
+
+            # 自动裁剪保留最新 MAX_LOG_ROWS 条记录
+            overflow = s.exec(
+                select(NotificationDeliveryLog.id)
+                .order_by(NotificationDeliveryLog.id.desc())
+                .offset(MAX_LOG_ROWS)
+                .limit(100)
+            ).all()
+            if overflow:
+                for old_id in overflow:
+                    stale = s.get(NotificationDeliveryLog, old_id)
+                    if stale is not None:
+                        s.delete(stale)
+                s.commit()
+    except Exception as exc:
+        log.debug("写入通知投递日志失败: %s", exc)
 
 
-async def notify_all(channels: List[dict], title: str, text: str):
-    """channels: [{type, config(dict)} ...]。逐个发送,失败不影响其它。"""
-    for ch in channels:
-        await send_one(ch["type"], ch.get("config") or {}, title, text)
+_NOTIFY_TO_WEBHOOK_EVENT = {
+    "new_work": "monitor.new_work",
+    "new_comment": "monitor.new_comment",
+    "new_danmaku": "monitor.new_danmaku",
+    "publish_ok": "publish.completed",
+    "publish_fail": "publish.failed",
+    "account_invalid": "account.invalid",
+    "work_health": "work.health_alert",
+}
+
+
+async def broadcast_notification(
+    event_type: str,
+    title: str,
+    text: str,
+    *,
+    level: str = "info",
+    url: str = "",
+) -> List[dict]:
+    """查询启用且订阅了该事件的通知渠道，并发推送并记录健康状态与历史；同步桥接已订阅的 Webhook 事件。"""
+    from app.db import get_session
+    from app.event_center import emit_event
+    from app.models import NotificationChannel
+
+    webhook_event = _NOTIFY_TO_WEBHOOK_EVENT.get(event_type)
+    if webhook_event:
+        try:
+            emit_event(
+                webhook_event,
+                {
+                    "event": event_type,
+                    "title": title,
+                    "text": text,
+                    "level": level,
+                    "url": url,
+                },
+                aggregate_type="notification",
+                aggregate_id=event_type,
+                only_if_subscribed=True,
+            )
+        except Exception as exc:
+            log.debug("桥接 Webhook 事件失败: %s", exc)
+
+    with get_session() as s:
+        rows = s.exec(
+            select(NotificationChannel).where(NotificationChannel.enabled == True)  # noqa: E712
+        ).all()
+        targets = [
+            {
+                "id": c.id,
+                "name": c.name or c.type,
+                "type": c.type,
+                "config": parse_config(c.config),
+            }
+            for c in rows
+            if channel_accepts_event(c.events, event_type)
+        ]
+    if not targets:
+        return []
+
+    results = await notify_all(targets, title, text, event_type=event_type, level=level, url=url)
+    for item in results:
+        record_delivery(
+            channel_id=item.get("channel_id"),
+            channel_name=str(item.get("channel_name") or ""),
+            channel_type=str(item.get("channel_type") or ""),
+            event_type=event_type,
+            title=title,
+            text=text,
+            ok=bool(item.get("ok")),
+            detail=str(item.get("detail") or ""),
+            latency_ms=int(item.get("latency_ms") or 0),
+        )
+    return results

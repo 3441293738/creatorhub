@@ -38,7 +38,7 @@ const composerSpecs = {
   comments: ["w-url", "新建评论监控", "粘贴单条作品或创作者主页链接，将自动识别对象类型并持续收集评论。"],
   danmaku: ["d-w-url", "新建弹幕监控", "粘贴视频或账号主页链接，自动识别对象类型并保留视频时间点弹幕。"],
   autocomment: ["ac-templates", "新建评论规则", "规则默认关闭，先试跑、检查文案，再手动启用。"],
-  notifications: ["n-name", "添加通知渠道", "配置推送渠道，添加后可发送测试通知。"],
+  notifications: ["n-name", "添加通知渠道", "配置飞书、钉钉、Bark 或 Telegram，支持按事件订阅与发送前连通性测试。"],
 };
 const composerTitle = (key, platform) => key === "collections"
   ? `新建${PF_MAP[platform]?.name || "平台"}关键词采集`
@@ -81,7 +81,7 @@ const groupSpecs = {
   danmaku: [["targets", "监控目标"], ["records", "弹幕记录"]],
   autocomment: [["rules", "评论规则"], ["tasks", "任务与审核"]],
   publish: [["editor", "单号精细发布", null, true], ["matrix", "矩阵多号群发", null, false, "同平台多号群发"], ["records", "发布记录"], ["published", "已发布作品", ["xhs", "rednote"], true]],
-  notifications: [["channels", "通知渠道"], ["webhooks", "Webhook 订阅"]],
+  notifications: [["channels", "通知渠道"], ["history", "推送记录"], ["webhooks", "Webhook 订阅"]],
   "risk-control": [["status", "账号状态"], ["rules", "风控规则"]],
   "youtube-tools": [["yt-interact", "互动操作"], ["yt-watch", "真实观看"], ["yt-warmup", "关键词养号"], ["yt-discover", "发现与多频道"]],
 };
@@ -324,7 +324,7 @@ let readSerial = 0;
 const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], "remix-studio": ["/api/remix"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
   monitors: ["/api/monitors", "/api/contents"], comments: ["/api/comment-watches", "/api/comments"], danmaku: ["/api/danmaku"],
   collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
-  settings: ["/api/settings", "/api/transcripts/settings", "/api/remix/settings", "/api/channels/protocol"], notifications: ["/api/notifications"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"] };
+  settings: ["/api/settings", "/api/transcripts/settings", "/api/remix/settings", "/api/channels/protocol"], notifications: ["/api/notifications", "/api/webhooks"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"] };
 let menuOpen = false, sheetOpen = false;
 let lastContext = context();
 const drafts = new Map();
@@ -573,7 +573,7 @@ const badgeObserver = new MutationObserver(records => records.forEach(record => 
 }));
 document.querySelectorAll(".nav-badge").forEach(badge => { badge.classList.toggle("wb-zero", badge.textContent.trim() === "0"); badgeObserver.observe(badge, { childList: true, characterData: true, subtree: true }); });
 // Stacked record rows on narrow screens keep column context and every action.
-for (const id of ["mon-table", "watch-table", "danmaku-watch-table", "queue-table", "pub-table", "ac-rule-table", "ac-task-table", "n-table", "risk-account-table", "runtime-table", "proxy-table", "wh-table", "wh-event-table", "tk-user-results", "yt-search-results", "yt-channel-results", "yt-warmup-results", "following-table", "fans-table"]) {
+for (const id of ["mon-table", "watch-table", "danmaku-watch-table", "queue-table", "pub-table", "ac-rule-table", "ac-task-table", "n-table", "n-history-table", "risk-account-table", "runtime-table", "proxy-table", "wh-table", "wh-event-table", "tk-user-results", "yt-search-results", "yt-channel-results", "yt-warmup-results", "following-table", "fans-table"]) {
   const node = $(id), table = node.tagName === "TABLE" ? node : node.closest("table");
   table.dataset.objectTable = "";
   const labelRows = () => {

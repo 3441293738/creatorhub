@@ -2017,7 +2017,7 @@ window.CreatorHubBridge = {
       danmaku: [refreshDanmakuWatches, refreshDanmaku], collections: [refreshCollections],
       queue: [refreshTaskQueue], publish: [refreshPublish, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       autocomment: [refreshCommentRules, refreshCommentTasks],
-      notifications: [refreshChannels, refreshWebhooks], settings: [loadSettings],
+      notifications: [refreshChannels, refreshNotificationHistory, refreshWebhooks], settings: [loadSettings],
       "risk-control": [refreshRiskCenter], hub: [refreshHubSummary, refreshHubPanel, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       "share-download": [refreshShareHistory],
     };

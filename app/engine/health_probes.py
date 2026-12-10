@@ -12,9 +12,9 @@ from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_chan
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
 from app.engine.monitor_helpers import _AccountCheckBusy, _TZ_COUNTRY, _loads, log
-from app.models import AccountActionTask, AccountRiskState, AccountStatSnapshot, AccountWork, CommentTask, DouyinAccount, FollowEdge, KeywordCollectionJob, NotificationChannel, PublishTask, RiskEvent
+from app.models import AccountActionTask, AccountRiskState, AccountStatSnapshot, AccountWork, CommentTask, DouyinAccount, FollowEdge, KeywordCollectionJob, PublishTask, RiskEvent
 from app.netfp import probe_ip_region
-from app.notifier import notify_all
+from app.notifier import broadcast_notification
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.channels import parse_self_user as parse_channels_self_user
@@ -260,13 +260,6 @@ class HealthProbeMixin:
         if not getattr(self.cfg.engine, "keepalive_notify_on_invalid", True):
             return
         try:
-            with get_session() as s:
-                chans = s.exec(
-                    select(NotificationChannel).where(NotificationChannel.enabled == True)  # noqa: E712
-                ).all()
-                channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
-            if not channels:
-                return
             label = _PLATFORM_LABELS.get(platform, platform)
             name = nickname or f"账号{aid}"
             title = f"⚠️ 账号登录态已失效（{label}）"
@@ -274,7 +267,7 @@ class HealthProbeMixin:
                 f"{label}账号「{name}」(#{aid}) 检测到登录态已失效，"
                 f"相关自动任务已暂停，请尽快在账号管理中重新登录。"
             )
-            await notify_all(channels, title, body)
+            await broadcast_notification("account_invalid", title, body, level="error")
         except Exception:
             pass
 
@@ -1729,13 +1722,8 @@ class HealthProbeMixin:
             self._write_stat_snapshot(account_id, platform, items)
         if alerts:
             try:
-                with get_session() as s:
-                    chans = s.exec(select(NotificationChannel)
-                                   .where(NotificationChannel.enabled == True)).all()  # noqa: E712
-                    channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
                 for title, body in alerts:
-                    if channels:
-                        await notify_all(channels, title, body)
+                    await broadcast_notification("work_health", title, body, level="warn")
                     log.info("作品健康告警: %s | %s", title, body)
             except Exception:
                 pass

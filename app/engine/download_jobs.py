@@ -11,8 +11,8 @@ from sqlmodel import select
 from app.browser import fetch_facebook_post_detail, fetch_rednote_note_detail, fetch_twitter_tweet_detail, fetch_xhs_note_detail, fetch_youtube_video_detail
 from app.db import get_session
 from app.engine.monitor_helpers import MAX_AUTO_RETRY, _loads, _loads_list, _tiktok_download_session, log
-from app.models import ContentRecord, DouyinAccount, MonitorTarget, NotificationChannel
-from app.notifier import notify_all
+from app.models import ContentRecord, DouyinAccount, MonitorTarget
+from app.notifier import broadcast_notification
 from app.pacing import download_stagger
 from app.platforms.bilibili import BilibiliClient, cookie_map_from_state as bili_cookie_map
 from app.platforms.douyin.extract import Aweme, MediaItem
@@ -30,34 +30,22 @@ from app.settings import get_setting
 
 class MediaDownloadMixin:
     async def _notify_comments(self, target_name: str, work_desc: str, comments: list):
-        with get_session() as s:
-            chans = s.exec(select(NotificationChannel)
-                           .where(NotificationChannel.enabled == True)).all()  # noqa: E712
-            channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
-        if not channels:
-            return
         title = f"评论监控 · {target_name} 有 {len(comments)} 条新评论"
         head = (work_desc or "")[:20]
-        lines = [f"作品:{head}"]
+        lines = [f"作品：{head}"]
         for c in comments[:6]:
             lines.append(f"· {c['user_nickname']}: {c['text'][:40]}")
         if len(comments) > 6:
             lines.append(f"… 等共 {len(comments)} 条")
         try:
-            await notify_all(channels, title, "\n".join(lines))
+            await broadcast_notification("new_comment", title, "\n".join(lines), level="info")
         except Exception as e:
             log.warning("评论通知失败: %s", e)
 
     async def _notify_danmaku(self, target_name: str, work_desc: str,
                               danmakus: list):
-        with get_session() as s:
-            chans = s.exec(select(NotificationChannel).where(
-                NotificationChannel.enabled == True)).all()  # noqa: E712
-            channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
-        if not channels:
-            return
         title = f"弹幕监控 · {target_name} 有 {len(danmakus)} 条新弹幕"
-        lines = [f"作品:{(work_desc or '')[:20]}"]
+        lines = [f"作品：{(work_desc or '')[:20]}"]
         for item in danmakus[:6]:
             point = int(item.get("video_time_ms") or 0) // 1000
             stamp = f"{point // 60}:{point % 60:02d}"
@@ -66,18 +54,12 @@ class MediaDownloadMixin:
         if len(danmakus) > 6:
             lines.append(f"… 等共 {len(danmakus)} 条")
         try:
-            await notify_all(channels, title, "\n".join(lines))
+            await broadcast_notification("new_danmaku", title, "\n".join(lines), level="info")
         except Exception as e:
             log.warning("弹幕通知失败: %s", e)
 
     async def _notify_new(self, target_name: str, awemes: list):
-        """有新作品时推送到所有启用的通知渠道。"""
-        with get_session() as s:
-            chans = s.exec(select(NotificationChannel)
-                           .where(NotificationChannel.enabled == True)).all()  # noqa: E712
-            channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
-        if not channels:
-            return
+        """有新作品时推送到订阅了新作品事件的通知渠道。"""
         title = f"主页作品监控 · {target_name} 新增 {len(awemes)} 个作品"
         lines = []
         for aw in awemes[:6]:
@@ -86,7 +68,7 @@ class MediaDownloadMixin:
         if len(awemes) > 6:
             lines.append(f"… 等共 {len(awemes)} 个")
         try:
-            await notify_all(channels, title, "\n".join(lines))
+            await broadcast_notification("new_work", title, "\n".join(lines), level="info")
         except Exception as e:
             log.warning("通知发送失败: %s", e)
 
