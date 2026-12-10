@@ -197,6 +197,9 @@ def upsert_x_public_profile(user: dict, oauth_account: str = DEFAULT_OAUTH_ACCOU
             account.alias = OAUTH_ALIASES.get(oauth_account, f"X ({oauth_account})")
         if not account.group_name:
             account.group_name = OAUTH_GROUP
+        account.oauth_slot = oauth_account
+        account.region = "cn" if oauth_account == DEFAULT_OAUTH_ACCOUNT else "en"
+        account.region_locked = True
         account.cookie = ""
         account.storage_state = oauth_state_json(oauth_account)
         account.creator_storage_state = account.storage_state

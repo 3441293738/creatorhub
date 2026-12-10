@@ -109,8 +109,8 @@ def _stats(connection: sqlite3.Connection, table: str) -> dict:
     return {"total": total, "today": today, "by_status": by_status}
 
 
-def _spend(connection: sqlite3.Connection) -> tuple[float, float]:
-    columns = _columns(connection, "api_spend_ledger")
+def _spend(connection: sqlite3.Connection, table: str = "api_spend_ledger") -> tuple[float, float]:
+    columns = _columns(connection, table)
     amount_column = _first(columns, AMOUNT_FIELDS)
     if not amount_column:
         return 0.0, 0.0
@@ -119,9 +119,49 @@ def _spend(connection: sqlite3.Connection) -> tuple[float, float]:
     row = connection.execute(
         f'SELECT COALESCE(SUM("{amount_column}"), 0.0), '
         f'COALESCE(SUM(CASE WHEN {today_expression} = date(\'now\', \'localtime\') '
-        f'THEN "{amount_column}" ELSE 0.0 END), 0.0) FROM "api_spend_ledger"'
+        f'THEN "{amount_column}" ELSE 0.0 END), 0.0) FROM "{table}"'
     ).fetchone()
     return float(row[0]), float(row[1])
+
+
+def _merged_overview(connection: sqlite3.Connection) -> dict:
+    spend_total, spend_today = _spend(connection, "wp_api_spend_ledger")
+    campaigns = [dict(row) for row in connection.execute(
+        "SELECT id, title, status, region, content_format, created_at, updated_at "
+        "FROM content_asset ORDER BY created_at DESC LIMIT 20"
+    ).fetchall()]
+    variants = [dict(row) for row in connection.execute(
+        "SELECT id, asset_id AS campaign_id, platform AS kind, target_format AS format, "
+        "status, region, created_at, updated_at FROM content_variant ORDER BY created_at DESC LIMIT 30"
+    ).fetchall()]
+    targets = [dict(row) for row in connection.execute(
+        "SELECT j.id, j.variant_id, j.platform, j.execution_channel AS kind, "
+        "j.state AS status, j.scheduled_at, j.published_at, j.created_at, j.updated_at, "
+        "j.remote_post_id AS post_id, j.remote_url, j.region, j.account_id, "
+        "a.douyin_id AS account_handle FROM dispatch_job j "
+        "LEFT JOIN douyinaccount a ON a.id = j.account_id "
+        "ORDER BY j.created_at DESC LIMIT 100"
+    ).fetchall()]
+    metrics = [dict(row) for row in connection.execute(
+        "SELECT id, dispatch_job_id AS delivery_target_id, remote_post_id AS post_id, "
+        "captured_at, likes, comments AS replies, shares AS reposts, saves AS bookmarks, "
+        "impressions, region, content_format FROM work_metrics_snapshot "
+        "ORDER BY captured_at DESC LIMIT 20"
+    ).fetchall()]
+    return {
+        "available": True,
+        "campaigns": campaigns,
+        "variants": variants,
+        "targets": targets,
+        "spend_today_usd": spend_today,
+        "spend_total_usd": spend_total,
+        "metrics": metrics,
+        "summary": {
+            "campaigns": _stats(connection, "content_asset"),
+            "variants": _stats(connection, "content_variant"),
+            "targets": _stats(connection, "dispatch_job"),
+        },
+    }
 
 
 @router.post("/api/wangpo/sync-x-account")
@@ -138,7 +178,7 @@ async def wangpo_sync_x_account() -> dict:
 
 @router.get("/api/wangpo/overview")
 def wangpo_overview() -> dict:
-    db_path = Path(os.environ.get("WANGPO_DB_PATH", str(DEFAULT_DB_PATH))).expanduser()
+    db_path = Path(os.environ.get("WANGPO_HUB_DB") or os.environ.get("WANGPO_DB_PATH", str(DEFAULT_DB_PATH))).expanduser()
     if not db_path.is_file():
         return _empty_overview()
     connection = None
@@ -146,6 +186,8 @@ def wangpo_overview() -> dict:
         connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA query_only = ON")
+        if os.environ.get("WANGPO_HUB_DB") or _columns(connection, "dispatch_job"):
+            return _merged_overview(connection)
         present = {
             table for table in (*TABLE_FIELDS, "api_spend_ledger")
             if _columns(connection, table)

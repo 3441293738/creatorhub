@@ -311,6 +311,8 @@ async def _publish_wechat_mp_now(page, token: str, on_submit=None) -> tuple[bool
             markers = ("/cgi-bin/masssend", "/cgi-bin/freepublish", "action=mass_send", "sub=masssend")
             if not any(marker in url for marker in markers):
                 return
+            if any(marker in url for marker in ("action=check", "check_", "get_appmsg_copyright_stat")):
+                return
             if str(getattr(response.request, "method", "") or "").upper() != "POST":
                 return
             if not 200 <= int(response.status) < 300:

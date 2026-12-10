@@ -1,11 +1,16 @@
 """SQLModel 持久化数据模型定义。"""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
+import uuid
 
-from sqlalchemy import Index
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class AgentRun(SQLModel, table=True):
@@ -149,6 +154,11 @@ class DouyinAccount(SQLModel, table=True):
     account_role: str = Field(default="hybrid", index=True)  # publish | crawler | hybrid
     pinned: bool = Field(default=False, index=True)     # 置顶标记
     sort_order: int = 0                                 # 自定义排序权重
+    region: str = Field(default="", index=True)          # cn | en；空值由迁移回填
+    region_locked: bool = True                           # 锁定后禁止前端误切赛区
+    oauth_slot: str = ""                                 # default | x-en
+    dispatch_priority: int = 100                         # 同平台主备排序，越小越优先
+    daily_post_cap: int = 0                              # 0=跟随全局风控
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -415,6 +425,10 @@ class PublishTask(SQLModel, table=True):
     source_platform: str = ""      # 来源(如 douyin),跨平台转发时填
     source_content_id: Optional[int] = None            # 来源作品记录 id
     archived: bool = Field(default=False, index=True)  # 清理历史时归档隐藏,保留风控统计口径
+    asset_id: Optional[int] = None
+    variant_id: Optional[int] = None
+    dispatch_job_id: Optional[int] = Field(default=None, index=True)
+    region: str = ""
     created_at: datetime = Field(default_factory=datetime.utcnow)
     done_at: Optional[datetime] = None
 
@@ -1152,3 +1166,204 @@ class RemixAsset(SQLModel, table=True):
 
 # 语义化多平台账号模型别名（底层物理表名保留 douyinaccount 以兼容存量 SQLite 数据库）
 PlatformAccount = DouyinAccount
+
+
+class ContentAsset(SQLModel, table=True):
+    __tablename__ = "content_asset"
+    __table_args__ = (
+        CheckConstraint("region IN ('cn', 'en')", name="ck_content_asset_region"),
+        CheckConstraint("content_format IN ('short_text', 'long_text', 'image_set', 'short_video', 'long_video')", name="ck_content_asset_format"),
+        CheckConstraint("pillar IN ('audit', 'build_in_public', 'product')", name="ck_content_asset_pillar"),
+        CheckConstraint("status IN ('idea', 'drafting', 'review', 'approved', 'dispatched', 'published', 'archived')", name="ck_content_asset_status"),
+        CheckConstraint("dlp_status IN ('unchecked', 'passed', 'blocked')", name="ck_content_asset_dlp"),
+        Index("ix_content_asset_region_fmt", "region", "content_format", "status"),
+        Index("ix_content_asset_pillar", "pillar", "created_at"),
+        Index("ix_content_asset_hash", "content_hash"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    asset_uid: str = Field(default_factory=lambda: str(uuid.uuid4()), unique=True)
+    region: str
+    content_format: str
+    pillar: str
+    title: str
+    slug: str
+    summary: str = ""
+    vault_rel_dir: str = Field(unique=True)
+    master_md_rel_path: str = "master.md"
+    raw_markdown: str = ""
+    content_hash: str
+    tags_json: str = "[]"
+    source_signal_id: Optional[int] = None
+    remix_project_id: Optional[int] = None
+    legacy_source_key: Optional[str] = Field(default=None, unique=True)
+    legacy_campaign_id: Optional[int] = None
+    status: str = "drafting"
+    dlp_status: str = "unchecked"
+    quality_score: float = 0.0
+    notes: str = ""
+    created_at: str = Field(default_factory=_utc_iso)
+    updated_at: str = Field(default_factory=_utc_iso)
+
+
+class ContentMediaFile(SQLModel, table=True):
+    __tablename__ = "content_media_file"
+    __table_args__ = (
+        CheckConstraint("role IN ('cover', 'slide', 'video', 'audio', 'subtitle', 'thumbnail', 'attachment')", name="ck_content_media_role"),
+        UniqueConstraint("asset_id", "rel_path", name="uq_content_media_asset_path"),
+        Index("ix_content_media_asset", "asset_id", "role", "sort_order"),
+        Index("ix_content_media_sha256", "sha256"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    asset_id: int = Field(foreign_key="content_asset.id")
+    role: str
+    sort_order: int = 0
+    rel_path: str
+    sha256: str
+    mime_type: str = ""
+    file_size_bytes: int = 0
+    width: int = 0
+    height: int = 0
+    duration_sec: float = 0.0
+    aspect_ratio: str = ""
+    source_origin_path: str = ""
+    created_at: str = Field(default_factory=_utc_iso)
+
+
+class ContentVariant(SQLModel, table=True):
+    __tablename__ = "content_variant"
+    __table_args__ = (
+        CheckConstraint("region IN ('cn', 'en')", name="ck_content_variant_region"),
+        CheckConstraint("platform IN ('twitter', 'douyin', 'xhs', 'shipinhao', 'wechat_mp', 'tiktok', 'youtube', 'facebook')", name="ck_content_variant_platform"),
+        CheckConstraint("target_format IN ('x_post', 'x_article', 'x_quote', 'x_reply', 'douyin_video', 'douyin_images', 'xhs_cards', 'xhs_video', 'shipinhao_video', 'wechat_mp_images', 'wechat_mp_article', 'tiktok_video', 'youtube_shorts', 'youtube_video', 'fb_post', 'fb_images', 'fb_video')", name="ck_content_variant_format"),
+        CheckConstraint("status IN ('draft', 'ready', 'scheduled', 'published', 'failed', 'archived')", name="ck_content_variant_status"),
+        Index("ix_content_variant_asset", "asset_id", "platform"),
+        Index("ix_content_variant_region_pf", "region", "platform", "status"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    asset_id: int = Field(foreign_key="content_asset.id")
+    region: str
+    platform: str
+    target_format: str
+    title: str = ""
+    body: str = ""
+    topics: str = ""
+    first_comment_text: str = ""
+    cover_media_id: Optional[int] = Field(default=None, foreign_key="content_media_file.id")
+    media_file_ids_json: str = "[]"
+    platform_options_json: str = "{}"
+    quality_report_json: str = "{}"
+    gate_passed: bool = False
+    dlp_passed: bool = False
+    status: str = "draft"
+    legacy_variant_id: Optional[int] = Field(default=None, unique=True)
+    created_at: str = Field(default_factory=_utc_iso)
+    updated_at: str = Field(default_factory=_utc_iso)
+
+
+class DispatchJob(SQLModel, table=True):
+    __tablename__ = "dispatch_job"
+    __table_args__ = (
+        CheckConstraint("region IN ('cn', 'en')", name="ck_dispatch_region"),
+        CheckConstraint("platform IN ('twitter', 'douyin', 'xhs', 'shipinhao', 'wechat_mp', 'tiktok', 'youtube', 'facebook')", name="ck_dispatch_platform"),
+        CheckConstraint("execution_channel IN ('x_oauth_api', 'hub_browser_publish')", name="ck_dispatch_channel"),
+        CheckConstraint("publish_action IN ('publish', 'draft')", name="ck_dispatch_action"),
+        CheckConstraint("state IN ('DRAFT', 'GATED', 'SCHEDULED', 'LEASED', 'SUBMITTING', 'UNCERTAIN', 'SUCCEEDED', 'RETRY_WAIT', 'AUTH_PAUSED', 'FAILED', 'FAILED_BUDGET', 'FAILED_REGION_GUARD', 'CANCELLED')", name="ck_dispatch_state"),
+        UniqueConstraint("account_id", "content_hash", "time_slot", name="uq_dispatch_account_hash_slot"),
+        Index("ix_dispatch_due", "execution_channel", "state", "scheduled_at"),
+        Index("ix_dispatch_region_acc", "region", "account_id", "state"),
+        Index("ix_dispatch_remote", "platform", "remote_post_id"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    asset_id: int = Field(foreign_key="content_asset.id")
+    variant_id: int = Field(foreign_key="content_variant.id")
+    account_id: int = Field(foreign_key="douyinaccount.id")
+    region: str
+    platform: str
+    execution_channel: str
+    x_oauth_slot: str = ""
+    publish_task_id: Optional[int] = Field(default=None, foreign_key="publishtask.id", unique=True)
+    publish_action: str = "publish"
+    content_hash: str
+    time_slot: str
+    idempotency_key: str = Field(unique=True)
+    scheduled_at: str
+    state: str = "SCHEDULED"
+    lease_owner: Optional[str] = None
+    lease_expires_at: Optional[str] = None
+    retry_count: int = 0
+    next_retry_at: Optional[str] = None
+    remote_post_id: Optional[str] = None
+    remote_url: str = ""
+    followup_reply_id: Optional[str] = None
+    followup_comment_task_id: Optional[int] = None
+    budget_ledger_id: Optional[int] = None
+    last_error: Optional[str] = None
+    legacy_target_id: Optional[int] = Field(default=None, unique=True)
+    created_at: str = Field(default_factory=_utc_iso)
+    updated_at: str = Field(default_factory=_utc_iso)
+    published_at: Optional[str] = None
+
+
+class WpApiSpendLedger(SQLModel, table=True):
+    __tablename__ = "wp_api_spend_ledger"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    provider: str
+    action: str
+    cost_usd: float = 0.0
+    status: str = "succeeded"
+    created_at: str = Field(default_factory=_utc_iso)
+    account_id: Optional[int] = Field(default=None, foreign_key="douyinaccount.id")
+    dispatch_job_id: Optional[int] = Field(default=None, foreign_key="dispatch_job.id")
+
+
+class WpSystemFlag(SQLModel, table=True):
+    __tablename__ = "wp_system_flag"
+    key: str = Field(primary_key=True)
+    value: str
+
+
+class WpReplyGuard(SQLModel, table=True):
+    __tablename__ = "wp_reply_guard"
+    account_id: int = Field(primary_key=True)
+    platform: str = Field(primary_key=True)
+    post_id: str = Field(primary_key=True)
+    user_id: str = Field(primary_key=True)
+    reply_count: int = 0
+    updated_at: str = Field(default_factory=_utc_iso)
+
+
+class WorkMetricsSnapshot(SQLModel, table=True):
+    __tablename__ = "work_metrics_snapshot"
+    __table_args__ = (
+        UniqueConstraint("platform", "account_id", "remote_post_id", "captured_at", name="uq_work_metrics_snapshot"),
+        Index("ix_wms_latest", "platform", "account_id", "remote_post_id", "captured_at"),
+        Index("ix_wms_region_date", "region", "bucket_date"),
+        Index("ix_wms_asset", "asset_id", "captured_at"),
+        Index("ix_wms_pillar_fmt", "region", "pillar", "content_format", "bucket_date"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: int = Field(foreign_key="douyinaccount.id")
+    platform: str
+    region: str
+    remote_post_id: str
+    asset_id: Optional[int] = Field(default=None, foreign_key="content_asset.id")
+    variant_id: Optional[int] = Field(default=None, foreign_key="content_variant.id")
+    dispatch_job_id: Optional[int] = Field(default=None, foreign_key="dispatch_job.id")
+    content_format: str = ""
+    pillar: str = "uncategorized"
+    reach_metric_kind: str = "impressions"
+    impressions: int = 0
+    likes: int = 0
+    comments: int = 0
+    shares: int = 0
+    saves: int = 0
+    clicks: int = 0
+    follower_count: int = 0
+    captured_at: str
+    bucket_date: str
+
+
+class WpSchemaMeta(SQLModel, table=True):
+    __tablename__ = "wp_schema_meta"
+    key: str = Field(primary_key=True)
+    value: str

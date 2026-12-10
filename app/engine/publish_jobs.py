@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import Optional
 import asyncio
 import json
+import re
 
 from sqlmodel import select
 import inspect
+from fastapi import HTTPException
 
 from app.account_lifecycle import AccountUnavailableError
 from app.db import get_session
@@ -21,7 +23,8 @@ from app.engine.monitor_helpers import (
     _round_robin_by_account,
     log,
 )
-from app.models import ContentRecord, DouyinAccount, NotificationChannel, PublishTask
+from app.models import ContentRecord, DispatchJob, DouyinAccount, NotificationChannel, PublishTask
+from app.services.region_guard import assert_submit_time
 from app.notifier import notify_all
 from app.services.login_sessions import (
     close_open_browser_for_account,
@@ -42,6 +45,16 @@ from app.platforms.xhs import publish_xhs
 from app.progress_hub import progress_hub
 from app.risk import OperationKind, RiskCategory
 from app.transport_matrix import resolve_transport
+
+
+def _remote_id_from_url(url: str) -> str:
+    text = str(url or "").strip()
+    for pattern in (r"/status/(\d+)", r"/video/(\d+)", r"/explore/([A-Za-z0-9]+)", r"[?&]v=([A-Za-z0-9_-]+)"):
+        match = re.search(pattern, text)
+        if match:
+            return match.group(1)
+    tail = text.rstrip("/").rsplit("/", 1)[-1]
+    return tail if re.fullmatch(r"[A-Za-z0-9_-]{6,}", tail) else ""
 
 
 class PublishJobMixin:
@@ -521,6 +534,21 @@ class PublishJobMixin:
                 self._defer_row(t, "账号代理当前不可用", fallback_seconds=300)
                 s.add(t); s.commit()
                 return {"ok": False, "error": "proxy unavailable"}
+            if t.dispatch_job_id:
+                job = s.get(DispatchJob, t.dispatch_job_id)
+                try:
+                    if job is None or (job.publish_task_id and job.publish_task_id != t.id):
+                        raise HTTPException(422, {"code": "ERR_REGION_ISOLATION_VIOLATION", "message": "dispatch job link invalid"})
+                    assert_submit_time(acc, job)
+                except HTTPException:
+                    t.status = "failed"
+                    t.error = "REGION_GUARD_BLOCKED"
+                    if job is not None:
+                        job.state = "FAILED_REGION_GUARD"
+                        job.last_error = "REGION_GUARD_BLOCKED"
+                        s.add(job)
+                    s.add(t); s.commit()
+                    return {"ok": False, "error": "REGION_GUARD_BLOCKED"}
             platform = t.platform
             publish_action = str(getattr(t, "publish_action", "publish") or "publish").strip().lower()
             save_to_platform_draft = (publish_action == "draft")
@@ -897,6 +925,28 @@ class PublishJobMixin:
                     t.status = "failed"
                 t.result_url = url or t.result_url
                 t.error = "" if ok else err
+                if t.dispatch_job_id:
+                    job = s.get(DispatchJob, t.dispatch_job_id)
+                    if job is not None:
+                        if ok:
+                            job.state = "SUCCEEDED"
+                            job.published_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+                        elif uncertain:
+                            job.state = "UNCERTAIN"
+                        elif failure and failure.controlled and failure.category in {
+                                RiskCategory.RISK, RiskCategory.NETWORK, RiskCategory.AUTH}:
+                            job.state = "RETRY_WAIT"
+                        else:
+                            job.state = "FAILED"
+                        if t.error == "REGION_GUARD_BLOCKED":
+                            job.state = "FAILED_REGION_GUARD"
+                        job.remote_url = t.result_url or job.remote_url
+                        remote_id = _remote_id_from_url(job.remote_url)
+                        if remote_id:
+                            job.remote_post_id = remote_id
+                        job.last_error = t.error or None
+                        job.updated_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+                        s.add(job)
                 s.add(t); s.commit()
         if ok and account_id:
             self.risk.record_success(account_id, OperationKind.PUBLISH)

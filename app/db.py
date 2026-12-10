@@ -149,6 +149,65 @@ def _auto_migrate(engine):
                 existing_indexes.add(index.name)
 
 
+def _install_region_guard(engine):
+    with engine.begin() as connection:
+        connection.connection.executescript("""
+            CREATE TRIGGER IF NOT EXISTS trg_content_variant_region_match_ins
+            BEFORE INSERT ON content_variant
+            BEGIN
+                SELECT CASE
+                    WHEN (SELECT region FROM content_asset WHERE id = NEW.asset_id) != NEW.region
+                    THEN RAISE(ABORT, 'REGION_MISMATCH: content_variant.region must equal content_asset.region')
+                END;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_content_variant_region_match_upd
+            BEFORE UPDATE OF region, asset_id ON content_variant
+            BEGIN
+                SELECT CASE
+                    WHEN (SELECT region FROM content_asset WHERE id = NEW.asset_id) != NEW.region
+                    THEN RAISE(ABORT, 'REGION_MISMATCH: content_variant.region must equal content_asset.region')
+                END;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_dispatch_region_guard_ins
+            BEFORE INSERT ON dispatch_job
+            BEGIN
+                SELECT CASE
+                    WHEN (SELECT region FROM douyinaccount WHERE id = NEW.account_id) != NEW.region
+                    THEN RAISE(ABORT, 'REGION_MISMATCH: dispatch_job.region != account.region')
+                    WHEN (SELECT region FROM content_variant WHERE id = NEW.variant_id) != NEW.region
+                    THEN RAISE(ABORT, 'REGION_MISMATCH: dispatch_job.region != variant.region')
+                    WHEN NEW.execution_channel = 'x_oauth_api' AND (NEW.platform != 'twitter' OR NEW.x_oauth_slot = '')
+                    THEN RAISE(ABORT, 'INVALID_CHANNEL: x_oauth_api requires twitter + non-empty x_oauth_slot')
+                END;
+            END;
+
+            CREATE INDEX IF NOT EXISTS ix_douyinaccount_region_pf
+            ON douyinaccount(region, platform, status);
+        """)
+
+
+def _seed_region_baseline(engine):
+    assignments = {
+        1: ("cn", "", 10), 2: ("cn", "", 10), 3: ("cn", "", 10),
+        4: ("cn", "default", 10), 5: ("en", "x-en", 10),
+        6: ("cn", "", 10), 7: ("en", "", 50), 8: ("en", "", 10),
+        9: ("en", "", 10), 10: ("en", "", 10),
+    }
+    with engine.begin() as connection:
+        for account_id, (region, oauth_slot, priority) in assignments.items():
+            connection.execute(text("""
+                UPDATE douyinaccount
+                SET region = :region, region_locked = 1,
+                    oauth_slot = :oauth_slot, dispatch_priority = :priority
+                WHERE id = :account_id
+            """), {
+                "region": region, "oauth_slot": oauth_slot,
+                "priority": priority, "account_id": account_id,
+            })
+
+
 def init_db(db_path: str):
     global _engine
     _engine = create_engine(
@@ -161,6 +220,7 @@ def init_db(db_path: str):
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("PRAGMA busy_timeout=10000")
+            cursor.execute("PRAGMA foreign_keys=ON")
             if str(db_path or "") != ":memory:":
                 cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
@@ -175,6 +235,8 @@ def init_db(db_path: str):
             column["name"] for column in inspector.get_columns("publishtask")})
     SQLModel.metadata.create_all(_engine)
     _auto_migrate(_engine)
+    _install_region_guard(_engine)
+    _seed_region_baseline(_engine)
     with _engine.begin() as connection:
         connection.execute(text("""
             UPDATE publishtask SET scheduled_at_is_utc = 1

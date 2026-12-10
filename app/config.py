@@ -254,6 +254,7 @@ class Config:
     engine: EngineConfig = field(default_factory=EngineConfig)
     risk_control: RiskControlConfig = field(default_factory=RiskControlConfig)
     db_path: str = "./data/creatorhub.db"
+    vault_root: str = field(default_factory=lambda: os.environ.get("WANGPO_VAULT_ROOT", "/Users/zone/Documents/CGK混打/wangpo-vault"))
     proxies: List[str] = field(default_factory=list)  # 代理池;建号时一号一代理 sticky 分配
 
 

@@ -79,6 +79,10 @@ class AccountMetaUpdateIn(BaseModel):
     account_role: str | None = None
     pinned: bool | None = None
     sort_order: int | None = None
+    region: str | None = None
+    dispatch_priority: int | None = None
+    daily_post_cap: int | None = None
+    confirm_unlock: bool = False
 
 
 @router.put("/api/accounts/{account_id}/meta")
@@ -103,6 +107,17 @@ async def update_account_meta(account_id: int, body: AccountMetaUpdateIn):
             acc.pinned = bool(body.pinned)
         if body.sort_order is not None:
             acc.sort_order = int(body.sort_order)
+        if body.region is not None:
+            region = str(body.region).strip().lower()
+            if region not in {"cn", "en"}:
+                raise HTTPException(422, "region 须为 cn 或 en")
+            if region != acc.region and acc.region_locked and not body.confirm_unlock:
+                raise HTTPException(422, "账号赛区已锁定，变更需显式 confirm_unlock=true")
+            acc.region = region
+        if body.dispatch_priority is not None:
+            acc.dispatch_priority = max(0, int(body.dispatch_priority))
+        if body.daily_post_cap is not None:
+            acc.daily_post_cap = max(0, int(body.daily_post_cap))
         s.add(acc)
         s.commit()
         s.refresh(acc)
@@ -115,6 +130,11 @@ async def update_account_meta(account_id: int, body: AccountMetaUpdateIn):
             "account_role": acc.account_role or "hybrid",
             "pinned": bool(acc.pinned),
             "sort_order": int(acc.sort_order or 0),
+            "region": acc.region,
+            "region_locked": bool(acc.region_locked),
+            "oauth_slot": acc.oauth_slot,
+            "dispatch_priority": int(acc.dispatch_priority or 100),
+            "daily_post_cap": int(acc.daily_post_cap or 0),
         }
 
 
@@ -217,6 +237,11 @@ async def list_accounts(platform: str | None = None):
                 "account_role": a.account_role or "hybrid",
                 "pinned": bool(a.pinned),
                 "sort_order": int(a.sort_order or 0),
+                "region": a.region,
+                "region_locked": bool(a.region_locked),
+                "oauth_slot": a.oauth_slot,
+                "dispatch_priority": int(a.dispatch_priority or 100),
+                "daily_post_cap": int(a.daily_post_cap or 0),
                 "sec_uid": a.sec_uid, "douyin_id": a.douyin_id, "avatar": a.avatar,
                 "follower_count": int(a.follower_count or 0) or fan_counts.get(a.id or 0, 0),
                 "following_count": int(a.following_count or 0) or following_counts.get(a.id or 0, 0),
