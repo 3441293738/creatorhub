@@ -260,7 +260,7 @@ def test_publish_validation_and_no_mass_send(tmp_path):
     paths, error = validate_wechat_mp_publish("images", [image], "题" * MAX_WECHAT_MP_TITLE_LEN, "正文")
     assert error == ""
     assert paths == [image]
-    assert validate_wechat_mp_publish("images", [image], "题" * 65, "正文")[1]
+    assert validate_wechat_mp_publish("images", [image], "题" * (MAX_WECHAT_MP_TITLE_LEN + 1), "正文")[1]
     assert validate_wechat_mp_publish("video", [image], "标题", "正文")[1]
 
     ok, url, error = asyncio.run(publish_wechat_mp(

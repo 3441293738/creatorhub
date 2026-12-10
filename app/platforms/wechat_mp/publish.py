@@ -15,7 +15,7 @@ from app.browser.identity import Identity
 from app.browser.manager import BrowserManager
 from app.platforms.wechat_mp.login import MP_HOME_URL, wechat_mp_compose_url, wechat_mp_draft_url, wechat_mp_session_ready, wechat_mp_token
 
-MAX_WECHAT_MP_TITLE_LEN = 64
+MAX_WECHAT_MP_TITLE_LEN = 20
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 DRAFT_SUCCESS_TEXTS = ("保存成功", "草稿保存成功", "已保存到草稿箱", "已存入草稿箱", "已保存")
 
@@ -175,6 +175,109 @@ async def _draft_error_text(page) -> str:
     return ""
 
 
+async def _upload_wechat_mp_images(page, paths) -> bool:
+    files = [str(path) for path in paths]
+    if not files:
+        return False
+    try:
+        add_button = page.locator('.image-selector__add').first
+        if await add_button.count() and await add_button.is_visible():
+            with suppress(Exception):
+                await add_button.hover()
+    except Exception:
+        pass
+    for selector in (
+        '.js_upload_btn_container .webuploader-pick',
+        '.weui-desktop-upload__btn__wrp.webuploader-pick',
+        '.image-selector__add',
+    ):
+        try:
+            trigger = page.locator(selector).first
+            if not await trigger.count():
+                continue
+            async with page.expect_file_chooser(timeout=4500) as chooser_info:
+                await DEFAULT_HUMAN_ENGINE.click_locator(trigger, page=page, timeout=4500)
+            chooser = await chooser_info.value
+            await chooser.set_files(files)
+            return True
+        except Exception:
+            continue
+    for selector in (
+        '.js_upload_btn_container input[type="file"], input[type="file"][multiple]',
+        'input[type="file"][accept*="image"], input[type="file"]',
+    ):
+        try:
+            file_input = page.locator(selector).first
+            if await file_input.count():
+                await file_input.set_input_files(files)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _wait_wechat_mp_thumbnails(page, expected_count: int) -> bool:
+    if expected_count <= 0:
+        return True
+    for attempt in range(20):
+        thumbnail_count = 0
+        ready_count = 0
+        try:
+            thumbnails = page.locator('.image-selector__bottom-list-item')
+            thumbnail_count = await thumbnails.count()
+            for index in range(thumbnail_count):
+                style = await thumbnails.nth(index).evaluate("el => el.style.backgroundImage || ''")
+                if "mmbiz" in str(style or "").lower():
+                    ready_count += 1
+        except Exception:
+            pass
+        if ready_count >= expected_count:
+            return True
+        if attempt >= 2 and thumbnail_count == 0 and "createType=8" not in str(getattr(page, "url", "") or ""):
+            if await _visible_editors(page, ('.ProseMirror', '.ProseMirror[contenteditable="true"]')):
+                return False
+        await human_wait(page, 1000)
+    return False
+
+
+async def _fill_wechat_mp_body_fallback(page, value: str) -> bool:
+    try:
+        editors = page.locator('.ProseMirror')
+        count = await editors.count()
+    except Exception:
+        return False
+    for index in range(count - 1, -1, -1):
+        locator = editors.nth(index)
+        try:
+            if not await locator.is_visible():
+                continue
+        except Exception:
+            continue
+        placeholder = ""
+        data_placeholder = ""
+        with suppress(Exception):
+            placeholder = str(await locator.get_attribute("placeholder") or "")
+        with suppress(Exception):
+            data_placeholder = str(await locator.get_attribute("data-placeholder") or "")
+        if "标题" in placeholder or "标题" in data_placeholder:
+            continue
+        try:
+            await DEFAULT_HUMAN_ENGINE.click_locator(locator, page=page, timeout=4000)
+            await page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
+            await page.keyboard.insert_text(value)
+            return True
+        except Exception:
+            try:
+                await _dismiss_editor_guide(page)
+                await locator.evaluate("el => el.focus()")
+                await page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
+                await page.keyboard.insert_text(value)
+                return True
+            except Exception:
+                continue
+    return False
+
+
 async def publish_wechat_mp(
     mgr: BrowserManager,
     identity: Identity,
@@ -239,11 +342,9 @@ async def publish_wechat_mp(
             return False, "", "logged_out:微信公众号登录态已失效，请重新扫码登录"
         token = wechat_mp_token(page.url) or token
         await _dismiss_editor_guide(page)
-        file_input = page.locator('input[type="file"][accept*="image"], input[type="file"]').first
-        if not await file_input.count():
+        if not await _upload_wechat_mp_images(page, paths):
             return False, "", "未找到微信公众号配图上传控件"
-        await file_input.set_input_files([str(path) for path in paths])
-        await human_wait(page, 3000)
+        await _wait_wechat_mp_thumbnails(page, len(paths))
         await _dismiss_editor_guide(page)
         await _notify(on_stage, "正在填写标题与正文…")
         await _dismiss_editor_guide(page)
@@ -272,6 +373,8 @@ async def publish_wechat_mp(
         ), body)
         if not body_ok:
             body_ok = await _fill_editor(page, ('.ProseMirror[contenteditable="true"]:not(.js_title):not(#title):not([placeholder*="标题"]):not([data-placeholder*="标题"])',), body, last_match=True)
+        if not body_ok:
+            body_ok = await _fill_wechat_mp_body_fallback(page, body)
         if not title_ok or not body_ok:
             return False, "", "微信公众号编辑器缺少标题或正文输入框，未执行草稿保存"
         await _notify(on_stage, "正在保存到微信公众号草稿箱…")
