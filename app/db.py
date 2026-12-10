@@ -7,7 +7,9 @@ from sqlmodel import SQLModel, Session, create_engine
 from .models import (AccountIdReservation, DouyinAccount, ContentRecord,
                      MonitorIdReservation, MonitorTarget, CommentWatch,
                      CommentRecord, CommentWatchIdReservation, DanmakuWatch,
-                     DanmakuRecord, DanmakuWatchIdReservation)
+                     DanmakuRecord, DanmakuWatchIdReservation,
+                     GrowthWatchIdReservation, WorkGrowthWatch,
+                     WorkMetricSnapshot)
 
 _engine = None
 
@@ -44,6 +46,7 @@ def _reserve_monitor_id(_mapper, connection, target):
 _WATCH_ID_TABLES = {
     CommentWatch: (CommentRecord, CommentWatchIdReservation),
     DanmakuWatch: (DanmakuRecord, DanmakuWatchIdReservation),
+    WorkGrowthWatch: (WorkMetricSnapshot, GrowthWatchIdReservation),
 }
 
 
@@ -57,6 +60,7 @@ def _reserve_watch_watermark(connection, model):
 
 @event.listens_for(CommentWatch, "before_insert")
 @event.listens_for(DanmakuWatch, "before_insert")
+@event.listens_for(WorkGrowthWatch, "before_insert")
 def _reserve_watch_id(mapper, connection, watch):
     table = _WATCH_ID_TABLES[mapper.class_][1].__table__
     if watch.id is None:

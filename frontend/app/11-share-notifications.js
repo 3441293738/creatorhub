@@ -732,6 +732,7 @@ const N_EVENT_META = [
   { key: "publish_fail", label: "发布失败 / 待确认", group: "alert" },
   { key: "account_invalid", label: "账号登录失效", group: "alert" },
   { key: "work_health", label: "作品异常 / 0播告警", group: "alert" },
+  { key: "work_growth", label: "作品增长预警", group: "alert" },
 ];
 const N_EVENT_LABEL = Object.fromEntries([
   ...N_EVENT_META.map(item => [item.key, item.label]),
@@ -934,7 +935,7 @@ function onNotificationAllEventsToggle(prefix) {
 
 function applyNotificationEventPreset(prefix, preset) {
   const presets = {
-    alerts: ["account_invalid", "work_health", "publish_fail"],
+    alerts: ["account_invalid", "work_health", "work_growth", "publish_fail"],
     publish: ["publish_ok", "publish_fail"],
     monitor: ["new_work", "new_comment", "new_danmaku"],
     all: N_EVENT_META.map(e => e.key),
@@ -1472,6 +1473,7 @@ const WH_EVENT_META = [
   { key: "publish.completed", label: "发布成功 / 草稿", group: "发布与作品" },
   { key: "publish.failed", label: "发布失败 / 待核对", group: "发布与作品" },
   { key: "work.health_alert", label: "作品异常 / 0播告警", group: "发布与作品" },
+  { key: "work.growth_alert", label: "作品增长预警", group: "发布与作品" },
   { key: "monitor.new_work", label: "主页新作品", group: "监控采集" },
   { key: "monitor.new_comment", label: "评论监控新评论", group: "监控采集" },
   { key: "monitor.new_danmaku", label: "弹幕监控新弹幕", group: "监控采集" },
@@ -1767,7 +1769,7 @@ function renderWebhookEventsPicker(eventTypes = ["*"]) {
 
 function applyWebhookEventPreset(preset) {
   const presets = {
-    alerts: ["account.invalid", "publish.failed", "work.health_alert"],
+    alerts: ["account.invalid", "publish.failed", "work.health_alert", "work.growth_alert"],
     publish: ["publish.completed", "publish.failed", "monitor.new_work", "monitor.new_comment", "monitor.new_danmaku"],
     crm: ["live.lead.created", "live.lead.updated", "group.members.changed"],
     all: WH_EVENT_META.map(e => e.key),

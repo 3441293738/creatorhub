@@ -35,6 +35,7 @@ WEBHOOK_EVENTS: tuple[dict[str, str], ...] = (
     {"key": "publish.completed", "label": "发布成功 / 存草稿", "group": "发布与作品", "desc": "作品发布完成或保存至平台草稿箱"},
     {"key": "publish.failed", "label": "发布失败 / 待核对", "group": "发布与作品", "desc": "发布失败或结果需人工核对"},
     {"key": "work.health_alert", "label": "作品异常 / 0播告警", "group": "发布与作品", "desc": "作品状态异常、违规或持续 0 播告警"},
+    {"key": "work.growth_alert", "label": "作品增长预警", "group": "发布与作品", "desc": "作品播放量/点赞量达到设定阈值或出现增长激增"},
     {"key": "monitor.new_work", "label": "主页监控新作品", "group": "监控采集", "desc": "监控创作者主页发现新发布作品"},
     {"key": "monitor.new_comment", "label": "评论监控新评论", "group": "监控采集", "desc": "评论监控捕获到新评论"},
     {"key": "monitor.new_danmaku", "label": "弹幕监控新弹幕", "group": "监控采集", "desc": "弹幕监控捕获到新弹幕"},

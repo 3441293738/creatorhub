@@ -104,7 +104,7 @@ def _feishu_template_color(cfg_color: str, event_type: str, level: str) -> str:
         return chosen
     if level == "error" or event_type in {"account_invalid", "publish_fail"}:
         return "red"
-    if level == "warn" or event_type == "work_health":
+    if level == "warn" or event_type in {"work_health", "work_growth"}:
         return "orange"
     if level == "success" or event_type in {"publish_ok", "test"}:
         return "green"
@@ -599,6 +599,7 @@ _NOTIFY_TO_WEBHOOK_EVENT = {
     "publish_fail": "publish.failed",
     "account_invalid": "account.invalid",
     "work_health": "work.health_alert",
+    "work_growth": "work.growth_alert",
 }
 
 
@@ -609,8 +610,13 @@ async def broadcast_notification(
     *,
     level: str = "info",
     url: str = "",
+    channel_ids: List[int] | None = None,
+    webhook_payload: dict | None = None,
 ) -> List[dict]:
-    """查询启用且订阅了该事件的通知渠道，并发推送并记录健康状态与历史；同步桥接已订阅的 Webhook 事件。"""
+    """查询启用且订阅了该事件的通知渠道，并发推送并记录健康状态与历史；同步桥接已订阅的 Webhook 事件。
+
+    当 ``channel_ids`` 非空时，定向推送给指定且已启用的通知渠道（用于监控任务级渠道绑定）。
+    """
     from app.db import get_session
     from app.event_center import emit_event
     from app.models import NotificationChannel
@@ -618,15 +624,18 @@ async def broadcast_notification(
     webhook_event = _NOTIFY_TO_WEBHOOK_EVENT.get(event_type)
     if webhook_event:
         try:
+            payload = {
+                "event": event_type,
+                "title": title,
+                "text": text,
+                "level": level,
+                "url": url,
+            }
+            if isinstance(webhook_payload, dict) and webhook_payload:
+                payload.update(webhook_payload)
             emit_event(
                 webhook_event,
-                {
-                    "event": event_type,
-                    "title": title,
-                    "text": text,
-                    "level": level,
-                    "url": url,
-                },
+                payload,
                 aggregate_type="notification",
                 aggregate_id=event_type,
                 only_if_subscribed=True,
@@ -634,10 +643,19 @@ async def broadcast_notification(
         except Exception as exc:
             log.debug("桥接 Webhook 事件失败: %s", exc)
 
+    wanted_ids = {
+        int(cid)
+        for cid in (channel_ids or [])
+        if isinstance(cid, (int, str)) and str(cid).strip().isdigit() and int(cid) > 0
+    }
     with get_session() as s:
         rows = s.exec(
             select(NotificationChannel).where(NotificationChannel.enabled == True)  # noqa: E712
         ).all()
+        if wanted_ids:
+            selected = [c for c in rows if c.id in wanted_ids]
+        else:
+            selected = [c for c in rows if channel_accepts_event(c.events, event_type)]
         targets = [
             {
                 "id": c.id,
@@ -645,8 +663,7 @@ async def broadcast_notification(
                 "type": c.type,
                 "config": parse_config(c.config),
             }
-            for c in rows
-            if channel_accepts_event(c.events, event_type)
+            for c in selected
         ]
     if not targets:
         return []

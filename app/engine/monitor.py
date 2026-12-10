@@ -33,6 +33,7 @@ from app.engine.comment_watches import CommentWatchMixin
 from app.engine.comment_watches_ext import CommentWatchPlatformsMixin
 from app.engine.danmaku_watches import DanmakuWatchMixin
 from app.engine.download_jobs import MediaDownloadMixin
+from app.engine.growth_watches import GrowthWatchMixin
 from app.engine.health_probes import HealthProbeMixin
 from app.engine.publish_jobs import PublishJobMixin
 from app.engine.target_scans import TargetScanMixin
@@ -47,6 +48,7 @@ class MonitorEngine(
     SocialTargetScanMixin,
     NoteTargetScanMixin,
     DanmakuWatchMixin,
+    GrowthWatchMixin,
     CommentWatchMixin,
     WorkSyncMixin,
     CommentWatchPlatformsMixin,
@@ -700,10 +702,12 @@ class MonitorEngine(
                     # 秒级读取不连带加速重试、保活或写操作队列；异常也保留等待。
                     next_maintenance_at = time.monotonic() + 15
                     self._prune_risk_events_if_due(datetime.utcnow())
+                    self._prune_growth_data_if_due(datetime.utcnow())
                     await self._collect_idle_browser_sessions(time.time())
                 await self._scan_once()
                 await self._scan_comment_watches()
                 await self._scan_danmaku_watches()
+                await self._scan_growth_watches()
                 if maintenance_due:
                     await self._retry_failed()
                     await self._process_risk_recovery()

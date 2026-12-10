@@ -109,6 +109,17 @@ export function HubMatrixDashboard({ ctx }) {
     return () => window.removeEventListener("creatorhub:matrix:refresh", onRefresh);
   }, [loadData]);
 
+  const openGrowthPreset = preset => {
+    window.__chGrowthPreset = preset;
+    bridge?.navigate?.("growth-monitor", true);
+    setTimeout(() => {
+      if (window.__chGrowthPreset === preset) {
+        window.__chGrowthPreset = null;
+        window.dispatchEvent(new CustomEvent("creatorhub:growth:create", { detail: preset }));
+      }
+    }, 60);
+  };
+
   const syncAllVisibleWorks = async () => {
     const valid = (analytics.accounts || []).filter(a => a.status !== "invalid");
     if (!valid.length || syncingAll) return;
@@ -360,9 +371,31 @@ export function HubMatrixDashboard({ ctx }) {
                           {acc.unread_dm > 0 && <span className="mx-dm-chip" style={{ marginLeft: "6px" }}><Icon name="msg" />{acc.unread_dm}</span>}
                         </td>
                         <td className="acttd">
-                          <button type="button" className="ghost sm" onClick={() => bridge?.openAccount?.(acc.id)}>
-                            单号明细 / 作品<Icon name="next" />
-                          </button>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", justifyContent: "flex-end" }}>
+                            <button
+                              type="button"
+                              className="ghost sm"
+                              data-tip="为此账号创建作品增长与 0 播健康监控"
+                              aria-label={`为 ${acc.display_name} 开启增长监控`}
+                              onClick={() => openGrowthPreset({
+                                platform: acc.platform,
+                                scope_kind: "account",
+                                account_id: acc.id,
+                                alias: `${acc.display_name} 增长监控`,
+                                health_alert_enabled: true,
+                              })}
+                            >
+                              <Icon name="trending" />增长
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost sm"
+                              data-tip="查看单号明细与作品列表"
+                              onClick={() => bridge?.openAccount?.(acc.id)}
+                            >
+                              明细<Icon name="next" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -433,11 +466,29 @@ export function HubMatrixDashboard({ ctx }) {
                         <span className="mut">{fmtShortTime(w.create_time)}</span>
                       </div>
                       <div className="mx-gcard-foot">
-                        <span className="mx-icon-num"><Icon name="play" />{fmtCount(w.play_count)}</span>
                         <span className="mx-metrics-inline">
+                          <span className="mx-icon-num"><Icon name="play" />{fmtCount(w.play_count)}</span>
                           <b><Icon name="heart" />{fmtCount(w.like_count)}</b>
                           <span><Icon name="msg" />{fmtCount(w.comment_count)}</span>
                         </span>
+                        <button
+                          type="button"
+                          className="mx-gcard-foot-act"
+                          data-tip="一键追踪该作品播放与点赞增长趋势"
+                          aria-label="追踪作品增长"
+                          onClick={e => {
+                            e.stopPropagation();
+                            openGrowthPreset({
+                              platform: w.platform,
+                              scope_kind: "work",
+                              account_id: w.account_id || "",
+                              url_or_id: platformExternalWorkUrl(w.platform, w.item_id) || w.item_id,
+                              alias: String(w.desc || "").replace(/\s+/g, " ").trim().slice(0, 36),
+                            });
+                          }}
+                        >
+                          <Icon name="trending" />追踪
+                        </button>
                       </div>
                     </div>
                   </article>

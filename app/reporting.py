@@ -1424,3 +1424,314 @@ def build_monitor_report(
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()
+
+
+def _utc_to_local_dt(value: Any) -> datetime | None:
+    dt = _excel_datetime(value)
+    if dt is None:
+        return None
+    from datetime import timedelta as _td
+    return dt + _td(hours=8)
+
+
+def build_growth_watch_report(
+    *,
+    watch: Any,
+    items: Sequence[Any],
+    snapshots: Sequence[Any],
+    alerts: Sequence[Any],
+) -> bytes:
+    """生成单个作品增长监控任务的 4-Sheet 专业 Excel 分析报表。"""
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+
+    scope_labels = {"account": "本账号作品", "creator": "创作者主页", "work": "指定作品"}
+    watch_name = _text(_value(watch, "alias") or _value(watch, "title") or _value(watch, "target_id_ref") or f"任务#{_value(watch, 'id')}")
+
+    _write_table(
+        workbook,
+        "追踪作品现状",
+        (
+            "作品ID", "作品标题", "作者", "发布时间", "在范围内", "作品状态",
+            "播放量", "播放本次新增", "播放增速(/h)",
+            "点赞量", "点赞本次新增", "点赞增速(/h)",
+            "评论数", "收藏数", "分享数",
+            "快照数", "深度补全", "最近采集时间", "作品链接",
+        ),
+        (
+            (
+                _text(_value(it, "item_id")),
+                _text(_value(it, "title")),
+                _text(_value(it, "author_name")),
+                _timestamp(_value(it, "publish_time")),
+                "是" if _value(it, "active_in_scope", True) else "已归档",
+                _text(_value(it, "work_status") or ("0播预警" if _value(it, "zero_play_alerted") else "正常")),
+                _value(it, "play_count"),
+                _value(it, "play_delta"),
+                _value(it, "play_rate_per_hour"),
+                _value(it, "like_count"),
+                _value(it, "like_delta"),
+                _value(it, "like_rate_per_hour"),
+                _value(it, "comment_count"),
+                _value(it, "collect_count"),
+                _value(it, "share_count"),
+                _value(it, "snapshot_count", 0),
+                "是" if _value(it, "detail_enriched", False) else "否",
+                _utc_to_local_dt(_value(it, "last_captured_at")),
+                _text(_value(it, "source_url")),
+            )
+            for it in items
+        ),
+        widths=(22, 42, 18, 20, 10, 16, 14, 14, 14, 14, 14, 14, 12, 12, 12, 10, 10, 20, 44),
+        date_columns={4, 18},
+        number_columns={7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+        number_formats={
+            7: "#,##0", 8: "+#,##0;-#,##0;0", 9: "#,##0.0",
+            10: "#,##0", 11: "+#,##0;-#,##0;0", 12: "#,##0.0",
+            13: "#,##0", 14: "#,##0", 15: "#,##0", 16: "0",
+        },
+        tab_color="0F766E",
+        freeze_panes="C2",
+        row_height=28,
+    )
+
+    title_by_id = {str(_value(it, "item_id")): _text(_value(it, "title")) for it in items}
+    _write_table(
+        workbook,
+        "历史时序快照",
+        (
+            "采集时间", "作品ID", "作品标题",
+            "播放量", "播放新增", "播放增速(/h)",
+            "点赞量", "点赞新增", "点赞增速(/h)",
+            "评论数", "收藏数", "分享数",
+            "间隔(秒)", "基线点", "停机断档", "近似值", "采集源",
+        ),
+        (
+            (
+                _utc_to_local_dt(_value(sp, "captured_at")),
+                _text(_value(sp, "item_id")),
+                title_by_id.get(str(_value(sp, "item_id")), ""),
+                _value(sp, "play_count"),
+                _value(sp, "play_delta"),
+                _value(sp, "play_rate_per_hour"),
+                _value(sp, "like_count"),
+                _value(sp, "like_delta"),
+                _value(sp, "like_rate_per_hour"),
+                _value(sp, "comment_count"),
+                _value(sp, "collect_count"),
+                _value(sp, "share_count"),
+                _value(sp, "interval_seconds", 0),
+                "是" if _value(sp, "is_baseline", False) else "",
+                "是" if _value(sp, "is_gap_break", False) else "",
+                "是" if _value(sp, "is_approx", False) else "",
+                _text(_value(sp, "source")),
+            )
+            for sp in snapshots
+        ),
+        widths=(20, 22, 36, 14, 12, 14, 14, 12, 14, 12, 12, 12, 12, 9, 9, 9, 14),
+        date_columns={1},
+        number_columns={4, 5, 6, 7, 8, 9, 10, 11, 12, 13},
+        number_formats={
+            4: "#,##0", 5: "+#,##0;-#,##0;0", 6: "#,##0.0",
+            7: "#,##0", 8: "+#,##0;-#,##0;0", 9: "#,##0.0",
+            10: "#,##0", 11: "#,##0", 12: "#,##0", 13: "#,##0",
+        },
+        tab_color="2563EB",
+        freeze_panes="D2",
+        row_height=24,
+    )
+
+    _write_table(
+        workbook,
+        "预警与健康记录",
+        (
+            "触发时间", "监控任务", "作品ID", "作品标题", "命中规则 / 异常类型",
+            "当前值", "新增量", "增速(/h)", "是否已推送", "推送结果", "作品链接",
+        ),
+        (
+            (
+                _utc_to_local_dt(_value(al, "created_at")),
+                watch_name,
+                _text(_value(al, "item_id")),
+                _text(_value(al, "work_title")),
+                _text(_value(al, "rule_label")),
+                _value(al, "current_value"),
+                _value(al, "delta_value"),
+                _value(al, "rate_per_hour"),
+                "已推送" if _value(al, "notify_sent", False) else "未推送",
+                _text(_value(al, "notify_detail")),
+                _text(_value(al, "work_url")),
+            )
+            for al in alerts
+        ),
+        widths=(20, 24, 22, 36, 30, 14, 14, 14, 12, 28, 42),
+        date_columns={1},
+        number_columns={6, 7, 8},
+        number_formats={6: "#,##0", 7: "+#,##0;-#,##0;0", 8: "#,##0.0"},
+        tab_color="D97706",
+        freeze_panes="E2",
+        row_height=26,
+    )
+
+    meta_ws = workbook.create_sheet("任务概览", 0)
+    meta_ws.sheet_properties.tabColor = "17324D"
+    meta_rows = [
+        ("监控任务", watch_name),
+        ("平台", _text(_value(watch, "platform"))),
+        ("监控模式", scope_labels.get(str(_value(watch, "scope_kind") or ""), "")),
+        ("当前状态", "运行中" if _value(watch, "enabled", True) else "已暂停"),
+        ("采集间隔(秒)", _value(watch, "interval_seconds", 1800)),
+        ("深度指标补全", "已开启" if _value(watch, "enrich_detail_metrics", False) else "关闭"),
+        ("作品健康/0播告警", "已开启" if _value(watch, "health_alert_enabled", False) else "关闭"),
+        ("追踪作品数", len(items)),
+        ("导出快照条数", len(snapshots)),
+        ("导出预警条数", len(alerts)),
+        ("最近成功采集", _utc_to_local_dt(_value(watch, "last_success_at"))),
+        ("报表生成时间", datetime.now()),
+    ]
+    for r_idx, (k, v) in enumerate(meta_rows, start=1):
+        c1 = meta_ws.cell(r_idx, 1, k)
+        c2 = meta_ws.cell(r_idx, 2, v)
+        c1.fill = _META_LABEL_FILL
+        c1.font = _LABEL_FONT
+        c1.border = _THIN_BORDER
+        c2.fill = _META_VALUE_FILL
+        c2.font = _BODY_FONT
+        c2.border = _THIN_BORDER
+        if isinstance(v, datetime):
+            c2.number_format = "yyyy-mm-dd hh:mm:ss"
+    meta_ws.column_dimensions["A"].width = 22
+    meta_ws.column_dimensions["B"].width = 48
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+def build_growth_overview_report(
+    *,
+    watches: Sequence[Any],
+    items: Sequence[Any],
+    alerts: Sequence[Any],
+) -> bytes:
+    """生成跨平台/按平台作品增长监控总览 Excel 报表。"""
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    scope_labels = {"account": "本账号", "creator": "创作者主页", "work": "指定作品"}
+    watch_names = {
+        _value(w, "id"): _text(_value(w, "alias") or _value(w, "title") or _value(w, "target_id_ref") or f"任务#{_value(w, 'id')}")
+        for w in watches
+    }
+
+    _write_table(
+        workbook,
+        "监控任务总览",
+        (
+            "ID", "平台", "模式", "任务名称", "状态", "频率(分钟)",
+            "深度补全", "健康/0播预警", "追踪作品数", "累计快照", "累计预警",
+            "最近成功采集", "最近错误",
+        ),
+        (
+            (
+                _value(w, "id"),
+                _text(_value(w, "platform")),
+                scope_labels.get(str(_value(w, "scope_kind") or ""), ""),
+                watch_names.get(_value(w, "id"), ""),
+                "运行中" if _value(w, "enabled", True) else "已暂停",
+                round(int(_value(w, "interval_seconds", 1800) or 1800) / 60, 1),
+                "是" if _value(w, "enrich_detail_metrics", False) else "否",
+                "是" if _value(w, "health_alert_enabled", False) else "否",
+                _value(w, "tracked_work_count", 0),
+                _value(w, "snapshot_count", 0),
+                _value(w, "alert_count", 0),
+                _utc_to_local_dt(_value(w, "last_success_at")),
+                _text(_value(w, "last_error")),
+            )
+            for w in watches
+        ),
+        widths=(8, 12, 12, 32, 10, 12, 10, 14, 12, 12, 12, 20, 38),
+        date_columns={12},
+        number_columns={1, 6, 9, 10, 11},
+        number_formats={1: "0", 6: "0.0", 9: "#,##0", 10: "#,##0", 11: "#,##0"},
+        tab_color="17324D",
+        freeze_panes="E2",
+        row_height=26,
+    )
+
+    _write_table(
+        workbook,
+        "全部追踪作品",
+        (
+            "所属任务", "平台", "作品ID", "作品标题", "作品状态",
+            "播放量", "播放新增", "播放增速(/h)",
+            "点赞量", "点赞新增", "点赞增速(/h)",
+            "评论数", "收藏数", "分享数", "最近采集时间", "作品链接",
+        ),
+        (
+            (
+                watch_names.get(_value(it, "watch_id"), ""),
+                _text(_value(it, "platform")),
+                _text(_value(it, "item_id")),
+                _text(_value(it, "title")),
+                _text(_value(it, "work_status") or ("0播预警" if _value(it, "zero_play_alerted") else "正常")),
+                _value(it, "play_count"),
+                _value(it, "play_delta"),
+                _value(it, "play_rate_per_hour"),
+                _value(it, "like_count"),
+                _value(it, "like_delta"),
+                _value(it, "like_rate_per_hour"),
+                _value(it, "comment_count"),
+                _value(it, "collect_count"),
+                _value(it, "share_count"),
+                _utc_to_local_dt(_value(it, "last_captured_at")),
+                _text(_value(it, "source_url")),
+            )
+            for it in items
+        ),
+        widths=(24, 12, 22, 40, 16, 14, 12, 14, 14, 12, 14, 12, 12, 12, 20, 42),
+        date_columns={15},
+        number_columns={6, 7, 8, 9, 10, 11, 12, 13, 14},
+        number_formats={
+            6: "#,##0", 7: "+#,##0;-#,##0;0", 8: "#,##0.0",
+            9: "#,##0", 10: "+#,##0;-#,##0;0", 11: "#,##0.0",
+            12: "#,##0", 13: "#,##0", 14: "#,##0",
+        },
+        tab_color="0F766E",
+        freeze_panes="E2",
+        row_height=26,
+    )
+
+    _write_table(
+        workbook,
+        "预警与健康记录",
+        (
+            "触发时间", "所属任务", "平台", "作品标题", "命中规则 / 异常类型",
+            "当前值", "新增量", "增速(/h)", "是否已推送", "推送结果",
+        ),
+        (
+            (
+                _utc_to_local_dt(_value(al, "created_at")),
+                watch_names.get(_value(al, "watch_id"), ""),
+                _text(_value(al, "platform")),
+                _text(_value(al, "work_title")),
+                _text(_value(al, "rule_label")),
+                _value(al, "current_value"),
+                _value(al, "delta_value"),
+                _value(al, "rate_per_hour"),
+                "已推送" if _value(al, "notify_sent", False) else "未推送",
+                _text(_value(al, "notify_detail")),
+            )
+            for al in alerts
+        ),
+        widths=(20, 24, 12, 36, 30, 14, 14, 14, 12, 28),
+        date_columns={1},
+        number_columns={6, 7, 8},
+        number_formats={6: "#,##0", 7: "+#,##0;-#,##0;0", 8: "#,##0.0"},
+        tab_color="D97706",
+        freeze_panes="E2",
+        row_height=26,
+    )
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()

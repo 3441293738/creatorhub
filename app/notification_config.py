@@ -19,6 +19,7 @@ NOTIFICATION_EVENTS: tuple[dict[str, str], ...] = (
     {"key": "publish_fail", "label": "发布失败 / 待确认", "desc": "发布任务失败或结果需人工核对时告警"},
     {"key": "account_invalid", "label": "账号登录失效", "desc": "检测到账号登录态失效时立即告警"},
     {"key": "work_health", "label": "作品异常 / 0播告警", "desc": "检测到作品违规、限流或持续 0 播时告警"},
+    {"key": "work_growth", "label": "作品增长预警", "desc": "监控作品播放量、点赞量达到目标或增长激增时预警"},
 )
 
 NOTIFICATION_EVENT_KEYS: frozenset[str] = frozenset(item["key"] for item in NOTIFICATION_EVENTS)

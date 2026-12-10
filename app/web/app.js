@@ -2051,6 +2051,9 @@ const PAGE_META = {
   hub: {
     title: "矩阵数据与私信", desc: "横向对比全部账号涨粉、播放、0播异常与全平台聚合私信，或下钻单账号明细。"
   },
+  "growth-monitor": {
+    title: "作品增长监控", desc: "持续记录作品播放量、点赞量历史变化，计算真实增量与每小时增速，并在达标或起量时自动预警。"
+  },
   "tiktok-tools": {
     title: "用户互动", desc: "搜索其他 TikTok 用户并创建关注、取关、私信、评论或回复任务。"
   },
@@ -2100,6 +2103,8 @@ function updatePageContext(name = CURRENT_TAB) {
     } else if (name === "hub") {
       effectiveTitle = "数据与私信";
       effectiveDesc = `对比 ${pfName} 各账号涨粉、播放、0播异常与聚合私信，或下钻单账号明细。`;
+    } else if (name === "growth-monitor") {
+      effectiveDesc = `追踪 ${pfName} 自有账号、创作者主页或指定作品的播放与点赞增长曲线，触发阈值自动推送预警。`;
     } else if (name === "publish") {
       effectiveDesc = `支持 ${pfName} 单账号精细发布或同平台多账号错峰群发。`;
     }
@@ -12865,6 +12870,7 @@ const N_EVENT_META = [
   { key: "publish_fail", label: "发布失败 / 待确认", group: "alert" },
   { key: "account_invalid", label: "账号登录失效", group: "alert" },
   { key: "work_health", label: "作品异常 / 0播告警", group: "alert" },
+  { key: "work_growth", label: "作品增长预警", group: "alert" },
 ];
 const N_EVENT_LABEL = Object.fromEntries([
   ...N_EVENT_META.map(item => [item.key, item.label]),
@@ -13067,7 +13073,7 @@ function onNotificationAllEventsToggle(prefix) {
 
 function applyNotificationEventPreset(prefix, preset) {
   const presets = {
-    alerts: ["account_invalid", "work_health", "publish_fail"],
+    alerts: ["account_invalid", "work_health", "work_growth", "publish_fail"],
     publish: ["publish_ok", "publish_fail"],
     monitor: ["new_work", "new_comment", "new_danmaku"],
     all: N_EVENT_META.map(e => e.key),
@@ -13605,6 +13611,7 @@ const WH_EVENT_META = [
   { key: "publish.completed", label: "发布成功 / 草稿", group: "发布与作品" },
   { key: "publish.failed", label: "发布失败 / 待核对", group: "发布与作品" },
   { key: "work.health_alert", label: "作品异常 / 0播告警", group: "发布与作品" },
+  { key: "work.growth_alert", label: "作品增长预警", group: "发布与作品" },
   { key: "monitor.new_work", label: "主页新作品", group: "监控采集" },
   { key: "monitor.new_comment", label: "评论监控新评论", group: "监控采集" },
   { key: "monitor.new_danmaku", label: "弹幕监控新弹幕", group: "监控采集" },
@@ -13900,7 +13907,7 @@ function renderWebhookEventsPicker(eventTypes = ["*"]) {
 
 function applyWebhookEventPreset(preset) {
   const presets = {
-    alerts: ["account.invalid", "publish.failed", "work.health_alert"],
+    alerts: ["account.invalid", "publish.failed", "work.health_alert", "work.growth_alert"],
     publish: ["publish.completed", "publish.failed", "monitor.new_work", "monitor.new_comment", "monitor.new_danmaku"],
     crm: ["live.lead.created", "live.lead.updated", "group.members.changed"],
     all: WH_EVENT_META.map(e => e.key),
@@ -22309,7 +22316,7 @@ GLOBAL_MODE = (() => { try { const g = localStorage.getItem("dym-global"); retur
 if ($("queue-platform") && GLOBAL_MODE) $("queue-platform").value = "all";
 
 // restore last-selected section (default: 总览);旧版四个独立页已并入「账号管理」
-const VALID_TABS = ["overview", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "collections", "monitors", "comments", "danmaku", "hub", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "notifications", "settings"];
+const VALID_TABS = ["overview", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "collections", "monitors", "comments", "danmaku", "hub", "growth-monitor", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "notifications", "settings"];
 const LEGACY_HUB_TABS = ["myworks", "following", "fans", "dm"];
 switchTab((() => {
   try {
@@ -22465,6 +22472,7 @@ window.CreatorHubBridge = {
       autocomment: [refreshCommentRules, refreshCommentTasks],
       notifications: [refreshChannels, refreshNotificationHistory, refreshWebhooks], settings: [loadSettings],
       "risk-control": [refreshRiskCenter], hub: [refreshHubSummary, refreshHubPanel, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
+      "growth-monitor": [() => window.dispatchEvent(new Event("creatorhub:growth:refresh"))],
       "share-download": [refreshShareHistory],
     };
     await Promise.allSettled((refreshers[CURRENT_TAB] || []).map(fn => Promise.resolve().then(() => fn())));
