@@ -1999,17 +1999,17 @@ function applyPlatformUI() {
     if (pubType.value !== before) onPubType();
   }
   const pubSub = $("pub-head-sub");
-  if (pubSub) pubSub.textContent = dy ? "上传图集 / 视频到抖音创作平台(实验性)"
-    : ks ? "上传图集 / 视频到快手创作平台(实验性)"
-    : sph ? "上传图集 / 视频到视频号助手(实验性)"
-    : tk ? "上传视频到 TikTok Studio(实验性)"
+  if (pubSub) pubSub.textContent = dy ? "上传图集 / 视频到抖音创作平台"
+    : ks ? "上传图集 / 视频到快手创作平台"
+    : sph ? "上传图集 / 视频到视频号助手（支持合集、剧集/小程序/公众号链接挂载与草稿箱）"
+    : tk ? "上传视频到 TikTok Studio"
     : bili ? "上传图文动态 / 视频稿件到哔哩哔哩创作中心"
     : ig ? "上传单图 / 轮播 / Reels / Story 到 Instagram"
     : tw ? "发布纯文本 / 图集（最多 4 图） / 视频推文到 X (Twitter)"
     : fb ? "发布纯文本 / 图集（最多 20 图） / 视频到 Facebook 个人主页、公共主页、群组或 Story"
     : yt ? "通过 YouTube Studio 上传常规视频或 Shorts（支持品牌频道切换、标签/播单/缩略图与首评）"
     : rn ? "上传图集 / 视频到海外小红书 creator.rednote.com"
-    : "上传图集 / 视频到小红书(实验性)";
+    : "上传图集 / 视频到小红书创作平台";
   if ($("pub-head-lead")) $("pub-head-lead").textContent = tw ? "发布推文" : fb ? "发布帖子" : yt ? "上传视频" : (ks || dy || sph || tk || bili || ig) ? "发布作品" : "发布笔记";
   const titleCap = fb ? 5000 : tw ? ($("pub-tw-long")?.value === "1" ? 4000 : 280) : ig ? 2200 : yt ? 100 : bili ? 80 : rn ? 40 : dy ? 30 : sph ? 16 : 20;
   if ($("pub-title-label-text")) $("pub-title-label-text").textContent = fb ? `首行标题（可选，正文与话题合并 ≤${titleCap} 字）` : tw ? `推文首行标题（可选，合并总重 ≤${titleCap}）` : yt ? `视频标题（必填，≤${titleCap} 字符）` : rn ? "标题(≤20 汉字 / 40 英文字符)" : `标题(≤${titleCap} 字)`;
