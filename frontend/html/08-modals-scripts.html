@@ -40,6 +40,31 @@
           </select>
         </div>
       </div>
+      <div class="stack" id="rp-sh-opts" style="display:none">
+        <div class="form-grid">
+          <div class="form-field">
+            <label class="field" for="rp-sh-collection">添加到合集（可选）</label>
+            <input id="rp-sh-collection" list="pub-sh-collection-list" maxlength="60" placeholder="填写该账号已有合集名">
+          </div>
+          <div class="form-field">
+            <label class="field" for="rp-sh-link-type">链接挂载（可选）</label>
+            <select id="rp-sh-link-type" aria-label="转发视频号链接挂载类型" onchange="syncRepostChannelsFields()">
+              <option value="none">不挂载链接</option>
+              <option value="native_drama">视频号剧集</option>
+              <option value="mini_drama">小程序短剧</option>
+              <option value="miniapp">小程序</option>
+              <option value="finder_drama">付费合集·剧集</option>
+              <option value="course">付费合集·课程</option>
+              <option value="mp_article">公众号文章</option>
+              <option value="red_envelope">红包封面</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-field" id="rp-sh-link-target-wrap" style="display:none">
+          <label class="field" for="rp-sh-link-target" id="rp-sh-link-target-label">挂载目标名称 / 链接</label>
+          <input id="rp-sh-link-target" maxlength="500" placeholder="输入精确剧名、小程序服务路径或公众号文章链接">
+        </div>
+      </div>
       <div>
         <label class="field" for="rp-title" id="rp-title-label">标题(≤20 字)</label>
         <input id="rp-title" maxlength="20" placeholder="给笔记起个标题">

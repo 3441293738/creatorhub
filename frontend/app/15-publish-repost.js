@@ -1,6 +1,76 @@
 // 15-publish-repost.js — 多平台图文/视频发布编辑器、已发布作品管理与跨平台转发。
 // ─── 多平台发布 ───
 const BILI_PARTITION_CACHE = new Map();
+const CHANNELS_META_CACHE = new Map();
+const CHANNELS_LINK_META = {
+  none: { label: "不挂载链接", targetLabel: "挂载目标", placeholder: "", videoOnly: false },
+  native_drama: { label: "视频号剧集", targetLabel: "视频号剧集全名（精确匹配）", placeholder: "输入视频号剧集完整剧名，例如：下山归来，赘婿变神医", videoOnly: true },
+  mini_drama: { label: "小程序短剧", targetLabel: "小程序短剧全名（精确匹配）", placeholder: "输入已授权的小程序短剧完整名称", videoOnly: true },
+  miniapp: { label: "小程序", targetLabel: "小程序服务名称 / 路径 / 备注", placeholder: "输入在视频号助手已配置的小程序服务名、路径或备注", videoOnly: false },
+  finder_drama: { label: "付费合集·剧集", targetLabel: "付费剧集名称", placeholder: "输入已上架的付费合集·剧集名称", videoOnly: true },
+  course: { label: "付费合集·课程", targetLabel: "付费课程名称", placeholder: "输入已上架的付费合集·课程名称", videoOnly: true },
+  mp_article: { label: "公众号文章", targetLabel: "公众号文章链接", placeholder: "粘贴 https://mp.weixin.qq.com/s/...", videoOnly: false },
+  red_envelope: { label: "红包封面", targetLabel: "红包封面链接", placeholder: "粘贴微信红包封面链接", videoOnly: false },
+};
+function pickChannelsCollection(name) {
+  const inp = $("pub-sh-collection");
+  if (!inp) return;
+  inp.value = String(name || "");
+  inp.focus();
+}
+function renderChannelsMetaHint(data) {
+  const listEl = $("pub-sh-collection-list");
+  const chipsEl = $("pub-sh-collection-chips");
+  const hintEl = $("pub-sh-cap-hint");
+  const cols = Array.isArray(data?.collections) ? data.collections : [];
+  if (listEl) {
+    listEl.innerHTML = cols.map(c => `<option value="${esc(c.name)}"></option>`).join("");
+  }
+  if (chipsEl) {
+    if (cols.length) {
+      chipsEl.innerHTML = `<span class="mut">本号已有合集：</span>` + cols.slice(0, 12).map(c =>
+        `<button type="button" class="sh-chip" onclick="pickChannelsCollection(${jsArg(c.name)})">${esc(c.name)} <small class="mut">(${Number(c.feed_count || 0)})</small></button>`
+      ).join("");
+      chipsEl.style.display = "flex";
+    } else {
+      chipsEl.innerHTML = "";
+      chipsEl.style.display = "none";
+    }
+  }
+  if (hintEl) {
+    const cap = data?.capabilities || {};
+    const unlocked = [];
+    if (cap.native_drama === true) unlocked.push("视频号剧集");
+    if (cap.mini_drama === true) unlocked.push("小程序短剧");
+    if (cap.miniapp === true) unlocked.push("小程序");
+    unlocked.push("公众号文章", "红包封面");
+    const colMsg = cols.length ? `已同步 ${cols.length} 个已有合集` : "当前账号暂未拉取到合集（可手动填写或先在视频号助手创建）";
+    const errPart = data?.error ? `（${data.error}）` : "";
+    hintEl.textContent = `${colMsg}${errPart}；已探测可用挂载：${unlocked.join(" / ")}。`;
+  }
+}
+async function loadChannelsPublishMeta(accountId, { force = false } = {}) {
+  if (!accountId || PLATFORM !== "shipinhao") return;
+  const aid = Number(accountId);
+  let data = force ? null : CHANNELS_META_CACHE.get(aid);
+  if (!data) {
+    try {
+      data = await api(`/api/accounts/${aid}/channels/publish-meta`);
+      if (data && !data.error) CHANNELS_META_CACHE.set(aid, data);
+    } catch (e) {
+      data = { collections: [], capabilities: {}, error: e.message || "拉取失败" };
+    }
+  }
+  renderChannelsMetaHint(data);
+}
+function syncRepostChannelsFields() {
+  const lt = $("rp-sh-link-type")?.value || "none";
+  const meta = CHANNELS_LINK_META[lt] || CHANNELS_LINK_META.none;
+  const wrap = $("rp-sh-link-target-wrap");
+  if (wrap) wrap.style.display = lt === "none" ? "none" : "";
+  if ($("rp-sh-link-target-label")) $("rp-sh-link-target-label").textContent = meta.targetLabel;
+  if ($("rp-sh-link-target")) $("rp-sh-link-target").placeholder = meta.placeholder || "输入精确名称或链接";
+}
 function onBiliCopyrightChange() {
   const wrap = $("pub-bili-source-wrap");
   const isVideo = ($("pub-type")?.value || "video") === "video";
@@ -40,6 +110,18 @@ function syncPublishPlatformFields() {
     const igKind = $("pub-ig-kind")?.value || "auto";
     if ($("pub-ig-share-feed-wrap")) $("pub-ig-share-feed-wrap").style.display = (igKind === "auto" || igKind === "reels") ? "" : "none";
     if ($("pub-ig-comment-wrap")) $("pub-ig-comment-wrap").style.display = igKind === "story" ? "none" : "";
+  }
+  // 视频号：按链接挂载类型与媒体类型联动目标输入框、小程序名辅助框及视频专属字段
+  if (PLATFORM === "shipinhao") {
+    const isVideo = mediaType === "video";
+    const lt = $("pub-sh-link-type")?.value || "none";
+    const meta = CHANNELS_LINK_META[lt] || CHANNELS_LINK_META.none;
+    if ($("pub-sh-link-target-wrap")) $("pub-sh-link-target-wrap").style.display = lt === "none" ? "none" : "";
+    if ($("pub-sh-link-target-label")) $("pub-sh-link-target-label").textContent = meta.targetLabel;
+    if ($("pub-sh-link-target")) $("pub-sh-link-target").placeholder = meta.placeholder || "输入精确名称或链接";
+    if ($("pub-sh-miniapp-wrap")) $("pub-sh-miniapp-wrap").style.display = lt === "miniapp" ? "" : "none";
+    if ($("pub-sh-mark-tag-wrap")) $("pub-sh-mark-tag-wrap").style.display = isVideo ? "" : "none";
+    if ($("pub-sh-original-wrap")) $("pub-sh-original-wrap").style.display = isVideo ? "" : "none";
   }
   onPubActionChange();
 }
@@ -92,9 +174,13 @@ function populatePubAcc() {
   if (list.length) sel.value = String(list[0].id);
   if (!sel._biliBound) {
     sel._biliBound = true;
-    sel.addEventListener("change", () => { if (PLATFORM === "bilibili" && sel.value) loadBiliPartitions(sel.value); });
+    sel.addEventListener("change", () => {
+      if (PLATFORM === "bilibili" && sel.value) loadBiliPartitions(sel.value);
+      if (PLATFORM === "shipinhao" && sel.value) loadChannelsPublishMeta(sel.value);
+    });
   }
   if (PLATFORM === "bilibili" && sel.value) loadBiliPartitions(sel.value);
+  if (PLATFORM === "shipinhao" && sel.value) loadChannelsPublishMeta(sel.value);
 }
 let pubFilesDT = new DataTransfer();
 let pubCoverFile = null;
@@ -305,10 +391,10 @@ function cancelPubUpload() {
 }
 function publishFormPayload(opts = {}) {
   const saveAsDraft = Boolean(opts && opts.saveAsDraft);
-  const tiktok = PLATFORM === "tiktok", bili = PLATFORM === "bilibili", ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook", yt = PLATFORM === "youtube";
+  const tiktok = PLATFORM === "tiktok", bili = PLATFORM === "bilibili", ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook", yt = PLATFORM === "youtube", sh = PLATFORM === "shipinhao";
   const mediaType = $("pub-type").value;
   const publishAction = $("pub-action")?.value === "draft" ? "draft" : "publish";
-  let biliOptions, igOptions, twOptions, fbOptions, ytOptions;
+  let biliOptions, igOptions, twOptions, fbOptions, ytOptions, channelsOptions;
   if (bili) {
     const copyright = +($("pub-bili-copyright")?.value || 1);
     const source = ($("pub-bili-source")?.value || "").trim();
@@ -372,6 +458,37 @@ function publishFormPayload(opts = {}) {
       share_to_feed: $("pub-ig-share-feed")?.value !== "0",
     };
   }
+  if (sh) {
+    const linkType = $("pub-sh-link-type")?.value || "none";
+    const linkTarget = ($("pub-sh-link-target")?.value || "").trim();
+    const linkMeta = CHANNELS_LINK_META[linkType] || CHANNELS_LINK_META.none;
+    if (linkType !== "none") {
+      if (mediaType === "images" && linkMeta.videoOnly) {
+        throw new Error(`视频号「${linkMeta.label}」挂载仅支持视频作品，不支持图文`);
+      }
+      if (!saveAsDraft && !linkTarget) {
+        throw new Error(`挂载「${linkMeta.label}」时请填写${linkMeta.targetLabel}`);
+      }
+      if (linkTarget && linkType === "mp_article" && !/^https?:\/\/mp\.weixin\.qq\.com\//i.test(linkTarget)) {
+        throw new Error("公众号文章链接须以 https://mp.weixin.qq.com/ 开头");
+      }
+      if (linkTarget && linkType === "red_envelope" && !/^https?:\/\//i.test(linkTarget)) {
+        throw new Error("红包封面链接须以 https:// 或 http:// 开头");
+      }
+    }
+    const policy = $("pub-sh-mount-policy")?.value || "strict";
+    channelsOptions = {
+      collection_name: ($("pub-sh-collection")?.value || "").trim(),
+      link_type: linkType,
+      link_target: linkType === "none" ? "" : linkTarget,
+      link_miniapp_name: linkType === "miniapp" ? ($("pub-sh-miniapp-name")?.value || "").trim() : "",
+      activity_name: ($("pub-sh-activity")?.value || "").trim(),
+      declare_original: mediaType === "video" && ($("pub-sh-original")?.value === "1"),
+      mark_tag: mediaType === "video" ? ($("pub-sh-mark-tag")?.value || "") : "",
+      mount_strict: policy !== "lenient",
+      fallback_draft_on_mount_fail: policy === "fallback_draft",
+    };
+  }
   return { account_id: +$("pub-acc").value, media_type: mediaType,
     publish_action: publishAction,
     title: $("pub-title").value.trim(), desc: $("pub-desc").value,
@@ -386,7 +503,8 @@ function publishFormPayload(opts = {}) {
     ...(ig ? { ig_options: igOptions } : {}),
     ...(tw ? { tw_options: twOptions } : {}),
     ...(fb ? { fb_options: fbOptions } : {}),
-    ...(yt ? { yt_options: ytOptions } : {}) };
+    ...(yt ? { yt_options: ytOptions } : {}),
+    ...(sh ? { channels_options: channelsOptions } : {}) };
 }
 async function addPublish(opts = {}) {
   if (PUB_SUBMITTING) return;
@@ -455,6 +573,14 @@ async function addPublish(opts = {}) {
         pubFilesClear(); pubCoverClear();
         $("pub-title").value = ""; $("pub-desc").value = ""; $("pub-topics").value = ""; $("pub-when").value = "";
         if ($("pub-location")) $("pub-location").value = "";
+        if ($("pub-sh-collection")) $("pub-sh-collection").value = "";
+        if ($("pub-sh-link-type")) { $("pub-sh-link-type").value = "none"; $("pub-sh-link-type")._csSync?.(); }
+        if ($("pub-sh-link-target")) $("pub-sh-link-target").value = "";
+        if ($("pub-sh-miniapp-name")) $("pub-sh-miniapp-name").value = "";
+        if ($("pub-sh-activity")) $("pub-sh-activity").value = "";
+        if ($("pub-sh-mark-tag")) { $("pub-sh-mark-tag").value = ""; $("pub-sh-mark-tag")._csSync?.(); }
+        if ($("pub-sh-original")) { $("pub-sh-original").value = "0"; $("pub-sh-original")._csSync?.(); }
+        syncPublishPlatformFields();
         if ($("pub-tw-first-comment")) $("pub-tw-first-comment").value = "";
         if ($("pub-fb-first-comment")) $("pub-fb-first-comment").value = "";
         if ($("pub-yt-first-comment")) $("pub-yt-first-comment").value = "";
@@ -576,6 +702,8 @@ async function editPublish(id) {
   const value = await new Promise(res => {
     _uiResolve = res; _uiCancelVal = null;
     const curBili = task.bili_options || {};
+    const curSh = task.channels_options || {};
+    const curShPolicy = curSh.mount_strict === false ? "lenient" : (curSh.fallback_draft_on_mount_fail ? "fallback_draft" : "strict");
     _uiGetVal = () => ({
       account_id: +$("ep-account").value,
       title: $("ep-title").value.trim(),
@@ -597,6 +725,19 @@ async function editPublish(id) {
           copyright: +($("ep-bili-copyright")?.value || curBili.copyright || 1),
           source: ($("ep-bili-source")?.value ?? curBili.source ?? "").trim(),
           is_only_self: ($("ep-visibility")?.value || "public") === "private" ? 1 : 0,
+        },
+      } : {}),
+      ...(task.platform === "shipinhao" ? {
+        channels_options: {
+          collection_name: ($("ep-sh-collection")?.value || "").trim(),
+          link_type: $("ep-sh-link-type")?.value || "none",
+          link_target: ($("ep-sh-link-type")?.value || "none") === "none" ? "" : ($("ep-sh-link-target")?.value || "").trim(),
+          link_miniapp_name: ($("ep-sh-link-type")?.value || "none") === "miniapp" ? ($("ep-sh-miniapp-name")?.value || "").trim() : "",
+          activity_name: ($("ep-sh-activity")?.value || "").trim(),
+          declare_original: $("ep-sh-original")?.value === "1",
+          mark_tag: $("ep-sh-mark-tag")?.value || "",
+          mount_strict: ($("ep-sh-mount-policy")?.value || "strict") !== "lenient",
+          fallback_draft_on_mount_fail: ($("ep-sh-mount-policy")?.value || "strict") === "fallback_draft",
         },
       } : {}),
     });
@@ -648,8 +789,47 @@ async function editPublish(id) {
         <label class="field" for="ep-media-files">${task.media_count ? `替换媒体附件（当前已附 ${task.media_count} 个；留空则保持不变）` : "补充媒体附件（当前无附件，入队发布前请先上传）"}</label>
         <input type="file" id="ep-media-files" accept="${mediaAccept}" ${mediaMulti ? "multiple" : ""}>
       </div>
-      ${task.platform === "shipinhao" ? `<div><label class="field" for="ep-location">位置</label>
-        <input id="ep-location" value="${esc(task.location || "")}" placeholder="城市或地点名"></div>` : ""}
+      ${task.platform === "shipinhao" ? `<fieldset class="publish-permissions">
+        <legend>视频号合集、链接挂载与发布设置</legend>
+        <div class="publish-permission"><label class="field" for="ep-location">位置</label>
+          <input id="ep-location" value="${esc(task.location || "")}" placeholder="城市或地点名"></div>
+        <div class="publish-permission"><label class="field" for="ep-sh-collection">添加到合集</label>
+          <input id="ep-sh-collection" list="pub-sh-collection-list" maxlength="60" value="${esc(curSh.collection_name || "")}" placeholder="填写账号已有合集名"></div>
+        <div class="publish-permission"><label class="field" for="ep-sh-link-type">链接挂载</label>
+          <select id="ep-sh-link-type">
+            <option value="none">不挂载链接</option>
+            <option value="native_drama">视频号剧集</option>
+            <option value="mini_drama">小程序短剧</option>
+            <option value="miniapp">小程序</option>
+            <option value="finder_drama">付费合集·剧集</option>
+            <option value="course">付费合集·课程</option>
+            <option value="mp_article">公众号文章</option>
+            <option value="red_envelope">红包封面</option>
+          </select></div>
+        <div class="publish-permission" id="ep-sh-link-target-wrap"><label class="field" for="ep-sh-link-target">挂载目标名称 / 链接</label>
+          <input id="ep-sh-link-target" maxlength="500" value="${esc(curSh.link_target || "")}" placeholder="剧集/短剧/小程序名或文章链接"></div>
+        <div class="publish-permission" id="ep-sh-miniapp-wrap"><label class="field" for="ep-sh-miniapp-name">小程序名称（可选）</label>
+          <input id="ep-sh-miniapp-name" maxlength="80" value="${esc(curSh.link_miniapp_name || "")}" placeholder="辅助定位绑定小程序"></div>
+        <div class="publish-permission"><label class="field" for="ep-sh-activity">参与活动</label>
+          <input id="ep-sh-activity" maxlength="80" value="${esc(curSh.activity_name || "")}" placeholder="活动名（可选）"></div>
+        <div class="publish-permission"><label class="field" for="ep-sh-mark-tag">视频标注</label>
+          <select id="ep-sh-mark-tag">
+            <option value="">默认不设置</option>
+            <option value="无需标注">无需标注</option>
+            <option value="含AI生成内容">含AI生成内容</option>
+            <option value="内容为虚构剧情，仅供娱乐">内容为虚构剧情，仅供娱乐</option>
+            <option value="个人观点，仅供参考">个人观点，仅供参考</option>
+            <option value="内容包含营销广告">内容包含营销广告</option>
+          </select></div>
+        <div class="publish-permission"><label class="field" for="ep-sh-original">声明原创</label>
+          <select id="ep-sh-original"><option value="0">不声明</option><option value="1">勾选声明原创</option></select></div>
+        <div class="publish-permission"><label class="field" for="ep-sh-mount-policy">挂载失败策略</label>
+          <select id="ep-sh-mount-policy">
+            <option value="strict">严格拦截（推荐）</option>
+            <option value="fallback_draft">失败自动转草稿</option>
+            <option value="lenient">宽松继续发表</option>
+          </select></div>
+      </fieldset>` : ""}
       ${showVisOpts ? `<fieldset class="publish-permissions">
         <legend>互动与权限</legend>
         <div class="publish-permission"><label class="field" for="ep-visibility">谁可以看</label>
@@ -689,6 +869,19 @@ async function editPublish(id) {
     if ($("ep-tk-duet")) $("ep-tk-duet").value = task.allow_duet === false ? "0" : "1";
     if ($("ep-tk-stitch")) $("ep-tk-stitch").value = task.allow_stitch === false ? "0" : "1";
     if ($("ep-bili-copyright")) $("ep-bili-copyright").value = String(curBili.copyright || 1);
+    if ($("ep-sh-link-type")) {
+      $("ep-sh-link-type").value = curSh.link_type || "none";
+      const syncEpSh = () => {
+        const lt = $("ep-sh-link-type")?.value || "none";
+        if ($("ep-sh-link-target-wrap")) $("ep-sh-link-target-wrap").style.display = lt === "none" ? "none" : "";
+        if ($("ep-sh-miniapp-wrap")) $("ep-sh-miniapp-wrap").style.display = lt === "miniapp" ? "" : "none";
+      };
+      $("ep-sh-link-type").addEventListener("change", syncEpSh);
+      syncEpSh();
+    }
+    if ($("ep-sh-mark-tag")) $("ep-sh-mark-tag").value = curSh.mark_tag || "";
+    if ($("ep-sh-original")) $("ep-sh-original").value = curSh.declare_original ? "1" : "0";
+    if ($("ep-sh-mount-policy")) $("ep-sh-mount-policy").value = curShPolicy;
     const epCoverInput = $("ep-cover-file");
     const epCoverImg = $("ep-cover-img");
     const epCoverName = $("ep-cover-name");
@@ -714,7 +907,7 @@ async function editPublish(id) {
         epCoverClear.style.display = "none";
       });
     }
-    ["ep-account", "ep-action", "ep-save-mode", "ep-visibility", "ep-allowsave", "ep-tk-comment", "ep-tk-duet", "ep-tk-stitch", "ep-bili-copyright"].forEach(key => { const el = $(key); if (el) enhanceSelect(el); });
+    ["ep-account", "ep-action", "ep-save-mode", "ep-visibility", "ep-allowsave", "ep-tk-comment", "ep-tk-duet", "ep-tk-stitch", "ep-bili-copyright", "ep-sh-link-type", "ep-sh-mark-tag", "ep-sh-original", "ep-sh-mount-policy"].forEach(key => { const el = $(key); if (el) enhanceSelect(el); });
     enhanceDateTime($("ep-when"));
     _uiOpen(isLocalDraft ? "编辑本地草稿" : "编辑发布任务", `当前已附 ${task.media_count || 0} 个媒体文件。可调整文案、自定义封面、草稿/发布模式与附件。`, {
       okText: "保存修改", wide: true, icon: "i-send",
@@ -826,6 +1019,23 @@ function renderPublishRows() {
       const coverSrc = esc(t.cover_url || `/api/publish/${t.id}/cover`);
       metaBadges.push(`<img class="pub-cover-thumb" src="${coverSrc}" alt="自定义封面" title="点击预览自定义封面" onclick="openPubCoverPreview(${t.id}, ${jsArg(t.title || '自定义封面')})">`);
       metaBadges.push(`<span class="pub-badge-mini cover" title="${esc(t.cover_name || '已设置自定义封面')}">自定义封面</span>`);
+    }
+    if (t.platform === "shipinhao" && t.channels_options) {
+      const ch = t.channels_options;
+      if (ch.collection_name) {
+        metaBadges.push(`<span class="pub-badge-mini mount" title="视频号合集：${esc(ch.collection_name)}">合集 · ${esc(ch.collection_name.slice(0, 14))}</span>`);
+      }
+      if (ch.link_type && ch.link_type !== "none") {
+        const lm = CHANNELS_LINK_META[ch.link_type] || { label: ch.link_type };
+        const shortTarget = ch.link_target ? ` · ${ch.link_target.slice(0, 14)}` : "";
+        metaBadges.push(`<span class="pub-badge-mini mount" title="${esc(lm.label + (ch.link_target ? '：' + ch.link_target : ''))}">${esc(lm.label + shortTarget)}</span>`);
+      }
+      if (ch.declare_original) {
+        metaBadges.push(`<span class="pub-badge-mini" title="勾选视频号声明原创">原创</span>`);
+      }
+      if (ch.mark_tag) {
+        metaBadges.push(`<span class="pub-badge-mini" title="视频标注：${esc(ch.mark_tag)}">${esc(ch.mark_tag.slice(0, 10))}</span>`);
+      }
     }
     const mediaCell = isLocalDraft && !(t.media_count || 0) && t.platform !== "twitter" && t.platform !== "facebook"
       ? `<span class="mut">未选素材（草稿）</span>`
@@ -1270,6 +1480,14 @@ async function openRepost(id, target) {
   // 抖音发布设置(可见性 / 保存权限)仅目标为抖音时显示
   if ($("rp-dy-opts")) $("rp-dy-opts").style.display = isDy ? "flex" : "none";
   if (isDy) { if ($("rp-visibility")) $("rp-visibility").value = "public"; if ($("rp-allowsave")) $("rp-allowsave").value = "1"; }
+  // 视频号转发合集/链接挂载设置
+  if ($("rp-sh-opts")) $("rp-sh-opts").style.display = isChannels ? "grid" : "none";
+  if (isChannels) {
+    if ($("rp-sh-collection")) $("rp-sh-collection").value = "";
+    if ($("rp-sh-link-type")) { $("rp-sh-link-type").value = "none"; $("rp-sh-link-type")._csSync?.(); }
+    if ($("rp-sh-link-target")) $("rp-sh-link-target").value = "";
+    syncRepostChannelsFields();
+  }
   renderRepostThumbs(id);   // 异步拉媒体缩略图,不阻塞弹窗
   $("rp-submit").disabled = false;
   if ($("rp-save-draft")) $("rp-save-draft").disabled = false;
@@ -1381,6 +1599,7 @@ async function submitRepost(opts = {}) {
   $("rp-msg").textContent = rpCoverFile ? "上传自定义封面…" : "提交中…";
   $("rp-msg").focus({ preventScroll: true });
   const publishAction = $("rp-action")?.value === "draft" ? "draft" : "publish";
+  const rpShLinkType = REPOST_TARGET === "shipinhao" ? ($("rp-sh-link-type")?.value || "none") : "none";
   const body = {
     account_id: accId,
     title: $("rp-title").value.trim(),
@@ -1393,6 +1612,15 @@ async function submitRepost(opts = {}) {
     cover_path: "",
     publish_action: publishAction,
     save_as_draft: saveAsDraft,
+    ...(REPOST_TARGET === "shipinhao" ? {
+      channels_options: {
+        collection_name: ($("rp-sh-collection")?.value || "").trim(),
+        link_type: rpShLinkType,
+        link_target: rpShLinkType === "none" ? "" : ($("rp-sh-link-target")?.value || "").trim(),
+        mount_strict: true,
+        fallback_draft_on_mount_fail: false,
+      },
+    } : {}),
   };
   const pname = REPOST_TARGET === "douyin" ? "抖音"
     : REPOST_TARGET === "shipinhao" ? "视频号"

@@ -69,6 +69,8 @@ class PublishJobMixin:
                              target_platform: str = "xhs",
                              title: Optional[str] = None, desc: Optional[str] = None,
                              topics: Optional[str] = None,
+                             location: str = "",
+                             channels_options: Optional[dict] = None,
                              cover_path: str = "",
                              publish_action: str = "publish",
                              save_as_draft: bool = False,
@@ -139,16 +141,19 @@ class PublishJobMixin:
             eff_action = "draft" if str(publish_action or "publish").strip().lower() == "draft" else "publish"
             yt_opts = {"thumbnail_path": eff_cover} if (target_platform == "youtube" and eff_cover) else {}
             bili_opts = {"cover": eff_cover} if (target_platform == "bilibili" and eff_cover) else {}
+            ch_opts = dict(channels_options or {}) if target_platform == "shipinhao" else {}
             task = PublishTask(
                 platform=target_platform, account_id=account_id,
                 media_type="video" if rec.media_type == "video" else "images",
                 title=t_title, desc=t_desc, topics=t_topics,
+                location=(location or "").strip()[:60] if target_platform == "shipinhao" else "",
                 cover_path=eff_cover,
                 publish_action=eff_action,
                 status="draft" if save_as_draft else "pending",
                 visibility=visibility, allow_save=allow_save,
                 bili_options_json=json.dumps(bili_opts, ensure_ascii=False),
                 yt_options_json=json.dumps(yt_opts, ensure_ascii=False),
+                channels_options_json=json.dumps(ch_opts, ensure_ascii=False),
                 media_json=json.dumps(files),
                 scheduled_at=scheduled_at,
                 source_platform=rec.platform, source_content_id=rec.id,
@@ -586,6 +591,7 @@ class PublishJobMixin:
             tw_options = _loads(getattr(t, "tw_options_json", "{}") or "{}")
             fb_options = _loads(getattr(t, "fb_options_json", "{}") or "{}")
             yt_options = _loads(getattr(t, "yt_options_json", "{}") or "{}")
+            channels_options = _loads(getattr(t, "channels_options_json", "{}") or "{}")
             location = getattr(t, "location", "") or ""
             cover_path = str(getattr(t, "cover_path", "") or "").strip()
             if not cover_path and platform == "youtube" and isinstance(yt_options, dict):
@@ -640,7 +646,8 @@ class PublishJobMixin:
                 task_id, "shipinhao", publish_channels,
                 self.browser, identity, state, media_type, title, desc, files,
                 topics=topics, headed=True, location=location,
-                cover_path=cover_path, save_as_draft=save_to_platform_draft)
+                cover_path=cover_path, save_as_draft=save_to_platform_draft,
+                channels_options=channels_options)
 
         if platform == "douyin":
             # 抖音浏览器发布:登录态在该账号持久 profile 里

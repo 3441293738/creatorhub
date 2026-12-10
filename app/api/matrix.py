@@ -50,6 +50,7 @@ from app.models import (
     RemixProject,
     ShareDownloadRecord,
 )
+from app.platforms.channels.options import validate_channels_options
 from app.platforms.douyin.open_cli import read_account_cli_meta
 from app.platforms.rednote import has_web_session as rednote_has_web_session, weighted_truncate
 from app.platforms.xhs import has_creator_cookies
@@ -2557,6 +2558,8 @@ class MatrixPublishOverrideIn(BaseModel):
     tw_options: dict[str, Any] = PydanticField(default_factory=dict)
     fb_options: dict[str, Any] = PydanticField(default_factory=dict)
     yt_options: dict[str, Any] = PydanticField(default_factory=dict)
+    channels_options: dict[str, Any] = PydanticField(default_factory=dict)
+    location: str | None = None
 
 
 class MatrixBatchPublishIn(BaseModel):
@@ -2635,6 +2638,22 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
                 eff_vis = "public"
             bili_opts = dict((ov.bili_options if ov else {}) or {})
             yt_opts = dict((ov.yt_options if ov else {}) or {})
+            channels_opts: dict[str, Any] = {}
+            eff_location = (ov.location if (ov and ov.location is not None) else body.location or "").strip()[:60]
+            if acc.platform == "shipinhao":
+                channels_opts, ch_err = validate_channels_options(
+                    (ov.channels_options if ov else {}) or {},
+                    media_type=body.media_type,
+                    allow_incomplete_for_draft=save_as_draft,
+                )
+                if ch_err:
+                    skipped.append({
+                        "account_id": aid,
+                        "account_name": _account_display_name(acc, aid),
+                        "platform": acc.platform,
+                        "reason": ch_err,
+                    })
+                    continue
             acc_cov_ov = (body.account_cover_overrides.get(aid) or "").strip()
             raw_cover = (
                 acc_cov_ov
@@ -2701,7 +2720,7 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
                 title=norm_title,
                 desc=eff_desc,
                 topics=eff_topics,
-                location=(body.location or "").strip()[:60],
+                location=eff_location,
                 cover_path=eff_cover,
                 publish_action=publish_action,
                 status="draft" if save_as_draft else "pending",
@@ -2712,6 +2731,7 @@ async def create_matrix_batch_publish(body: MatrixBatchPublishIn):
                 tw_options_json=json.dumps((ov.tw_options if ov else {}) or {}, ensure_ascii=False),
                 fb_options_json=json.dumps((ov.fb_options if ov else {}) or {}, ensure_ascii=False),
                 yt_options_json=json.dumps(yt_opts, ensure_ascii=False),
+                channels_options_json=json.dumps(channels_opts, ensure_ascii=False),
                 scheduled_at=sched_time,
                 scheduled_at_is_utc=True,
                 source_platform=body.source_platform or "",

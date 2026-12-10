@@ -3498,6 +3498,18 @@
   .mx-pub-side h4 { margin:0; font-size:14px; }
   .mx-pf-overrides { display:grid; gap:10px; }
   .mx-pf-ov-box { display:grid; gap:6px; padding:9px; border-radius:9px; background:var(--surface); border:1px solid var(--line-soft); }
+  .mx-sh-opts { display:grid; gap:7px; margin-top:4px; padding-top:8px; border-top:1px dashed var(--line-soft); }
+  .mx-sh-opts-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .mx-sh-opts label { display:block; font-size:11px; color:var(--mut); margin-bottom:3px; }
+  .mx-sh-opts select, .mx-sh-opts input { width:100%; font-size:12px; min-height:30px; padding:4px 8px; }
+  .sh-meta-bar { display:grid; gap:6px; font-size:12px; }
+  .sh-chip-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+  .sh-chip {
+    display:inline-flex; align-items:center; gap:4px; padding:2px 9px; border-radius:999px;
+    border:1px solid var(--line); background:var(--surface); color:var(--fg); font-size:11.5px;
+    cursor:pointer; min-height:24px; transition:border-color .14s, background-color .14s, color .14s;
+  }
+  .sh-chip:hover { border-color:var(--acc); color:var(--acc); background:var(--acc-soft); }
   .mx-pf-ov-head { display:flex; align-items:center; justify-content:space-between; font-size:11.5px; }
   .mx-cap-cnt { color:var(--mut); font-family:var(--mono); }
   .mx-cap-cnt.warn { color:var(--danger); font-weight:700; }
@@ -4479,6 +4491,7 @@
   .pub-badge-mini { display:inline-flex; align-items:center; gap:4px; padding:1px 6px; border-radius:999px; font-size:11px; line-height:1.45; border:1px solid var(--line); background:var(--surface-2); color:var(--mut); white-space:nowrap; }
   .pub-badge-mini.draft { border-color:color-mix(in srgb,var(--warn) 42%,transparent); background:color-mix(in srgb,var(--warn) 14%,transparent); color:var(--warn); }
   .pub-badge-mini.cover { border-color:var(--acc-ring); background:var(--acc-soft); color:var(--acc); }
+  .pub-badge-mini.mount { border-color:color-mix(in srgb,var(--ok, #16a34a) 42%,transparent); background:color-mix(in srgb,var(--ok, #16a34a) 12%,transparent); color:var(--ok, #16a34a); }
   .pub-cover-thumb { width:26px; height:26px; border-radius:5px; object-fit:cover; border:1px solid var(--line); cursor:pointer; vertical-align:middle; transition:transform .14s var(--ease), border-color .14s var(--ease); }
   .pub-cover-thumb:hover { transform:scale(1.1); border-color:var(--acc); }
   .ep-cover-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 10px; border:1px solid var(--line); border-radius:var(--r-sm); background:var(--bg); }

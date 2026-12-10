@@ -18,6 +18,7 @@ from app import runtime as app_runtime
 from app.db import get_session
 from app.models import DouyinAccount, PublishTask
 from app.platforms.bilibili import VIDEO_MANAGE_URL as BILI_MANAGE_URL
+from app.platforms.channels.options import normalize_channels_options, validate_channels_options
 from app.platforms.facebook import validate_facebook_publish_files
 from app.platforms.kuaishou import MANAGE_URL as KS_MANAGE_URL
 from app.platforms.rednote import weighted_truncate
@@ -78,6 +79,7 @@ class PublishIn(BaseModel):
     tw_options: dict[str, Any] = PydanticField(default_factory=dict)    # Twitter 发布扩展参数(reply_permission/first_comment/long_text 等)
     fb_options: dict[str, Any] = PydanticField(default_factory=dict)    # Facebook 发布扩展参数(target_type/page_id/group_url/privacy/first_comment 等)
     yt_options: dict[str, Any] = PydanticField(default_factory=dict)    # YouTube Studio 发布扩展参数(channel_name/post_kind/visibility/made_for_kids/tags/playlists/thumbnail_path/premiere/first_comment 等)
+    channels_options: dict[str, Any] = PydanticField(default_factory=dict)  # 视频号发布扩展参数(合集/剧集/小程序/公众号链接/活动/原创/视频标注等)
     scheduled_at: str | None = None       # ISO 带偏移；无偏移按账号时区，空=尽快发
 
 
@@ -102,6 +104,7 @@ class PublishUpdate(BaseModel):
     tw_options: dict[str, Any] | None = None
     fb_options: dict[str, Any] | None = None
     yt_options: dict[str, Any] | None = None
+    channels_options: dict[str, Any] | None = None
     scheduled_at: str | None = None
 
 
@@ -205,6 +208,15 @@ def _publish_dict(t: PublishTask) -> dict:
         yt_opts = json.loads(getattr(t, "yt_options_json", "{}") or "{}")
     except Exception:
         yt_opts = {}
+    try:
+        raw_channels_opts = json.loads(getattr(t, "channels_options_json", "{}") or "{}")
+    except Exception:
+        raw_channels_opts = {}
+    channels_opts = (
+        normalize_channels_options(raw_channels_opts)
+        if t.platform == "shipinhao"
+        else (raw_channels_opts if isinstance(raw_channels_opts, dict) else {})
+    )
     cover_path = str(getattr(t, "cover_path", "") or "").strip()
     if not cover_path and t.platform == "youtube" and isinstance(yt_opts, dict):
         cover_path = str(yt_opts.get("thumbnail_path") or "").strip()
@@ -232,6 +244,7 @@ def _publish_dict(t: PublishTask) -> dict:
         "tw_options": tw_opts if isinstance(tw_opts, dict) else {},
         "fb_options": fb_opts if isinstance(fb_opts, dict) else {},
         "yt_options": yt_opts if isinstance(yt_opts, dict) else {},
+        "channels_options": channels_opts if isinstance(channels_opts, dict) else {},
         "error": t.error, "live_stage": app_runtime.engine.get_publish_stage(t.id) if (app_runtime.engine and hasattr(app_runtime.engine, "get_publish_stage")) else "",
         "media_count": len(json.loads(t.media_json or "[]")),
         "source_platform": t.source_platform, "source_content_id": t.source_content_id,
@@ -353,6 +366,15 @@ async def add_publish(body: PublishIn, request: Request = None):
             save_as_draft = bool(body.save_as_draft)
             bili_opts = dict(body.bili_options or {})
             yt_opts = dict(body.yt_options or {})
+            channels_opts: dict[str, Any] = {}
+            if acc.platform == "shipinhao":
+                channels_opts, ch_err = validate_channels_options(
+                    body.channels_options,
+                    media_type=body.media_type,
+                    allow_incomplete_for_draft=save_as_draft,
+                )
+                if ch_err:
+                    raise HTTPException(422, ch_err)
             cover_path = _resolve_task_cover_path(
                 acc.platform, body.cover_path, bili_opts, yt_opts
             )
@@ -409,6 +431,7 @@ async def add_publish(body: PublishIn, request: Request = None):
                 tw_options_json=json.dumps(body.tw_options or {}, ensure_ascii=False),
                 fb_options_json=json.dumps(body.fb_options or {}, ensure_ascii=False),
                 yt_options_json=json.dumps(yt_opts, ensure_ascii=False),
+                channels_options_json=json.dumps(channels_opts, ensure_ascii=False),
                 media_json=json.dumps(paths),
                 scheduled_at=metadata_service._parse_when(body.scheduled_at, acc.timezone_id),
             )
@@ -479,6 +502,31 @@ async def update_publish(tid: int, body: PublishUpdate):
             t.fb_options_json = json.dumps(body.fb_options, ensure_ascii=False)
         if body.yt_options is not None:
             t.yt_options_json = json.dumps(body.yt_options, ensure_ascii=False)
+        if body.channels_options is not None:
+            if t.platform == "shipinhao":
+                want_draft_flag = bool(body.keep_draft) if body.keep_draft is not None else False
+                norm_ch, ch_err = validate_channels_options(
+                    body.channels_options,
+                    media_type=t.media_type,
+                    allow_incomplete_for_draft=want_draft_flag,
+                )
+                if ch_err:
+                    raise HTTPException(422, ch_err)
+                t.channels_options_json = json.dumps(norm_ch, ensure_ascii=False)
+            else:
+                t.channels_options_json = json.dumps(body.channels_options, ensure_ascii=False)
+        elif t.platform == "shipinhao" and not (bool(body.keep_draft) if body.keep_draft is not None else False):
+            try:
+                cur_ch = json.loads(getattr(t, "channels_options_json", "{}") or "{}")
+            except Exception:
+                cur_ch = {}
+            _, ch_err = validate_channels_options(
+                cur_ch,
+                media_type=t.media_type,
+                allow_incomplete_for_draft=False,
+            )
+            if ch_err:
+                raise HTTPException(422, ch_err)
         if "cover_path" in body.model_fields_set:
             new_cover = _validate_cover_path(body.cover_path)
             t.cover_path = new_cover
@@ -574,6 +622,18 @@ async def enqueue_publish_draft(tid: int):
             desc=t.desc,
             allow_empty_for_draft=False,
         )
+        if t.platform == "shipinhao":
+            try:
+                cur_ch = json.loads(getattr(t, "channels_options_json", "{}") or "{}")
+            except Exception:
+                cur_ch = {}
+            _, ch_err = validate_channels_options(
+                cur_ch,
+                media_type=t.media_type,
+                allow_incomplete_for_draft=False,
+            )
+            if ch_err:
+                raise HTTPException(422, ch_err)
         t.status = "pending"
         t.error = ""
         t.blocked_reason = ""
@@ -608,6 +668,18 @@ async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bo
                     desc=t.desc,
                     allow_empty_for_draft=False,
                 )
+                if t.platform == "shipinhao":
+                    try:
+                        cur_ch = json.loads(getattr(t, "channels_options_json", "{}") or "{}")
+                    except Exception:
+                        cur_ch = {}
+                    _, ch_err = validate_channels_options(
+                        cur_ch,
+                        media_type=t.media_type,
+                        allow_incomplete_for_draft=False,
+                    )
+                    if ch_err:
+                        raise HTTPException(422, ch_err)
             except HTTPException as exc:
                 return {"ok": False, "error": f"草稿内容未完善：{exc.detail}"}
             t.status = "pending"

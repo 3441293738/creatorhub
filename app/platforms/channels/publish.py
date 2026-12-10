@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from pathlib import Path
-from typing import Awaitable, Callable, List, Tuple
+from typing import Any, Awaitable, Callable, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from ...browser.human_interaction import (
@@ -29,6 +30,7 @@ from .._upload_wait import (
     attach_upload_activity_monitor,
     format_media_size,
 )
+from .options import CHANNELS_LINK_TYPES, normalize_channels_options
 
 log = logging.getLogger("creatorhub.channels")
 
@@ -174,19 +176,971 @@ DRAFT_URL = "https://channels.weixin.qq.com/platform/post/draft"
 
 # ── 位置 POI(可选;选择器需真号校准,任何一步失败都跳过、不阻塞发布)──
 _POI_TRIGGER = [
+    '.post-position-wrap .position-display',
     'text=不显示位置', '[class*="position"]', '[class*="location"]',
     '.location-display', '.position-select',
 ]
 _POI_INPUT = [
+    '.post-position-wrap input[placeholder*="搜索"]',
     'input[placeholder*="搜索位置"]', 'input[placeholder*="搜索地点"]',
     'input[placeholder*="位置"]', '[class*="position"] input',
     '[class*="location"] input',
 ]
 _POI_RESULT = [
+    '.post-position-wrap .option-item',
     '[class*="position"] [class*="item"]', '[class*="location"] [class*="item"]',
     '[class*="poi"] [class*="item"]', '[class*="position"] li',
     '.dropdown-item', '[class*="option"]',
 ]
+
+# ── 首页跳发表页按钮（冷启动访问 /platform/post/create 可能先落到 /platform 首页）──
+_CREATE_VIDEO_BTN = [
+    'button.weui-desktop-btn_primary:has-text("发表视频")',
+    'button:has-text("发表视频")',
+    '.weui-desktop-btn:has-text("发表视频")',
+]
+
+
+def _norm_label(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").replace("\u3000", " ")).strip().casefold()
+
+
+async def _is_box_visible(loc) -> bool:
+    try:
+        if not await loc.is_visible():
+            return False
+        box = await loc.bounding_box()
+        return bool(box and box.get("width", 0) > 1 and box.get("height", 0) > 1)
+    except Exception:
+        return False
+
+
+async def _find_visible_in_frames(page, selectors, *, max_check: int = 12):
+    """在主页面与子 frame 中查找第一个真正可见（非隐藏/非零宽高）的定位器。"""
+    for frame in page.frames:
+        for sel in selectors:
+            try:
+                loc = frame.locator(sel)
+                cnt = min(await loc.count(), max_check)
+                for idx in range(cnt):
+                    cand = loc.nth(idx)
+                    if await _is_box_visible(cand):
+                        return cand, frame
+            except Exception:
+                continue
+    return None, None
+
+
+async def _find_channels_link_form_item(page):
+    """定位「链接」所在的 .form-item.post-with-link（排除同 class 的背景音乐控件）。"""
+    for frame in page.frames:
+        try:
+            items = frame.locator('.form-item.post-with-link')
+            cnt = min(await items.count(), 8)
+            for idx in range(cnt):
+                item = items.nth(idx)
+                if not await _is_box_visible(item):
+                    continue
+                try:
+                    lbl = (await item.locator('.label').first.inner_text() or "").strip()
+                except Exception:
+                    lbl = ""
+                if lbl == "链接" or ("链接" in lbl and "音乐" not in lbl and "原创" not in lbl):
+                    if await item.locator('.post-link-wrap').count() > 0:
+                        return item, frame
+        except Exception:
+            continue
+    return None, None
+
+
+async def _find_visible_component_dialog(page):
+    """查找视频号当前真正打开的组件/短剧/小程序选择弹窗（跳过隐藏克隆 .weui-desktop-dialog__wrp）。"""
+    dialog_sels = (
+        '.add-commodity-dialog .weui-desktop-dialog__wrp:not([style*="display: none"]) .weui-desktop-dialog',
+        '.weui-desktop-dialog__wrp:not([style*="display: none"]) .weui-desktop-dialog',
+        '.add-commodity-dialog',
+        'div.weui-desktop-dialog',
+    )
+    for frame in page.frames:
+        for sel in dialog_sels:
+            try:
+                loc = frame.locator(sel)
+                cnt = min(await loc.count(), 10)
+            except Exception:
+                continue
+            for idx in range(cnt - 1, -1, -1):
+                cand = loc.nth(idx)
+                if not await _is_box_visible(cand):
+                    continue
+                try:
+                    has_marker = (
+                        await cand.locator(
+                            '.drama-table-wrap, .mini-app-path-config, .component-dialog-tip, '
+                            'input[placeholder*="搜索内容"], input[placeholder*="短剧名称"], '
+                            'input[placeholder*="搜索服务名称"], .dialog-body .list'
+                        ).count() > 0
+                    )
+                    if has_marker:
+                        return cand, frame
+                except Exception:
+                    continue
+    return None, None
+
+
+async def _close_active_component_dialog(page) -> None:
+    dlg, _ = await _find_visible_component_dialog(page)
+    if dlg is None:
+        return
+    for sel in (
+        '.weui-desktop-dialog__close-btn',
+        'button:has-text("取消")',
+        'button:has-text("关闭")',
+    ):
+        try:
+            btn = dlg.locator(sel).first
+            if await btn.count() and await _is_box_visible(btn):
+                await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=page, timeout=2000)
+                await human_wait(page, 350)
+                return
+        except Exception:
+            continue
+    try:
+        await page.keyboard.press("Escape")
+        await human_wait(page, 350)
+    except Exception:
+        pass
+
+
+async def _apply_channels_collection(page, collection_name: str, on_stage=None) -> str:
+    """选择视频号「添加到合集」中的指定合集并校验回显；成功返回空串，失败返回原因。"""
+    target = str(collection_name or "").strip()
+    if not target:
+        return ""
+    await _notify_stage(on_stage, f"正在关联视频号合集「{target}」…")
+    wrap, frame = await _find_visible_in_frames(page, ('.post-album-wrap',))
+    if wrap is None or frame is None:
+        return "发布页未找到「添加到合集」控件（请确认该账号已开启合集功能且处于视频发布页）"
+
+    display = wrap.locator('.post-album-display').first
+    if not (await display.count() and await _is_box_visible(display)):
+        return "发布页「添加到合集」控件当前不可见"
+    try:
+        cur_txt = (await display.inner_text() or "").strip()
+        if cur_txt and "选择合集" not in cur_txt and _norm_label(cur_txt) == _norm_label(target):
+            return ""
+    except Exception:
+        pass
+
+    try:
+        await display.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    await DEFAULT_HUMAN_ENGINE.click_locator(display, page=page, timeout=4000)
+    await human_wait(page, 700)
+
+    # 等待下拉列表加载完毕
+    filter_wrap = wrap.locator('.filter-wrap').first
+    for _ in range(15):
+        if await _is_box_visible(filter_wrap):
+            loading = filter_wrap.locator('.loading').first
+            if not (await loading.count() and await _is_box_visible(loading)):
+                break
+        await human_wait(page, 350)
+    if not await _is_box_visible(filter_wrap):
+        return "未能展开视频号「添加到合集」下拉列表"
+
+    target_norm = _norm_label(target)
+    seen_names: list[str] = []
+    matched_item = None
+
+    # 支持翻页滚动（最多滚动 8 次）
+    list_wrap = filter_wrap.locator('.option-list-wrap, .common-option-list-wrap').first
+    for scroll_round in range(8):
+        items = filter_wrap.locator('.option-item')
+        cnt = min(await items.count(), 120)
+        exact_ci = None
+        for idx in range(cnt):
+            cand = items.nth(idx)
+            try:
+                name_el = cand.locator('.name').first
+                raw_name = (
+                    (await name_el.inner_text())
+                    if await name_el.count()
+                    else (await cand.inner_text())
+                )
+                name_clean = str(raw_name or "").strip()
+                if not name_clean:
+                    continue
+                if name_clean not in seen_names:
+                    seen_names.append(name_clean)
+                if name_clean == target:
+                    matched_item = cand
+                    break
+                if exact_ci is None and _norm_label(name_clean) == target_norm:
+                    exact_ci = cand
+            except Exception:
+                continue
+        if matched_item is not None:
+            break
+        if exact_ci is not None:
+            matched_item = exact_ci
+            break
+        if scroll_round < 7 and await list_wrap.count():
+            try:
+                moved = await list_wrap.evaluate(
+                    """(el) => {
+                        const prev = el.scrollTop;
+                        el.scrollTop = el.scrollTop + Math.max(180, el.clientHeight);
+                        return el.scrollTop > prev;
+                    }"""
+                )
+                if not moved:
+                    break
+                await human_wait(page, 600)
+            except Exception:
+                break
+
+    if matched_item is None:
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        avail = "、".join(seen_names[:6]) if seen_names else "暂无合集"
+        return f"未在当前账号合集中找到「{target}」（当前已有合集：{avail}）"
+
+    try:
+        await matched_item.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    await DEFAULT_HUMAN_ENGINE.click_locator(matched_item, page=page, timeout=4000)
+    await human_wait(page, 650)
+
+    # 回显校验
+    try:
+        after_txt = (await display.inner_text() or "").strip()
+    except Exception:
+        after_txt = ""
+    if not after_txt or "选择合集" in after_txt or target_norm not in _norm_label(after_txt):
+        return f"已点击合集「{target}」，但界面回显异常（当前显示：{after_txt or '空'}）"
+    log.info("[channels_publish] 已关联视频号合集: %s", after_txt)
+    return ""
+
+
+async def _select_drama_in_dialog(page, dialog, link_target: str, menu_text: str) -> str:
+    """在 DramaOnSale 弹窗（视频号剧集 / 小程序短剧）中搜索并精准点击可用剧目。"""
+    target = str(link_target or "").strip()
+    target_norm = _norm_label(target)
+
+    # 定位搜索框并输入剧名
+    search_inp = None
+    for sel in (
+        '.search-wrap input',
+        'input[placeholder*="搜索内容"]',
+        'input[placeholder*="短剧名称"]',
+        'input[placeholder*="搜索"]',
+    ):
+        cand = dialog.locator(sel).first
+        if await cand.count() and await _is_box_visible(cand):
+            search_inp = cand
+            break
+    if search_inp is None:
+        return f"已打开「{menu_text}」选择弹窗，但未找到搜索输入框"
+
+    await DEFAULT_HUMAN_ENGINE.type_text(search_inp, target, page=page, clear=True, timeout=4000)
+    await human_wait(page, 1100)  # 等待防抖请求发出
+
+    # 等待加载动画结束（最多 ~12s）
+    for _ in range(24):
+        loading = dialog.locator('.primary-loading, .ant-spin-spinning').first
+        if not (await loading.count() and await _is_box_visible(loading)):
+            break
+        await human_wait(page, 500)
+    await human_wait(page, 400)
+
+    # 检查空结果提示
+    empty_el = dialog.locator('.non-text').first
+    if await empty_el.count() and await _is_box_visible(empty_el):
+        empty_msg = (await empty_el.inner_text() or "").strip()
+        return f"在「{menu_text}」中未搜到「{target}」（{empty_msg or '无匹配结果'}）"
+
+    # 收集真正可见的表格行（过滤 AntD 固定列隐藏克隆行）
+    rows = dialog.locator('.drama-table-wrap tr.drama-row, .drama-table-wrap tr.drama-row--disabled, .drama-table-wrap tbody tr')
+    cnt = min(await rows.count(), 60)
+    exact_usable = []
+    exact_disabled_reasons: list[str] = []
+    partial_usable: list[tuple[str, Any]] = []
+    seen_titles: set[str] = set()
+
+    for idx in range(cnt):
+        row = rows.nth(idx)
+        if not await _is_box_visible(row):
+            continue
+        title_el = row.locator('.drama-title').first
+        if not (await title_el.count() and await _is_box_visible(title_el)):
+            continue
+        raw_title = str(await title_el.inner_text() or "").strip()
+        if not raw_title:
+            continue
+        norm_title = _norm_label(raw_title)
+        row_cls = str(await row.get_attribute("class") or "")
+        is_disabled = "drama-row--disabled" in row_cls
+        reason_el = row.locator('.drama-unusable_reason').first
+        unusable_reason = ""
+        if await reason_el.count() and await _is_box_visible(reason_el):
+            unusable_reason = str(await reason_el.inner_text() or "").strip()
+            is_disabled = True
+
+        click_target = row.locator('.drama-info-cell').first
+        if not (await click_target.count() and await _is_box_visible(click_target)):
+            click_target = title_el
+
+        dedup_key = f"{norm_title}|{'dis' if is_disabled else 'ok'}"
+        if dedup_key in seen_titles:
+            continue
+        seen_titles.add(dedup_key)
+
+        if norm_title == target_norm:
+            if is_disabled:
+                exact_disabled_reasons.append(unusable_reason or "当前状态不可挂载")
+            else:
+                exact_usable.append((raw_title, click_target))
+        elif not is_disabled and (
+            target_norm in norm_title
+            or (len(norm_title) >= 4 and norm_title in target_norm)
+        ):
+            partial_usable.append((raw_title, click_target))
+
+    chosen_title = ""
+    chosen_el = None
+    if exact_usable:
+        chosen_title, chosen_el = exact_usable[0]
+    elif exact_disabled_reasons:
+        return f"在「{menu_text}」找到「{target}」，但当前不可挂载：{exact_disabled_reasons[0]}"
+    elif len(partial_usable) == 1:
+        chosen_title, chosen_el = partial_usable[0]
+    elif len(partial_usable) > 1:
+        names = "、".join(t for t, _ in partial_usable[:5])
+        return f"「{target}」匹配到多部{menu_text}（{names}），为防止挂错限流已中止，请填写精确全名"
+    else:
+        return f"在「{menu_text}」中未找到可用剧目「{target}」（请核对剧名或确认该账号已有挂载授权）"
+
+    try:
+        await chosen_el.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    await DEFAULT_HUMAN_ENGINE.click_locator(chosen_el, page=page, timeout=4000)
+    await human_wait(page, 900)
+
+    # 兼容需要显式点底部「添加」按钮的弹窗形态
+    still_open, _ = await _find_visible_component_dialog(page)
+    if still_open is not None:
+        add_btn = still_open.locator('.dialog-footer button:has-text("添加"), .dialog-footer button:has-text("确定")').first
+        if await add_btn.count() and await _is_box_visible(add_btn):
+            try:
+                if await add_btn.is_enabled():
+                    await DEFAULT_HUMAN_ENGINE.click_locator(add_btn, page=page, timeout=3500)
+                    await human_wait(page, 700)
+            except Exception:
+                pass
+    log.info("[channels_publish] 已在「%s」弹窗点击剧目: %s", menu_text, chosen_title)
+    return ""
+
+
+async def _select_paid_list_in_dialog(page, dialog, link_target: str, menu_text: str) -> str:
+    """在 CourseDialog / FinderDramaDialog 弹窗中按名称选择付费合集·课程或剧集。"""
+    target = str(link_target or "").strip()
+    target_norm = _norm_label(target)
+
+    for page_idx in range(5):
+        for _ in range(20):
+            loading = dialog.locator('.primary-loading').first
+            if not (await loading.count() and await _is_box_visible(loading)):
+                break
+            await human_wait(page, 400)
+
+        items = dialog.locator('.dialog-body .list .item')
+        cnt = min(await items.count(), 50)
+        partial: list[tuple[str, Any]] = []
+        for idx in range(cnt):
+            cand = items.nth(idx)
+            if not await _is_box_visible(cand):
+                continue
+            title_el = cand.locator('.title').first
+            raw_title = str((await title_el.inner_text()) if await title_el.count() else (await cand.inner_text()) or "").strip()
+            if not raw_title:
+                continue
+            norm_title = _norm_label(raw_title)
+            if norm_title == target_norm:
+                await DEFAULT_HUMAN_ENGINE.click_locator(cand, page=page, timeout=4000)
+                await human_wait(page, 800)
+                return ""
+            if target_norm in norm_title:
+                partial.append((raw_title, cand))
+
+        if len(partial) == 1:
+            await DEFAULT_HUMAN_ENGINE.click_locator(partial[0][1], page=page, timeout=4000)
+            await human_wait(page, 800)
+            return ""
+        if len(partial) > 1:
+            names = "、".join(t for t, _ in partial[:5])
+            return f"「{target}」匹配到多个{menu_text}（{names}），请填写更精确名称"
+
+        next_btn = dialog.locator('.dialog-footer .weui-desktop-pagination__nav .weui-desktop-btn_mini:last-child, .dialog-footer button:has-text("下一页")').first
+        if page_idx < 4 and await next_btn.count() and await _is_box_visible(next_btn):
+            cls = str(await next_btn.get_attribute("class") or "").lower()
+            dis = await next_btn.get_attribute("disabled")
+            if dis is None and "disabled" not in cls:
+                await DEFAULT_HUMAN_ENGINE.click_locator(next_btn, page=page, timeout=3000)
+                await human_wait(page, 700)
+                continue
+        break
+
+    return f"未在「{menu_text}」列表中找到「{target}」（仅可选择已上架的付费合集）"
+
+
+async def _select_miniapp_in_dialog(
+    page, dialog, link_target: str, link_miniapp_name: str = ""
+) -> str:
+    """在 MiniAppPathConfig 弹窗中选择已绑定的小程序服务路径并点确定。"""
+    target = str(link_target or "").strip()
+    target_norm = _norm_label(target)
+    app_hint = str(link_miniapp_name or "").strip()
+    app_hint_norm = _norm_label(app_hint)
+
+    cfg_root = dialog.locator('.mini-app-path-config').first
+    if not (await cfg_root.count() and await _is_box_visible(cfg_root)):
+        cfg_root = dialog
+
+    async def _wait_no_loading():
+        for _ in range(20):
+            loading = cfg_root.locator('.primary-loading').first
+            if not (await loading.count() and await _is_box_visible(loading)):
+                break
+            await human_wait(page, 400)
+
+    await _wait_no_loading()
+
+    async def _match_path_items(scope, *, filter_app: bool = False):
+        items = scope.locator('.path-item')
+        cnt = min(await items.count(), 60)
+        exact_hits = []
+        partial_hits = []
+        for idx in range(cnt):
+            cand = items.nth(idx)
+            if not await _is_box_visible(cand):
+                continue
+            full_txt = str(await cand.inner_text() or "").strip()
+            if not full_txt:
+                continue
+            if filter_app and app_hint_norm:
+                app_el = cand.locator('.miniapp-name').first
+                app_txt = str(await app_el.inner_text() or "").strip() if await app_el.count() else ""
+                if app_hint_norm not in _norm_label(app_txt or full_txt):
+                    continue
+            name_el = cand.locator('.path-name').first
+            path_name = str(await name_el.inner_text() or "").strip() if await name_el.count() else ""
+            sub_vals = []
+            subs = cand.locator('.path-sub__value')
+            for s_idx in range(min(await subs.count(), 6)):
+                try:
+                    sub_vals.append(str(await subs.nth(s_idx).inner_text() or "").strip())
+                except Exception:
+                    continue
+            fields = [path_name, *sub_vals]
+            label = path_name or (sub_vals[1] if len(sub_vals) > 1 else full_txt[:40])
+            if any(_norm_label(f) == target_norm for f in fields if f):
+                exact_hits.append((label, cand))
+            elif target_norm in _norm_label(full_txt):
+                partial_hits.append((label, cand))
+        return exact_hits, partial_hits
+
+    chosen_item = None
+    # 1) 若指定了小程序名称，优先在左侧勾选对应小程序再于右侧路径列表匹配
+    if app_hint_norm:
+        apps = cfg_root.locator('.left-panel .app-item')
+        for idx in range(min(await apps.count(), 50)):
+            app_el = apps.nth(idx)
+            if not await _is_box_visible(app_el):
+                continue
+            aname = str(await app_el.locator('.app-name').first.inner_text() or "").strip()
+            if app_hint_norm == _norm_label(aname) or app_hint_norm in _norm_label(aname):
+                await DEFAULT_HUMAN_ENGINE.click_locator(app_el, page=page, timeout=3500)
+                await human_wait(page, 700)
+                await _wait_no_loading()
+                right = cfg_root.locator('.right-panel').first
+                ex, pa = await _match_path_items(right, filter_app=False)
+                if ex:
+                    chosen_item = ex[0][1]
+                elif len(pa) == 1:
+                    chosen_item = pa[0][1]
+                elif len(pa) > 1:
+                    names = "、".join(t for t, _ in pa[:5])
+                    return f"小程序「{aname}」下「{target}」匹配到多个服务路径（{names}），请填写更精确的服务名/备注/路径"
+                break
+
+    # 2) 使用顶部搜索框检索（支持按服务名称、链接、备注跨小程序搜索）
+    if chosen_item is None:
+        search_inp = cfg_root.locator('.search-inner input, input[placeholder*="搜索服务名称"]').first
+        if await search_inp.count() and await _is_box_visible(search_inp):
+            await DEFAULT_HUMAN_ENGINE.type_text(search_inp, target, page=page, clear=True, timeout=4000)
+            search_btn = cfg_root.locator('.search-icon').first
+            if await search_btn.count() and await _is_box_visible(search_btn):
+                try:
+                    await DEFAULT_HUMAN_ENGINE.click_locator(search_btn, page=page, timeout=2500)
+                except Exception:
+                    pass
+            await human_wait(page, 1000)
+            await _wait_no_loading()
+            panel = cfg_root.locator('.search-panel').first
+            if await panel.count() and await _is_box_visible(panel):
+                ex, pa = await _match_path_items(panel, filter_app=bool(app_hint_norm))
+                if ex:
+                    chosen_item = ex[0][1]
+                elif len(pa) == 1:
+                    chosen_item = pa[0][1]
+                elif len(pa) > 1:
+                    names = "、".join(t for t, _ in pa[:5])
+                    return f"小程序服务路径「{target}」匹配到多项（{names}），请补充「小程序名称」或填写精确服务路径/备注"
+
+    if chosen_item is None:
+        hint_part = f"（小程序：{app_hint}）" if app_hint else ""
+        return f"未找到匹配的小程序服务路径「{target}」{hint_part}，请先在视频号助手「小程序服务配置」中绑定对应路径"
+
+    await chosen_item.scroll_into_view_if_needed(timeout=2000)
+    await DEFAULT_HUMAN_ENGINE.click_locator(chosen_item, page=page, timeout=3500)
+    await human_wait(page, 450)
+
+    confirm_btn = cfg_root.locator('.dialog-footer button:has-text("确定")').first
+    if not (await confirm_btn.count() and await _is_box_visible(confirm_btn)):
+        return "已选中目标小程序路径，但未找到弹窗「确定」按钮"
+    if not await confirm_btn.is_enabled():
+        return "已点击目标小程序路径，但「确定」按钮仍不可用"
+    await DEFAULT_HUMAN_ENGINE.click_locator(confirm_btn, page=page, timeout=3500)
+    await human_wait(page, 800)
+    return ""
+
+
+async def _apply_channels_link(
+    page,
+    link_type: str,
+    link_target: str,
+    *,
+    link_miniapp_name: str = "",
+    on_stage=None,
+) -> str:
+    """挂载视频号「链接」（视频号剧集 / 小程序短剧 / 小程序 / 付费合集 / 公众号文章 / 红包封面）。"""
+    if not link_type or link_type == "none":
+        return ""
+    meta = CHANNELS_LINK_TYPES.get(link_type)
+    if not meta or not meta.get("menu_text"):
+        return f"不支持的视频号链接类型: {link_type}"
+    menu_text = str(meta["menu_text"])
+    target = str(link_target or "").strip()
+    if not target:
+        return f"视频号挂载「{menu_text}」缺少目标名称或链接"
+
+    await _notify_stage(on_stage, f"正在挂载视频号「{menu_text}」…")
+    link_item, _frame = await _find_channels_link_form_item(page)
+    if link_item is None:
+        return "发布页未找到「链接」挂载控件（请确认处于视频号发布表单页）"
+
+    display = link_item.locator('.post-link-wrap .link-display-wrap').first
+    if not (await display.count() and await _is_box_visible(display)):
+        return "发布页「链接」下拉触发区不可见"
+    try:
+        await display.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    await DEFAULT_HUMAN_ENGINE.click_locator(display, page=page, timeout=4000)
+    await human_wait(page, 600)
+
+    opts_box = link_item.locator('.post-link-wrap .link-list-options').first
+    if not (await opts_box.count() and await _is_box_visible(opts_box)):
+        return "未能展开视频号「链接」类型下拉菜单"
+
+    option_els = opts_box.locator('.link-option-item')
+    opt_cnt = min(await option_els.count(), 30)
+    available_names: list[str] = []
+    matched_opt = None
+    disabled_tip = ""
+    for idx in range(opt_cnt):
+        cand = option_els.nth(idx)
+        if not await _is_box_visible(cand):
+            continue
+        title_span = cand.locator('.title-wrap span').first
+        opt_name = str(
+            (await title_span.inner_text()) if await title_span.count() else (await cand.inner_text()) or ""
+        ).strip()
+        if not opt_name:
+            continue
+        available_names.append(opt_name)
+        if opt_name == menu_text or _norm_label(opt_name) == _norm_label(menu_text):
+            matched_opt = cand
+            cls = str(await cand.get_attribute("class") or "")
+            if "disable-cursor" in cls:
+                tip_el = cand.locator('.disable-text').last
+                disabled_tip = str(await tip_el.inner_text() or "").strip() if await tip_el.count() else "当前不可用"
+            break
+
+    if matched_opt is None:
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        avail_str = "、".join(available_names) if available_names else "无可用项"
+        return (
+            f"当前视频号账号未开放「{menu_text}」挂载入口"
+            f"（当前账号仅可见：{avail_str}；请确认账号资质与授权）"
+        )
+    if disabled_tip:
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        return f"视频号「{menu_text}」当前不可挂载：{disabled_tip}"
+
+    await DEFAULT_HUMAN_ENGINE.click_locator(matched_opt, page=page, timeout=4000)
+    await human_wait(page, 700)
+
+    kind = meta["kind"]
+    if kind == "http_url":
+        inp = link_item.locator('.link-input-wrap input').first
+        for _ in range(10):
+            if await inp.count() and await _is_box_visible(inp):
+                break
+            await human_wait(page, 300)
+        if not (await inp.count() and await _is_box_visible(inp)):
+            return f"已选择「{menu_text}」，但未出现链接输入框"
+        await DEFAULT_HUMAN_ENGINE.type_text(inp, target, page=page, clear=True, timeout=4000)
+        await human_wait(page, 1400)
+        # 等待链接解析完成
+        for _ in range(16):
+            parsing = link_item.locator('.link-input-wrap .loading').first
+            if not (await parsing.count() and await _is_box_visible(parsing)):
+                break
+            await human_wait(page, 500)
+        err_el = link_item.locator('.link-input-wrap .error-link').first
+        if await err_el.count() and await _is_box_visible(err_el):
+            err_msg = str(await err_el.inner_text() or "").strip()
+            if err_msg:
+                return f"视频号「{menu_text}」链接校验失败：{err_msg}"
+        try:
+            val_now = str(await inp.input_value() or "").strip()
+        except Exception:
+            val_now = ""
+        if target not in val_now:
+            return f"视频号「{menu_text}」链接填写未生效"
+        log.info("[channels_publish] 已挂载视频号%s链接", menu_text)
+        return ""
+
+    # 组件弹窗类型（视频号剧集 / 小程序短剧 / 小程序 / 付费合集）
+    dialog, _ = await _find_visible_component_dialog(page)
+    if dialog is None:
+        choose_btn = link_item.locator('.post-component-choose-wrap').first
+        for _ in range(10):
+            if await choose_btn.count() and await _is_box_visible(choose_btn):
+                break
+            await human_wait(page, 300)
+        if not (await choose_btn.count() and await _is_box_visible(choose_btn)):
+            return f"已选择「{menu_text}」，但未出现组件选择入口"
+        await DEFAULT_HUMAN_ENGINE.click_locator(choose_btn, page=page, timeout=4000)
+        for _ in range(20):
+            await human_wait(page, 400)
+            dialog, _ = await _find_visible_component_dialog(page)
+            if dialog is not None:
+                break
+    if dialog is None:
+        return f"已点击「{menu_text}」选择入口，但未打开关联弹窗"
+
+    try:
+        if kind == "drama":
+            sel_err = await _select_drama_in_dialog(page, dialog, target, menu_text)
+        elif kind == "paid_list":
+            sel_err = await _select_paid_list_in_dialog(page, dialog, target, menu_text)
+        elif kind == "miniapp":
+            sel_err = await _select_miniapp_in_dialog(
+                page, dialog, target, link_miniapp_name=link_miniapp_name
+            )
+        else:
+            sel_err = f"未实现的链接组件类型: {kind}"
+        if sel_err:
+            await _close_active_component_dialog(page)
+            return sel_err
+    except Exception as exc:
+        await _close_active_component_dialog(page)
+        return f"选择视频号「{menu_text}」异常: {exc!r}"
+
+    # 等待弹窗关闭并校验主表单回显
+    for _ in range(12):
+        still_open, _ = await _find_visible_component_dialog(page)
+        if still_open is None:
+            break
+        await human_wait(page, 350)
+    still_open, _ = await _find_visible_component_dialog(page)
+    if still_open is not None:
+        await _close_active_component_dialog(page)
+        return f"已点击「{menu_text}」目标项，但弹窗未关闭，请检查是否挂载成功"
+
+    echo_el = link_item.locator('.post-component-choose-wrap .choose-content .name').first
+    echo_txt = ""
+    if await echo_el.count() and await _is_box_visible(echo_el):
+        echo_txt = str(await echo_el.inner_text() or "").strip()
+    if not echo_txt:
+        return f"已选择「{menu_text}」，但表单未回显已关联名称，无法确认挂载成功"
+    log.info("[channels_publish] 已挂载视频号「%s」: %s", menu_text, echo_txt)
+    return ""
+
+
+async def _apply_channels_activity(page, activity_name: str, on_stage=None) -> str:
+    """关联视频号「活动」并校验回显；成功返回空串，失败返回原因。"""
+    target = str(activity_name or "").strip()
+    if not target:
+        return ""
+    await _notify_stage(on_stage, f"正在关联视频号活动「{target}」…")
+    wrap, frame = await _find_visible_in_frames(page, ('.post-activity-wrap',))
+    if wrap is None or frame is None:
+        return "发布页未找到「活动」选择控件"
+    display = wrap.locator('.activity-display').first
+    if not (await display.count() and await _is_box_visible(display)):
+        return "发布页「活动」控件当前不可见"
+    try:
+        await display.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    await DEFAULT_HUMAN_ENGINE.click_locator(display, page=page, timeout=4000)
+    await human_wait(page, 600)
+
+    inp = wrap.locator('input[placeholder*="搜索活动"], .search-input input').first
+    if not (await inp.count() and await _is_box_visible(inp)):
+        return "已展开「活动」下拉，但未找到搜索输入框"
+    await DEFAULT_HUMAN_ENGINE.type_text(inp, target, page=page, clear=True, timeout=4000)
+    await human_wait(page, 1200)
+    for _ in range(16):
+        loading = wrap.locator('.search-loading').first
+        if not (await loading.count() and await _is_box_visible(loading)):
+            break
+        await human_wait(page, 400)
+
+    target_norm = _norm_label(target)
+    items = wrap.locator('.common-option-list-wrap .option-item')
+    cnt = min(await items.count(), 40)
+    exact_hit = None
+    partial_hits = []
+    for idx in range(cnt):
+        cand = items.nth(idx)
+        if not await _is_box_visible(cand):
+            continue
+        name_el = cand.locator('.name').first
+        raw_name = str((await name_el.inner_text()) if await name_el.count() else (await cand.inner_text()) or "").strip()
+        if not raw_name or raw_name == "不参与活动":
+            continue
+        norm_name = _norm_label(raw_name)
+        if norm_name == target_norm:
+            exact_hit = cand
+            break
+        if target_norm in norm_name:
+            partial_hits.append((raw_name, cand))
+
+    chosen = exact_hit or (partial_hits[0][1] if len(partial_hits) == 1 else None)
+    if chosen is None:
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        if len(partial_hits) > 1:
+            names = "、".join(t for t, _ in partial_hits[:5])
+            return f"活动「{target}」匹配到多项（{names}），请填写更精确的活动名"
+        return f"未搜索到视频号活动「{target}」"
+
+    await DEFAULT_HUMAN_ENGINE.click_locator(chosen, page=page, timeout=4000)
+    await human_wait(page, 600)
+    echo_el = wrap.locator('.activity-display .activity-name').first
+    echo_txt = str(await echo_el.inner_text() or "").strip() if await echo_el.count() else ""
+    if not echo_txt:
+        return f"已点击活动「{target}」，但界面未回显已选活动"
+    log.info("[channels_publish] 已关联视频号活动: %s", echo_txt)
+    return ""
+
+
+async def _apply_channels_original(page, on_stage=None) -> str:
+    """勾选视频号「声明原创」并确认条款弹窗；成功返回空串，失败返回原因。"""
+    await _notify_stage(on_stage, "正在勾选视频号「声明原创」…")
+    box, frame = await _find_visible_in_frames(page, ('.declare-original-checkbox',))
+    if box is None or frame is None:
+        return "当前视频号账号或当前作品未显示「声明原创」选项"
+
+    try:
+        if await box.locator('.ant-checkbox-checked, input:checked').count() > 0:
+            return ""
+        if await box.locator('.ant-checkbox-disabled, input[disabled]').count() > 0:
+            reason = str(await box.inner_text() or "").strip()
+            return f"当前作品不可声明原创：{reason or '选项已禁用'}"
+    except Exception:
+        pass
+
+    try:
+        await box.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    await DEFAULT_HUMAN_ENGINE.click_locator(box, page=page, timeout=4000)
+    await human_wait(page, 900)
+
+    # 若弹出原创声明须知/条款确认窗，勾选协议并点「声明原创」
+    dlg = None
+    for fr in page.frames:
+        for sel in (
+            '.declare-original-dialog',
+            '.weui-desktop-dialog__wrp:not([style*="display: none"]) .weui-desktop-dialog',
+            'div.weui-desktop-dialog',
+        ):
+            loc = fr.locator(sel)
+            for idx in range(min(await loc.count(), 8) - 1, -1, -1):
+                cand = loc.nth(idx)
+                if not await _is_box_visible(cand):
+                    continue
+                txt = str(await cand.inner_text() or "")
+                if "原创声明" in txt or "原创权益" in txt or "使用条款" in txt:
+                    dlg = cand
+                    break
+            if dlg is not None:
+                break
+        if dlg is not None:
+            break
+
+    if dlg is not None:
+        for proto_sel in ('.protocol-text', '.dialog-checkbox', 'input[type="checkbox"]'):
+            proto = dlg.locator(proto_sel).first
+            if await proto.count() and await _is_box_visible(proto):
+                try:
+                    if await dlg.locator('.ant-checkbox-checked, input:checked').count() == 0:
+                        await DEFAULT_HUMAN_ENGINE.click_locator(proto, page=page, timeout=3000)
+                        await human_wait(page, 400)
+                except Exception:
+                    pass
+                break
+        confirm = dlg.locator('button.weui-desktop-btn_primary:has-text("声明原创"), button:has-text("声明原创")').first
+        if not (await confirm.count() and await _is_box_visible(confirm)):
+            return "已打开原创声明条款弹窗，但未找到确认按钮"
+        await DEFAULT_HUMAN_ENGINE.click_locator(confirm, page=page, timeout=3500)
+        await human_wait(page, 700)
+
+    if await box.locator('.ant-checkbox-checked, input:checked').count() == 0:
+        return "未能确认「声明原创」勾选状态"
+    log.info("[channels_publish] 已勾选视频号声明原创")
+    return ""
+
+
+async def _apply_channels_mark_tag(page, mark_tag: str, on_stage=None) -> str:
+    """设置视频号「视频标注」（如含AI生成内容、虚构剧情等）并校验回显。"""
+    target = str(mark_tag or "").strip()
+    if not target:
+        return ""
+    await _notify_stage(on_stage, f"正在设置视频标注「{target}」…")
+    select_box, frame = await _find_visible_in_frames(
+        page, ('.post-with-mark-tag .mark-tag-select',)
+    )
+    if select_box is None or frame is None:
+        return "发布页未找到「视频标注」控件"
+
+    try:
+        await select_box.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    await DEFAULT_HUMAN_ENGINE.click_locator(select_box, page=page, timeout=4000)
+    await human_wait(page, 600)
+
+    opts_box = select_box.locator('.mark-tag-options').first
+    if not (await opts_box.count() and await _is_box_visible(opts_box)):
+        return "未能展开「视频标注」下拉选项"
+
+    target_norm = _norm_label(target)
+    options = opts_box.locator('.mark-tag-option')
+    matched = None
+    for idx in range(min(await options.count(), 20)):
+        cand = options.nth(idx)
+        if not await _is_box_visible(cand):
+            continue
+        main_el = cand.locator('.option-main').first
+        txt = str((await main_el.inner_text()) if await main_el.count() else (await cand.inner_text()) or "").strip()
+        if _norm_label(txt) == target_norm:
+            matched = cand
+            break
+    if matched is None:
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        return f"未在视频标注列表中找到「{target}」"
+
+    await DEFAULT_HUMAN_ENGINE.click_locator(matched, page=page, timeout=4000)
+    await human_wait(page, 600)
+    val_el = select_box.locator('.select-display .select-value').first
+    echo_txt = str(await val_el.inner_text() or "").strip() if await val_el.count() else ""
+    if _norm_label(echo_txt) != target_norm:
+        return f"已选择视频标注「{target}」，但回显异常（当前显示：{echo_txt or '空'}）"
+    log.info("[channels_publish] 已设置视频号视频标注: %s", echo_txt)
+    return ""
+
+
+async def _apply_channels_options(
+    page,
+    opts: dict[str, Any],
+    *,
+    media_type: str,
+    on_stage=None,
+) -> list[str]:
+    """按顺序应用视频号合集、链接挂载、活动、原创声明与视频标注，返回失败原因列表。"""
+    errors: list[str] = []
+    collection_name = str(opts.get("collection_name") or "").strip()
+    link_type = str(opts.get("link_type") or "none").strip()
+    link_target = str(opts.get("link_target") or "").strip()
+    link_miniapp_name = str(opts.get("link_miniapp_name") or "").strip()
+    activity_name = str(opts.get("activity_name") or "").strip()
+    declare_original = bool(opts.get("declare_original"))
+    mark_tag = str(opts.get("mark_tag") or "").strip()
+
+    if collection_name:
+        err = await _apply_channels_collection(page, collection_name, on_stage=on_stage)
+        if err:
+            errors.append(err)
+            if opts.get("mount_strict", True):
+                return errors
+
+    if link_type != "none" and link_target:
+        err = await _apply_channels_link(
+            page,
+            link_type,
+            link_target,
+            link_miniapp_name=link_miniapp_name,
+            on_stage=on_stage,
+        )
+        if err:
+            errors.append(err)
+            if opts.get("mount_strict", True):
+                return errors
+
+    if activity_name:
+        err = await _apply_channels_activity(page, activity_name, on_stage=on_stage)
+        if err:
+            errors.append(err)
+            if opts.get("mount_strict", True):
+                return errors
+
+    if declare_original and media_type == "video":
+        err = await _apply_channels_original(page, on_stage=on_stage)
+        if err:
+            errors.append(err)
+            if opts.get("mount_strict", True):
+                return errors
+
+    if mark_tag and media_type == "video":
+        err = await _apply_channels_mark_tag(page, mark_tag, on_stage=on_stage)
+        if err:
+            errors.append(err)
+            if opts.get("mount_strict", True):
+                return errors
+
+    return errors
 
 
 async def _fill_first(page, selectors, text, timeout=2500) -> bool:
@@ -911,15 +1865,19 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
                            upload_timeout_seconds: int = DEFAULT_UPLOAD_TIMEOUT_SECONDS,
                            location: str = "",
                            cover_path: str = "", save_as_draft: bool = False,
+                           channels_options: Optional[dict[str, Any]] = None,
                            on_submit: Callable[[], object | Awaitable[object]] | None = None,
                            on_stage: Callable[[str], object | Awaitable[object]] | None = None,
                            ) -> Tuple[bool, str, str]:
-    """发布一条视频号作品（支持自定义视频封面与保存草稿）。返回 (ok, result_url, error)。
+    """发布一条视频号作品（支持自定义视频封面、合集/剧集/小程序/公众号链接挂载、活动/原创/标注与保存草稿）。
+    返回 (ok, result_url, error)。
     location:可选,视频号位置 POI(best-effort,设不上不影响发布)。
+    channels_options:可选,视频号扩展挂载配置(默认严格模式 mount_strict=True,挂载失败阻止裸发)。
     storage_state_json 仅校验用,实际登录态在该账号持久 profile 里。"""
     files = [str(Path(p)) for p in media_paths if p and Path(p).exists()]
     if not files:
         return False, "", "没有可用的本地媒体文件(路径不存在)"
+    ch_opts = normalize_channels_options(channels_options)
     short_title = (title or "").strip()[:16]
     tags = [t.strip().lstrip("#") for t in (topics or "").split(",") if t.strip()]
     # 视频号正文:描述 + 话题(标题另填短标题框)
@@ -930,6 +1888,8 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
     page = await ctx.new_page()
     ok, result_url, error = False, "", ""
     submitted = {"clicked": False}
+    submit_mode = {"save_as_draft": bool(save_as_draft)}
+    mount_fallback_err = ""
     channels_state = {
         "accepted": False,
         "export_id": "",
@@ -971,7 +1931,7 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             return
         if not submitted["clicked"] or method != "POST":
             return
-        if save_as_draft:
+        if submit_mode["save_as_draft"]:
             if not any(seg in path for seg in ("/post/post_draft", "/post/save_draft", "/post/draft")):
                 return
         elif "/cgi-bin/mmfinderassistant-bin/post/post_create" not in path:
@@ -997,12 +1957,16 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
 
     try:
         await _notify_stage(on_stage, "正在打开视频号助手发布页…")
-        # 视频号发布入口就是 create 页;图文/视频靠点左侧导航切换(finderNewLifeCreateg 会 302 回 create)
+        # 视频号发布入口就是 create 页;冷启动偶发先落到 /platform 首页,需自动点「发表视频」进入表单
         await page.goto(CREATE_URL_VIDEO, wait_until="domcontentloaded", timeout=40000)
         await human_wait(page, 4000)
         if ("login.html" in page.url or page.url.rstrip("/").endswith("/login")
                 or channels_state["logged_out"]):
             return False, "", f"logged_out:视频号助手未登录(落到 {page.url})"
+
+        if media_type != "images" and "/post/create" not in str(page.url or ""):
+            if await _click_in_frames(page, _CREATE_VIDEO_BTN, timeout=5000):
+                await human_wait(page, 3000)
 
         # 图文:点左侧「图文」→ 图文列表页 → 点「发表图文」→ 图文发布表单
         # (视频号 UI 在 micro/content iframe 里,按钮要跨 frame 点)
@@ -1085,10 +2049,41 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             if cover_err:
                 diag = await _collect_diag(page, "cover-failed")
                 return False, "", f"{cover_err}。DOM诊断: {diag}"
+
+        # 合集 / 链接挂载（剧集/小程序短剧/小程序/付费合集/公众号文章）/ 活动 / 原创 / 视频标注
+        mount_errs = await _apply_channels_options(
+            page, ch_opts, media_type=media_type, on_stage=on_stage
+        )
+        if mount_errs:
+            joined_err = "；".join(mount_errs)
+            if ch_opts.get("mount_strict", True):
+                if ch_opts.get("fallback_draft_on_mount_fail") and not submit_mode["save_as_draft"]:
+                    log.warning(
+                        "[channels_publish] 挂载失败将自动降级为保存草稿: %s", joined_err
+                    )
+                    mount_fallback_err = joined_err
+                    submit_mode["save_as_draft"] = True
+                    await _notify_stage(
+                        on_stage,
+                        f"挂载失败（{joined_err}），将自动改为保存到平台草稿箱…",
+                    )
+                else:
+                    diag = await _collect_diag(page, "mount-failed")
+                    return (
+                        False,
+                        "",
+                        f"视频号挂载失败，已阻止发表：{joined_err}。DOM诊断: {diag}",
+                    )
+            else:
+                log.warning(
+                    "[channels_publish] 挂载存在失败项(宽松模式继续提交): %s", joined_err
+                )
+
         await _dismiss_original_intercept(page)
         await human_wait(page, 800)
 
-        action_label = "保存草稿" if save_as_draft else "发表"
+        eff_draft = submit_mode["save_as_draft"]
+        action_label = "保存草稿" if eff_draft else "发表"
         await _notify_stage(on_stage, f"正在准备点击「{action_label}」…")
         pub = None
         btn_tracker = UploadProgressTracker(max(120, min(eff_upload_timeout, 600)))
@@ -1098,7 +2093,7 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             if err_kw:
                 diag = await _collect_diag(page, "upload-err")
                 return False, "", f"视频号媒体校验/上传失败({err_kw})。DOM诊断: {diag}"
-            pub, _pf = await _find_enabled_publish_button(page, save_as_draft=save_as_draft)
+            pub, _pf = await _find_enabled_publish_button(page, save_as_draft=eff_draft)
             if pub is not None:
                 break
             prog_txt = await _first_text_in_frames(page, _PROGRESS_TEXT_SEL)
@@ -1111,7 +2106,7 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
                 break
             await human_wait(page, 1000)
         if pub is None:
-            diag = await _collect_diag(page, "no-draft-btn" if save_as_draft else "no-publish-btn")
+            diag = await _collect_diag(page, "no-draft-btn" if eff_draft else "no-publish-btn")
             extra = f"，最后状态：{btn_tracker.last_label}" if btn_tracker.last_label else ""
             return False, "", (f"上传/填写已完成但等待 {int(round(btn_tracker.elapsed()))} 秒后仍未出现可用的「{action_label}」按钮(可能仍在转码或缺少必填项{extra})。DOM诊断: {diag}")
 
@@ -1126,13 +2121,13 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
         # 等成功:监听接口回执、跳到管理/草稿页或出现 toast；同时识别扫码/过脸/滑块验证
         poll_deadline = asyncio.get_running_loop().time() + max(1, int(timeout_seconds))
         verify_notified = False
-        ok_texts = _DRAFT_OK_TEXTS if save_as_draft else _OK_TEXTS
+        ok_texts = _DRAFT_OK_TEXTS if eff_draft else _OK_TEXTS
         while asyncio.get_running_loop().time() < poll_deadline:
             if channels_state["accepted"]:
                 ok = True
                 break
             url_l = str(page.url or "").lower()
-            if "postlist" in url_l or "/post/list" in url_l or (save_as_draft and "/post/draft" in url_l):
+            if "postlist" in url_l or "/post/list" in url_l or (eff_draft and "/post/draft" in url_l):
                 ok = True
                 break
             if await _any_text_in_frames(page, ok_texts):
@@ -1163,10 +2158,16 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
 
         if ok:
             current = str(page.url or "")
-            if save_as_draft:
+            if eff_draft:
                 result_url = current if "/post/draft" in current.lower() else DRAFT_URL
             else:
                 result_url = current if ("postlist" in current.lower() or "/post/list" in current.lower()) else MANAGE_URL
+            if mount_fallback_err:
+                ok = False
+                error = (
+                    f"视频号挂载失败（{mount_fallback_err}），已自动降级保存到视频号草稿箱，"
+                    f"请进草稿箱补挂后再手动发表"
+                )
         elif not error:
             diag = await _collect_diag(page, "no-success")
             hint = channels_state["verify_hint"] or "可能要求封面/实名/扫码或过脸验证"
