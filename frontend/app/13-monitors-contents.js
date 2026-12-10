@@ -809,7 +809,7 @@ function renderContentPager(meta) {
   CONTENT_TOTAL = total;
   CONTENT_PAGE_SIZE = pageSize;
   CONTENT_PAGE = page;
-  if ($("content-page-size")) $("content-page-size").value = String(pageSize);
+  if ($("content-page-size")) { $("content-page-size").value = String(pageSize); $("content-page-size")._csSync?.(); }
   if ($("content-page-input")) {
     $("content-page-input").value = String(page);
     $("content-page-input").max = String(pages);
@@ -820,7 +820,7 @@ function renderContentPager(meta) {
   if ($("content-prev")) $("content-prev").disabled = page <= 1;
   if ($("content-next")) $("content-next").disabled = page >= pages;
   if ($("content-last")) $("content-last").disabled = page >= pages;
-  pager.hidden = total <= pageSize;
+  pager.hidden = total === 0;
 }
 function contentPageCount() {
   return Math.max(1, Math.ceil(CONTENT_TOTAL / CONTENT_PAGE_SIZE));

@@ -9,6 +9,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func, or_
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -609,17 +610,58 @@ async def account_stats(account_id: int, days: int = 30):
 
 # ─────────── 本账号管理:作品评论(抖音直连分页 / 小红书客户端 / 快手拦截)───────────
 @router.get("/api/account-works/{work_id}/comments")
-async def list_work_comments(work_id: int, limit: int = 300):
+async def list_work_comments(work_id: int, limit: int = 300,
+                             q: str = "", reply_type: str = "",
+                             sort: str = "latest",
+                             paginate: bool = False, page: int = 1,
+                             page_size: int = 20):
+    limit = max(1, min(limit, 1000))
+    page = max(1, page)
+    page_size = max(1, min(page_size, 200))
     with get_session() as s:
         w = s.get(AccountWork, work_id)
         if not w:
             raise HTTPException(404, "作品不存在")
         item_id = w.item_id
-        rows = s.exec(select(CommentRecord).where(
+        stmt = select(CommentRecord).where(
             CommentRecord.watch_id == 0,
-            CommentRecord.aweme_id == item_id)
-            .order_by(CommentRecord.id.desc()).limit(limit)).all()
-        return [watch_records_service._comment_dict(c) for c in rows]
+            CommentRecord.aweme_id == item_id,
+        )
+        text_query = (q or "").strip()[:200]
+        if text_query:
+            stmt = stmt.where(or_(
+                CommentRecord.text.contains(text_query),
+                CommentRecord.user_nickname.contains(text_query),
+                CommentRecord.user_sec_uid.contains(text_query),
+                CommentRecord.ip_label.contains(text_query),
+            ))
+        if reply_type == "top":
+            stmt = stmt.where(func.coalesce(CommentRecord.reply_to, "") == "")
+        elif reply_type == "reply":
+            stmt = stmt.where(func.coalesce(CommentRecord.reply_to, "") != "")
+        if sort == "oldest":
+            ordering = (CommentRecord.create_time.asc(), CommentRecord.id.asc())
+        elif sort == "likes_desc":
+            ordering = (CommentRecord.like_count.desc(), CommentRecord.create_time.desc(), CommentRecord.id.desc())
+        else:
+            ordering = (CommentRecord.create_time.desc(), CommentRecord.id.desc())
+        if not paginate:
+            rows = s.exec(stmt.order_by(CommentRecord.id.desc()).limit(limit)).all()
+            return [watch_records_service._comment_dict(c) for c in rows]
+        total = int(s.exec(select(func.count()).select_from(stmt.subquery())).one() or 0)
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, pages)
+        rows = s.exec(
+            stmt.order_by(*ordering)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        return {
+            "items": [watch_records_service._comment_dict(c) for c in rows],
+            "total": total, "page": page, "page_size": page_size,
+            "pages": pages, "has_prev": page > 1, "has_next": page < pages,
+            "platform": w.platform,
+        }
 
 
 @router.post("/api/account-works/{work_id}/comments/sync")

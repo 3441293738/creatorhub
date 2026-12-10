@@ -710,6 +710,7 @@ async def list_comments(limit: int = 100, watch_id: int | None = None,
 
         total = int(s.exec(select(func.count()).select_from(stmt.subquery())).one())
         pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, pages)
         rows = s.exec(stmt.order_by(*ordering)
                       .offset((page - 1) * page_size)
                       .limit(page_size)).all()

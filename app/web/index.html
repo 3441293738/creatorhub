@@ -13011,7 +13011,7 @@
       </div>
       <div class="collection-kpis" aria-label="当前任务统计">
         <div class="collection-kpi"><b id="col-stat-content">0</b><span>已采作品</span></div>
-        <div class="collection-kpi"><b id="col-stat-comments">0</b><span>已采评论</span></div>
+        <button type="button" class="collection-kpi collection-kpi-action" id="col-stat-comments-btn" onclick="showCollectionComments(0)" title="点击查看当前任务全部已采评论" disabled><b id="col-stat-comments">0</b><span>已采评论 <small class="kpi-link-hint">查看全部 ›</small></span></button>
         <div class="collection-kpi"><b id="col-stat-errors">0</b><span>异常记录</span></div>
       </div>
       <div class="collection-error" id="collection-results-error" role="alert" style="display:none"></div>
@@ -13029,11 +13029,12 @@
           <option value="pending">等待下载</option>
         </select>
         <div class="toolbar-actions">
+          <button type="button" class="ghost sm" id="col-result-all-comments" onclick="showCollectionComments(0)" disabled><svg><use href="#i-msg"/></svg>全部评论</button>
           <button type="button" class="ghost sm" id="col-result-batch-dl" onclick="batchDownloadCurrentCollectionPage(this)" disabled><svg><use href="#i-download"/></svg>批量下载本页未下载</button>
         </div>
       </div>
       <div class="collection-result-grid" id="collection-content-list" aria-label="关键词采集作品结果" aria-live="polite"></div>
-      <div class="pager" id="collection-pager"></div>
+      <div class="pager rich-pager collection-works-pager" id="collection-pager" hidden></div>
     </div>
   </section>
 
@@ -16579,51 +16580,149 @@
 <!-- 作品评论(弹窗) -->
 <div id="collection-comments-modal" class="pv-overlay" style="display:none" role="dialog" aria-modal="true"
      aria-labelledby="collection-comments-title" onclick="if(event.target.id==='collection-comments-modal')hideCollectionComments()">
-  <div class="rp-box" style="width:min(94vw,620px);max-height:86vh;display:flex;flex-direction:column">
-    <button class="pv-close" onclick="hideCollectionComments()" aria-label="关闭"><svg><use href="#i-x"/></svg></button>
-    <h2 id="collection-comments-title">采集评论</h2>
-    <div class="collection-comment-filters">
-      <div>
-        <label class="field" for="collection-comments-scope">评论范围</label>
-        <select id="collection-comments-scope" onchange="scheduleCollectionCommentFilter()" aria-label="评论范围">
-          <option value="">全部作品</option>
-        </select>
+  <div class="rp-box cc-modal-box">
+    <div class="ui-modal-head cc-modal-head">
+      <div class="ui-modal-heading">
+        <span class="ui-modal-icon" aria-hidden="true"><svg><use href="#i-msg"/></svg></span>
+        <div class="cc-modal-title-wrap">
+          <div class="cc-modal-title-row">
+            <h2 id="collection-comments-title">采集评论</h2>
+            <span class="cc-platform-pill" id="collection-comments-platform" hidden></span>
+          </div>
+          <p class="cc-modal-sub" id="collection-comments-subtitle">支持全平台评论检索、排序、按用户去重与分批导出</p>
+        </div>
       </div>
-      <div>
-        <label class="field" for="collection-comments-q">评论关键词</label>
-        <input id="collection-comments-q" placeholder="搜索评论内容" oninput="scheduleCollectionCommentFilter()">
-      </div>
-      <div>
-        <label class="field" for="collection-comments-region">地区</label>
-        <input id="collection-comments-region" placeholder="如：广东" oninput="scheduleCollectionCommentFilter()">
-      </div>
-      <div>
-        <label class="field" for="collection-comments-secuid">用户 sec_uid</label>
-        <input id="collection-comments-secuid" placeholder="输入 sec_uid 片段" oninput="scheduleCollectionCommentFilter()">
-      </div>
-      <label class="switch-row" style="grid-column:1/-1"><input type="checkbox" id="collection-comments-dedupe" onchange="scheduleCollectionCommentFilter()"><span class="switch-copy"><b>按 sec_uid 去重</b><span>跨作品保留每位用户的最新评论</span></span></label>
-      <div class="collection-comment-filter-actions">
-        <span class="spacer"></span>
-        <button type="button" class="ghost sm" onclick="resetCollectionCommentFilters()"><svg><use href="#i-refresh"/></svg>重置</button>
-        <button type="button" class="ghost sm" onclick="exportFilteredCollectionComments(this)"><svg><use href="#i-download"/></svg>导出当前结果</button>
-      </div>
+      <button type="button" class="pv-close" onclick="hideCollectionComments()" aria-label="关闭"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <div class="mut" id="collection-comments-count" style="font-size:12px;margin:-6px 0 12px">—</div>
-    <div id="collection-comments-list" style="overflow:auto;flex:1;min-height:140px"></div>
-    <div id="collection-comments-pager" class="collection-comment-pager" hidden></div>
+
+    <div class="cc-modal-controls">
+      <div class="collection-comment-filters cc-filter-card">
+        <div class="cc-filter-row primary">
+          <div class="cc-filter-field">
+            <label class="field" for="collection-comments-scope">评论范围</label>
+            <select id="collection-comments-scope" onchange="scheduleCollectionCommentFilter(true)" aria-label="评论范围">
+              <option value="">全部作品</option>
+            </select>
+          </div>
+          <div class="cc-filter-field">
+            <label class="field" for="collection-comments-q">评论关键词</label>
+            <input id="collection-comments-q" type="search" placeholder="搜索评论内容关键词…" oninput="scheduleCollectionCommentFilter()">
+          </div>
+          <div class="cc-filter-field">
+            <label class="field" for="collection-comments-sort">排序方式</label>
+            <select id="collection-comments-sort" onchange="scheduleCollectionCommentFilter(true)" aria-label="评论排序方式">
+              <option value="latest">最新评论</option>
+              <option value="likes_desc">点赞最多</option>
+              <option value="oldest">最早评论</option>
+            </select>
+          </div>
+        </div>
+        <div class="cc-filter-row secondary">
+          <div class="cc-filter-field">
+            <label class="field" for="collection-comments-region">地区</label>
+            <input id="collection-comments-region" placeholder="如：广东" oninput="scheduleCollectionCommentFilter()">
+          </div>
+          <div class="cc-filter-field">
+            <label class="field" for="collection-comments-secuid" id="collection-comments-secuid-label">用户 ID / sec_uid</label>
+            <input id="collection-comments-secuid" placeholder="输入用户标识片段" oninput="scheduleCollectionCommentFilter()">
+          </div>
+          <div class="cc-filter-field">
+            <label class="field" for="collection-comments-reply-type">评论类型</label>
+            <select id="collection-comments-reply-type" onchange="scheduleCollectionCommentFilter(true)" aria-label="评论类型">
+              <option value="">全部评论</option>
+              <option value="top">仅主评论</option>
+              <option value="reply">仅回复</option>
+            </select>
+          </div>
+          <label class="cc-dedupe-pill" title="跨作品保留每位用户的最新评论">
+            <input type="checkbox" id="collection-comments-dedupe" onchange="scheduleCollectionCommentFilter(true)">
+            <span class="cc-dedupe-copy">
+              <b id="collection-comments-dedupe-label">按用户去重</b>
+              <span>保留最新评论</span>
+            </span>
+          </label>
+        </div>
+      </div>
+
+      <div class="cc-toolbar">
+        <div class="cc-toolbar-meta">
+          <span class="cc-count-badge" id="collection-comments-count" role="status" aria-live="polite">—</span>
+          <span class="cc-active-filters" id="collection-comments-active-badge" hidden></span>
+        </div>
+        <div class="collection-comment-filter-actions cc-toolbar-actions">
+          <button type="button" class="ghost sm" id="collection-comments-reset" onclick="resetCollectionCommentFilters()"><svg aria-hidden="true"><use href="#i-refresh"/></svg>重置</button>
+          <button type="button" class="ghost sm cc-export-btn" id="collection-comments-export" onclick="exportFilteredCollectionComments(this)"><svg aria-hidden="true"><use href="#i-download"/></svg>导出当前结果</button>
+        </div>
+      </div>
+
+      <div id="collection-comments-work-banner" class="cc-work-banner" hidden></div>
+    </div>
+
+    <div id="collection-comments-list" class="cc-list-scroll" aria-live="polite"></div>
+
+    <div class="ui-modal-footer cc-modal-footer">
+      <div id="collection-comments-pager" class="collection-comment-pager rich-pager" hidden></div>
+    </div>
   </div>
 </div>
 
 <div id="wcmodal" class="pv-overlay" style="display:none" role="dialog" aria-modal="true"
      aria-labelledby="wc-title" onclick="if(event.target.id==='wcmodal')hideWorkComments()">
-  <div class="rp-box" style="width:min(94vw,560px);max-height:86vh;display:flex;flex-direction:column">
-    <button class="pv-close" onclick="hideWorkComments()" aria-label="关闭"><svg><use href="#i-x"/></svg></button>
-    <h2 id="wc-title">作品评论</h2>
-    <div class="row" style="justify-content:space-between;align-items:center;margin:-4px 0 12px">
-      <span class="mut" id="wc-count" style="font-size:12px">—</span>
-      <button class="ghost sm" onclick="syncWorkComments()" style="flex:0 0 auto"><svg><use href="#i-download"/></svg>抓取评论</button>
+  <div class="rp-box cc-modal-box wc-modal-box">
+    <div class="ui-modal-head cc-modal-head">
+      <div class="ui-modal-heading">
+        <span class="ui-modal-icon" aria-hidden="true"><svg><use href="#i-msg"/></svg></span>
+        <div class="cc-modal-title-wrap">
+          <div class="cc-modal-title-row">
+            <h2 id="wc-title">作品评论</h2>
+            <span class="cc-platform-pill" id="wc-platform" hidden></span>
+          </div>
+          <p class="cc-modal-sub" id="wc-subtitle">本地已同步评论列表，支持检索与分页浏览</p>
+        </div>
+      </div>
+      <button type="button" class="pv-close" onclick="hideWorkComments()" aria-label="关闭"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <div id="wc-list" style="overflow:auto;flex:1;min-height:120px"></div>
+
+    <div class="cc-modal-controls wc-modal-controls">
+      <div class="cc-filter-card wc-filter-card">
+        <div class="cc-filter-row wc-filter-row">
+          <div class="cc-filter-field">
+            <label class="field" for="wc-q">关键词 / 用户</label>
+            <input id="wc-q" type="search" placeholder="搜索评论内容、昵称或用户 ID…" oninput="scheduleWorkCommentFilter()">
+          </div>
+          <div class="cc-filter-field">
+            <label class="field" for="wc-reply-type">类型</label>
+            <select id="wc-reply-type" onchange="scheduleWorkCommentFilter(true)" aria-label="作品评论类型">
+              <option value="">全部评论</option>
+              <option value="top">仅主评论</option>
+              <option value="reply">仅回复</option>
+            </select>
+          </div>
+          <div class="cc-filter-field">
+            <label class="field" for="wc-sort">排序</label>
+            <select id="wc-sort" onchange="scheduleWorkCommentFilter(true)" aria-label="作品评论排序">
+              <option value="latest">最新评论</option>
+              <option value="likes_desc">点赞最多</option>
+              <option value="oldest">最早评论</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="cc-toolbar">
+        <div class="cc-toolbar-meta">
+          <span class="cc-count-badge" id="wc-count" role="status" aria-live="polite">—</span>
+        </div>
+        <div class="cc-toolbar-actions">
+          <button type="button" class="ghost sm" onclick="syncWorkComments()"><svg aria-hidden="true"><use href="#i-download"/></svg>抓取最新评论</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="wc-list" class="cc-list-scroll" aria-live="polite"></div>
+
+    <div class="ui-modal-footer cc-modal-footer">
+      <div id="wc-pager" class="collection-comment-pager rich-pager" hidden></div>
+    </div>
   </div>
 </div>
 

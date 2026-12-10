@@ -368,33 +368,103 @@ async function syncMyWorks() {
 
 // ── 作品评论(弹窗:抖音直连分页 / 小红书客户端 / 快手拦截,落库后展示)──
 let WC_WORK = null;   // 当前查看评论的作品 {id, platform, title}
+let WC_PAGE = 1, WC_PAGE_SIZE = 20, WC_PAGES = 1, WC_REQ = 0, WC_TIMER = null;
 async function openWorkComments(workId, platform, title) {
-  WC_WORK = { id: workId, platform, title: title || "" };
-  $("wc-title").textContent = "评论 · " + (title || "");
+  WC_WORK = { id: workId, platform: platform || PLATFORM || "", title: title || "" };
+  WC_PAGE = 1;
+  WC_PAGES = 1;
+  $("wc-title").textContent = "作品评论";
+  if ($("wc-platform")) {
+    const pfName = PF_NAME[WC_WORK.platform] || "";
+    $("wc-platform").textContent = pfName;
+    $("wc-platform").hidden = !pfName;
+  }
+  if ($("wc-subtitle")) $("wc-subtitle").textContent = WC_WORK.title || "本地已同步评论列表，支持检索与分页浏览";
+  if ($("wc-q")) $("wc-q").value = "";
+  if ($("wc-reply-type")) { $("wc-reply-type").value = ""; $("wc-reply-type")._csSync?.(); }
+  if ($("wc-sort")) { $("wc-sort").value = "latest"; $("wc-sort")._csSync?.(); }
   $("wc-count").textContent = "加载中…";
-  $("wc-list").innerHTML = "";
+  $("wc-list").innerHTML = typeof commentListSkeleton === "function" ? commentListSkeleton(5) : "";
+  if ($("wc-pager")) { $("wc-pager").hidden = true; $("wc-pager").innerHTML = ""; }
   $("wcmodal").style.display = "flex";
   modalOpened($("wcmodal"));
-  setTimeout(() => $("wcmodal").querySelector(".pv-close").focus(), 0);
-  await loadWorkComments();
+  setTimeout(() => $("wcmodal").querySelector(".pv-close")?.focus(), 0);
+  await loadWorkComments(1);
 }
 function hideWorkComments() {
+  if (typeof _openSelectClose === "function") _openSelectClose();
+  ++WC_REQ;
+  clearTimeout(WC_TIMER);
   $("wcmodal").style.display = "none"; WC_WORK = null;
   modalClosed($("wcmodal"));
 }
-async function loadWorkComments() {
+function scheduleWorkCommentFilter(immediate = false) {
+  WC_PAGE = 1;
+  clearTimeout(WC_TIMER);
+  if (immediate) { loadWorkComments(1); return; }
+  WC_TIMER = setTimeout(() => loadWorkComments(1), 220);
+}
+async function loadWorkComments(page = WC_PAGE) {
   if (!WC_WORK) return;
+  WC_PAGE = Math.max(1, Number(page) || 1);
+  const req = ++WC_REQ;
+  const listEl = $("wc-list");
+  if (listEl) listEl.innerHTML = typeof commentListSkeleton === "function" ? commentListSkeleton(5) : "";
+  const params = new URLSearchParams({
+    paginate: "true",
+    page: String(WC_PAGE),
+    page_size: String(WC_PAGE_SIZE),
+  });
+  const q = $("wc-q")?.value.trim() || "";
+  const replyType = $("wc-reply-type")?.value || "";
+  const sort = $("wc-sort")?.value || "latest";
+  if (q) params.set("q", q);
+  if (replyType) params.set("reply_type", replyType);
+  if (sort && sort !== "latest") params.set("sort", sort);
   try {
-    const list = await api("/api/account-works/" + WC_WORK.id + "/comments");
-    $("wc-count").textContent = list.length ? (list.length + " 条(含回复)") : "暂无评论";
-    $("wc-list").innerHTML = list.length ? list.map(cmtRow).join("")
-      : `<div class="empty" style="padding:26px"><div class="empty-ic">${ic("i-msg")}</div><div class="empty-t">还没抓到评论</div><div class="empty-sub">点右上「抓取评论」用该账号登录态拉取</div></div>`;
+    const result = await api(`/api/account-works/${WC_WORK.id}/comments?${params.toString()}`);
+    if (req !== WC_REQ || !WC_WORK) return;
+    const payload = Array.isArray(result)
+      ? { items: result, total: result.length, page: 1, page_size: WC_PAGE_SIZE, pages: 1, platform: WC_WORK.platform }
+      : result;
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    const total = Number(payload.total || 0);
+    WC_PAGE = Number(payload.page || 1);
+    WC_PAGES = Math.max(1, Number(payload.pages || 1));
+    const pf = payload.platform || WC_WORK.platform || PLATFORM;
+    $("wc-count").textContent = total ? `共 ${fmtNum(total)} 条评论` : "暂无评论";
+    listEl.innerHTML = items.length
+      ? `<div class="cc-list-group">${items.map(c => cmtRow(c, pf)).join("")}</div>`
+      : `<div class="empty cc-empty"><div class="empty-ic">${ic("i-msg")}</div><div class="empty-t">${q || replyType ? "没有符合条件的评论" : "还没抓到评论"}</div><div class="empty-sub">${q || replyType ? "调整关键词或筛选条件后重试" : "点右上「抓取最新评论」用该账号登录态拉取"}</div></div>`;
+    listEl.scrollTop = 0;
+    if (typeof renderRichPager === "function") {
+      renderRichPager($("wc-pager"), {
+        page: WC_PAGE,
+        pages: WC_PAGES,
+        total,
+        pageSize: Number(payload.page_size || WC_PAGE_SIZE),
+        pageSizes: [10, 20, 40, 50, 100],
+        unitLabel: "条评论",
+        ariaLabel: "作品评论分页",
+        onPage: nextPage => loadWorkComments(nextPage),
+        onPageSize: nextSize => {
+          WC_PAGE_SIZE = nextSize;
+          WC_PAGE = 1;
+          loadWorkComments(1);
+        },
+      });
+    }
   } catch (e) {
+    if (req !== WC_REQ) return;
     $("wc-count").textContent = "—";
-    $("wc-list").innerHTML = `<div class="empty" style="padding:24px"><div class="empty-t">加载失败:${esc(e.message)}</div></div>`;
+    if (listEl) listEl.innerHTML = `<div class="empty cc-empty"><div class="empty-ic">${ic("i-alert")}</div><div class="empty-t">加载失败</div><div class="empty-sub">${esc(e.message)}</div></div>`;
+    if ($("wc-pager")) { $("wc-pager").hidden = true; $("wc-pager").innerHTML = ""; }
   }
 }
-function cmtRow(c) {
+function cmtRow(c, platform = "") {
+  if (typeof renderUnifiedCommentItem === "function") {
+    return renderUnifiedCommentItem(c, { platform: platform || WC_WORK?.platform || PLATFORM, showSource: false, allowUserFilter: false });
+  }
   return `<div class="wc-item${c.is_reply ? " reply" : ""}">
     <div class="wc-head"><b>${esc(c.user_nickname || "匿名")}</b><span class="wc-time">${fmtTime(c.create_time)}</span></div>
     ${c.user_sec_uid ? `<div class="comment-user-sec" title="${esc(c.user_sec_uid)}">sec_uid: ${esc(c.user_sec_uid)}</div>` : ""}
@@ -412,7 +482,7 @@ async function syncWorkComments() {
     }
     catch (e) { toast("抓取失败:" + e.message, "err"); }
   });
-  await loadWorkComments();
+  await loadWorkComments(1);
 }
 
 // ── 关注 / 粉丝 ──

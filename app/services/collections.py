@@ -406,7 +406,7 @@ def _collection_local_media_paths(row: KeywordCollectionContent) -> list[Path]:
     return sorted(candidates, key=_collection_media_sort_key)
 
 
-def _collection_content_dict(row: KeywordCollectionContent) -> dict:
+def _collection_content_url(row: KeywordCollectionContent) -> str:
     if row.platform == "xhs":
         query = urlencode({
             "xsec_token": row.xsec_token,
@@ -415,35 +415,39 @@ def _collection_content_dict(row: KeywordCollectionContent) -> dict:
         url = f"https://www.xiaohongshu.com/explore/{row.aweme_id}"
         if query:
             url += "?" + query
-    elif row.platform == "rednote":
-        url = row.source_url or build_rednote_note_url(
+        return url
+    if row.platform == "rednote":
+        return row.source_url or build_rednote_note_url(
             row.aweme_id,
             xsec_token=row.xsec_token or "",
             xsec_source=row.xsec_source or "pc_search",
         )
-    elif row.platform == "kuaishou":
-        url = f"https://www.kuaishou.com/short-video/{row.aweme_id}"
-    elif row.platform == "shipinhao":
-        url = row.source_url or "https://channels.weixin.qq.com/platform/post/list"
-    elif row.platform == "tiktok":
-        url = row.source_url or ""
-    elif row.platform == "bilibili":
+    if row.platform == "kuaishou":
+        return f"https://www.kuaishou.com/short-video/{row.aweme_id}"
+    if row.platform == "shipinhao":
+        return row.source_url or "https://channels.weixin.qq.com/platform/post/list"
+    if row.platform == "tiktok":
+        return row.source_url or ""
+    if row.platform == "bilibili":
         aid_str = str(row.aweme_id or "")
-        url = row.source_url or (
+        return row.source_url or (
             f"https://www.bilibili.com/opus/{aid_str}"
             if aid_str.isdigit() and len(aid_str) >= 15
             else f"https://www.bilibili.com/video/{aid_str}"
         )
-    elif row.platform == "instagram":
-        url = row.source_url or f"https://www.instagram.com/p/{row.aweme_id}/"
-    elif row.platform == "twitter":
-        url = row.source_url or f"https://x.com/i/web/status/{row.aweme_id}"
-    elif row.platform == "facebook":
-        url = row.source_url or f"https://www.facebook.com/permalink.php?story_fbid={row.aweme_id}"
-    elif row.platform == "youtube":
-        url = row.source_url or f"https://www.youtube.com/watch?v={row.aweme_id}"
-    else:
-        url = f"https://www.douyin.com/video/{row.aweme_id}"
+    if row.platform == "instagram":
+        return row.source_url or f"https://www.instagram.com/p/{row.aweme_id}/"
+    if row.platform == "twitter":
+        return row.source_url or f"https://x.com/i/web/status/{row.aweme_id}"
+    if row.platform == "facebook":
+        return row.source_url or f"https://www.facebook.com/permalink.php?story_fbid={row.aweme_id}"
+    if row.platform == "youtube":
+        return row.source_url or f"https://www.youtube.com/watch?v={row.aweme_id}"
+    return f"https://www.douyin.com/video/{row.aweme_id}"
+
+
+def _collection_content_dict(row: KeywordCollectionContent) -> dict:
+    url = _collection_content_url(row)
     local_files = _collection_local_media_paths(row)
     local_cover = thumb_cache.find_work_local_cover(row.local_path, row.aweme_id)
     remote_medias = _collection_remote_medias(row)
@@ -481,6 +485,7 @@ def _collection_content_dict(row: KeywordCollectionContent) -> dict:
 def _collection_comment_dict(row: KeywordCollectionComment, content=None) -> dict:
     payload = {
         "id": row.id, "job_id": row.job_id, "content_id": row.content_id,
+        "platform": row.platform or "",
         "aweme_id": row.aweme_id, "comment_id": row.comment_id,
         "text": row.text, "user_nickname": row.user_nickname,
         "user_sec_uid": row.user_sec_uid, "ip_label": row.ip_label,
@@ -490,15 +495,32 @@ def _collection_comment_dict(row: KeywordCollectionComment, content=None) -> dic
     if content is not None:
         payload["source_keyword"] = content.keyword or ""
         payload["source_desc"] = content.desc or ""
+        payload["source_author"] = content.author_name or ""
+        payload["source_url"] = _collection_content_url(content)
     else:
         payload["source_keyword"] = ""
         payload["source_desc"] = ""
+        payload["source_author"] = ""
+        payload["source_url"] = ""
     return payload
+
+
+def _collection_comment_ordering(sort: str = "latest"):
+    if sort == "oldest":
+        return (KeywordCollectionComment.create_time.asc(),
+                KeywordCollectionComment.id.asc())
+    if sort == "likes_desc":
+        return (KeywordCollectionComment.like_count.desc(),
+                KeywordCollectionComment.create_time.desc(),
+                KeywordCollectionComment.id.desc())
+    return (KeywordCollectionComment.create_time.desc(),
+            KeywordCollectionComment.id.desc())
 
 
 def _collection_comment_query(session, job_id: int, *, content_id: int | None = None,
                               q: str = "", ip_label: str = "",
-                              user_sec_uid: str = "", dedupe_users: bool = False):
+                              user_sec_uid: str = "", dedupe_users: bool = False,
+                              reply_type: str = ""):
     """Build the shared comment query used by the modal and Excel export."""
     job = session.get(KeywordCollectionJob, job_id)
     if not job:
@@ -518,6 +540,10 @@ def _collection_comment_query(session, job_id: int, *, content_id: int | None = 
         conditions.append(KeywordCollectionComment.ip_label.contains(region_query))
     if sec_uid_query:
         conditions.append(KeywordCollectionComment.user_sec_uid.contains(sec_uid_query))
+    if reply_type == "top":
+        conditions.append(func.coalesce(KeywordCollectionComment.reply_to, "") == "")
+    elif reply_type == "reply":
+        conditions.append(func.coalesce(KeywordCollectionComment.reply_to, "") != "")
     if dedupe_users:
         conditions.append(func.coalesce(KeywordCollectionComment.user_sec_uid, "") != "")
         ranked = select(

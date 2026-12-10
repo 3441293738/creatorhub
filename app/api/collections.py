@@ -183,6 +183,8 @@ async def list_keyword_collection_contents(job_id: int, keyword: str = "",
             filters.append(or_(*clauses))
         count_stmt = select(func.count(KeywordCollectionContent.id)).where(*filters)
         total = int(session.exec(count_stmt).one() or 0)
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, pages)
         rows = session.exec(
             select(KeywordCollectionContent).where(*filters)
             .order_by(KeywordCollectionContent.created_at.desc())
@@ -191,7 +193,7 @@ async def list_keyword_collection_contents(job_id: int, keyword: str = "",
         return {
             "items": [collections_service._collection_content_dict(row) for row in rows],
             "page": page, "page_size": page_size, "total": total,
-            "pages": max(1, (total + page_size - 1) // page_size),
+            "pages": pages, "has_prev": page > 1, "has_next": page < pages,
         }
 
 
@@ -374,6 +376,8 @@ async def batch_download_keyword_collection_contents(job_id: int, body: Collecti
 async def list_keyword_collection_comments(job_id: int, content_id: int | None = None,
                                            q: str = "", ip_label: str = "",
                                            user_sec_uid: str = "",
+                                           reply_type: str = "",
+                                           sort: str = "latest",
                                            dedupe_users: bool = False,
                                            paginate: bool = False, page: int = 1,
                                            page_size: int = 50, limit: int = 300):
@@ -383,9 +387,9 @@ async def list_keyword_collection_comments(job_id: int, content_id: int | None =
     with get_session() as session:
         job, statement = collections_service._collection_comment_query(
             session, job_id, content_id=content_id, q=q, ip_label=ip_label,
-            user_sec_uid=user_sec_uid, dedupe_users=dedupe_users)
-        ordering = (KeywordCollectionComment.create_time.desc(),
-                    KeywordCollectionComment.id.desc())
+            user_sec_uid=user_sec_uid, dedupe_users=dedupe_users,
+            reply_type=reply_type)
+        ordering = collections_service._collection_comment_ordering(sort)
         if not paginate:
             rows = session.exec(statement.order_by(*ordering).limit(limit)).all()
             return collections_service._collection_comment_payloads(session, rows)
@@ -393,16 +397,34 @@ async def list_keyword_collection_comments(job_id: int, content_id: int | None =
             select(func.count()).select_from(statement.subquery())
         ).one())
         pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, pages)
         rows = session.exec(
             statement.order_by(*ordering)
             .offset((page - 1) * page_size)
             .limit(page_size)
         ).all()
+        content_summary = None
+        if content_id is not None:
+            content_row = session.get(KeywordCollectionContent, content_id)
+            if content_row and content_row.job_id == job_id:
+                content_summary = {
+                    "id": content_row.id,
+                    "aweme_id": content_row.aweme_id,
+                    "platform": content_row.platform,
+                    "keyword": content_row.keyword or "",
+                    "desc": content_row.desc or "",
+                    "author_name": content_row.author_name or "",
+                    "like_count": content_row.like_count,
+                    "comment_count": content_row.comment_count,
+                    "collected_comment_count": content_row.collected_comment_count,
+                    "url": collections_service._collection_content_url(content_row),
+                }
         return {
             "items": collections_service._collection_comment_payloads(session, rows),
             "total": total, "page": page, "page_size": page_size,
             "pages": pages, "has_prev": page > 1, "has_next": page < pages,
             "job_id": job_id, "content_id": content_id,
+            "platform": job.platform, "content": content_summary,
         }
 
 
@@ -607,32 +629,38 @@ async def batch_delete_keyword_collections(body: CollectionBatchDeleteIn):
 def export_keyword_collection(job_id: int, content_id: int | None = None,
                               q: str = "", ip_label: str = "",
                               user_sec_uid: str = "",
+                              reply_type: str = "",
+                              sort: str = "latest",
                               dedupe_users: bool = False):
     with get_session() as session:
         job, statement = collections_service._collection_comment_query(
             session, job_id, content_id=content_id, q=q, ip_label=ip_label,
-            user_sec_uid=user_sec_uid, dedupe_users=dedupe_users)
+            user_sec_uid=user_sec_uid, dedupe_users=dedupe_users,
+            reply_type=reply_type)
+        ordering = collections_service._collection_comment_ordering(sort)
         comments = session.exec(statement.order_by(
-            KeywordCollectionComment.aweme_id,
-            KeywordCollectionComment.create_time.desc(),
-            KeywordCollectionComment.id.desc())).all()
+            KeywordCollectionComment.aweme_id, *ordering)).all()
         filters = [("评论范围", "当前作品" if content_id is not None else "全部作品")]
         if (q or "").strip():
             filters.append(("评论关键词", (q or "").strip()))
         if (ip_label or "").strip():
             filters.append(("地区", (ip_label or "").strip()))
         if (user_sec_uid or "").strip():
-            filters.append(("用户 sec_uid", (user_sec_uid or "").strip()))
+            filters.append(("用户标识", (user_sec_uid or "").strip()))
+        if reply_type == "top":
+            filters.append(("评论类型", "仅主评论"))
+        elif reply_type == "reply":
+            filters.append(("评论类型", "仅回复"))
         if dedupe_users:
-            filters.append(("用户去重", "按 sec_uid 保留最新评论"))
+            filters.append(("用户去重", "按用户标识保留最新评论"))
         all_filtered_statement = collections_service._collection_comment_query(
             session, job_id, content_id=content_id, q=q, ip_label=ip_label,
-            user_sec_uid=user_sec_uid, dedupe_users=False)[1]
-        lead_comments = session.exec(all_filtered_statement.order_by(
-            KeywordCollectionComment.create_time.desc(),
-            KeywordCollectionComment.id.desc())).all()
+            user_sec_uid=user_sec_uid, dedupe_users=False,
+            reply_type=reply_type)[1]
+        lead_comments = session.exec(all_filtered_statement.order_by(*ordering)).all()
         has_filters = bool((q or "").strip() or (ip_label or "").strip()
                            or (user_sec_uid or "").strip()
+                           or reply_type in {"top", "reply"}
                            or content_id is not None or dedupe_users)
         if has_filters:
             referenced_ids = {row.content_id for row in lead_comments}

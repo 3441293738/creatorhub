@@ -496,7 +496,7 @@
       </div>
       <div class="collection-kpis" aria-label="当前任务统计">
         <div class="collection-kpi"><b id="col-stat-content">0</b><span>已采作品</span></div>
-        <div class="collection-kpi"><b id="col-stat-comments">0</b><span>已采评论</span></div>
+        <button type="button" class="collection-kpi collection-kpi-action" id="col-stat-comments-btn" onclick="showCollectionComments(0)" title="点击查看当前任务全部已采评论" disabled><b id="col-stat-comments">0</b><span>已采评论 <small class="kpi-link-hint">查看全部 ›</small></span></button>
         <div class="collection-kpi"><b id="col-stat-errors">0</b><span>异常记录</span></div>
       </div>
       <div class="collection-error" id="collection-results-error" role="alert" style="display:none"></div>
@@ -514,11 +514,12 @@
           <option value="pending">等待下载</option>
         </select>
         <div class="toolbar-actions">
+          <button type="button" class="ghost sm" id="col-result-all-comments" onclick="showCollectionComments(0)" disabled><svg><use href="#i-msg"/></svg>全部评论</button>
           <button type="button" class="ghost sm" id="col-result-batch-dl" onclick="batchDownloadCurrentCollectionPage(this)" disabled><svg><use href="#i-download"/></svg>批量下载本页未下载</button>
         </div>
       </div>
       <div class="collection-result-grid" id="collection-content-list" aria-label="关键词采集作品结果" aria-live="polite"></div>
-      <div class="pager" id="collection-pager"></div>
+      <div class="pager rich-pager collection-works-pager" id="collection-pager" hidden></div>
     </div>
   </section>
 

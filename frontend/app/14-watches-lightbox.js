@@ -346,7 +346,7 @@ function renderDanmakuPager(meta) {
   DANMAKU_TOTAL = total;
   DANMAKU_PAGE_SIZE = pageSize;
   DANMAKU_PAGE = page;
-  if ($("danmaku-page-size")) $("danmaku-page-size").value = String(pageSize);
+  if ($("danmaku-page-size")) { $("danmaku-page-size").value = String(pageSize); $("danmaku-page-size")._csSync?.(); }
   if ($("danmaku-page-input")) {
     $("danmaku-page-input").value = String(page);
     $("danmaku-page-input").max = String(pages);
@@ -356,7 +356,7 @@ function renderDanmakuPager(meta) {
   $("danmaku-prev").disabled = page <= 1;
   $("danmaku-next").disabled = page >= pages;
   if ($("danmaku-last")) $("danmaku-last").disabled = page >= pages;
-  pager.hidden = total <= pageSize;
+  pager.hidden = total === 0;
 }
 async function refreshDanmaku(resetPage = false) {
   const isCurrent = beginViewRequest("danmaku");
@@ -754,7 +754,7 @@ function renderCommentPager(meta) {
   COMMENT_TOTAL = total;
   COMMENT_PAGE_SIZE = pageSize;
   COMMENT_PAGE = page;
-  if ($("comment-page-size")) $("comment-page-size").value = String(pageSize);
+  if ($("comment-page-size")) { $("comment-page-size").value = String(pageSize); $("comment-page-size")._csSync?.(); }
   if ($("comment-page-input")) {
     $("comment-page-input").value = String(page);
     $("comment-page-input").max = String(pages);
@@ -765,7 +765,7 @@ function renderCommentPager(meta) {
   if ($("comment-prev")) $("comment-prev").disabled = page <= 1;
   if ($("comment-next")) $("comment-next").disabled = page >= pages;
   if ($("comment-last")) $("comment-last").disabled = page >= pages;
-  pager.hidden = total <= pageSize;
+  pager.hidden = total === 0;
 }
 function commentPageCount() {
   return Math.max(1, Math.ceil(COMMENT_TOTAL / COMMENT_PAGE_SIZE));
@@ -994,4 +994,23 @@ document.addEventListener("keydown", e => {
   }
   if (modal === $("preview") && e.key === "ArrowLeft") pvNav(-1);
   else if (modal === $("preview") && e.key === "ArrowRight") pvNav(1);
+  else if (!["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName || "")) {
+    if (modal === $("collection-comments-modal")) {
+      if (e.key === "ArrowLeft" && COLLECTION_COMMENT_PAGE > 1) {
+        e.preventDefault();
+        loadCollectionComments(COLLECTION_COMMENT_PAGE - 1);
+      } else if (e.key === "ArrowRight" && COLLECTION_COMMENT_PAGE < COLLECTION_COMMENT_PAGES) {
+        e.preventDefault();
+        loadCollectionComments(COLLECTION_COMMENT_PAGE + 1);
+      }
+    } else if (modal === $("wcmodal")) {
+      if (e.key === "ArrowLeft" && WC_PAGE > 1) {
+        e.preventDefault();
+        loadWorkComments(WC_PAGE - 1);
+      } else if (e.key === "ArrowRight" && WC_PAGE < WC_PAGES) {
+        e.preventDefault();
+        loadWorkComments(WC_PAGE + 1);
+      }
+    }
+  }
 });

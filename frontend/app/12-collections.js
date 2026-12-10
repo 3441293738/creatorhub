@@ -221,6 +221,7 @@ function collectionJobResultSig(job, page = COLLECTION_PAGE) {
   return [
     job.id,
     Math.max(1, Number(page) || 1),
+    COLLECTION_PAGE_SIZE,
     job.status,
     Number(job.content_count || 0),
     Number(job.comment_count || 0),
@@ -615,6 +616,14 @@ async function editCollection(jobId, draft = null) {
 }
 function updateCollectionResultStats(job) {
   if (!job) return;
+  const commentCount = Number(job.comment_count || 0);
+  const kpiBtn = $("col-stat-comments-btn");
+  if (kpiBtn) kpiBtn.disabled = commentCount <= 0;
+  const allCmtBtn = $("col-result-all-comments");
+  if (allCmtBtn) {
+    allCmtBtn.disabled = commentCount <= 0;
+    allCmtBtn.innerHTML = `${ic("i-msg")}全部评论${commentCount > 0 ? ` (${fmtNum(commentCount)})` : ""}`;
+  }
   $("col-stat-content").textContent = fmtNum(job.content_count);
   $("col-stat-comments").textContent = fmtNum(job.comment_count);
   $("col-stat-errors").textContent = fmtNum(job.error_count);
@@ -839,22 +848,331 @@ async function batchDownloadCurrentCollectionPage(button) {
     }
   });
 }
+function buildPagerRange(current, totalPages) {
+  const pages = Math.max(1, Number(totalPages) || 1);
+  const page = Math.min(pages, Math.max(1, Number(current) || 1));
+  if (pages <= 7) {
+    return Array.from({ length: pages }, (_, idx) => idx + 1);
+  }
+  const result = [1];
+  let start = Math.max(2, page - 1);
+  let end = Math.min(pages - 1, page + 1);
+  if (page <= 3) {
+    start = 2;
+    end = 5;
+  } else if (page >= pages - 2) {
+    start = pages - 4;
+    end = pages - 1;
+  }
+  if (start > 2) result.push("...");
+  for (let p = start; p <= end; p++) result.push(p);
+  if (end < pages - 1) result.push("...");
+  result.push(pages);
+  return result;
+}
+function renderRichPager(container, {
+  page = 1,
+  pages = 1,
+  total = 0,
+  pageSize = 20,
+  pageSizes = [10, 20, 40, 50, 100],
+  unitLabel = "条",
+  ariaLabel = "分页导航",
+  onPage = null,
+  onPageSize = null,
+} = {}) {
+  if (!container) return;
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const safeSize = Math.max(1, Number(pageSize) || 20);
+  const safePages = Math.max(1, Number(pages) || Math.ceil(safeTotal / safeSize) || 1);
+  const safePage = Math.min(safePages, Math.max(1, Number(page) || 1));
+  if (safeTotal === 0) {
+    container.hidden = true;
+    container.innerHTML = "";
+    return;
+  }
+  const startIdx = (safePage - 1) * safeSize + 1;
+  const endIdx = Math.min(safeTotal, safePage * safeSize);
+  const pageNums = buildPagerRange(safePage, safePages);
+  const sizeOptions = [...new Set([...pageSizes, safeSize])].sort((a, b) => a - b);
+  const numButtons = pageNums.map(token => {
+    if (token === "...") {
+      return `<span class="rich-pager-ellipsis" aria-hidden="true">…</span>`;
+    }
+    const active = token === safePage;
+    return `<button type="button" class="ghost sm rich-pager-num${active ? " is-active" : ""}" data-rich-page="${token}"${active ? ' aria-current="page"' : ""}>${token}</button>`;
+  }).join("");
+  const navHtml = safePages > 1 ? `
+    <nav class="rich-pager-nav" aria-label="${esc(ariaLabel)}">
+      <button type="button" class="ghost sm rich-pager-icon" data-rich-page="1" title="第一页" aria-label="第一页"${safePage <= 1 ? " disabled" : ""}>${ic("i-first")}</button>
+      <button type="button" class="ghost sm rich-pager-step" data-rich-page="${safePage - 1}" title="上一页" aria-label="上一页"${safePage <= 1 ? " disabled" : ""}>${ic("i-prev")}<span>上一页</span></button>
+      <div class="rich-pager-pages">${numButtons}</div>
+      <button type="button" class="ghost sm rich-pager-step" data-rich-page="${safePage + 1}" title="下一页" aria-label="下一页"${safePage >= safePages ? " disabled" : ""}><span>下一页</span>${ic("i-next")}</button>
+      <button type="button" class="ghost sm rich-pager-icon" data-rich-page="${safePages}" title="最后一页" aria-label="最后一页"${safePage >= safePages ? " disabled" : ""}>${ic("i-last")}</button>
+    </nav>` : "";
+  const jumpHtml = safePages > 1 ? `
+    <label class="rich-pager-jump">
+      <span>跳至</span>
+      <input type="number" class="rich-pager-input" min="1" max="${safePages}" step="1" value="${safePage}" inputmode="numeric" aria-label="跳转页码">
+      <span>页</span>
+      <button type="button" class="ghost sm rich-pager-go">确定</button>
+    </label>` : "";
+  const sizeHtml = onPageSize ? `
+    <label class="rich-pager-size-wrap">
+      <select class="rich-pager-size" aria-label="每页显示条数">
+        ${sizeOptions.map(size => `<option value="${size}"${size === safeSize ? " selected" : ""}>每页 ${size} ${esc(unitLabel)}</option>`).join("")}
+      </select>
+    </label>` : "";
+  container.hidden = false;
+  container.innerHTML = `
+    <div class="rich-pager-summary">
+      <span class="rich-pager-range"><b>${fmtNum(startIdx)}–${fmtNum(endIdx)}</b> / 共 <b>${fmtNum(safeTotal)}</b> ${esc(unitLabel)}</span>
+      ${safePages <= 1 ? `<span class="rich-pager-page-tag">第 1 / 1 页</span>` : ""}
+      ${sizeHtml}
+    </div>
+    ${navHtml}
+    ${jumpHtml ? `<div class="rich-pager-tools">${jumpHtml}</div>` : ""}`;
+  const goTo = target => {
+    if (typeof onPage !== "function") return;
+    const clamped = Math.min(safePages, Math.max(1, Math.round(Number(target) || 1)));
+    if (clamped !== safePage) onPage(clamped);
+  };
+  container.querySelectorAll("[data-rich-page]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      goTo(btn.dataset.richPage);
+    });
+  });
+  const jumpInput = container.querySelector(".rich-pager-input");
+  const jumpBtn = container.querySelector(".rich-pager-go");
+  const commitJump = () => {
+    if (!jumpInput) return;
+    const val = Number(jumpInput.value);
+    if (!Number.isFinite(val) || val < 1) {
+      jumpInput.value = String(safePage);
+      jumpInput.focus();
+      return;
+    }
+    const clamped = Math.min(safePages, Math.max(1, Math.round(val)));
+    jumpInput.value = String(clamped);
+    goTo(clamped);
+  };
+  if (jumpBtn) jumpBtn.addEventListener("click", commitJump);
+  if (jumpInput) {
+    jumpInput.addEventListener("keydown", e => {
+      if (e.key === "Enter") { e.preventDefault(); commitJump(); }
+    });
+  }
+  const sizeSel = container.querySelector(".rich-pager-size");
+  if (sizeSel && typeof onPageSize === "function") {
+    sizeSel.addEventListener("change", () => {
+      const next = Number(sizeSel.value) || safeSize;
+      if (next !== safeSize) onPageSize(next);
+    });
+  }
+}
+const COLLECTION_COMMENT_UID_META = {
+  douyin: { inputLabel: "用户 sec_uid", placeholder: "输入 sec_uid 片段", dedupeLabel: "按 sec_uid 去重", prefix: "sec_uid: " },
+  tiktok: { inputLabel: "用户 sec_uid", placeholder: "输入 sec_uid / UID 片段", dedupeLabel: "按用户去重", prefix: "ID: " },
+  instagram: { inputLabel: "用户 @用户名 / ID", placeholder: "输入用户名或 ID 片段", dedupeLabel: "按用户去重", prefix: "@" },
+  twitter: { inputLabel: "用户 @handle / ID", placeholder: "输入 @handle 或 ID 片段", dedupeLabel: "按用户去重", prefix: "@" },
+  youtube: { inputLabel: "频道 ID / @handle", placeholder: "输入频道 ID 或 @handle", dedupeLabel: "按用户去重", prefix: "ID: " },
+  bilibili: { inputLabel: "用户 UID / mid", placeholder: "输入用户 UID", dedupeLabel: "按 UID 去重", prefix: "UID: " },
+  xhs: { inputLabel: "用户 ID", placeholder: "输入小红书用户 ID", dedupeLabel: "按用户去重", prefix: "ID: " },
+  rednote: { inputLabel: "用户 ID", placeholder: "输入用户 ID 片段", dedupeLabel: "按用户去重", prefix: "ID: " },
+  kuaishou: { inputLabel: "用户 ID", placeholder: "输入快手用户 ID", dedupeLabel: "按用户去重", prefix: "ID: " },
+  facebook: { inputLabel: "用户 ID / 标识", placeholder: "输入用户 ID 或主页标识", dedupeLabel: "按用户去重", prefix: "ID: " },
+  shipinhao: { inputLabel: "用户标识", placeholder: "输入视频号用户标识", dedupeLabel: "按用户去重", prefix: "ID: " },
+};
+function collectionCommentUidMeta(platform) {
+  return COLLECTION_COMMENT_UID_META[platform] || {
+    inputLabel: "用户 ID / sec_uid",
+    placeholder: "输入用户标识片段",
+    dedupeLabel: "按用户去重",
+    prefix: "ID: ",
+  };
+}
+function formatCommentUidChip(uid, platform) {
+  const raw = String(uid || "").trim();
+  if (!raw) return "";
+  const meta = collectionCommentUidMeta(platform);
+  if (meta.prefix === "@") return raw.startsWith("@") ? raw : `@${raw}`;
+  return `${meta.prefix}${raw}`;
+}
+function commentAvatarHtml(name) {
+  const text = String(name || "").trim() || "匿";
+  const chars = Array.from(text);
+  const initial = (chars[0] || "匿").toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+  const tone = Math.abs(hash) % 6;
+  return `<span class="cc-avatar tone-${tone}" aria-hidden="true">${esc(initial)}</span>`;
+}
+function formatCommentTimeShort(unix) {
+  if (!unix) return "—";
+  const d = new Date(Number(unix) * 1000);
+  if (Number.isNaN(d.getTime())) return "—";
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function commentListSkeleton(count = 5) {
+  return `<div class="cc-list-group cc-skeleton-group" aria-hidden="true">${Array.from({ length: count }, (_, i) => `
+    <div class="cc-item cc-skeleton-item">
+      <span class="sk cc-sk-avatar"></span>
+      <div class="cc-sk-body">
+        <div class="cc-sk-head"><span class="sk" style="width:${22 + (i % 3) * 10}%"></span><span class="sk" style="width:96px"></span></div>
+        <span class="sk" style="width:${68 + (i % 3) * 10}%;height:14px;margin-top:8px"></span>
+        ${i % 2 === 0 ? `<span class="sk" style="width:44%;height:13px;margin-top:6px"></span>` : ""}
+      </div>
+    </div>`).join("")}</div>`;
+}
+function renderUnifiedCommentItem(comment, {
+  platform = "",
+  showSource = false,
+  allowUserFilter = false,
+} = {}) {
+  const nickname = comment.user_nickname || "匿名用户";
+  const uid = String(comment.user_sec_uid || "").trim();
+  const uidDisplay = uid ? formatCommentUidChip(uid, platform) : "";
+  const isReply = Boolean(comment.reply_to || comment.is_reply);
+  const likeCount = Number(comment.like_count || 0);
+  const fullTime = fmtTime(comment.create_time);
+  const shortTime = formatCommentTimeShort(comment.create_time);
+  const rawText = String(comment.text || "");
+  const sourceKw = String(comment.source_keyword || "").trim();
+  const sourceDesc = String(comment.source_desc || "").trim();
+  const sourceTitle = [sourceKw ? `#${sourceKw}` : "", sourceDesc].filter(Boolean).join(" · ");
+  const hasSourceFoot = showSource && Boolean(sourceTitle || comment.content_id);
+  const uidChip = uid
+    ? `<button type="button" class="cc-uid-chip" data-uid="${esc(uid)}" onclick="copyCommentUidValue(this)" title="点击复制用户标识：${esc(uid)}"><span>${esc(uidDisplay)}</span>${ic("i-copy")}</button>`
+    : "";
+  const sourceBtn = hasSourceFoot
+    ? `<button type="button" class="cc-source-pill" onclick="focusCollectionCommentWork(${Number(comment.content_id || 0)})" title="仅查看该作品评论：${esc(sourceTitle)}">${ic("i-film")}${sourceKw ? `<span class="cc-source-kw">#${esc(sourceKw)}</span>` : ""}<span class="cc-source-desc">${esc(sourceDesc || `作品 #${comment.content_id}`)}</span></button>`
+    : "";
+  const quickActions = `
+    <div class="cc-item-actions">
+      ${rawText ? `<button type="button" class="cc-mini-action" data-copy-text="${esc(rawText)}" onclick="copyCommentBodyText(this)" title="复制评论内容">${ic("i-copy")}<span>复制</span></button>` : ""}
+      ${allowUserFilter && uid ? `<button type="button" class="cc-mini-action" data-uid="${esc(uid)}" onclick="filterCollectionCommentsByUser(this)" title="筛选该用户的全部评论">${ic("i-filter")}<span>只看 TA</span></button>` : ""}
+    </div>`;
+  return `<article class="collection-comment cc-item${isReply ? " is-reply" : ""}">
+    ${commentAvatarHtml(nickname)}
+    <div class="cc-item-main">
+      <div class="collection-comment-head cc-item-head">
+        <div class="cc-author-wrap">
+          <div class="cc-author-line">
+            <b class="cc-author-name">${esc(nickname)}</b>
+            ${comment.ip_label ? `<span class="cc-badge region">${esc(comment.ip_label)}</span>` : ""}
+            ${isReply ? `<span class="cc-badge reply">回复</span>` : ""}
+          </div>
+          ${uidChip}
+        </div>
+        <div class="cc-item-meta">
+          <time class="cc-time" title="${esc(fullTime)}">${esc(shortTime)}</time>
+          <span class="cc-likes${likeCount > 0 ? " has-likes" : ""}" title="${fmtNum(likeCount)} 赞">${ic("i-heart")}<span>${fmtNum(likeCount)}</span></span>
+        </div>
+      </div>
+      <p class="cc-item-text${rawText ? "" : " is-empty"}">${rawText ? esc(rawText) : "（空评论）"}</p>
+      <div class="cc-item-foot${hasSourceFoot ? " has-source" : ""}">
+        ${sourceBtn}
+        ${quickActions}
+      </div>
+    </div>
+  </article>`;
+}
+function copyCommentUidValue(btn) {
+  return copyTextValue(btn?.dataset?.uid || "", "用户标识已复制", "复制失败，请手动复制");
+}
+function copyCommentBodyText(btn) {
+  return copyTextValue(btn?.dataset?.copyText || "", "评论内容已复制", "复制失败，请手动复制");
+}
+function filterCollectionCommentsByUser(btn) {
+  const uid = String(btn?.dataset?.uid || "").trim();
+  if (!uid) return;
+  const input = $("collection-comments-secuid");
+  if (input) input.value = uid;
+  COLLECTION_COMMENT_PAGE = 1;
+  loadCollectionComments(1);
+}
+function focusCollectionCommentWork(contentId) {
+  const id = Number(contentId || 0);
+  if (!id) return;
+  COLLECTION_COMMENT_CONTENT_ID = id;
+  COLLECTION_COMMENT_WORK_EXPANDED = false;
+  const scope = $("collection-comments-scope");
+  if (scope) {
+    const matched = COLLECTION_PAGE_ITEMS.find(item => Number(item.id) === id);
+    const label = matched && matched.desc
+      ? `当前作品 #${id} · ${matched.desc.slice(0, 22)}${matched.desc.length > 22 ? "…" : ""}`
+      : `当前作品 #${id}`;
+    scope.innerHTML = `<option value="">全部作品</option><option value="${id}">${esc(label)}</option>`;
+    scope.value = String(id);
+    scope._csSync?.();
+  }
+  COLLECTION_COMMENT_PAGE = 1;
+  loadCollectionComments(1);
+}
+function toggleCollectionWorkBanner() {
+  COLLECTION_COMMENT_WORK_EXPANDED = !COLLECTION_COMMENT_WORK_EXPANDED;
+  renderCollectionWorkBanner(COLLECTION_COMMENT_WORK);
+}
+function renderCollectionWorkBanner(contentInfo) {
+  const banner = $("collection-comments-work-banner");
+  if (!banner) return;
+  const scopeVal = Number($("collection-comments-scope")?.value || COLLECTION_COMMENT_CONTENT_ID || 0);
+  if (!scopeVal || !contentInfo) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+  const desc = String(contentInfo.desc || "").trim();
+  const isLong = desc.length > 68;
+  const kw = String(contentInfo.keyword || "").trim();
+  const author = String(contentInfo.author_name || "").trim();
+  const url = String(contentInfo.url || "").trim();
+  banner.hidden = false;
+  banner.innerHTML = `
+    <div class="cc-work-banner-main">
+      <div class="cc-work-banner-tags">
+        <span class="cc-work-tag-id">作品 #${Number(contentInfo.id || scopeVal)}</span>
+        ${kw ? `<span class="meta-chip group">#${esc(kw)}</span>` : ""}
+        ${author ? `<span class="cc-work-author">${esc(author)}</span>` : ""}
+      </div>
+      <div class="cc-work-banner-desc${COLLECTION_COMMENT_WORK_EXPANDED ? " is-expanded" : ""}" title="${esc(desc)}">${esc(desc || contentInfo.aweme_id || "未命名作品")}</div>
+    </div>
+    <div class="cc-work-banner-actions">
+      ${isLong ? `<button type="button" class="ghost sm cc-banner-btn" onclick="toggleCollectionWorkBanner()">${COLLECTION_COMMENT_WORK_EXPANDED ? "收起文案" : "展开文案"}</button>` : ""}
+      ${url ? `<a class="cc-banner-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ic("i-external")}原作品</a>` : ""}
+      <button type="button" class="ghost sm cc-banner-btn" onclick="switchCollectionCommentsToAll()">看全部作品</button>
+    </div>`;
+}
+function switchCollectionCommentsToAll() {
+  COLLECTION_COMMENT_CONTENT_ID = 0;
+  COLLECTION_COMMENT_WORK = null;
+  COLLECTION_COMMENT_WORK_EXPANDED = false;
+  const scope = $("collection-comments-scope");
+  if (scope) {
+    scope.value = "";
+    scope._csSync?.();
+  }
+  COLLECTION_COMMENT_PAGE = 1;
+  loadCollectionComments(1);
+}
 async function loadCollectionContents(page = COLLECTION_PAGE, quiet = false) {
   if (!COLLECTION_JOB_ID) return;
   const targetJobId = COLLECTION_JOB_ID;
   COLLECTION_PAGE = Math.max(1, Number(page) || 1);
   const q = ($("col-result-search")?.value || "").trim();
   const dlStatus = ($("col-result-status")?.value || "").trim();
-  const isCurrent = beginViewRequest("collection-contents", () => `${COLLECTION_JOB_ID}:${COLLECTION_PAGE}:${q}:${dlStatus}`);
+  const isCurrent = beginViewRequest("collection-contents", () => `${COLLECTION_JOB_ID}:${COLLECTION_PAGE}:${COLLECTION_PAGE_SIZE}:${q}:${dlStatus}`);
   const body = $("collection-content-list");
   if (!quiet) setHtmlIfChanged(body, collectionResultSkeleton(4));
   try {
-    const params = new URLSearchParams({ page: String(COLLECTION_PAGE), page_size: "20" });
+    const params = new URLSearchParams({ page: String(COLLECTION_PAGE), page_size: String(COLLECTION_PAGE_SIZE) });
     if (q) params.set("q", q);
     if (dlStatus) params.set("download_status", dlStatus);
     const result = await api(`/api/collections/${targetJobId}/contents?${params.toString()}`);
     if (!isCurrent()) return;
-    COLLECTION_PAGE = result.page;
+    COLLECTION_PAGE = Number(result.page || 1);
     COLLECTION_PAGE_ITEMS = Array.isArray(result.items) ? result.items : [];
     const pendingCount = COLLECTION_PAGE_ITEMS.filter(item => {
       const isTextOnly = (item.platform === "twitter" || item.platform === "facebook") && !item.media_count && !item.cover_url && item.media_type !== "video";
@@ -871,14 +1189,35 @@ async function loadCollectionContents(page = COLLECTION_PAGE, quiet = false) {
     COLLECTION_RENDERED_JOB_ID = targetJobId;
     COLLECTION_RENDERED_SIG = collectionJobResultSig(job, COLLECTION_PAGE);
     $("collection-result-count").textContent = `共 ${fmtNum(result.total)} 个作品`;
-    const pager = $("collection-pager");
-    setHtmlIfChanged(pager, `<button class="ghost sm" onclick="loadCollectionContents(${result.page - 1})"${result.page <= 1 ? " disabled" : ""}>${ic("i-prev")}上一页</button><span class="mut">第 ${result.page} / ${result.pages} 页 · 共 ${fmtNum(result.total)} 条</span><button class="ghost sm" onclick="loadCollectionContents(${result.page + 1})"${result.page >= result.pages ? " disabled" : ""}>下一页${ic("i-next")}</button>`);
-    pager.hidden = result.pages <= 1;
+    renderRichPager($("collection-pager"), {
+      page: result.page,
+      pages: result.pages,
+      total: result.total,
+      pageSize: result.page_size || COLLECTION_PAGE_SIZE,
+      pageSizes: [10, 20, 40, 50, 100],
+      unitLabel: "个作品",
+      ariaLabel: "采集作品分页",
+      onPage: nextPage => {
+        loadCollectionContents(nextPage);
+        const card = $("collection-results-card");
+        if (card) {
+          const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          card.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+        }
+      },
+      onPageSize: nextSize => {
+        COLLECTION_PAGE_SIZE = nextSize;
+        COLLECTION_PAGE = 1;
+        loadCollectionContents(1);
+      },
+    });
   } catch (e) {
     if (!isCurrent()) return;
     COLLECTION_RENDERED_SIG = "";
     setHtmlIfChanged(body, collectionEmpty("结果加载失败", e.message));
     $("collection-result-count").textContent = "";
+    const pager = $("collection-pager");
+    if (pager) { pager.hidden = true; pager.innerHTML = ""; }
   }
 }
 function collectionCommentParams({ exportMode = false } = {}) {
@@ -888,75 +1227,186 @@ function collectionCommentParams({ exportMode = false } = {}) {
   const q = $("collection-comments-q")?.value.trim() || "";
   const region = $("collection-comments-region")?.value.trim() || "";
   const secUid = $("collection-comments-secuid")?.value.trim() || "";
+  const replyType = $("collection-comments-reply-type")?.value || "";
+  const sort = $("collection-comments-sort")?.value || "latest";
   const dedupe = Boolean($("collection-comments-dedupe")?.checked);
   if (contentId) params.set("content_id", contentId);
   if (q) params.set("q", q);
   if (region) params.set("ip_label", region);
   if (secUid) params.set("user_sec_uid", secUid);
+  if (replyType) params.set("reply_type", replyType);
+  if (sort && sort !== "latest") params.set("sort", sort);
   if (dedupe) params.set("dedupe_users", "true");
   if (!exportMode) {
     params.set("paginate", "true");
     params.set("page", String(COLLECTION_COMMENT_PAGE));
-    params.set("page_size", "40");
+    params.set("page_size", String(COLLECTION_COMMENT_PAGE_SIZE));
   }
   return params;
 }
+function applyCollectionCommentPlatformUI(platform) {
+  const pf = platform || PLATFORM || "";
+  COLLECTION_COMMENT_PLATFORM = pf;
+  const pfName = PF_NAME[pf] || "";
+  const meta = collectionCommentUidMeta(pf);
+  const pill = $("collection-comments-platform");
+  if (pill) {
+    pill.textContent = pfName;
+    pill.hidden = !pfName;
+  }
+  const uidLabel = $("collection-comments-secuid-label");
+  if (uidLabel) uidLabel.textContent = meta.inputLabel;
+  const uidInput = $("collection-comments-secuid");
+  if (uidInput) uidInput.placeholder = meta.placeholder;
+  const dedupeLabel = $("collection-comments-dedupe-label");
+  if (dedupeLabel) dedupeLabel.textContent = meta.dedupeLabel;
+}
+function updateCollectionCommentFilterState() {
+  const q = $("collection-comments-q")?.value.trim() || "";
+  const region = $("collection-comments-region")?.value.trim() || "";
+  const secUid = $("collection-comments-secuid")?.value.trim() || "";
+  const replyType = $("collection-comments-reply-type")?.value || "";
+  const sort = $("collection-comments-sort")?.value || "latest";
+  const dedupe = Boolean($("collection-comments-dedupe")?.checked);
+  const activeCount = [q, region, secUid, replyType, sort !== "latest" ? sort : "", dedupe ? "1" : ""].filter(Boolean).length;
+  const badge = $("collection-comments-active-badge");
+  if (badge) {
+    badge.hidden = activeCount === 0;
+    badge.textContent = activeCount > 0 ? `已启用 ${activeCount} 项筛选` : "";
+  }
+  const resetBtn = $("collection-comments-reset");
+  if (resetBtn) resetBtn.disabled = activeCount === 0;
+}
 function collectionCommentMarkup(comment) {
-  const source = [comment.source_keyword ? `#${comment.source_keyword}` : "", comment.source_desc || ""]
-    .filter(Boolean).join(" · ");
-  return `<article class="collection-comment"><div class="collection-comment-head"><div><b>${esc(comment.user_nickname || "匿名用户")}</b>${comment.ip_label ? ` · ${esc(comment.ip_label)}` : ""}${comment.user_sec_uid ? `<div class="comment-user-sec" title="${esc(comment.user_sec_uid)}">sec_uid: ${esc(comment.user_sec_uid)}</div>` : ""}${source ? `<div class="collection-comment-source">${esc(source)}</div>` : ""}</div><span>${fmtTime(comment.create_time)} · ${fmtNum(comment.like_count)} 赞${comment.reply_to ? " · 回复" : ""}</span></div><p>${esc(comment.text || "（空评论）")}</p></article>`;
+  const scopeVal = Number($("collection-comments-scope")?.value || COLLECTION_COMMENT_CONTENT_ID || 0);
+  return renderUnifiedCommentItem(comment, {
+    platform: comment.platform || COLLECTION_COMMENT_PLATFORM || PLATFORM,
+    showSource: !scopeVal,
+    allowUserFilter: true,
+  });
 }
 async function loadCollectionComments(page = COLLECTION_COMMENT_PAGE) {
   const modal = $("collection-comments-modal");
   const list = $("collection-comments-list");
   if (!modal || !list || !COLLECTION_JOB_ID) return;
   COLLECTION_COMMENT_PAGE = Math.max(1, Number(page) || 1);
+  updateCollectionCommentFilterState();
   const request = ++COLLECTION_COMMENT_REQUEST;
-  list.innerHTML = `<div class="empty"><div class="empty-t">加载中…</div></div>`;
+  list.innerHTML = commentListSkeleton(5);
   try {
     const result = await api(`/api/collections/${COLLECTION_JOB_ID}/comments?${collectionCommentParams().toString()}`);
     if (request !== COLLECTION_COMMENT_REQUEST || modal.style.display === "none") return;
     const payload = Array.isArray(result)
-      ? { items: result, total: result.length, page: 1, pages: 1, has_prev: false, has_next: false }
+      ? { items: result, total: result.length, page: 1, page_size: COLLECTION_COMMENT_PAGE_SIZE, pages: 1, has_prev: false, has_next: false }
       : result;
     COLLECTION_COMMENT_PAGE = Number(payload.page || 1);
-    $("collection-comments-count").textContent = `共 ${fmtNum(payload.total || 0)} 条符合条件的评论`;
-    list.innerHTML = (payload.items || []).map(collectionCommentMarkup).join("") || `<div class="empty"><div class="empty-t">没有符合条件的评论</div><div class="empty-sub">调整筛选条件后重试</div></div>`;
-    const pager = $("collection-comments-pager");
-    if (pager) {
-      pager.hidden = Number(payload.pages || 1) <= 1;
-      pager.innerHTML = `<button type="button" class="ghost sm" onclick="loadCollectionComments(${Math.max(1, Number(payload.page || 1) - 1)})"${payload.has_prev ? "" : " disabled"}>${ic("i-prev")}上一页</button><span class="mut">第 ${payload.page || 1} / ${payload.pages || 1} 页</span><button type="button" class="ghost sm" onclick="loadCollectionComments(${Number(payload.page || 1) + 1})"${payload.has_next ? "" : " disabled"}>下一页${ic("i-next")}</button>`;
+    COLLECTION_COMMENT_TOTAL = Number(payload.total || 0);
+    COLLECTION_COMMENT_PAGES = Math.max(1, Number(payload.pages || 1));
+    if (payload.platform) applyCollectionCommentPlatformUI(payload.platform);
+    const scopeVal = Number($("collection-comments-scope")?.value || 0);
+    const subtitle = $("collection-comments-subtitle");
+    if (subtitle) {
+      subtitle.textContent = scopeVal
+        ? `采集任务 #${COLLECTION_JOB_ID} · 当前作品 #${scopeVal} 的评论明细`
+        : `采集任务 #${COLLECTION_JOB_ID} · 跨作品全部已采评论`;
     }
+    COLLECTION_COMMENT_WORK = payload.content || (scopeVal ? COLLECTION_PAGE_ITEMS.find(item => Number(item.id) === scopeVal) : null) || null;
+    if (scopeVal && COLLECTION_COMMENT_WORK) {
+      const scope = $("collection-comments-scope");
+      const opt = scope?.querySelector(`option[value="${scopeVal}"]`);
+      if (opt && COLLECTION_COMMENT_WORK.desc) {
+        const cleanDesc = String(COLLECTION_COMMENT_WORK.desc).replace(/\s+/g, " ").trim();
+        opt.textContent = `当前作品 #${scopeVal} · ${cleanDesc.slice(0, 22)}${cleanDesc.length > 22 ? "…" : ""}`;
+        scope._csSync?.();
+      }
+    }
+    renderCollectionWorkBanner(COLLECTION_COMMENT_WORK);
+    $("collection-comments-count").textContent = `共 ${fmtNum(COLLECTION_COMMENT_TOTAL)} 条符合条件的评论`;
+    const exportBtn = $("collection-comments-export");
+    if (exportBtn) exportBtn.disabled = COLLECTION_COMMENT_TOTAL === 0;
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    list.innerHTML = items.length
+      ? `<div class="cc-list-group">${items.map(collectionCommentMarkup).join("")}</div>`
+      : `<div class="empty cc-empty"><div class="empty-ic">${ic("i-msg")}</div><div class="empty-t">没有符合条件的评论</div><div class="empty-sub">调整关键词、地区或筛选条件后重试</div></div>`;
+    list.scrollTop = 0;
+    renderRichPager($("collection-comments-pager"), {
+      page: COLLECTION_COMMENT_PAGE,
+      pages: COLLECTION_COMMENT_PAGES,
+      total: COLLECTION_COMMENT_TOTAL,
+      pageSize: Number(payload.page_size || COLLECTION_COMMENT_PAGE_SIZE),
+      pageSizes: [10, 20, 40, 50, 100],
+      unitLabel: "条评论",
+      ariaLabel: "采集评论分页",
+      onPage: nextPage => loadCollectionComments(nextPage),
+      onPageSize: nextSize => {
+        COLLECTION_COMMENT_PAGE_SIZE = nextSize;
+        COLLECTION_COMMENT_PAGE = 1;
+        loadCollectionComments(1);
+      },
+    });
   } catch (e) {
     if (request !== COLLECTION_COMMENT_REQUEST) return;
-    list.innerHTML = `<div class="empty"><div class="empty-t">加载失败</div><div class="empty-sub">${esc(e.message)}</div></div>`;
+    list.innerHTML = `<div class="empty cc-empty"><div class="empty-ic">${ic("i-alert")}</div><div class="empty-t">加载失败</div><div class="empty-sub">${esc(e.message)}</div></div>`;
+    const pager = $("collection-comments-pager");
+    if (pager) { pager.hidden = true; pager.innerHTML = ""; }
   }
 }
-function scheduleCollectionCommentFilter() {
+function scheduleCollectionCommentFilter(immediate = false) {
   const scope = $("collection-comments-scope");
-  COLLECTION_COMMENT_CONTENT_ID = Number(scope?.value || 0);
+  const nextScope = Number(scope?.value || 0);
+  if (nextScope !== COLLECTION_COMMENT_CONTENT_ID) {
+    COLLECTION_COMMENT_CONTENT_ID = nextScope;
+    COLLECTION_COMMENT_WORK_EXPANDED = false;
+  }
   COLLECTION_COMMENT_PAGE = 1;
   clearTimeout(COLLECTION_COMMENT_TIMER);
+  if (immediate) {
+    loadCollectionComments(1);
+    return;
+  }
   COLLECTION_COMMENT_TIMER = setTimeout(() => loadCollectionComments(1), 220);
 }
 function resetCollectionCommentFilters({ reload = true } = {}) {
   ["collection-comments-q", "collection-comments-region", "collection-comments-secuid"].forEach(id => { const el = $(id); if (el) el.value = ""; });
+  const replySel = $("collection-comments-reply-type");
+  if (replySel) { replySel.value = ""; replySel._csSync?.(); }
+  const sortSel = $("collection-comments-sort");
+  if (sortSel) { sortSel.value = "latest"; sortSel._csSync?.(); }
   const dedupe = $("collection-comments-dedupe");
   if (dedupe) dedupe.checked = false;
   const scope = $("collection-comments-scope");
-  if (scope) scope.value = String(COLLECTION_COMMENT_CONTENT_ID || "");
+  if (scope) { scope.value = String(COLLECTION_COMMENT_CONTENT_ID || ""); scope._csSync?.(); }
   COLLECTION_COMMENT_PAGE = 1;
+  updateCollectionCommentFilterState();
   if (reload) loadCollectionComments(1);
 }
-async function showCollectionComments(contentId) {
+async function showCollectionComments(contentId = 0) {
   const modal = $("collection-comments-modal");
   const scope = $("collection-comments-scope");
+  if (!modal || !COLLECTION_JOB_ID) return;
   COLLECTION_COMMENT_CONTENT_ID = Number(contentId) || 0;
+  COLLECTION_COMMENT_WORK_EXPANDED = false;
+  const job = COLLECTION_JOBS.find(j => j.id === COLLECTION_JOB_ID);
+  applyCollectionCommentPlatformUI(job?.platform || PLATFORM);
+  const matched = COLLECTION_COMMENT_CONTENT_ID
+    ? COLLECTION_PAGE_ITEMS.find(item => Number(item.id) === COLLECTION_COMMENT_CONTENT_ID)
+    : null;
+  COLLECTION_COMMENT_WORK = matched || null;
   if (scope) {
-    scope.innerHTML = `<option value="">全部作品</option><option value="${COLLECTION_COMMENT_CONTENT_ID}">当前作品 #${COLLECTION_COMMENT_CONTENT_ID}</option>`;
-    scope.value = String(COLLECTION_COMMENT_CONTENT_ID || "");
+    let optionsHtml = `<option value="">全部作品</option>`;
+    if (COLLECTION_COMMENT_CONTENT_ID > 0) {
+      const cleanDesc = matched && matched.desc ? String(matched.desc).replace(/\s+/g, " ").trim() : "";
+      const label = cleanDesc
+        ? `当前作品 #${COLLECTION_COMMENT_CONTENT_ID} · ${cleanDesc.slice(0, 22)}${cleanDesc.length > 22 ? "…" : ""}`
+        : `当前作品 #${COLLECTION_COMMENT_CONTENT_ID}`;
+      optionsHtml += `<option value="${COLLECTION_COMMENT_CONTENT_ID}">${esc(label)}</option>`;
+    }
+    scope.innerHTML = optionsHtml;
+    scope.value = COLLECTION_COMMENT_CONTENT_ID > 0 ? String(COLLECTION_COMMENT_CONTENT_ID) : "";
+    scope._csSync?.();
   }
   resetCollectionCommentFilters({ reload: false });
+  renderCollectionWorkBanner(COLLECTION_COMMENT_WORK);
   modal.style.display = "flex"; modalOpened(modal);
   setTimeout(() => modal.querySelector(".pv-close")?.focus(), 0);
   await loadCollectionComments(1);
@@ -972,6 +1422,7 @@ async function exportFilteredCollectionComments(button) {
   });
 }
 function hideCollectionComments() {
+  if (typeof _openSelectClose === "function") _openSelectClose();
   const modal = $("collection-comments-modal");
   ++COLLECTION_COMMENT_REQUEST;
   clearTimeout(COLLECTION_COMMENT_TIMER);
