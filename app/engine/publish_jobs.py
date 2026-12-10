@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 import asyncio
@@ -23,7 +23,7 @@ from app.engine.monitor_helpers import (
     _round_robin_by_account,
     log,
 )
-from app.models import ContentRecord, DispatchJob, DouyinAccount, NotificationChannel, PublishTask
+from app.models import CommentTask, CommentWatch, ContentRecord, ContentVariant, DispatchJob, DouyinAccount, NotificationChannel, PublishTask
 from app.services.region_guard import assert_submit_time
 from app.notifier import notify_all
 from app.services.login_sessions import (
@@ -583,7 +583,7 @@ class PublishJobMixin:
                 return {"ok": False, "error": environment_error}
             pause_error = self._write_pause_error(t.account_id)
             if pause_error:
-                decision = self.risk.preflight(t.account_id, OperationKind.PUBLISH)
+                decision = self.risk.preflight(t.account_id, OperationKind.PUBLISH, publish_action=publish_action)
                 self._defer_row(t, pause_error, decision.next_allowed_at,
                                 signal=decision.signal)
                 s.add(t); s.commit()
@@ -592,7 +592,7 @@ class PublishJobMixin:
                 self._defer_row(t, "当前处于非活跃时段，发布任务已保留在队列")
                 s.add(t); s.commit()
                 return {"ok": False, "error": t.error}
-            decision = self.risk.preflight(t.account_id, OperationKind.PUBLISH)
+            decision = self.risk.preflight(t.account_id, OperationKind.PUBLISH, publish_action=publish_action)
             if not decision.allowed:
                 self._defer_row(t, decision.reason, decision.next_allowed_at,
                                 signal=decision.signal)
@@ -880,6 +880,45 @@ class PublishJobMixin:
             self._set_publish_stage(task_id, "")
         return await self._finish_publish(task_id, ok, url, err, platform=platform)
 
+    def _link_published_engagement(self, session, task, job) -> None:
+        if not job.remote_post_id or task.platform == "twitter" or str(task.publish_action or "publish") != "publish":
+            return
+        watch = session.exec(select(CommentWatch).where(CommentWatch.dispatch_job_id == job.id)).first()
+        if watch is None:
+            watch = CommentWatch(
+                platform=task.platform, kind="video", aweme_id=job.remote_post_id,
+                account_id=task.account_id, title=task.title, interval_seconds=1800,
+                source_origin="own_published", asset_id=task.asset_id, dispatch_job_id=job.id,
+            )
+        else:
+            watch.source_origin = "own_published"
+            watch.asset_id = task.asset_id
+            watch.enabled = True
+        session.add(watch)
+        variant = session.get(ContentVariant, task.variant_id) if task.variant_id else None
+        first_comment = str(getattr(variant, "first_comment_text", "") or "").strip()
+        if not first_comment:
+            return
+        existing = session.exec(select(CommentTask).where(
+            CommentTask.dispatch_job_id == job.id, CommentTask.task_kind == "first_comment"
+        )).first()
+        if existing is not None:
+            job.followup_comment_task_id = existing.id
+            session.add(job)
+            return
+        delay = 45 + (int(task.id or 0) % 46)
+        comment = CommentTask(
+            platform=task.platform, account_id=task.account_id, aweme_id=job.remote_post_id,
+            target_url=job.remote_url, content=first_comment, content_source="manual",
+            work_desc=task.title, task_kind="first_comment", status="pending",
+            scheduled_at=datetime.utcnow() + timedelta(seconds=delay),
+            asset_id=task.asset_id, dispatch_job_id=job.id,
+        )
+        session.add(comment)
+        session.flush()
+        job.followup_comment_task_id = comment.id
+        session.add(job)
+
     async def _finish_publish(self, task_id, ok, url, err, platform="xhs") -> dict:
         platform_error = err
         # Keep structured failures through risk classification, then persist
@@ -944,12 +983,14 @@ class PublishJobMixin:
                         remote_id = _remote_id_from_url(job.remote_url)
                         if remote_id:
                             job.remote_post_id = remote_id
+                        if ok:
+                            self._link_published_engagement(s, t, job)
                         job.last_error = t.error or None
                         job.updated_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
                         s.add(job)
                 s.add(t); s.commit()
         if ok and account_id:
-            self.risk.record_success(account_id, OperationKind.PUBLISH)
+            self.risk.record_success(account_id, OperationKind.PUBLISH, publish_action="draft" if is_platform_draft else "publish")
             if (
                 platform == "twitter"
                 and getattr(self, "browser", None) is not None

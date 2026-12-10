@@ -159,6 +159,7 @@ class DouyinAccount(SQLModel, table=True):
     oauth_slot: str = ""                                 # default | x-en
     dispatch_priority: int = 100                         # 同平台主备排序，越小越优先
     daily_post_cap: int = 0                              # 0=跟随全局风控
+    cold_start_until: Optional[datetime] = None           # 冷启动截止；到期自动恢复稳态配额
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -385,6 +386,9 @@ class CommentWatch(SQLModel, table=True):
     last_scan_at: Optional[datetime] = None
     last_error: str = ""
     comment_count: int = 0
+    asset_id: Optional[int] = None
+    dispatch_job_id: Optional[int] = Field(default=None, index=True)
+    source_origin: str = "competitor"
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -796,6 +800,10 @@ class CommentTask(SQLModel, table=True):
     next_allowed_at: Optional[datetime] = Field(default=None, index=True)
     method: str = ""               # 实际走的通道:manual | api | browser
     archived: bool = Field(default=False, index=True)  # 清理时归档隐藏,保留去重与风控计数
+    asset_id: Optional[int] = None
+    dispatch_job_id: Optional[int] = Field(default=None, index=True)
+    task_kind: str = "reply_inbound"
+    source_comment_id: Optional[int] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     done_at: Optional[datetime] = None
 
@@ -823,6 +831,9 @@ class AccountWork(SQLModel, table=True):
     # ── 作品健康监控去重标记:同一异常只推一次 ──
     zero_play_alerted: bool = False    # 已就「发布满 N 小时仍 0 播」推过预警
     status_alerted: str = ""           # 已就此状态(如「违规/已删除」)推过预警(存已告警的状态文案)
+    asset_id: Optional[int] = None
+    variant_id: Optional[int] = None
+    dispatch_job_id: Optional[int] = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -968,6 +979,10 @@ class AccountActionTask(SQLModel, table=True):
     next_allowed_at: Optional[datetime] = Field(default=None, index=True)
     method: str = ""               # 实际走的通道:browser
     min_gap_seconds: int = 60      # 同账号两次写操作最小间隔
+    ai_draft_source: str = ""
+    ai_context_summary: str = ""
+    reviewed_by: str = ""
+    reviewed_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
     done_at: Optional[datetime] = None
 
@@ -1367,3 +1382,63 @@ class WpSchemaMeta(SQLModel, table=True):
     __tablename__ = "wp_schema_meta"
     key: str = Field(primary_key=True)
     value: str
+
+
+class SignalPool(SQLModel, table=True):
+    __tablename__ = "signal_pool"
+    __table_args__ = (
+        CheckConstraint("source_kind IN ('baixiaosheng', 'xbangdan', 'x_radar', 'hub_monitor', 'hub_collection', 'hub_share', 'manual')", name="ck_signal_pool_kind"),
+        CheckConstraint("default_region IN ('cn', 'en', 'both')", name="ck_signal_pool_region"),
+        CheckConstraint("default_pillar IN ('audit', 'build_in_public', 'product')", name="ck_signal_pool_pillar"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    pool_key: str = Field(unique=True, index=True)
+    name: str
+    source_kind: str
+    default_region: str = "cn"
+    default_pillar: str = "audit"
+    enabled: bool = True
+    config_json: str = "{}"
+    last_ingested_at: Optional[str] = None
+    created_at: str = Field(default_factory=_utc_iso)
+    updated_at: str = Field(default_factory=_utc_iso)
+
+
+class SignalItem(SQLModel, table=True):
+    __tablename__ = "signal_item"
+    __table_args__ = (
+        CheckConstraint("region IN ('cn', 'en', 'both')", name="ck_signal_item_region"),
+        CheckConstraint("suggested_pillar IN ('audit', 'build_in_public', 'product')", name="ck_signal_item_pillar"),
+        CheckConstraint("status IN ('new', 'triaged', 'promoted', 'dismissed', 'archived')", name="ck_signal_item_status"),
+        Index("ix_signal_item_pool_status", "pool_id", "status", "observed_at"),
+        Index("ix_signal_item_region_score", "region", "status", "heat_score"),
+        Index("ix_signal_item_fingerprint", "content_fingerprint", "created_at"),
+        Index("ix_signal_item_source_ref", "source_ref_table", "source_ref_id"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    pool_id: int = Field(foreign_key="signal_pool.id", index=True)
+    dedup_key: str = Field(unique=True, index=True)
+    content_fingerprint: str = Field(index=True)
+    region: str
+    source_platform: str = ""
+    source_ref_table: str = ""
+    source_ref_id: Optional[int] = None
+    external_id: str = ""
+    canonical_url: str = ""
+    author_name: str = ""
+    author_handle: str = ""
+    title: str
+    summary: str = ""
+    raw_excerpt: str = ""
+    angles_json: str = "[]"
+    tags_json: str = "[]"
+    metrics_json: str = "{}"
+    heat_score: float = 0.0
+    suggested_pillar: str = "audit"
+    suggested_formats_json: str = '["short_text"]'
+    status: str = "new"
+    promoted_asset_id: Optional[int] = Field(default=None, foreign_key="content_asset.id")
+    observed_at: str
+    ingested_by: str = "baixiaosheng"
+    created_at: str = Field(default_factory=_utc_iso)
+    updated_at: str = Field(default_factory=_utc_iso)

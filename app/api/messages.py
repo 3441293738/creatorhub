@@ -506,7 +506,7 @@ def _apply_rule_input(rule: DmAutoReplyRule, body: DmAutoReplyRuleIn) -> None:
     rule.keywords = json.dumps(keywords, ensure_ascii=False)
     rule.exclude_keywords = json.dumps(excludes, ensure_ascii=False)
     rule.reply_templates = json.dumps(templates, ensure_ascii=False)
-    rule.review_before_send = bool(body.review_before_send)
+    rule.review_before_send = True
     rule.min_delay_seconds = max(15, min(3600, int(body.min_delay_seconds)))
     rule.max_delay_seconds = max(
         rule.min_delay_seconds, min(7200, int(body.max_delay_seconds)))
@@ -530,9 +530,9 @@ async def create_dm_auto_reply_rule(body: DmAutoReplyRuleIn, request: Request = 
     with get_session() as session:
         def create():
             account = session.get(DouyinAccount, body.account_id)
-            if not account or account.platform != "xhs":
-                raise HTTPException(404, "小红书账号不存在")
-            rule = DmAutoReplyRule(account_id=body.account_id, platform="xhs")
+            if not account or account.platform not in {"douyin", "xhs", "twitter", "facebook"}:
+                raise HTTPException(404, "账号不存在或平台不支持私信规则")
+            rule = DmAutoReplyRule(account_id=body.account_id, platform=account.platform)
             _apply_rule_input(rule, body)
             session.add(rule); session.flush()
             return _dm_rule_dict(rule)

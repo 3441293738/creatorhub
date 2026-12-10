@@ -193,6 +193,19 @@ def classify_platform_error(
     return RiskCategory.BUSINESS, "business_error"
 
 
+PLATFORM_RULES = {
+    ("twitter", "cn"): {"steady_daily_cap": 3, "min_gap_hours": 2, "cold_daily_cap": 2},
+    ("twitter", "en"): {"steady_daily_cap": 2, "min_gap_hours": 6, "cold_daily_cap": 1},
+    ("wechat_mp", "any"): {"steady_daily_cap": 3, "min_gap_hours": 4, "cold_daily_cap": 1, "broadcast_daily_cap": 1},
+    ("xhs", "any"): {"steady_daily_cap": 2, "min_gap_hours": 6, "cold_daily_cap": 1},
+    ("douyin", "any"): {"steady_daily_cap": 2, "min_gap_hours": 3, "cold_daily_cap": 1},
+    ("shipinhao", "any"): {"steady_daily_cap": 2, "min_gap_hours": 4, "cold_daily_cap": 1},
+    ("tiktok", "any"): {"steady_daily_cap": 2, "min_gap_hours": 6, "cold_daily_cap": 1},
+    ("youtube", "any"): {"steady_daily_cap": 2, "min_gap_hours": 4, "cold_daily_cap": 1},
+    ("facebook", "any"): {"steady_daily_cap": 2, "min_gap_hours": 6, "cold_daily_cap": 1, "cold_gap_hours": 12},
+}
+
+
 class RiskController:
     """Persistent cross-feature limits plus in-process network serialization."""
 
@@ -441,7 +454,17 @@ class RiskController:
         )
         return fallback.astimezone(timezone.utc).replace(tzinfo=None)
 
-    def _limits(self, kind: OperationKind) -> tuple[int, int, int]:
+    @staticmethod
+    def _platform_rule(account: DouyinAccount) -> dict:
+        platform = str(getattr(account, "platform", "") or "").lower()
+        region = str(getattr(account, "region", "") or "cn").lower()
+        return PLATFORM_RULES.get((platform, region), PLATFORM_RULES.get((platform, "any"), {"steady_daily_cap": 0, "min_gap_hours": 0, "cold_daily_cap": 1}))
+
+    def _cold_active(self, account: DouyinAccount, now: datetime) -> bool:
+        until = getattr(account, "cold_start_until", None)
+        return bool(until and now < until)
+
+    def _limits(self, kind: OperationKind, account: DouyinAccount | None = None, *, now: datetime | None = None) -> tuple[int, int, int]:
         p = self.policy
         if kind == OperationKind.COMMENT:
             configured = (p.comment_min_gap_seconds, p.comment_hourly_cap,
@@ -457,7 +480,23 @@ class RiskController:
         if kind == OperationKind.PUBLISH:
             configured = (p.publish_min_gap_seconds, p.publish_hourly_cap,
                           p.publish_daily_cap)
-            return self._effective_limits(kind, configured)
+            gap, hourly, daily = self._effective_limits(kind, configured)
+            if account is not None:
+                rule = self._platform_rule(account)
+                if not self._is_custom_mode():
+                    gap = max(gap, int(rule["min_gap_hours"] * 3600))
+                    if daily <= 0:
+                        daily = int(rule["steady_daily_cap"])
+                    elif rule["steady_daily_cap"] > 0:
+                        daily = min(daily, int(rule["steady_daily_cap"]))
+                if int(getattr(account, "daily_post_cap", 0) or 0) > 0:
+                    daily = int(account.daily_post_cap)
+                if self._cold_active(account, now or _utcnow()):
+                    cold_cap = int(rule["cold_daily_cap"])
+                    daily = cold_cap if daily <= 0 else min(daily, cold_cap)
+                    cold_gap = int(rule.get("cold_gap_hours", rule["min_gap_hours"] * 2) * 3600)
+                    gap = max(gap, cold_gap)
+            return gap, hourly, daily
         if kind == OperationKind.READ_HEAVY:
             return p.read_heavy_gap_seconds, 0, 0
         if kind == OperationKind.READ_LIGHT:
@@ -526,6 +565,7 @@ class RiskController:
             value = session.exec(select(publish_completed_at)
                                  .where(PublishTask.account_id == account_id)
                                  .where(PublishTask.status == "done")
+                                 .where(PublishTask.publish_action != "draft")
                                  .order_by(publish_completed_at.desc())).first()
             if value:
                 legacy.append(value)
@@ -570,6 +610,7 @@ class RiskController:
                 select(PublishTask.id)
                 .where(PublishTask.account_id == account_id)
                 .where(PublishTask.status == "done")
+                .where(PublishTask.publish_action != "draft")
                 .where(publish_completed_at >= since)).all())
         if OperationKind.DM.value in kinds:
             legacy_count += len(session.exec(
@@ -597,9 +638,12 @@ class RiskController:
         now: datetime | None = None,
         allow_invalid_probe: bool = False,
         interactive_read: bool = False,
+        publish_action: str = "publish",
     ) -> RiskDecision:
         if not self.policy.enabled:
             return RiskDecision(True)
+        if kind == OperationKind.PUBLISH and str(publish_action or "publish").lower() == "draft":
+            kind = OperationKind.SOCIAL
         account_id = self._account_id(account_or_id)
         if not account_id:
             return RiskDecision(True)
@@ -722,7 +766,7 @@ class RiskController:
                         if next_at > now:
                             return RiskDecision(False, "尚未达到该操作最小间隔", next_at, "kind_gap")
             elif kind in self._WRITE_KINDS and self._write_limits_active():
-                gap, hourly_cap, daily_cap = self._limits(kind)
+                gap, hourly_cap, daily_cap = self._limits(kind, account, now=now)
                 latest = self._latest_success(session, account_id, [kind_value])
                 if latest and gap > 0:
                     next_at = latest + timedelta(seconds=gap)
@@ -790,9 +834,12 @@ class RiskController:
         kind: OperationKind,
         *,
         now: datetime | None = None,
+        publish_action: str = "publish",
     ) -> None:
         if not self.policy.enabled:
             return
+        if kind == OperationKind.PUBLISH and str(publish_action or "publish").lower() == "draft":
+            kind = OperationKind.SOCIAL
         account_id = self._account_id(account_or_id)
         if not account_id:
             return

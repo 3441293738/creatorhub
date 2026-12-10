@@ -14,13 +14,14 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlmodel import select
 
+from app.config import _default_vault_root
 from app.db import get_session
 from app.models import ContentAsset, ContentMediaFile, ContentVariant, DispatchJob
 from app.services.region_guard import assert_language, assert_platform_region
 from app.services.vault_fs import VaultFS
 
 router = APIRouter()
-DEFAULT_VAULT_ROOT = "/Users/zone/Documents/CGK混打/wangpo-vault"
+DEFAULT_VAULT_ROOT = _default_vault_root()
 
 
 def _vault() -> VaultFS:

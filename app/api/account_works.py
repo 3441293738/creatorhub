@@ -14,7 +14,7 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.browser import fetch_account_works, fetch_douyin_account_works_api
 from app.db import get_session
-from app.models import AccountStatSnapshot, AccountWork, CommentRecord, DanmakuRecord, DouyinAccount, FollowEdge
+from app.models import AccountStatSnapshot, AccountWork, CommentRecord, ContentAsset, DanmakuRecord, DispatchJob, DouyinAccount, FollowEdge, WorkMetricsSnapshot
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.douyin import cookie_from_state as douyin_cookie_from_state
@@ -36,6 +36,47 @@ from app.services.session_keepalive import persist_refreshed_session
 from app.transport_matrix import douyin_client_environment, resolve_transport
 
 router = APIRouter()
+
+
+def _record_work_metrics(session, work: AccountWork, captured_at: datetime) -> None:
+    job = session.exec(select(DispatchJob).where(
+        DispatchJob.account_id == work.account_id, DispatchJob.remote_post_id == work.item_id
+    ).order_by(DispatchJob.id.desc())).first()
+    if job is not None:
+        work.asset_id = job.asset_id
+        work.variant_id = job.variant_id
+        work.dispatch_job_id = job.id
+    account = session.get(DouyinAccount, work.account_id)
+    asset = session.get(ContentAsset, job.asset_id) if job else None
+    captured = captured_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    unique = (work.platform, work.account_id, work.item_id, captured)
+    snapshot = session.exec(select(WorkMetricsSnapshot).where(
+        WorkMetricsSnapshot.platform == unique[0], WorkMetricsSnapshot.account_id == unique[1],
+        WorkMetricsSnapshot.remote_post_id == unique[2], WorkMetricsSnapshot.captured_at == unique[3],
+    )).first()
+    values = {
+        "account_id": work.account_id, "platform": work.platform,
+        "region": job.region if job else (account.region if account else ""),
+        "remote_post_id": work.item_id,
+        "asset_id": job.asset_id if job else work.asset_id,
+        "variant_id": job.variant_id if job else work.variant_id,
+        "dispatch_job_id": job.id if job else work.dispatch_job_id,
+        "content_format": asset.content_format if asset else "",
+        "pillar": asset.pillar if asset else "uncategorized",
+        "reach_metric_kind": "unknown" if work.platform == "xhs" else "impressions" if work.platform == "twitter" else "reads" if work.platform == "wechat_mp" else "plays",
+        "impressions": int(work.play_count or 0), "likes": int(work.like_count or 0),
+        "comments": int(work.comment_count or 0), "shares": int(work.share_count or 0),
+        "saves": int(work.collect_count or 0), "clicks": 0,
+        "follower_count": int(getattr(account, "follower_count", 0) or 0),
+        "captured_at": captured, "bucket_date": captured[:10],
+    }
+    if snapshot is None:
+        snapshot = WorkMetricsSnapshot(**values)
+    else:
+        for key, value in values.items():
+            setattr(snapshot, key, value)
+    session.add(snapshot)
+    session.add(work)
 
 
 # ─────────── 本账号管理:作品 ───────────
@@ -394,11 +435,14 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                     for k, v in w.items():
                         setattr(existing, k, v)
                     existing.fetched_at = now
-                    s.add(existing)
+                    work = existing
                 else:
-                    s.add(AccountWork(platform=platform, account_id=account_id,
-                                      fetched_at=now, **w))
+                    work = AccountWork(platform=platform, account_id=account_id,
+                                       fetched_at=now, **w)
                     added += 1
+                s.add(work)
+                s.flush()
+                _record_work_metrics(s, work, now)
             acc_row = s.get(DouyinAccount, account_id)
             if acc_row is not None:
                 all_works = s.exec(

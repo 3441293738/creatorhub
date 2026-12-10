@@ -245,6 +245,17 @@ class RiskControlConfig:
     session_rest_min_seconds: int = 90
     session_rest_max_seconds: int = 210
     network_retry_jitter_seconds: int = 30  # 网络失败退避额外随机等待上限（仅 jitter_enabled=True 时生效）
+    platform_rules_json: str = "{}"          # 可选覆盖 risk.py 内置 8 平台节奏表；不写密钥
+
+
+def _default_vault_root() -> str:
+    override = os.environ.get("WANGPO_VAULT_ROOT")
+    if override:
+        return str(Path(override).expanduser().resolve())
+    local = Path("/Users/zone/.local/share/wangpo-autopilot/wangpo-vault")
+    if local.exists():
+        return str(local.resolve())
+    return str(Path("/Users/zone/Documents/CGK混打/wangpo-vault").resolve())
 
 
 @dataclass
@@ -254,7 +265,7 @@ class Config:
     engine: EngineConfig = field(default_factory=EngineConfig)
     risk_control: RiskControlConfig = field(default_factory=RiskControlConfig)
     db_path: str = "./data/creatorhub.db"
-    vault_root: str = field(default_factory=lambda: os.environ.get("WANGPO_VAULT_ROOT", "/Users/zone/Documents/CGK混打/wangpo-vault"))
+    vault_root: str = field(default_factory=_default_vault_root)
     proxies: List[str] = field(default_factory=list)  # 代理池;建号时一号一代理 sticky 分配
 
 

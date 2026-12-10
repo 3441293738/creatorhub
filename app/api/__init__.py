@@ -42,6 +42,9 @@ from . import pages
 from . import wangpo
 from . import vault
 from . import dispatch
+from . import signals
+from . import ops_inbox
+from . import analytics
 
 
 async def _agent_create_collection(payload: dict, request: Request):
@@ -96,6 +99,9 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(wangpo.router)
     app.include_router(vault.router)
     app.include_router(dispatch.router)
+    app.include_router(signals.router)
+    app.include_router(ops_inbox.router)
+    app.include_router(analytics.router)
     app.include_router(
         create_agent_router(
             {
