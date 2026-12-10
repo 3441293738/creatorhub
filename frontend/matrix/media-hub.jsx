@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Icon, SelectBox } from "../ui/primitives";
+import { selectionMarker } from "../ui/motion";
 import {
   PLATFORMS,
   PF_MAP,
@@ -122,6 +123,9 @@ export function MediaHubGallery({ ctx }) {
   const [sort, setSort] = useState("latest");
   const [layout, setLayout] = useState("grid"); // grid | table
   const [page, setPage] = useState(1);
+  const viewSegRef = useRef(null);
+  const studioTabsRef = useRef(null);
+  useLayoutEffect(() => selectionMarker(viewSegRef.current, "button.active"), []);
 
   const [data, setData] = useState({ items: [], total: 0, page: 1, pages: 1, source_counts: {} });
   const [loading, setLoading] = useState(true);
@@ -136,6 +140,10 @@ export function MediaHubGallery({ ctx }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [slideIdx, setSlideIdx] = useState(0);
   const [captionExpanded, setCaptionExpanded] = useState(false);
+  useLayoutEffect(() => {
+    if (!detail) return undefined;
+    return selectionMarker(studioTabsRef.current, "button.active", "line");
+  }, [Boolean(detail)]);
 
   // Transcript & AI Breakdown state
   const [presets, setPresets] = useState(FALLBACK_PRESETS);
@@ -1301,7 +1309,7 @@ export function MediaHubGallery({ ctx }) {
           <Icon name="download" /><span>{exportingXlsx ? "导出中…" : "导出文案表"}</span>
         </button>
 
-        <div className="mx-view-seg" role="group" aria-label="布局切换">
+        <div className="mx-view-seg" ref={viewSegRef} role="group" aria-label="布局切换">
           <button type="button" className={layout === "grid" ? "active" : ""} onClick={() => setLayout("grid")}>
             <Icon name="grid" /><span>画廊</span>
           </button>
@@ -1879,7 +1887,7 @@ export function MediaHubGallery({ ctx }) {
                     })()}
 
                     {/* 4-Tab Primary Navigation */}
-                    <div className="mx-studio-tabs" role="tablist" aria-label="工作区视图切换">
+                    <div className="mx-studio-tabs" ref={studioTabsRef} role="tablist" aria-label="工作区视图切换">
                       <button
                         type="button"
                         role="tab"

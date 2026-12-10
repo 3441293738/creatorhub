@@ -8,7 +8,7 @@
     <div class="card" data-section="editor">
       <div class="card-head">
         <span class="card-ic"><svg><use href="#i-send"/></svg></span>
-        <h2 id="pub-head"><span id="pub-head-lead">发布笔记</span> <span class="sub" id="pub-head-sub">上传图集 / 视频到小红书(实验性)</span></h2>
+        <h2 id="pub-head"><span id="pub-head-lead">发布笔记</span> <span class="sub" id="pub-head-sub">上传图集 / 视频到小红书创作平台</span></h2>
       </div>
       <div class="stack">
         <div class="form-grid">
@@ -55,9 +55,73 @@
             <div class="field-help" id="pub-action-help">选择「暂存到平台草稿箱」时，自动上传素材与封面并点击平台存草稿按钮。</div>
           </div>
         </div>
-        <div class="form-field sh-only">
-          <label for="pub-location">位置（可选）</label><input id="pub-location" placeholder="城市或地点名，例如：东莞市 / 杭州西湖">
-        </div>
+        <fieldset class="publish-permissions sh-only" id="pub-sh-opts">
+          <legend>视频号合集、链接挂载与发布设置</legend>
+          <div class="publish-permission">
+            <label class="field" for="pub-location">位置（可选）</label>
+            <input id="pub-location" maxlength="60" placeholder="城市或地点名，例如：东莞市 / 杭州西湖">
+          </div>
+          <div class="publish-permission">
+            <label class="field" for="pub-sh-collection">添加到合集（可选）</label>
+            <input id="pub-sh-collection" list="pub-sh-collection-list" maxlength="60" placeholder="选择或输入当前账号已有合集名">
+            <datalist id="pub-sh-collection-list"></datalist>
+          </div>
+          <div class="publish-permission">
+            <label class="field" for="pub-sh-link-type">链接挂载（单条互斥，可选）</label>
+            <select id="pub-sh-link-type" aria-label="视频号链接挂载类型" onchange="syncPublishPlatformFields()">
+              <option value="none">不挂载链接</option>
+              <option value="native_drama">视频号剧集（仅视频）</option>
+              <option value="mini_drama">小程序短剧（仅视频）</option>
+              <option value="miniapp">小程序（服务路径）</option>
+              <option value="finder_drama">付费合集·剧集（仅视频）</option>
+              <option value="course">付费合集·课程（仅视频）</option>
+              <option value="mp_article">公众号文章</option>
+              <option value="red_envelope">红包封面</option>
+            </select>
+          </div>
+          <div class="publish-permission" id="pub-sh-link-target-wrap" style="display:none">
+            <label class="field" for="pub-sh-link-target" id="pub-sh-link-target-label">挂载目标名称 / 链接</label>
+            <input id="pub-sh-link-target" maxlength="500" placeholder="输入精确名称或链接">
+          </div>
+          <div class="publish-permission" id="pub-sh-miniapp-wrap" style="display:none">
+            <label class="field" for="pub-sh-miniapp-name">绑定小程序名称（可选，精准定位）</label>
+            <input id="pub-sh-miniapp-name" maxlength="80" placeholder="多小程序时可填小程序名称辅助筛选">
+          </div>
+          <div class="publish-permission">
+            <label class="field" for="pub-sh-activity">参与活动（可选）</label>
+            <input id="pub-sh-activity" maxlength="80" placeholder="填写视频号活动名，留空不参与">
+          </div>
+          <div class="publish-permission" id="pub-sh-mark-tag-wrap">
+            <label class="field" for="pub-sh-mark-tag">视频标注（可选）</label>
+            <select id="pub-sh-mark-tag" aria-label="视频号视频标注">
+              <option value="">默认不设置</option>
+              <option value="无需标注">无需标注</option>
+              <option value="含AI生成内容">含AI生成内容</option>
+              <option value="内容为虚构剧情，仅供娱乐">内容为虚构剧情，仅供娱乐</option>
+              <option value="个人观点，仅供参考">个人观点，仅供参考</option>
+              <option value="内容包含营销广告">内容包含营销广告</option>
+            </select>
+          </div>
+          <div class="publish-permission" id="pub-sh-original-wrap">
+            <label class="field" for="pub-sh-original">声明原创</label>
+            <select id="pub-sh-original" aria-label="视频号声明原创">
+              <option value="0">不声明</option>
+              <option value="1">勾选声明原创</option>
+            </select>
+          </div>
+          <div class="publish-permission">
+            <label class="field" for="pub-sh-mount-policy">挂载失败保护策略</label>
+            <select id="pub-sh-mount-policy" aria-label="视频号挂载失败保护策略">
+              <option value="strict">严格拦截：未匹配到合集/剧集/链接时阻止发表（推荐）</option>
+              <option value="fallback_draft">失败转草稿：挂载失败时自动存草稿箱，方便人工补挂</option>
+              <option value="lenient">宽松继续：挂载失败仅记日志，继续提交</option>
+            </select>
+          </div>
+          <div id="pub-sh-meta-bar" class="sh-meta-bar" style="grid-column:1 / -1">
+            <span class="mut" id="pub-sh-cap-hint">切换发布账号后将自动读取该号已有合集列表；「视频号剧集 / 小程序短剧 / 小程序」需目标账号本身具备对应权限与授权。</span>
+            <div id="pub-sh-collection-chips" class="sh-chip-row" style="display:none"></div>
+          </div>
+        </fieldset>
         <fieldset class="publish-permissions" id="pub-dy-opts">
           <legend>互动与权限</legend>
           <div class="publish-permission">
@@ -633,52 +697,221 @@
   <div class="card" data-section="channels">
     <div class="card-head">
       <span class="card-ic"><svg><use href="#i-bell"/></svg></span>
-      <h2>通知推送 <span class="sub">新作品 / 新评论时提醒</span></h2>
+      <h2>通知推送 <span class="sub">飞书 · 钉钉 · Bark · Telegram</span></h2>
     </div>
-    <div class="form-grid download-grid">
+    <div class="stack n-composer-stack">
       <div class="form-field">
-        <label for="n-name">渠道备注</label>
-        <input id="n-name" placeholder="例如：运营群通知（可选）">
-      </div>
-      <div class="form-field">
-        <label for="n-type">渠道类型</label>
-        <select id="n-type" onchange="onTypeChange()">
+        <label for="n-type">选择渠道类型</label>
+        <div class="n-type-grid" id="n-type-cards" role="radiogroup" aria-label="通知渠道类型">
+          <button type="button" class="n-type-card active" data-ntype="feishu" role="radio" aria-checked="true" onclick="selectNotificationType('feishu')">
+            <span class="n-type-badge is-feishu" aria-hidden="true">飞</span>
+            <span class="n-type-copy"><b>飞书机器人</b><small>交互卡片 / 签名 / Lark</small></span>
+          </button>
+          <button type="button" class="n-type-card" data-ntype="dingtalk" role="radio" aria-checked="false" onclick="selectNotificationType('dingtalk')">
+            <span class="n-type-badge is-dingtalk" aria-hidden="true">钉</span>
+            <span class="n-type-copy"><b>钉钉机器人</b><small>Markdown / 加签 / @人</small></span>
+          </button>
+          <button type="button" class="n-type-card" data-ntype="bark" role="radio" aria-checked="false" onclick="selectNotificationType('bark')">
+            <span class="n-type-badge is-bark" aria-hidden="true">B</span>
+            <span class="n-type-copy"><b>Bark</b><small>iOS / macOS 即时推送</small></span>
+          </button>
+          <button type="button" class="n-type-card" data-ntype="telegram" role="radio" aria-checked="false" onclick="selectNotificationType('telegram')">
+            <span class="n-type-badge is-telegram" aria-hidden="true">TG</span>
+            <span class="n-type-copy"><b>Telegram</b><small>Bot / 群组话题 / 代理</small></span>
+          </button>
+        </div>
+        <select id="n-type" class="n-type-native" onchange="onTypeChange()" aria-hidden="true" tabindex="-1">
+          <option value="feishu" selected>飞书机器人</option>
+          <option value="dingtalk">钉钉机器人</option>
           <option value="bark">Bark</option>
-          <option value="dingtalk">钉钉</option>
           <option value="telegram">Telegram</option>
         </select>
       </div>
-    </div>
-    <div class="form-field notification-config">
-      <label for="n-config">渠道配置 JSON</label>
-      <textarea id="n-config" class="code-input" rows="4" spellcheck="false" aria-describedby="n-config-help" onblur="validateNotificationConfig()" oninput="if(this.getAttribute('aria-invalid')==='true') validateNotificationConfig()"></textarea>
-      <div class="field-help" id="n-config-help">切换渠道类型时会自动填入所需字段模板</div>
-    </div>
-    <div class="form-actions">
-      <span class="status-text" id="n-msg" role="status" aria-live="polite"></span>
-      <button onclick="addChannel()"><svg><use href="#i-plus"/></svg>添加通知渠道</button>
+      <div class="form-field">
+        <label for="n-name">渠道备注</label>
+        <input id="n-name" maxlength="60" placeholder="例如：飞书运营告警群 / 个人 iPhone Bark（可选）">
+      </div>
+      <div class="form-note n-type-guide" id="n-type-guide">
+        <svg aria-hidden="true"><use href="#i-info"/></svg>
+        <span id="n-type-guide-text">在飞书群 → 设置 → 群机器人 → 添加自定义机器人，复制 Webhook 地址即可。</span>
+      </div>
+      <div id="n-fields-host" class="stack n-fields-host"></div>
+      <div id="n-events-host" class="n-events-box"></div>
+      <details class="collection-advanced n-json-details" id="n-json-details">
+        <summary>高级：JSON 配置视图（与上方表单双向同步）</summary>
+        <div class="collection-advanced-body stack">
+          <div class="form-field notification-config" style="margin-top:0">
+            <label for="n-config">渠道配置 JSON</label>
+            <textarea id="n-config" class="code-input" rows="5" spellcheck="false" aria-describedby="n-config-help" onblur="syncJsonToNotificationForm('add')" oninput="if(this.getAttribute('aria-invalid')==='true') validateNotificationConfig()"></textarea>
+            <div class="field-help" id="n-config-help">可直接粘贴完整 JSON 对象，失焦后自动同步到上方结构化表单；保存前也可先测试连通性。</div>
+          </div>
+        </div>
+      </details>
+      <div class="form-actions">
+        <span class="status-text" id="n-msg" role="status" aria-live="polite"></span>
+        <button type="button" class="ghost" id="n-test-draft-btn" onclick="testDraftChannel('add', this)"><svg><use href="#i-send"/></svg>测试连通性</button>
+        <button type="button" id="n-add-btn" onclick="addChannel()"><svg><use href="#i-plus"/></svg>添加通知渠道</button>
+      </div>
     </div>
     <div class="section-divider"></div>
-    <div class="data-section-head"><b>已配置渠道</b><span>可单独测试、停用或编辑</span></div>
-    <div class="table-wrap mini-table"><table id="n-table" aria-label="通知渠道列表"><thead><tr><th>渠道名称 / 类型</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+    <div class="n-overview-strip" id="n-stats" aria-label="通知渠道概览"></div>
+    <div class="data-section-head n-list-head">
+      <div><b>已配置渠道</b><span>支持按事件分流推送、实时健康状态与单条测试</span></div>
+      <div class="n-filter-pills" id="n-type-filter" role="tablist" aria-label="按渠道类型筛选">
+        <button type="button" class="n-filter-pill active" data-filter="" onclick="setNotificationTypeFilter('')">全部</button>
+        <button type="button" class="n-filter-pill" data-filter="feishu" onclick="setNotificationTypeFilter('feishu')">飞书</button>
+        <button type="button" class="n-filter-pill" data-filter="dingtalk" onclick="setNotificationTypeFilter('dingtalk')">钉钉</button>
+        <button type="button" class="n-filter-pill" data-filter="bark" onclick="setNotificationTypeFilter('bark')">Bark</button>
+        <button type="button" class="n-filter-pill" data-filter="telegram" onclick="setNotificationTypeFilter('telegram')">Telegram</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table id="n-table" aria-label="通知渠道列表"><thead><tr><th>渠道与配置</th><th>订阅事件</th><th>最近推送</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+    <div id="n-chan-pager" class="danmaku-pager n-list-pager" hidden>
+      <div class="danmaku-pager-left">
+        <button type="button" id="n-chan-first" class="ghost sm danmaku-page-icon" onclick="nPagerGo('channels',1)" title="第一页" aria-label="第一页"><svg aria-hidden="true"><use href="#i-first"/></svg></button>
+        <button type="button" id="n-chan-prev" class="ghost sm" onclick="nPagerStep('channels',-1)"><svg aria-hidden="true"><use href="#i-prev"/></svg>上一页</button>
+      </div>
+      <div class="danmaku-pager-center">
+        <span id="n-chan-page-info" class="mut danmaku-page-info"></span>
+        <label class="danmaku-page-jump">跳至 <input id="n-chan-page-input" type="number" min="1" step="1" inputmode="numeric" aria-label="跳转通知渠道页码" onkeydown="nPagerKey('channels',event)"> 页 <button type="button" class="ghost sm" onclick="nPagerJump('channels')">确定</button></label>
+      </div>
+      <div class="danmaku-pager-right">
+        <button type="button" id="n-chan-next" class="ghost sm" onclick="nPagerStep('channels',1)">下一页<svg aria-hidden="true"><use href="#i-next"/></svg></button>
+        <button type="button" id="n-chan-last" class="ghost sm danmaku-page-icon" onclick="nPagerGo('channels',0)" title="最后一页" aria-label="最后一页"><svg aria-hidden="true"><use href="#i-last"/></svg></button>
+        <select id="n-chan-page-size" class="ghost sm danmaku-page-size" onchange="nPagerSetSize('channels')" aria-label="每页通知渠道数">
+          <option value="10" selected>每页 10 条</option><option value="20">每页 20 条</option><option value="50">每页 50 条</option>
+        </select>
+      </div>
+    </div>
+  </div>
+  <div class="card" data-section="history">
+    <div class="card-head">
+      <span class="card-ic"><svg><use href="#i-clock"/></svg></span>
+      <h2>推送记录 <span class="sub">近期通知投递日志与耗时（密钥已脱敏），失败可一键重发</span></h2>
+      <div class="right" style="display:flex;gap:8px;align-items:center">
+        <button type="button" class="ghost sm" onclick="refreshNotificationHistory()"><svg><use href="#i-refresh"/></svg>刷新</button>
+        <button type="button" class="ghost sm danger" onclick="clearNotificationHistory()"><svg><use href="#i-trash"/></svg>清空记录</button>
+      </div>
+    </div>
+    <div class="wb-list-tools n-history-tools">
+      <select id="n-hist-status" aria-label="按结果筛选推送记录" onchange="onNotificationHistoryFilterChange()">
+        <option value="">全部结果</option>
+        <option value="ok">推送成功</option>
+        <option value="failed">推送失败</option>
+      </select>
+      <select id="n-hist-event" aria-label="按事件筛选推送记录" onchange="onNotificationHistoryFilterChange()">
+        <option value="">全部事件</option>
+        <option value="new_work">主页新作品</option>
+        <option value="new_comment">新评论提醒</option>
+        <option value="new_danmaku">新弹幕提醒</option>
+        <option value="publish_ok">发布成功 / 存草稿</option>
+        <option value="publish_fail">发布失败 / 待确认</option>
+        <option value="account_invalid">账号登录失效</option>
+        <option value="work_health">作品异常 / 0播告警</option>
+        <option value="test">测试通知</option>
+      </select>
+      <span class="filter-count" id="n-hist-count" role="status" aria-live="polite"></span>
+    </div>
+    <div class="table-wrap"><table id="n-history-table" aria-label="通知推送历史记录"><thead><tr><th>时间</th><th>渠道</th><th>事件</th><th>通知内容</th><th>结果与耗时</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+    <div id="n-hist-pager" class="danmaku-pager n-list-pager" hidden>
+      <div class="danmaku-pager-left">
+        <button type="button" id="n-hist-first" class="ghost sm danmaku-page-icon" onclick="nPagerGo('history',1)" title="第一页" aria-label="第一页"><svg aria-hidden="true"><use href="#i-first"/></svg></button>
+        <button type="button" id="n-hist-prev" class="ghost sm" onclick="nPagerStep('history',-1)"><svg aria-hidden="true"><use href="#i-prev"/></svg>上一页</button>
+      </div>
+      <div class="danmaku-pager-center">
+        <span id="n-hist-page-info" class="mut danmaku-page-info"></span>
+        <label class="danmaku-page-jump">跳至 <input id="n-hist-page-input" type="number" min="1" step="1" inputmode="numeric" aria-label="跳转推送记录页码" onkeydown="nPagerKey('history',event)"> 页 <button type="button" class="ghost sm" onclick="nPagerJump('history')">确定</button></label>
+      </div>
+      <div class="danmaku-pager-right">
+        <button type="button" id="n-hist-next" class="ghost sm" onclick="nPagerStep('history',1)">下一页<svg aria-hidden="true"><use href="#i-next"/></svg></button>
+        <button type="button" id="n-hist-last" class="ghost sm danmaku-page-icon" onclick="nPagerGo('history',0)" title="最后一页" aria-label="最后一页"><svg aria-hidden="true"><use href="#i-last"/></svg></button>
+        <select id="n-hist-page-size" class="ghost sm danmaku-page-size" onchange="nPagerSetSize('history')" aria-label="每页推送记录数">
+          <option value="10" selected>每页 10 条</option><option value="20">每页 20 条</option><option value="50">每页 50 条</option>
+        </select>
+      </div>
+    </div>
   </div>
   <div class="card" data-section="webhooks">
     <div class="card-head">
       <span class="card-ic"><svg><use href="#i-bolt"/></svg></span>
-      <h2>Webhook 事件中心 <span class="sub">账号操作、群成员变化与直播线索</span></h2>
-      <div class="right"><button class="ghost sm" type="button" onclick="dispatchPendingWebhooks()"><svg><use href="#i-play"/></svg>投递待处理</button></div>
+      <h2>Webhook 事件中心 <span class="sub">HMAC-SHA256 签名回调 · 支持通配符订阅、自定义请求头与连通性测试</span></h2>
+      <div class="right wh-head-actions">
+        <button class="ghost sm" type="button" onclick="openWebhookSignGuide()"><svg><use href="#i-shield"/></svg>签名校验说明</button>
+        <button class="ghost sm" type="button" onclick="dispatchPendingWebhooks(this)"><svg><use href="#i-play"/></svg>投递待处理</button>
+        <button class="sm" type="button" id="wh-add-btn" onclick="openWebhookModal()"><svg><use href="#i-plus"/></svg>添加订阅</button>
+      </div>
     </div>
-    <div class="form-grid cols-4">
-      <div class="form-field"><label for="wh-name">订阅名称</label><input id="wh-name" placeholder="例如 CRM 线索同步"></div>
-      <div class="form-field"><label for="wh-url">接收地址</label><input id="wh-url" type="url" placeholder="https://example.com/webhooks/creatorhub"></div>
-      <div class="form-field"><label for="wh-events">事件类型</label><input id="wh-events" value="*" placeholder="* 或逗号分隔"></div>
-      <div class="form-field"><label for="wh-secret">签名密钥</label><input id="wh-secret" type="password" autocomplete="new-password" placeholder="编辑时留空表示保留"></div>
+    <div class="n-overview-strip" id="wh-stats" aria-label="Webhook 概览"></div>
+    <div class="data-section-head"><b>已配置订阅</b><span>请求携带 HMAC-SHA256 签名，支持单条连通性测试、自定义请求头与通配符订阅</span></div>
+    <div class="table-wrap"><table aria-label="Webhook 订阅列表"><thead><tr><th>订阅与接收地址</th><th>订阅事件</th><th>最近投递</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody id="wh-table"></tbody></table></div>
+    <div id="wh-sub-pager" class="danmaku-pager n-list-pager" hidden>
+      <div class="danmaku-pager-left">
+        <button type="button" id="wh-sub-first" class="ghost sm danmaku-page-icon" onclick="nPagerGo('whSubs',1)" title="第一页" aria-label="第一页"><svg aria-hidden="true"><use href="#i-first"/></svg></button>
+        <button type="button" id="wh-sub-prev" class="ghost sm" onclick="nPagerStep('whSubs',-1)"><svg aria-hidden="true"><use href="#i-prev"/></svg>上一页</button>
+      </div>
+      <div class="danmaku-pager-center">
+        <span id="wh-sub-page-info" class="mut danmaku-page-info"></span>
+        <label class="danmaku-page-jump">跳至 <input id="wh-sub-page-input" type="number" min="1" step="1" inputmode="numeric" aria-label="跳转 Webhook 订阅页码" onkeydown="nPagerKey('whSubs',event)"> 页 <button type="button" class="ghost sm" onclick="nPagerJump('whSubs')">确定</button></label>
+      </div>
+      <div class="danmaku-pager-right">
+        <button type="button" id="wh-sub-next" class="ghost sm" onclick="nPagerStep('whSubs',1)">下一页<svg aria-hidden="true"><use href="#i-next"/></svg></button>
+        <button type="button" id="wh-sub-last" class="ghost sm danmaku-page-icon" onclick="nPagerGo('whSubs',0)" title="最后一页" aria-label="最后一页"><svg aria-hidden="true"><use href="#i-last"/></svg></button>
+        <select id="wh-sub-page-size" class="ghost sm danmaku-page-size" onchange="nPagerSetSize('whSubs')" aria-label="每页 Webhook 订阅数">
+          <option value="10" selected>每页 10 条</option><option value="20">每页 20 条</option><option value="50">每页 50 条</option>
+        </select>
+      </div>
     </div>
-    <div class="form-actions"><span class="status-text" id="wh-msg" role="status"></span><button class="ghost" id="wh-cancel" type="button" onclick="cancelWebhookEdit()" hidden>取消编辑</button><button type="button" id="wh-save" onclick="saveWebhook()"><svg><use href="#i-check"/></svg>添加订阅</button></div>
     <div class="section-divider"></div>
-    <div class="data-section-head"><b>订阅与最近事件</b><span>请求带 HMAC-SHA256 签名，可按事件重试</span></div>
-    <div class="table-wrap"><table aria-label="Webhook 订阅列表"><thead><tr><th>订阅</th><th>地址</th><th>事件</th><th>状态</th><th>操作</th></tr></thead><tbody id="wh-table"></tbody></table></div>
-    <div class="table-wrap" style="margin-top:12px"><table aria-label="Webhook 事件列表"><thead><tr><th>事件</th><th>对象</th><th>状态</th><th>尝试</th><th>时间</th><th>操作</th></tr></thead><tbody id="wh-event-table"></tbody></table></div>
+    <div class="data-section-head wh-events-head">
+      <div><b>最近投递事件</b><span>可按状态与事件筛选、查看完整 JSON 载荷或单条重投</span></div>
+      <div class="wh-events-head-actions">
+        <button type="button" class="ghost sm" onclick="refreshWebhooks()"><svg><use href="#i-refresh"/></svg>刷新</button>
+        <button type="button" class="ghost sm danger" onclick="clearWebhookEvents()"><svg><use href="#i-trash"/></svg>清空历史</button>
+      </div>
+    </div>
+    <div class="wb-list-tools n-history-tools">
+      <select id="wh-ev-status" aria-label="按投递状态筛选 Webhook 事件" onchange="onWebhookEventFilterChange()">
+        <option value="">全部状态</option>
+        <option value="delivered">已投递</option>
+        <option value="failed">投递失败</option>
+        <option value="partial">部分成功</option>
+        <option value="pending">待投递</option>
+        <option value="skipped">无订阅跳过</option>
+      </select>
+      <select id="wh-ev-type" aria-label="按事件类型筛选 Webhook 事件" onchange="onWebhookEventFilterChange()">
+        <option value="">全部事件</option>
+        <option value="account.operation">账号执行日志 (account.operation)</option>
+        <option value="account.invalid">账号登录失效 (account.invalid)</option>
+        <option value="publish.completed">发布成功 / 草稿 (publish.completed)</option>
+        <option value="publish.failed">发布失败 / 待核对 (publish.failed)</option>
+        <option value="work.health_alert">作品异常 / 0播告警 (work.health_alert)</option>
+        <option value="monitor.new_work">主页新作品 (monitor.new_work)</option>
+        <option value="monitor.new_comment">评论监控新评论 (monitor.new_comment)</option>
+        <option value="monitor.new_danmaku">弹幕监控新弹幕 (monitor.new_danmaku)</option>
+        <option value="group.members.changed">群成员变化 (group.members.changed)</option>
+        <option value="live.lead.created">新增直播线索 (live.lead.created)</option>
+        <option value="live.lead.updated">直播线索更新 (live.lead.updated)</option>
+      </select>
+      <span class="filter-count" id="wh-ev-count" role="status" aria-live="polite"></span>
+    </div>
+    <div class="table-wrap"><table aria-label="Webhook 事件列表"><thead><tr><th>事件类型</th><th>关联对象</th><th>投递状态</th><th>成功 / 尝试</th><th>时间</th><th style="text-align:right">操作</th></tr></thead><tbody id="wh-event-table"></tbody></table></div>
+    <div id="wh-ev-pager" class="danmaku-pager n-list-pager" hidden>
+      <div class="danmaku-pager-left">
+        <button type="button" id="wh-ev-first" class="ghost sm danmaku-page-icon" onclick="nPagerGo('whEvents',1)" title="第一页" aria-label="第一页"><svg aria-hidden="true"><use href="#i-first"/></svg></button>
+        <button type="button" id="wh-ev-prev" class="ghost sm" onclick="nPagerStep('whEvents',-1)"><svg aria-hidden="true"><use href="#i-prev"/></svg>上一页</button>
+      </div>
+      <div class="danmaku-pager-center">
+        <span id="wh-ev-page-info" class="mut danmaku-page-info"></span>
+        <label class="danmaku-page-jump">跳至 <input id="wh-ev-page-input" type="number" min="1" step="1" inputmode="numeric" aria-label="跳转 Webhook 事件页码" onkeydown="nPagerKey('whEvents',event)"> 页 <button type="button" class="ghost sm" onclick="nPagerJump('whEvents')">确定</button></label>
+      </div>
+      <div class="danmaku-pager-right">
+        <button type="button" id="wh-ev-next" class="ghost sm" onclick="nPagerStep('whEvents',1)">下一页<svg aria-hidden="true"><use href="#i-next"/></svg></button>
+        <button type="button" id="wh-ev-last" class="ghost sm danmaku-page-icon" onclick="nPagerGo('whEvents',0)" title="最后一页" aria-label="最后一页"><svg aria-hidden="true"><use href="#i-last"/></svg></button>
+        <select id="wh-ev-page-size" class="ghost sm danmaku-page-size" onchange="nPagerSetSize('whEvents')" aria-label="每页 Webhook 事件数">
+          <option value="10" selected>每页 10 条</option><option value="20">每页 20 条</option><option value="50">每页 50 条</option>
+        </select>
+      </div>
+    </div>
   </div>
   </section>
 

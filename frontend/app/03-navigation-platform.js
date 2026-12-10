@@ -254,7 +254,7 @@ const PAGE_META = {
     title: "链接下载", desc: "从分享文案识别链接，检查媒体信息并下载到本地。"
   },
   notifications: {
-    title: "通知渠道", desc: "配置 Bark、钉钉或 Telegram，及时接收任务提醒。"
+    title: "通知渠道", desc: "配置飞书、钉钉、Bark、Telegram 与 Webhook，支持按事件订阅、发送前测试与推送记录追踪。"
   },
   settings: {
     title: "设置", desc: "管理外观、下载、AI 文案与采集运行配置。"
@@ -463,10 +463,10 @@ function applyPlatformUI() {
     if (pubType.value !== before) onPubType();
   }
   const pubSub = $("pub-head-sub");
-  if (pubSub) pubSub.textContent = dy ? "上传图集 / 视频到抖音创作平台(实验性)"
-    : ks ? "上传图集 / 视频到快手创作平台(实验性)"
-    : sph ? "上传图集 / 视频到视频号助手(实验性)"
-    : tk ? "上传视频到 TikTok Studio(实验性)"
+  if (pubSub) pubSub.textContent = dy ? "上传图集 / 视频到抖音创作平台"
+    : ks ? "上传图集 / 视频到快手创作平台"
+    : sph ? "上传图集 / 视频到视频号助手（支持合集、剧集/小程序/公众号链接挂载与草稿箱）"
+    : tk ? "上传视频到 TikTok Studio"
     : bili ? "上传图文动态 / 视频稿件到哔哩哔哩创作中心"
     : ig ? "上传单图 / 轮播 / Reels / Story 到 Instagram"
     : tw ? "发布纯文本 / 图集（最多 4 图） / 视频推文到 X (Twitter)"
@@ -474,7 +474,7 @@ function applyPlatformUI() {
     : yt ? "通过 YouTube Studio 上传常规视频或 Shorts（支持品牌频道切换、标签/播单/缩略图与首评）"
     : mp ? "上传图文 / 小绿书图片消息到微信公众号后台，仅保存为草稿"
     : rn ? "上传图集 / 视频到海外小红书 creator.rednote.com"
-    : "上传图集 / 视频到小红书(实验性)";
+    : "上传图集 / 视频到小红书创作平台";
   if ($("pub-head-lead")) $("pub-head-lead").textContent = mp ? "保存图文草稿" : tw ? "发布推文" : fb ? "发布帖子" : yt ? "上传视频" : (ks || dy || sph || tk || bili || ig) ? "发布作品" : "发布笔记";
   const titleCap = fb ? 5000 : tw ? ($("pub-tw-long")?.value === "1" ? 4000 : 280) : ig ? 2200 : yt ? 100 : bili ? 80 : mp ? 64 : rn ? 40 : dy ? 30 : sph ? 16 : 20;
   if ($("pub-title-label-text")) $("pub-title-label-text").textContent = fb ? `首行标题（可选，正文与话题合并 ≤${titleCap} 字）` : tw ? `推文首行标题（可选，合并总重 ≤${titleCap}）` : yt ? `视频标题（必填，≤${titleCap} 字符）` : rn ? "标题(≤20 汉字 / 40 英文字符)" : `标题(≤${titleCap} 字)`;
@@ -1098,6 +1098,7 @@ function switchTab(name, pushHistory = false) {
     else if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   } catch (e) {}
   updatePageContext(name);
+  requestAnimationFrame(() => window.dispatchEvent(new Event("creatorhub:layout")));
   window.scrollTo({ top: 0, behavior: "auto" });
   if (changed) requestAnimationFrame(() => {
     const title = $("page-title");
@@ -1115,7 +1116,8 @@ function switchTab(name, pushHistory = false) {
   if (name === "queue") refreshTaskQueue();
   if (name === "risk-control") refreshRiskCenter();
   if (name === "wangpo") refreshWangpoOverview();
-  if (changed && !["hub", "share-download", "collections", "queue", "risk-control"].includes(name)) loop();
+  if (name === "notifications") { refreshChannels(); refreshNotificationHistory(true); refreshWebhooks(); }
+  if (changed && !["hub", "share-download", "collections", "queue", "risk-control", "notifications"].includes(name)) loop();
 }
 
 

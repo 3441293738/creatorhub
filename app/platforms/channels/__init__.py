@@ -67,6 +67,13 @@ from .extract import (
     parse_self_user,
     safe_title,
 )
+from .options import (
+    CHANNELS_LINK_TYPES,
+    CHANNELS_MARK_TAGS,
+    fetch_channels_publish_meta,
+    normalize_channels_options,
+    validate_channels_options,
+)
 from .publish import publish_channels
 from .resolve import (
     ChannelsCreatorResolution,
@@ -140,6 +147,11 @@ __all__ = [
     "parse_channels_comment",
     "flatten_channels_comments",
     "parse_self_user",
+    "CHANNELS_LINK_TYPES",
+    "CHANNELS_MARK_TAGS",
+    "normalize_channels_options",
+    "validate_channels_options",
+    "fetch_channels_publish_meta",
     "publish_channels",
     "ChannelsFeedRef",
     "ChannelsPreviewError",

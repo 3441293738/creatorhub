@@ -28,7 +28,31 @@ export function MatrixBatchPublisher({ ctx }) {
   const [scheduledAt, setScheduledAt] = useState("");
   const [staggerMinutes, setStaggerMinutes] = useState("10");
   const [sourceMeta, setSourceMeta] = useState({ source_platform: "", source_content_id: null });
-  const [overrides, setOverrides] = useState({}); // { [platform]: { title, visibility } }
+  const [overrides, setOverrides] = useState({}); // { [platform]: { title, visibility, channels_options, ... } }
+  const updateChannelsOpt = (patch) => {
+    setOverrides(prev => {
+      const curPf = prev.shipinhao || {};
+      const curCh = {
+        collection_name: "",
+        link_type: "none",
+        link_target: "",
+        link_miniapp_name: "",
+        activity_name: "",
+        declare_original: false,
+        mark_tag: "",
+        mount_strict: true,
+        fallback_draft_on_mount_fail: false,
+        ...(curPf.channels_options || {}),
+      };
+      return {
+        ...prev,
+        shipinhao: {
+          ...curPf,
+          channels_options: { ...curCh, ...patch },
+        },
+      };
+    });
+  };
   const [autoVariants, setAutoVariants] = useState(false);
   const [varSpeedJitter, setVarSpeedJitter] = useState(true);
   const [varColorJitter, setVarColorJitter] = useState(true);
@@ -649,6 +673,9 @@ export function MatrixBatchPublisher({ ctx }) {
                 const ov = overrides[pfId] || {};
                 const effTitle = ov.title !== undefined ? ov.title : title;
                 const overCap = effTitle.length > meta.titleCap;
+                const ch = ov.channels_options || {};
+                const chLinkType = ch.link_type || "none";
+                const chPolicy = ch.mount_strict === false ? "lenient" : (ch.fallback_draft_on_mount_fail ? "fallback_draft" : "strict");
                 return (
                   <div key={pfId} className="mx-pf-ov-box">
                     <div className="mx-pf-ov-head">
@@ -665,6 +692,127 @@ export function MatrixBatchPublisher({ ctx }) {
                       }))}
                       placeholder={`可选：单独覆盖${meta.name}标题（留空沿用主标题）`}
                     />
+                    {pfId === "shipinhao" && (
+                      <div className="mx-sh-opts">
+                        <div className="mx-sh-opts-grid">
+                          <div>
+                            <label>添加到合集（按名匹配）</label>
+                            <input
+                              value={ch.collection_name || ""}
+                              maxLength={60}
+                              onChange={e => updateChannelsOpt({ collection_name: e.target.value })}
+                              placeholder="各号同名合集（可选）"
+                            />
+                          </div>
+                          <div>
+                            <label>链接挂载（互斥）</label>
+                            <select
+                              value={chLinkType}
+                              onChange={e => updateChannelsOpt({
+                                link_type: e.target.value,
+                                ...(e.target.value === "none" ? { link_target: "", link_miniapp_name: "" } : {}),
+                              })}
+                            >
+                              <option value="none">不挂载链接</option>
+                              <option value="native_drama">视频号剧集</option>
+                              <option value="mini_drama">小程序短剧</option>
+                              <option value="miniapp">小程序</option>
+                              <option value="finder_drama">付费合集·剧集</option>
+                              <option value="course">付费合集·课程</option>
+                              <option value="mp_article">公众号文章</option>
+                              <option value="red_envelope">红包封面</option>
+                            </select>
+                          </div>
+                        </div>
+                        {chLinkType !== "none" && (
+                          <div>
+                            <label>
+                              {chLinkType === "mp_article"
+                                ? "公众号文章链接"
+                                : chLinkType === "red_envelope"
+                                  ? "红包封面链接"
+                                  : chLinkType === "miniapp"
+                                    ? "小程序服务名称 / 路径 / 备注"
+                                    : "剧集 / 短剧 / 合集精确名称"}
+                            </label>
+                            <input
+                              value={ch.link_target || ""}
+                              maxLength={500}
+                              onChange={e => updateChannelsOpt({ link_target: e.target.value })}
+                              placeholder={chLinkType === "mp_article"
+                                ? "https://mp.weixin.qq.com/s/..."
+                                : chLinkType === "miniapp"
+                                  ? "输入小程序服务名、路径或备注"
+                                  : "输入精确全名，避免同名误挂"}
+                            />
+                          </div>
+                        )}
+                        {chLinkType === "miniapp" && (
+                          <div>
+                            <label>绑定小程序名称（可选）</label>
+                            <input
+                              value={ch.link_miniapp_name || ""}
+                              maxLength={80}
+                              onChange={e => updateChannelsOpt({ link_miniapp_name: e.target.value })}
+                              placeholder="多小程序时辅助精准定位"
+                            />
+                          </div>
+                        )}
+                        <div className="mx-sh-opts-grid">
+                          <div>
+                            <label>参与活动（可选）</label>
+                            <input
+                              value={ch.activity_name || ""}
+                              maxLength={80}
+                              onChange={e => updateChannelsOpt({ activity_name: e.target.value })}
+                              placeholder="留空不参与"
+                            />
+                          </div>
+                          <div>
+                            <label>挂载失败策略</label>
+                            <select
+                              value={chPolicy}
+                              onChange={e => updateChannelsOpt({
+                                mount_strict: e.target.value !== "lenient",
+                                fallback_draft_on_mount_fail: e.target.value === "fallback_draft",
+                              })}
+                            >
+                              <option value="strict">严格拦截（推荐）</option>
+                              <option value="fallback_draft">失败转存草稿</option>
+                              <option value="lenient">宽松继续发表</option>
+                            </select>
+                          </div>
+                        </div>
+                        {mediaType === "video" && (
+                          <div className="mx-sh-opts-grid">
+                            <div>
+                              <label>视频标注</label>
+                              <select
+                                value={ch.mark_tag || ""}
+                                onChange={e => updateChannelsOpt({ mark_tag: e.target.value })}
+                              >
+                                <option value="">默认不设置</option>
+                                <option value="无需标注">无需标注</option>
+                                <option value="含AI生成内容">含AI生成内容</option>
+                                <option value="内容为虚构剧情，仅供娱乐">虚构剧情</option>
+                                <option value="个人观点，仅供参考">个人观点</option>
+                                <option value="内容包含营销广告">营销广告</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label>声明原创</label>
+                              <select
+                                value={ch.declare_original ? "1" : "0"}
+                                onChange={e => updateChannelsOpt({ declare_original: e.target.value === "1" })}
+                              >
+                                <option value="0">不声明</option>
+                                <option value="1">勾选原创</option>
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

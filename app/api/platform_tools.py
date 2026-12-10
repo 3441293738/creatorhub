@@ -35,6 +35,11 @@ from app.db import get_session
 from app.models import CommentTask, DouyinAccount
 from app.operations import record_account_operation
 from app.platforms.bilibili import CREATION_STATEMENT_OPTIONS as BILI_CREATION_STATEMENT_OPTIONS, FALLBACK_PARTITIONS as BILI_FALLBACK_PARTITIONS, BilibiliClient
+from app.platforms.channels.options import (
+    CHANNELS_LINK_TYPES,
+    CHANNELS_MARK_TAGS,
+    fetch_channels_publish_meta,
+)
 from app.platforms.facebook import FacebookClient, normalize_facebook_url, resolve_facebook_post_ref
 from app.platforms.tiktok import TikTokNativeClient, native_protocol_summary
 from app.platforms.tiktok.urls import parse_video_reference
@@ -1091,3 +1096,65 @@ async def get_bili_archive_stats(account_id: int, bvid: str):
     if error and not stats:
         raise HTTPException(400, error)
     return stats
+
+
+@router.get("/api/accounts/{account_id}/channels/publish-meta")
+async def get_channels_publish_meta(account_id: int):
+    """获取视频号账号已有合集列表与链接挂载能力提示（纯轻量 HTTP 读取，不弹窗）。"""
+    fallback_payload = {
+        "collections": [],
+        "capabilities": {
+            "collection": True,
+            "mp_article": True,
+            "red_envelope": True,
+            "native_drama": None,
+            "mini_drama": None,
+            "miniapp": None,
+            "finder_drama": None,
+            "course": None,
+        },
+        "mark_tags": list(CHANNELS_MARK_TAGS),
+        "link_types": [
+            {
+                "value": k,
+                "label": v["label"],
+                "video_only": bool(v.get("video_only")),
+            }
+            for k, v in CHANNELS_LINK_TYPES.items()
+        ],
+    }
+    with get_session() as session:
+        account = session.get(DouyinAccount, account_id)
+        if not account or account.platform != "shipinhao":
+            raise HTTPException(404, "视频号账号不存在")
+        state = account.creator_storage_state or account.storage_state or ""
+        ua = account_profiles_service._direct_request_ua(account)
+        proxy = account.proxy or ""
+        active = account.status == "active" and bool(state)
+
+    if not active:
+        return {**fallback_payload, "error": "该视频号账号登录态不可用"}
+
+    async def read_meta():
+        return await fetch_channels_publish_meta(
+            state,
+            ua,
+            proxy=proxy,
+            timeout=app_runtime.cfg.engine.request_timeout_seconds,
+        )
+
+    if app_runtime.engine is not None:
+        meta, error = await app_runtime.engine.guarded_interactive_read_pair(
+            account_id,
+            OperationKind.READ_LIGHT,
+            f"channels-publish-meta:{account_id}",
+            read_meta,
+            empty_result=fallback_payload,
+        )
+    else:
+        meta, error = await read_meta()
+
+    out = dict(meta or fallback_payload)
+    if error:
+        out["error"] = error
+    return out

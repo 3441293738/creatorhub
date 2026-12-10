@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Icon, Tabs, SelectBox } from "./ui/primitives";
-import { selectionMarker } from "./ui/motion";
+import { reducedMotion, selectionMarker } from "./ui/motion";
 import { ModelDirectory, ModelPicker } from "./agent-models";
 import { ChannelList, channelName } from "./agent-channels";
 import { ChatMessages, ConversationUsage } from "./agent-chat";
@@ -64,10 +64,11 @@ function WorkflowCard({ workflow, busy, onApply }) {
 // One instance for the whole application. Hiding it never unmounts drafts or runs.
 export function AgentAssistant({ page }) {
   const readPage = () => window.CreatorHubBridge?.getAgentContext?.() || page;
-  const [open, setOpen] = useState(!!window.CreatorHubOpenAssistant), [expanded, setExpanded] = useState(false);
+  const [open, setOpen] = useState(!!window.CreatorHubOpenAssistant), [closing, setClosing] = useState(false), [expanded, setExpanded] = useState(false);
   const [view, setView] = useState("chat"), [scope, setScope] = useState("follow");
   const [pageContext, setPageContext] = useState(readPage);
-  const platform = scope === "follow" ? page.platform : scope;
+  const pagePlatform = page?.globalMode || page?.scope === "all" ? "" : (page?.platform || "");
+  const platform = scope === "follow" ? pagePlatform : scope;
   const [settings, setSettings] = useState(null), [dirty, setDirty] = useState(false);
   const [channels, setChannels] = useState([]), [activeChannelId, setActiveChannelId] = useState("default"), [editingChannelId, setEditingChannelId] = useState("default");
   const activeSettings = channels.find(item => item.id === activeChannelId) || settings;
@@ -86,7 +87,7 @@ export function AgentAssistant({ page }) {
   const [streamIssue, setStreamIssue] = useState("");
   const [reload, setReload] = useState(0);
   const epoch = useRef(0), lock = useRef(false), submission = useRef(null), alert = useRef(null);
-  const mounted = useRef(true), openRef = useRef(open), launcher = useRef(null), dialog = useRef(null), title = useRef(null);
+  const mounted = useRef(true), openRef = useRef(open), prevOpen = useRef(open), closeTimer = useRef(null), launcher = useRef(null), dialog = useRef(null), title = useRef(null);
   const scroll = useRef(null), composing = useRef(false), stickToBottom = useRef(true), composer = useRef(null), chatOptions = useRef(null);
   const pendingContextTask = useRef(null);
   const savedSettings = useRef(null), addModelButton = useRef(null), modelIdInput = useRef(null);
@@ -160,8 +161,21 @@ export function AgentAssistant({ page }) {
       window.removeEventListener("creatorhub:agent-context", refreshPage);
     };
   }, []);
-  useEffect(() => setPageContext(readPage()), [page.platform, page.tab]);
+  useEffect(() => setPageContext(readPage()), [page.platform, page.globalMode, page.tab]);
   useEffect(() => setChatModel(activeSettings?.model || ""), [activeChannelId, activeSettings?.model]);
+  useEffect(() => {
+    clearTimeout(closeTimer.current);
+    if (open) {
+      setClosing(false);
+    } else if (prevOpen.current && !reducedMotion()) {
+      setClosing(true);
+      closeTimer.current = setTimeout(() => setClosing(false), 195);
+    } else {
+      setClosing(false);
+    }
+    prevOpen.current = open;
+    return () => clearTimeout(closeTimer.current);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const cleanMarker = selectionMarker(tabsList.current, '[role="tab"][data-state="active"]');
@@ -301,14 +315,14 @@ export function AgentAssistant({ page }) {
   const tasks = (context?.tasks?.tasks || []).filter(item => !account || String(item.account_id) === account);
   const currentTask = pageContext?.task;
   const useCurrentTask = () => {
-    if (platform !== page.platform) pendingContextTask.current = `${currentTask.task_type}:${currentTask.id}`;
+    if (platform !== pagePlatform) pendingContextTask.current = `${currentTask.task_type}:${currentTask.id}`;
     setScope("follow"); setAccount(""); setMode("diagnose"); setView("chat");
     if (chatOptions.current) chatOptions.current.open = true;
     setTask(`${currentTask.task_type}:${currentTask.id}`);
     if (!prompt.trim()) setPrompt(`分析${taskText[currentTask.task_type]}任务 #${currentTask.id} 的状态、可能原因和处理步骤。`);
   };
   const availableTasks = [...tasks];
-  if (currentTask && (!platform || platform === page.platform) && !account &&
+  if (currentTask && (!platform || platform === pagePlatform) && !account &&
       !tasks.some(item => item.task_type === currentTask.task_type && item.id === currentTask.id)) availableTasks.unshift(currentTask);
   const metrics = context?.metrics;
   const counts = Object.values(metrics?.task_status_counts || {});
@@ -325,7 +339,8 @@ export function AgentAssistant({ page }) {
   const conversationList = [...conversationMap.values()].filter(item => `${item.conversation_title || ""} ${item.prompt}`.toLocaleLowerCase().includes(historyQuery.trim().toLocaleLowerCase()));
 
   return <div className="agent-global">
-    <section id="agent-dialog" className={`agent-window agent-workspace${view === "settings" ? " is-configuring" : ""}${expanded ? " is-expanded" : ""}`} hidden={!open}
+    <section id="agent-dialog" className={`agent-window agent-workspace${view === "settings" ? " is-configuring" : ""}${expanded ? " is-expanded" : ""}`} hidden={!open && !closing}
+      data-state={open ? "open" : closing ? "closing" : "closed"} inert={(!open && closing) || undefined}
       role="dialog" aria-modal="false" aria-labelledby="agent-title" aria-describedby="agent-description" ref={dialog}
       onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); minimize(); } }}>
       <header className="agent-window-header">
@@ -368,7 +383,7 @@ export function AgentAssistant({ page }) {
                 <div className="agent-scope-row"><label htmlFor="agent-scope">分析范围</label>
                   <SelectBox id="agent-scope" full value={scope} onChange={val => setScope(val)} disabled={busy}
                     options={[
-                      { value: "follow", label: `跟随当前页面 · ${platformText[page.platform] || "全平台"}` },
+                      { value: "follow", label: `跟随当前页面 · ${platformText[pagePlatform] || "全平台"}` },
                       { value: "", label: "全平台" },
                       ...Object.entries(platformText).map(([key, name]) => ({ value: key, label: name })),
                     ]} /></div>

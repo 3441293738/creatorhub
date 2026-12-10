@@ -4,14 +4,16 @@ const running = new Set();
 const byElement = new WeakMap();
 const closing = new Map();
 const legacy = new WeakMap();
+const modalMarkers = new WeakMap();
 export const reducedMotion = () => media.matches || document.documentElement.dataset.motion === "reduced";
-const ease = "cubic-bezier(.22,1,.36,1)";
+const ease = "cubic-bezier(.32,.72,0,1)";
+const springEase = "cubic-bezier(.22,1.14,.36,1)";
 
-export function animate(element, frames, duration = 180) {
+export function animate(element, frames, duration = 240, easing = ease) {
   if (!element) return null;
   byElement.get(element)?.cancel();
   if (reducedMotion() || !element.animate || !element.isConnected) return null;
-  const animation = element.animate(frames, { duration, easing: ease });
+  const animation = element.animate(frames, { duration, easing });
   byElement.set(element, animation); running.add(animation);
   const clean = () => { running.delete(animation); if (byElement.get(element) === animation) byElement.delete(element); };
   animation.finished.then(clean, clean);
@@ -20,9 +22,9 @@ export function animate(element, frames, duration = 180) {
 
 export function reveal(element, axis = "y", direction = 1) {
   return animate(element, [
-    { opacity: .45, transform: `translate${axis.toUpperCase()}(${direction * 6}px)` },
+    { opacity: 0, transform: `translate${axis.toUpperCase()}(${direction * 8}px) scale(.992)` },
     { opacity: 1, transform: "none" },
-  ], 180);
+  ], 260, ease);
 }
 
 // Cancellation is explicit and has a timeout fallback. Required cleanup never
@@ -61,7 +63,7 @@ window.addEventListener("creatorhub:appearance", applyMotionPreference);
 // The selected control always changes immediately. Only its decorative marker
 // travels. FLIP animates transform, never layout width/left, and rebases on resize.
 export function selectionMarker(container, selector, variant = "segment") {
-  if (!container) return () => {};
+  if (!container || container.dataset.marker) return () => {};
   const marker = document.createElement("span");
   marker.className = `wb-selection-marker wb-marker-${variant}`;
   marker.setAttribute("aria-hidden", "true");
@@ -73,22 +75,22 @@ export function selectionMarker(container, selector, variant = "segment") {
     const old = previous && marker.getBoundingClientRect();
     byElement.get(marker)?.cancel();
     const target = selected.getBoundingClientRect(), parent = container.getBoundingClientRect();
-    const width = target.width, height = variant === "line" ? 2 : target.height;
+    const width = target.width, height = variant === "line" ? 2.5 : target.height;
     if (!width) { marker.hidden = true; previous = null; return; }
     const left = target.left - parent.left + container.scrollLeft - container.clientLeft;
-    const top = variant === "line" ? container.scrollHeight - 2 : target.top - parent.top + container.scrollTop - container.clientTop;
+    const top = variant === "line" ? Math.max(0, container.clientHeight - height) : target.top - parent.top + container.scrollTop - container.clientTop;
     marker.hidden = false;
     marker.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
-    if (old && motion && (previous !== selected || Math.abs(old.left - target.left) > 1)) {
+    if (old && old.width > 0 && motion && (previous !== selected || Math.abs(old.left - target.left) > 1)) {
       const next = marker.getBoundingClientRect();
-      animate(marker, [{ transform: `translate(${old.left - next.left}px,${old.top - next.top}px) scaleX(${old.width / width})` }, { transform: "none" }], 220);
+      animate(marker, [{ transform: `translate(${old.left - next.left}px,${old.top - next.top}px) scaleX(${old.width / width})` }, { transform: "none" }], 300, ease);
     } else if (!motion) byElement.get(marker)?.cancel();
     previous = selected;
   };
   const observer = new MutationObserver(() => {
     cancelAnimationFrame(frame); frame = requestAnimationFrame(() => update());
   });
-  observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "aria-pressed", "aria-selected", "data-state"] });
+  observer.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "aria-pressed", "aria-selected", "data-state"] });
   const resize = new ResizeObserver(() => update(false)); resize.observe(container);
   const layout = () => update(false);
   window.addEventListener("creatorhub:appearance", layout);
@@ -101,6 +103,7 @@ export function installMotion() {
   selectionMarker(document.querySelector(".theme-switch"), '[aria-pressed="true"]');
   selectionMarker(document.querySelector(".pswitch"), '[aria-selected="true"]');
   document.querySelectorAll(".tabbar").forEach(bar => selectionMarker(bar, ".tab.active"));
+  document.querySelectorAll(".wb-tablist").forEach(bar => selectionMarker(bar, '[data-state="active"]', "line"));
   document.addEventListener("toggle", event => {
     const details = event.target;
     if (details.tagName !== "DETAILS" || !details.open) return;
@@ -108,24 +111,39 @@ export function installMotion() {
   }, true);
   document.addEventListener("click", event => {
     const theme = event.target.closest("[data-theme-choice]");
-    if (theme) animate(theme.querySelector("svg"), [{ opacity: .5, transform: "rotate(-18deg) scale(.85)" }, { opacity: 1, transform: "none" }], 220);
+    if (theme) animate(theme.querySelector("svg"), [{ opacity: .55, transform: "rotate(-22deg) scale(.82)" }, { opacity: 1, transform: "none" }], 320, springEase);
   });
   // All existing dialogs use these hooks, retaining their business/focus logic.
   window.CreatorHubMotion = {
-    reveal, exit, cancelExit,
+    reveal, exit, cancelExit, selectionMarker,
     modalOpened(element) {
       cancelExit(element);
+      modalMarkers.get(element)?.forEach(clean => clean());
+      const cleanups = [...element.querySelectorAll(".fp-segment,.pxp-modes")]
+        .map(seg => selectionMarker(seg, "button.active"));
+      if (cleanups.length) modalMarkers.set(element, cleanups);
       legacy.set(element, { display: element.style.display || "flex" });
-      animate(element, [{ opacity: 0 }, { opacity: 1 }], 200);
+      animate(element, [{ opacity: 0 }, { opacity: 1 }], 220, ease);
       const mobile = element.dataset.editor === "true" && matchMedia("(max-width:600px)").matches;
-      animate(element.querySelector(".rp-box,.pv-box"), [{ transform: mobile ? "translateY(24px)" : "translateY(10px) scale(.985)" }, { transform: "none" }], 240);
+      const box = element.querySelector(".rp-box,.pv-box");
+      const isLightbox = element.id === "preview";
+      animate(box, [{
+        opacity: isLightbox ? .35 : .65,
+        transform: mobile ? "translateY(32px) scale(.985)" : isLightbox ? "scale(.945)" : "translateY(14px) scale(.958)",
+      }, { opacity: 1, transform: "none" }], isLightbox ? 340 : 320, ease);
     },
     modalClosed(element) {
+      modalMarkers.get(element)?.forEach(clean => clean());
+      modalMarkers.delete(element);
       const state = legacy.get(element);
       if (!state || reducedMotion()) return;
       element.style.display = state.display;
-      animate(element.querySelector(".rp-box,.pv-box"), [{ transform: "none" }, { transform: "translateY(6px) scale(.995)" }], 140);
-      exit(element, () => { element.style.display = "none"; legacy.delete(element); }, { transform: "none" });
+      const isLightbox = element.id === "preview";
+      animate(element.querySelector(".rp-box,.pv-box"), [
+        { opacity: 1, transform: "none" },
+        { opacity: 0, transform: isLightbox ? "scale(.96)" : "translateY(10px) scale(.975)" },
+      ], 160, "cubic-bezier(.4,0,1,1)");
+      exit(element, () => { element.style.display = "none"; legacy.delete(element); }, { transform: "none", duration: 160 });
     },
   };
 }

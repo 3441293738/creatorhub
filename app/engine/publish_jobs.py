@@ -23,9 +23,9 @@ from app.engine.monitor_helpers import (
     _round_robin_by_account,
     log,
 )
-from app.models import CommentTask, CommentWatch, ContentRecord, ContentVariant, DispatchJob, DouyinAccount, NotificationChannel, PublishTask
+from app.models import CommentTask, CommentWatch, ContentRecord, ContentVariant, DispatchJob, DouyinAccount, PublishTask
 from app.services.region_guard import assert_submit_time
-from app.notifier import notify_all
+from app.notifier import broadcast_notification
 from app.services.login_sessions import (
     close_open_browser_for_account,
     has_active_open_browser,
@@ -83,6 +83,8 @@ class PublishJobMixin:
                              target_platform: str = "xhs",
                              title: Optional[str] = None, desc: Optional[str] = None,
                              topics: Optional[str] = None,
+                             location: str = "",
+                             channels_options: Optional[dict] = None,
                              cover_path: str = "",
                              publish_action: str = "publish",
                              save_as_draft: bool = False,
@@ -155,16 +157,19 @@ class PublishJobMixin:
             eff_action = "draft" if str(publish_action or "publish").strip().lower() == "draft" else "publish"
             yt_opts = {"thumbnail_path": eff_cover} if (target_platform == "youtube" and eff_cover) else {}
             bili_opts = {"cover": eff_cover} if (target_platform == "bilibili" and eff_cover) else {}
+            ch_opts = dict(channels_options or {}) if target_platform == "shipinhao" else {}
             task = PublishTask(
                 platform=target_platform, account_id=account_id,
                 media_type="video" if rec.media_type == "video" else "images",
                 title=t_title, desc=t_desc, topics=t_topics,
+                location=(location or "").strip()[:60] if target_platform == "shipinhao" else "",
                 cover_path=eff_cover,
                 publish_action=eff_action,
                 status="draft" if save_as_draft else "pending",
                 visibility=visibility, allow_save=allow_save,
                 bili_options_json=json.dumps(bili_opts, ensure_ascii=False),
                 yt_options_json=json.dumps(yt_opts, ensure_ascii=False),
+                channels_options_json=json.dumps(ch_opts, ensure_ascii=False),
                 media_json=json.dumps(files),
                 scheduled_at=scheduled_at,
                 source_platform=rec.platform, source_content_id=rec.id,
@@ -618,6 +623,7 @@ class PublishJobMixin:
             tw_options = _loads(getattr(t, "tw_options_json", "{}") or "{}")
             fb_options = _loads(getattr(t, "fb_options_json", "{}") or "{}")
             yt_options = _loads(getattr(t, "yt_options_json", "{}") or "{}")
+            channels_options = _loads(getattr(t, "channels_options_json", "{}") or "{}")
             location = getattr(t, "location", "") or ""
             cover_path = str(getattr(t, "cover_path", "") or "").strip()
             if not cover_path and platform == "youtube" and isinstance(yt_options, dict):
@@ -672,7 +678,8 @@ class PublishJobMixin:
                 task_id, "shipinhao", publish_channels,
                 self.browser, identity, state, media_type, title, desc, files,
                 topics=topics, headed=True, location=location,
-                cover_path=cover_path, save_as_draft=save_to_platform_draft)
+                cover_path=cover_path, save_as_draft=save_to_platform_draft,
+                channels_options=channels_options)
 
         if platform == "douyin":
             # 抖音浏览器发布:登录态在该账号持久 profile 里
@@ -942,10 +949,12 @@ class PublishJobMixin:
                 failure = self.risk.record_failure(
                     account_id, OperationKind.PUBLISH, platform_error)
         is_platform_draft = False
+        task_title = ""
         with get_session() as s:
             t = s.get(PublishTask, task_id)
             if t:
                 account_id = t.account_id
+                task_title = (t.title or t.desc or "").strip()[:40]
                 is_platform_draft = (str(getattr(t, "publish_action", "publish") or "publish").strip().lower() == "draft")
                 if ok:
                     t.status = "done"
@@ -1046,22 +1055,49 @@ class PublishJobMixin:
             log.info("%s任务 #%s(%s, 账号#%s) 已完成%s", "平台草稿" if is_platform_draft else "发布", task_id, platform, account_id or "-", f": {url}" if url else "")
         else:
             log.warning("%s任务 #%s(%s, 账号#%s) 未完成: %s", "平台草稿" if is_platform_draft else "发布", task_id, platform, account_id or "-", err[:300])
+        pname = {"kuaishou": "快手", "douyin": "抖音",
+                 "shipinhao": "视频号", "tiktok": "TikTok",
+                 "bilibili": "哔哩哔哩", "rednote": "海外小红书", "instagram": "Instagram",
+                 "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube"}.get(
+                     platform, "小红书")
         if ok:
             try:
-                with get_session() as s:
-                    chans = s.exec(select(NotificationChannel)
-                                   .where(NotificationChannel.enabled == True)).all()  # noqa: E712
-                    channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
-                if channels:
-                    pname = {"kuaishou": "快手", "douyin": "抖音",
-                             "shipinhao": "视频号", "tiktok": "TikTok",
-                             "bilibili": "哔哩哔哩", "rednote": "海外小红书", "instagram": "Instagram",
-                             "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube"}.get(
-                                 platform, "小红书")
-                    if is_platform_draft:
-                        await notify_all(channels, f"{pname}已存平台草稿", url or "已保存一条作品到平台草稿箱")
-                    else:
-                        await notify_all(channels, f"{pname}发布成功", url or "已发布一条作品")
+                summary_lines = []
+                if task_title:
+                    summary_lines.append(f"作品：{task_title}")
+                if url:
+                    summary_lines.append(f"链接：{url}")
+                if is_platform_draft:
+                    body_text = "\n".join(summary_lines) or "已保存一条作品到平台草稿箱"
+                    await broadcast_notification(
+                        "publish_ok", f"{pname}已存平台草稿", body_text, level="success", url=url or ""
+                    )
+                else:
+                    body_text = "\n".join(summary_lines) or "已发布一条作品"
+                    await broadcast_notification(
+                        "publish_ok", f"{pname}发布成功", body_text, level="success", url=url or ""
+                    )
+            except Exception:
+                pass
+        elif final_hub_status in {"failed", "waiting_user"}:
+            try:
+                action_label = "暂存草稿" if is_platform_draft else "发布"
+                alert_title = (
+                    f"⚠️ {pname}{action_label}结果待核对"
+                    if uncertain else f"❌ {pname}{action_label}失败"
+                )
+                lines = []
+                if task_title:
+                    lines.append(f"作品：{task_title}")
+                lines.append(f"任务：#{task_id}")
+                if err:
+                    lines.append(f"原因：{err[:220]}")
+                await broadcast_notification(
+                    "publish_fail",
+                    alert_title,
+                    "\n".join(lines),
+                    level="warn" if uncertain else "error",
+                )
             except Exception:
                 pass
         return {"ok": ok, "url": url, "error": err}

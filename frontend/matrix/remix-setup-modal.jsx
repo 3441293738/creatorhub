@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Icon, SelectBox } from "../ui/primitives";
+import { selectionMarker } from "../ui/motion";
 import { PLATFORMS, PF_MAP, matrixApi, matrixToast, safeThumb } from "./constants";
 
 export const TTS_VOICE_PRESETS = {
@@ -120,6 +121,8 @@ export function RemixSettingsForm({
   const [activeTab, setActiveTab] = useState(() => (
     promptReason === "render_needs_tts" ? "tts" : (initialFocus === "mediagen" ? "mediagen" : "mediagen")
   ));
+  const setupTabsRef = useRef(null);
+  useLayoutEffect(() => selectionMarker(setupTabsRef.current, "button.active"), []);
 
   const syncFromSettings = useCallback((cfg, forceReset = false) => {
     if (!cfg) return;
@@ -760,7 +763,7 @@ export function RemixSettingsForm({
       )}
 
       {/* 顶部清爽分类导航：按需切换，一次只看一类核心设置 */}
-      <div className="rx-setup-tabs" role="tablist" aria-label="引擎设置分类">
+      <div className="rx-setup-tabs" ref={setupTabsRef} role="tablist" aria-label="引擎设置分类">
         {(() => {
           const readyMgCount = mgChannels.filter(c => {
             const hasAk = Boolean(c.api_key_set || c._apiKey?.trim());

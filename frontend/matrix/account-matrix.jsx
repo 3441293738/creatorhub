@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Icon, SelectBox } from "../ui/primitives";
+import { selectionMarker } from "../ui/motion";
 import {
   PLATFORMS,
   PF_MAP,
@@ -225,6 +226,8 @@ export function AccountMatrixCenter({ ctx }) {
 
   // Quick Add Account bar platform selector
   const [loginPf, setLoginPf] = useState(ctx.platform || "douyin");
+  const viewSegRef = useRef(null);
+  useLayoutEffect(() => selectionMarker(viewSegRef.current, "button.active"), []);
 
   // Modals / Inline Wizards
   const [editingMeta, setEditingMeta] = useState(null); // single account meta editor
@@ -1124,7 +1127,7 @@ export function AccountMatrixCenter({ ctx }) {
           ]}
         />
 
-        <div className="mx-view-seg" role="group" aria-label="账号视图切换">
+        <div className="mx-view-seg" ref={viewSegRef} role="group" aria-label="账号视图切换">
           <button type="button" className={viewMode === "groups" ? "active" : ""} onClick={() => switchView("groups")} title="按跨平台人设或业务分组折叠展示">
             <Icon name="layers" /><span>矩阵分组</span>
           </button>
