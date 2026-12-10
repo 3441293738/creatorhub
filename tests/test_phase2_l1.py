@@ -61,13 +61,14 @@ def test_real_feed_twice_and_promote(tmp_path, monkeypatch, client):
     with get_session() as session:
         first = sync_feed(session, FEED)
         second = sync_feed(session, FEED)
-        assert first["created"] == 6
+        assert first["created"] == 7
         assert second["created"] == 0
-        assert second["updated"] == 6
+        assert second["updated"] == 7
         pools = session.exec(select(SignalPool).order_by(SignalPool.pool_key)).all()
         assert {pool.pool_key for pool in pools} == {"baixiaosheng:ai-cn", "baixiaosheng:global-en"}
         for pool in pools:
-            assert len(session.exec(select(SignalItem).where(SignalItem.pool_id == pool.id)).all()) == 3
+            expected_count = 4 if pool.pool_key == "baixiaosheng:global-en" else 3
+            assert len(session.exec(select(SignalItem).where(SignalItem.pool_id == pool.id)).all()) == expected_count
         first_signal = session.exec(select(SignalItem).order_by(SignalItem.heat_score.desc())).first()
         signal_id = first_signal.id
 
@@ -94,7 +95,7 @@ def test_real_feed_twice_and_promote(tmp_path, monkeypatch, client):
 
     response = client.get("/api/l1/signals?region=all&page_size=20")
     assert response.status_code == 200
-    assert response.json()["total"] == 6
+    assert response.json()["total"] == 7
     assert any(item["status"] == "promoted" for item in response.json()["items"])
 
 
