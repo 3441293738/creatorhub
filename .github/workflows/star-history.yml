@@ -26,12 +26,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Generate and publish charts
-        uses: 3441293738/github-star-chart@a1ca0d0f5487c5ef410df929e255a04a0b540b09
+        uses: 3441293738/github-star-chart@f15912e4edfc52d7bd56623c115271fb6da14c2b
         with:
           theme: creatorhub
           style: card
           curve: smooth
           title: CreatorHub
+          subtitle: "本地优先的 11 平台 AI 创作与矩阵工作台 · 采集监控 · AI 二创 · 矩阵群发 · MCP"
           show-growth: "true"
           animate: "true"
           branch: star-history
