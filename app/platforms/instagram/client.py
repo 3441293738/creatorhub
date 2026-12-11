@@ -21,7 +21,6 @@ from urllib.parse import quote, urlencode
 
 from curl_cffi.requests import AsyncSession
 
-from ...browser.manager import normalize_proxy
 from ...netfp import curl_proxy_url, impersonate_for_ua
 from .._submit import notify_submit
 from .extract import (
@@ -39,6 +38,7 @@ from .extract import (
     parse_ig_self_user,
 )
 from .protocol import (
+    classify_ig_payload_error,
     BASEAPI_URL,
     BASEAPI_URL_NEW,
     RETRY_CONTEXT_DEFAULT,
@@ -99,68 +99,6 @@ class InstagramApiError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.category = category
-
-
-def classify_ig_payload_error(status_code: int, payload: Any, fallback_text: str = "") -> str:
-    """将 Instagram HTTP 状态与 JSON 错误体映射为 CreatorHub 风控分类前缀。"""
-    msg = ""
-    err_type = ""
-    spam = False
-    is_age_gated = False
-    has_challenge_obj = False
-    if isinstance(payload, Mapping):
-        msg = str(
-            payload.get("message")
-            or payload.get("error_title")
-            or payload.get("feedback_message")
-            or payload.get("feedback_title")
-            or ""
-        ).strip()
-        err_type = str(payload.get("error_type") or "").strip().lower()
-        spam = bool(payload.get("spam"))
-        has_challenge_obj = bool(payload.get("checkpoint_url") or payload.get("challenge"))
-        if "age_gated_info" in payload or "mark_user_overage" in str(payload):
-            is_age_gated = True
-
-    low = f"{msg} {err_type} {fallback_text[:200]}".lower()
-    if is_age_gated:
-        return f"age_gated:{msg or 'age_gated'}"
-    if (
-        status_code == 401
-        or "login_required" in low
-        or "session has been invalidated" in low
-        or "user_has_logged_out" in low
-    ):
-        return f"logged_out:Instagram 登录态已失效({msg or status_code})"
-    if (
-        has_challenge_obj
-        or "checkpoint_required" in low
-        or "challenge_required" in low
-        or "checkpoint_challenge_required" in low
-        or "delta_login_review" in low
-        or "account_suspended" in low
-        or "user_is_suspended" in low
-        or "accounts/suspended" in low
-        or "accounts/disabled" in low
-        or "__coig_ufac" in low
-        or "account has been suspended" in low
-        or "your account has been disabled" in low
-    ):
-        return f"verification_required:Instagram 触发安全挑战({msg or 'challenge_required'})"
-    if (
-        status_code == 429
-        or spam
-        or "feedback_required" in low
-        or "please wait a few minutes" in low
-        or "rate_limit" in low
-        or "sentry_block" in low
-    ):
-        return f"rate_limit:Instagram 触发频控或操作限制({msg or status_code})"
-    if status_code == 404 or "media_not_found" in low or "user_not_found" in low or "not found" in low:
-        return f"not_found:{msg or '目标不存在或已删除'}"
-    if "transcode not finished" in low or "transcode_not_finished" in low or "media_needs_reupload" in low:
-        return f"transcode_pending:{msg or '视频转码尚未完成'}"
-    return msg or f"http_{status_code}"
 
 
 class InstagramClient:

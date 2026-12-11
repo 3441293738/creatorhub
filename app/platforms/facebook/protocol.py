@@ -334,3 +334,25 @@ def validate_final_comment_text(text: str) -> str:
         except Exception:
             pass
     return ""
+
+
+def classify_facebook_payload_error(status_code: int, final_url: str = "", body: str = "") -> str:
+    """将 Facebook HTTP 状态码、重定向落点与页面文案映射为 CreatorHub 统一风控前缀。"""
+    url_low = str(final_url or "").lower()
+    body_low = str(body or "")[:8000].lower()
+
+    if any(tok in url_low for tok in ("/checkpoint", "/two_step_verification", "/recover/", "/login/identify")):
+        return f"verification_required:Facebook 账号触发安全检查或二次验证({final_url})"
+    if any(tok in url_low for tok in ("/disabled", "/suspended")):
+        return f"verification_required:Facebook 账号已被限制或停用({final_url})"
+    if "/login" in url_low or 'name="login"' in body_low and 'type="password"' in body_low:
+        return "logged_out:Facebook 登录态已失效，请重新登录"
+    if status_code == 401:
+        return "logged_out:Facebook 会话未认证(http_401)"
+    if status_code == 429 or "temporarily blocked" in body_low or "you’re temporarily blocked" in body_low:
+        return f"rate_limit:Facebook 请求触发临时限流(http_{status_code or 429})"
+    if status_code == 404:
+        return "not_found:目标 Facebook 内容或主页不存在"
+    if status_code >= 400:
+        return f"http_{status_code}"
+    return ""

@@ -1,0 +1,24 @@
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers --strict-config"
+asyncio_mode = "auto"
+markers = [
+  "unit: 纯逻辑，无网络 / 浏览器 / 磁盘副作用",
+  "contract: 基于固定响应样本的解析契约",
+  "integration: 使用临时 SQLite 与 ASGI 应用",
+  "e2e: 需要浏览器或本地假服务，默认不执行",
+]
+filterwarnings = [
+  "error::DeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+omit = ["app/web/*", "app/platforms/*/static/*"]
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = true

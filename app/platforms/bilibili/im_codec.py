@@ -21,7 +21,6 @@ from typing import Any, Awaitable, Callable, Mapping
 from curl_cffi import CurlWsFlag
 from curl_cffi.requests import AsyncSession, WebSocketClosed, WebSocketTimeout
 
-from ...browser.manager import normalize_proxy
 from ...netfp import impersonate_for_ua
 
 _DEFAULT_WS_UA = (

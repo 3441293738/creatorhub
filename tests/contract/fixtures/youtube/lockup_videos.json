@@ -1,0 +1,135 @@
+{
+  "contents": {
+    "richGridRenderer": {
+      "contents": [
+        {
+          "richItemRenderer": {
+            "content": {
+              "lockupViewModel": {
+                "contentId": "lockupvid01",
+                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "contentImage": {
+                  "thumbnailViewModel": {
+                    "image": {
+                      "sources": [
+                        {
+                          "url": "https://i.ytimg.com/vi/lockupvid01/hqdefault.jpg",
+                          "width": 480,
+                          "height": 360
+                        }
+                      ]
+                    },
+                    "overlays": [
+                      {
+                        "thumbnailBottomOverlayViewModel": {
+                          "badges": [
+                            {
+                              "thumbnailBadgeViewModel": {
+                                "text": "3:45"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "metadata": {
+                  "lockupMetadataViewModel": {
+                    "title": { "content": "Lockup Video" },
+                    "image": {
+                      "decoratedAvatarViewModel": {
+                        "avatar": {
+                          "avatarViewModel": {
+                            "image": {
+                              "sources": [
+                                { "url": "https://yt3.ggpht.com/avatar.jpg" }
+                              ]
+                            }
+                          }
+                        },
+                        "rendererContext": {
+                          "commandContext": {
+                            "onTap": {
+                              "innertubeCommand": {
+                                "browseEndpoint": {
+                                  "browseId": "UCLOCKUP",
+                                  "canonicalBaseUrl": "/@lockup-channel"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "metadata": {
+                      "contentMetadataViewModel": {
+                        "metadataRows": [
+                          {
+                            "metadataParts": [
+                              {
+                                "text": { "content": "1,200 views" },
+                                "leadingIcon": { "name": "PLAY_ARROW_OUTLINED" }
+                              },
+                              {
+                                "text": { "content": "1 day ago" }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "rendererContext": {
+                  "commandContext": {
+                    "onTap": {
+                      "innertubeCommand": {
+                        "watchEndpoint": { "videoId": "lockupvid01" },
+                        "commandMetadata": {
+                          "webCommandMetadata": {
+                            "url": "/watch?v=lockupvid01"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "richItemRenderer": {
+            "content": {
+              "shortsLockupViewModel": {
+                "entityId": "shortvid01",
+                "onTap": {
+                  "innertubeCommand": {
+                    "reelWatchEndpoint": { "videoId": "shortvid01" }
+                  }
+                },
+                "overlayMetadata": {
+                  "primaryText": { "content": "Short Title" },
+                  "secondaryText": { "content": "5K views" }
+                },
+                "thumbnail": {
+                  "sources": [
+                    { "url": "https://i.ytimg.com/vi/shortvid01/hqdefault.jpg" }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "continuations": [
+        {
+          "nextContinuationData": {
+            "continuation": "LOCKUP_TOKEN"
+          }
+        }
+      ]
+    }
+  }
+}

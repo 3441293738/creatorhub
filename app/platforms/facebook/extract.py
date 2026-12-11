@@ -717,9 +717,13 @@ def parse_facebook_comment(raw: Any, *, reply_to: str = "") -> Optional[Dict[str
         or ""
     ).strip()
     if sec_uid.startswith("http"):
-        m = re.search(r"(?:profile\.php\?id=(\d+)|facebook\.com/([A-Za-z0-9._-]+))", sec_uid)
+        m = re.search(r"profile\.php\?id=(\d+)", sec_uid)
         if m:
-            sec_uid = m.group(1) or m.group(2) or sec_uid
+            sec_uid = m.group(1)
+        else:
+            m = re.search(r"facebook\.com/([A-Za-z0-9._-]+)", sec_uid)
+            if m:
+                sec_uid = m.group(1)
 
     fb = node.get("feedback") if isinstance(node.get("feedback"), Mapping) else {}
     likes = _to_int(node.get("like_count"))

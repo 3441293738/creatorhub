@@ -41,10 +41,13 @@ from .extract import (
 from .protocol import (
     DEFAULT_YOUTUBE_UA,
     build_innertube_context,
+    build_innertube_headers,
     build_youtube_web_headers,
+    classify_youtube_payload_error,
     compute_sapisidhash,
     cookie_map_from_state,
     has_youtube_login_cookies,
+    parse_innertube_error,
 )
 from .resolve import resolve_youtube_channel_target, resolve_youtube_video_ref
 from .urls import (
@@ -71,32 +74,6 @@ class YouTubeApiError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.category = category
-
-
-def classify_youtube_payload_error(status_code: int, final_url: str = "", body: str = "") -> str:
-    """将 YouTube HTTP 状态码、重定向落点与页面文案映射为 CreatorHub 统一风控前缀。"""
-    url_low = str(final_url or "").lower()
-    body_low = str(body or "")[:8000].lower()
-
-    if "youtube.com/oops" in url_low or "/disabled/" in url_low:
-        return f"verification_required:YouTube 账号已被限制或停用({final_url})"
-    if "accounts.google.com/signin/challenge" in url_low or "accounts.google.com/v3/signin/challenge" in url_low:
-        return f"verification_required:Google 账号触发安全验证或二次校验({final_url})"
-    if "accounts.google.com/cookiemismatch" in url_low:
-        return "logged_out:YouTube Cookie 状态不匹配或已过期，请重新登录"
-    if "accounts.google.com" in url_low and ("servicelogin" in url_low or "/signin" in url_low):
-        return "logged_out:YouTube / Google 登录态已失效，请重新登录"
-    if "consent.youtube.com" in url_low or "consent.google.com" in url_low:
-        return "verification_required:当前代理地区触发 YouTube Consent 页面，请使用浏览器完成一次确认"
-    if status_code == 401:
-        return "logged_out:YouTube 会话未认证(http_401)"
-    if status_code == 429 or "too many requests" in body_low or "unusual traffic from your computer network" in body_low:
-        return f"rate_limit:YouTube 请求触发限流或异常流量检测(http_{status_code or 429})"
-    if status_code == 404:
-        return "not_found:目标 YouTube 频道或视频不存在"
-    if status_code >= 400:
-        return f"http_{status_code}"
-    return ""
 
 
 class YouTubeClient:
@@ -260,25 +237,18 @@ class YouTubeClient:
                 visitor_data=self._visitor_data,
             )
 
-        headers: Dict[str, str] = {
-            "User-Agent": self.ua,
-            "Accept": "*/*",
-            "Accept-Language": self._accept_lang,
-            "Content-Type": "application/json",
-            "Origin": YOUTUBE_BASE,
-            "Referer": referer or HOME_URL,
-            "X-YouTube-Client-Name": "1",
-            "X-YouTube-Client-Version": self._client_version,
-            "X-Origin": YOUTUBE_BASE,
-        }
-        if self._visitor_data:
-            headers["X-Goog-Visitor-Id"] = self._visitor_data
         auth = compute_sapisidhash(self.cookies, origin=YOUTUBE_BASE)
-        if auth:
-            headers["Authorization"] = auth
-            headers["X-Goog-AuthUser"] = "0"
-        elif require_auth:
+        if require_auth and not auth:
             return {}, "logged_out:缺少 SAPISID 凭证，无法执行已登录 Innertube 校验"
+        headers = build_innertube_headers(
+            user_agent=self.ua,
+            accept_language=self._accept_lang,
+            referer=referer or HOME_URL,
+            client_version=self._client_version,
+            visitor_data=self._visitor_data,
+            auth=auth,
+            origin=YOUTUBE_BASE,
+        )
 
         own = self._session is None
         sess = self._session or self._build_session()
@@ -319,14 +289,9 @@ class YouTubeClient:
                 data = json.loads(text)
             except Exception:
                 return {}, "invalid_json:YouTube Innertube 返回非 JSON 数据"
-            if isinstance(data, dict) and isinstance(data.get("error"), Mapping):
-                msg = str(data["error"].get("message") or data["error"].get("status") or "innertube_error")
-                code = int(data["error"].get("code") or 0)
-                if code == 401:
-                    return {}, f"logged_out:{msg}"
-                if code == 429:
-                    return {}, f"rate_limit:{msg}"
-                return {}, f"api_error:{msg}"
+            api_err = parse_innertube_error(data) if isinstance(data, dict) else ""
+            if api_err:
+                return {}, api_err
             return data if isinstance(data, dict) else {}, ""
         except Exception as exc:
             return {}, f"network_error:{exc}"

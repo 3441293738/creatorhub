@@ -1,0 +1,83 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-contract:
+    name: Unit / Contract / Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install lightweight test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+
+      # 覆盖率门禁覆盖已解耦的核心模块，基线为 96%。
+      - name: Run tests with core coverage gate
+        run: |
+          pytest -m "unit or contract or integration" \
+            --cov=app.local_access \
+            --cov=app.risk \
+            --cov=app.agent.privacy \
+            --cov=app.protocols.aws_sigv4 \
+            --cov=app.pacing \
+            --cov=app.netfp \
+            --cov=app.config \
+            --cov=app.remix.schema \
+            --cov=app.api.pages \
+            --cov=app.db \
+            --cov=app.platforms.youtube.extract \
+            --cov=app.platforms.facebook.extract \
+            --cov=app.platforms.facebook.publish_pure \
+            --cov=app.platforms.youtube.publish_pure \
+            --cov=app.platforms.twitter.publish_pure \
+            --cov=app.platforms.instagram.publish_pure \
+            --cov=app.platforms.tiktok.publish_pure \
+            --cov=app.platforms.douyin.publish_pure \
+            --cov=app.platforms.channels.publish_pure \
+            --cov=app.platforms.kuaishou.publish_pure \
+            --cov=app.platforms.rednote.publish_pure \
+            --cov=app.platforms.xhs.publish_pure \
+            --cov=app.platforms.bilibili.publish_pure \
+            --cov=app.platforms.bilibili.formatter \
+            --cov=app.platforms.bilibili.protocol \
+            --cov=app.platforms.youtube.protocol \
+            --cov=app.platforms.douyin.protocol \
+            --cov=app.platforms.kuaishou.protocol \
+            --cov=app.platforms.tiktok.protocol \
+            --cov=app.platforms.channels.protocol \
+            --cov=app.platforms.instagram.protocol \
+            --cov=app.platforms.facebook.protocol \
+            --cov=app.platforms.twitter.protocol \
+            --cov=app.platforms.xhs.protocol \
+            --cov=app.platforms.rednote.protocol \
+            --cov-report=term-missing \
+            --cov-report=xml \
+            --cov-fail-under=96
+
+      - name: Upload coverage XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore

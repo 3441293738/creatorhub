@@ -23,7 +23,7 @@ from urllib.parse import urlencode
 
 from curl_cffi.requests import AsyncSession
 
-from ...browser.manager import normalize_proxy
+from ...proxy import normalize_proxy
 from ...netfp import curl_proxies, impersonate_for_ua
 from .extract import (
     Aweme,
@@ -36,6 +36,7 @@ from .extract import (
     parse_twitter_user,
 )
 from .protocol import (
+    classify_twitter_payload_error,
     DEFAULT_TWITTER_UA,
     REST_DM_CONVERSATION_TMPL,
     REST_DM_INBOX_URL,
@@ -61,53 +62,6 @@ class TwitterApiError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.category = category
-
-
-def classify_twitter_payload_error(status_code: int, payload: Any, fallback_text: str = "") -> str:
-    """将 X HTTP 状态码与 `errors[]` 结构映射为 CreatorHub 统一风控前缀。"""
-    codes: List[int] = []
-    messages: List[str] = []
-    if isinstance(payload, Mapping):
-        errs = payload.get("errors")
-        if isinstance(errs, list):
-            for e in errs:
-                if isinstance(e, Mapping):
-                    if e.get("code") is not None:
-                        try:
-                            codes.append(int(e["code"]))
-                        except (TypeError, ValueError):
-                            pass
-                    if e.get("message"):
-                        messages.append(str(e["message"]).strip())
-        elif isinstance(payload.get("error"), str):
-            messages.append(str(payload["error"]).strip())
-
-    msg = "; ".join(m for m in messages if m) or fallback_text[:180].strip()
-    low = msg.lower()
-
-    # Twitter 经典错误码：32/89/99/215 登录失效；64 封禁；226 疑似自动化拦截；326 锁定需验证；88/344/429 频控；187 重复推文
-    if status_code == 401 or any(c in {32, 89, 99, 215} for c in codes) or "could not authenticate" in low:
-        return f"logged_out:X (Twitter) 登录态已失效({msg or status_code})"
-    if (
-        226 in codes
-        or "looks like it might be automated" in low
-        or "inauthentic" in low
-        or "automated" in low and "spam" in low
-    ):
-        return f"verification_required:X 触发疑似自动化/不真实行为拦截，已暂停后续自动操作({msg or 'code_226'})"
-    if 326 in codes or "locked" in low or "account_access" in low or "arkose" in low or "bounce" in low:
-        return f"verification_required:X 账号触发安全锁定或挑战验证({msg or 'code_326'})"
-    if 64 in codes or "suspended" in low or "read-only" in low:
-        return f"verification_required:X 账号已被冻结/封禁或限制只读({msg or 'code_64'})"
-    if status_code == 429 or any(c in {88, 344} for c in codes) or "rate limit" in low or "too many requests" in low or "daily limit" in low:
-        return f"rate_limit:X 接口触发频率/日发上限({msg or status_code})"
-    if 187 in codes or "status is a duplicate" in low:
-        return f"X 拒绝重复推文内容({msg or 'code_187'})"
-    if status_code == 404 or any(c in {34, 50, 63, 144} for c in codes) or "not found" in low:
-        return f"not_found:{msg or '目标推文或用户不存在'}"
-    if status_code == 403:
-        return f"api_forbidden:{msg or 'http_403'}"
-    return msg or f"http_{status_code}"
 
 
 # ── 动态 GraphQL Operation 规格缓存（自动随 main.*.js 热更新，内置静态兜底） ──

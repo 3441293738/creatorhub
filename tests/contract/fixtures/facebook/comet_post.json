@@ -1,0 +1,57 @@
+{
+  "comet_sections": {
+    "context_layout": {
+      "story": {
+        "actors": [
+          {
+            "id": "99",
+            "name": "Comet Alice",
+            "username": "comet-alice",
+            "profile_picture": {
+              "uri": "https://cdn.example.com/comet-avatar.jpg"
+            }
+          }
+        ],
+        "comet_sections": {
+          "metadata": [
+            {
+              "story": {
+                "url": "https://www.facebook.com/comet-alice/posts/555000111",
+                "creation_time": 1700000200,
+                "post_id": "555000111"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "content": {
+      "story": {
+        "message": { "text": "Comet nested post" },
+        "attachments": [
+          {
+            "media": {
+              "__typename": "Video",
+              "browser_native_sd_url": "https://cdn.example.com/comet-video.mp4",
+              "preferred_thumbnail": {
+                "image": {
+                  "uri": "https://cdn.example.com/comet-cover.jpg"
+                }
+              },
+              "playable_duration_in_ms": 90000
+            }
+          }
+        ]
+      }
+    },
+    "feedback": {
+      "reaction_count": { "count": 25 },
+      "comment_rendering_instance": {
+        "comments": { "total_count": 4 }
+      },
+      "share_count": { "count": 3 },
+      "video_view_count": 500
+    }
+  },
+  "tracking": "{\"top_level_post_id\":\"555000111\"}"
+}

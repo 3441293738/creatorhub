@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable, List, Tuple
@@ -24,6 +23,11 @@ from ...browser.human_interaction import (
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
 from ...media_tools import prepared_cover_file
+from .publish_pure import (
+    _is_kuaishou_draft_path,
+    _is_kuaishou_submit_path,
+    _published_work_url,
+)
 from .._submit import notify_stage as _notify_stage, notify_submit as _notify_submit
 from .._upload_wait import (
     DEFAULT_UPLOAD_TIMEOUT_SECONDS,
@@ -138,25 +142,7 @@ def _log(message: str) -> None:
         _pub_log.info("%s", message)
 
 
-def _published_work_url(payload) -> str:
-    """从发布成功回包中提取公开作品地址；字段缺失时由调用方回退管理页。"""
-    if isinstance(payload, dict):
-        for key in ("photoId", "photo_id", "photoIdStr", "photoID",
-                    "workId", "work_id"):
-            value = str(payload.get(key) or "").strip()
-            if (not value.isdigit()
-                    and re.fullmatch(r"[0-9A-Za-z_-]{8,}", value)):
-                return f"https://www.kuaishou.com/short-video/{value}"
-        for value in payload.values():
-            found = _published_work_url(value)
-            if found:
-                return found
-    elif isinstance(payload, list):
-        for value in payload:
-            found = _published_work_url(value)
-            if found:
-                return found
-    return ""
+
 
 
 async def _dump(page, tag: str) -> str:
@@ -798,11 +784,7 @@ async def _apply_kuaishou_cover(page, cover_path: str, on_stage=None) -> str:
             pass
 
 
-def _is_kuaishou_draft_path(path: str) -> bool:
-    path_l = str(path or "").lower()
-    if not path_l.startswith("/rest/cp/works/"):
-        return False
-    return "draft" in path_l and any(k in path_l for k in ("save", "submit", "create", "add", "update", "draft"))
+
 
 
 async def _choose_visibility(page, visibility: str) -> bool:
@@ -827,14 +809,7 @@ async def _choose_visibility(page, visibility: str) -> bool:
     return False
 
 
-def _is_kuaishou_submit_path(path: str) -> bool:
-    """Match both Kuaishou atlas (``/publish/submit``) and video (``/v2/video/pc/submit``) POSTs."""
-    path_l = str(path or "").lower()
-    if not path_l.startswith("/rest/cp/works/"):
-        return False
-    if any(word in path_l for word in ("config", "snapshot", "tips", "/upload/", "/pre")):
-        return False
-    return "/publish" in path_l or "/submit" in path_l
+
 
 
 async def publish_kuaishou(mgr: BrowserManager, identity: Identity,

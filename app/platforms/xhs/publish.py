@@ -21,12 +21,7 @@ from .client import XhsApiError, cookie_str_from_state, extract_b1_from_state, h
 from .deadline import PublishCancelEvent, deadline_after, remaining_seconds, timeout_error
 from .media import snapshot_publish_files, validate_publish_files
 from .responses import validate_payload
-
-
-def _result_url(j: dict) -> str:
-    d = j.get("data") or {}
-    nid = d.get("id") or d.get("note_id") or ""
-    return f"https://www.xiaohongshu.com/explore/{nid}" if nid else ""
+from .publish_pure import _api_privacy_type, _result_url
 
 
 def _creator_response_error(response):
@@ -43,17 +38,7 @@ def _creator_response_error(response):
     return response or "creator_profile_failed"
 
 
-def _api_privacy_type(visibility: str) -> int:
-    """Creator's privacy_info.type: 0=public, 1=private.
 
-    Keep an explicit visibility map so unsupported scopes fail fast unless
-    their dedicated API contract has been verified.
-    """
-    values = {"public": 0, "private": 1}
-    key = str(visibility or "").strip().lower()
-    if key not in values:
-        raise ValueError("API 发布可见性须为 public（公开）或 private（仅自己可见）")
-    return values[key]
 
 
 def _publish_api_sync(cookie_str: str, media_type: str, title: str, desc: str,

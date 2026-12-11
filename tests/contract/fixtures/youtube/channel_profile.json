@@ -1,0 +1,60 @@
+{
+  "metadata": {
+    "channelMetadataRenderer": {
+      "externalId": "UCDETAIL",
+      "title": "Detail Channel",
+      "description": "Channel bio",
+      "avatar": {
+        "thumbnails": [
+          { "url": "https://yt3.ggpht.com/channel-avatar.jpg" }
+        ]
+      },
+      "vanityChannelUrl": "https://www.youtube.com/@detail-channel"
+    }
+  },
+  "header": {
+    "pageHeaderRenderer": {
+      "pageTitle": "",
+      "content": {
+        "pageHeaderViewModel": {
+          "title": {
+            "dynamicTextViewModel": {
+              "text": { "content": "Detail Channel" }
+            }
+          },
+          "image": {
+            "decoratedAvatarViewModel": {
+              "avatar": {
+                "avatarViewModel": {
+                  "image": {
+                    "sources": [
+                      { "url": "https://yt3.ggpht.com/page-avatar.jpg" }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "metadata": {
+            "contentMetadataViewModel": {
+              "metadataRows": [
+                {
+                  "metadataParts": [
+                    { "text": { "content": "@detail-channel" } },
+                    { "text": { "content": "12K subscribers" } },
+                    { "text": { "content": "345 videos" } }
+                  ]
+                }
+              ]
+            }
+          },
+          "description": {
+            "descriptionPreviewViewModel": {
+              "description": { "content": "Page bio" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

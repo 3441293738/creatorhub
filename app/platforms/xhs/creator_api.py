@@ -21,7 +21,7 @@ from curl_cffi.curl import CURL_READFUNC_ABORT
 from curl_cffi.requests import Session
 
 from . import creator_sign as sign
-from .client import _apply_set_cookie_to_map, _coherent_direct_headers
+from .protocol import _apply_set_cookie_to_map, _coherent_direct_headers
 from .cookies import cookie_str_from_state, extract_b1_from_state, extract_sign_meta_from_state
 from .deadline import remaining_seconds
 from .media import (COPY_CHUNK_BYTES, MediaFile, media_size, validate_media_count,

@@ -4,9 +4,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from curl_cffi.requests import AsyncSession
 
-from ...browser.manager import normalize_proxy
 from ...netfp import impersonate_for_ua
 
 _SEC_UID_RE = re.compile(r"sec_uid=([\w\-]+)")
@@ -34,6 +32,7 @@ async def resolve_sec_uid(text: str, user_agent: str, *, proxy: str = "") -> Opt
         from ...netfp import curl_proxy_url
         norm_proxy = curl_proxy_url(proxy) or None
         try:
+            from curl_cffi.requests import AsyncSession
             async with AsyncSession(
                 impersonate=impersonate_for_ua(user_agent),
                 proxy=norm_proxy,
@@ -63,6 +62,7 @@ async def resolve_aweme_id(text: str, user_agent: str, *, proxy: str = "") -> Op
         from ...netfp import curl_proxy_url
         norm_proxy = curl_proxy_url(proxy) or None
         try:
+            from curl_cffi.requests import AsyncSession
             async with AsyncSession(
                 impersonate=impersonate_for_ua(user_agent),
                 proxy=norm_proxy,

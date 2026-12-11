@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .client import is_finder_page_target, validate_loopback_url
+from .protocol import is_finder_page_target, validate_loopback_url
 from .wmpf_cdp import (
     LoopbackBridge,
     discover_wechat_processes,

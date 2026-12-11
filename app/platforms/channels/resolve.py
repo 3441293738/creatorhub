@@ -22,7 +22,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from curl_cffi.requests import AsyncSession
 
 from ...netfp import impersonate_for_ua
 
@@ -334,6 +333,7 @@ async def fetch_finder_preview_info(
     }
     from ...netfp import curl_proxy_url
     norm_proxy = curl_proxy_url(proxy) or None
+    from curl_cffi.requests import AsyncSession
     async with AsyncSession(
         impersonate=impersonate_for_ua(ua),
         trust_env=False,
@@ -519,7 +519,8 @@ async def resolve_channels_creator(
     proto_client = None
     sanitize_bridge_error = None
     if cfg is not None and read_mode != "browser":
-        from .client import ChannelsProtocolClient, sanitize_bridge_error as _sanitize_bridge_error
+        from .client import ChannelsProtocolClient
+        from .protocol import sanitize_bridge_error as _sanitize_bridge_error
 
         proto_client = ChannelsProtocolClient.from_config(cfg)
         sanitize_bridge_error = _sanitize_bridge_error

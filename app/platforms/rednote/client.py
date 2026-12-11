@@ -19,9 +19,10 @@ from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Literal, Optional
 
 from ...netfp import impersonate_for_ua
-from ..xhs.client import _coherent_direct_headers
+from ..xhs.protocol import _coherent_direct_headers
 from ..xhs.responses import XhsApiError as RednoteApiError, parse_response
 from .cookies import cookie_str_from_state, has_a1, has_creator_cookies
+from .protocol import _accept_language_for_locale
 from .domains import CREATOR_URL, FRONT_HOME_PAGE_URL, WEBAPI_URL, WWW_URL, is_rednote_url
 from .signer import (
     RednoteSignContext,
@@ -29,16 +30,6 @@ from .signer import (
     canonical_request,
     resolve_rednote_sign_context,
 )
-
-
-def _accept_language_for_locale(locale: str) -> str:
-    loc = str(locale or "").strip()
-    if not loc or loc.lower().startswith("zh-cn"):
-        return "en-US,en;q=0.9,zh-CN;q=0.8"
-    primary = loc.split("-", 1)[0]
-    if primary and primary.lower() != loc.lower():
-        return f"{loc},{primary};q=0.9,en;q=0.8"
-    return f"{loc},en;q=0.9"
 
 
 class RednoteApiClient:

@@ -20,8 +20,8 @@ from websockets.asyncio.server import ServerConnection
 from websockets.asyncio.server import serve as ws_serve
 from websockets.exceptions import ConnectionClosed
 
-from app.platforms.channels.client import (
-    ChannelsProtocolTransportError,
+from app.platforms.channels.client import ChannelsProtocolTransportError
+from app.platforms.channels.protocol import (
     normalize_capabilities,
     sanitize_bridge_error,
 )

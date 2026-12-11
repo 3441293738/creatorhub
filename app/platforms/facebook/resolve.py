@@ -6,7 +6,6 @@ import re
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
-from curl_cffi.requests import AsyncSession
 
 from ...netfp import curl_proxy_url, impersonate_for_ua
 from .protocol import DEFAULT_FACEBOOK_UA
@@ -473,6 +472,7 @@ async def resolve_facebook_short_url(
     }
     norm_proxy = curl_proxy_url(proxy) if proxy else ""
     try:
+        from curl_cffi.requests import AsyncSession
         async with AsyncSession(
             impersonate=impersonate_for_ua(ua),
             trust_env=False,

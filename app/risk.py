@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func
 from sqlmodel import select
 
-from .browser.manager import normalize_proxy
+from .proxy import normalize_proxy
 from .db import get_session
 from .models import (
     AccountActionTask,
@@ -640,7 +640,6 @@ class RiskController:
                             "auth_probe_gap",
                         )
             if kind != OperationKind.LOGIN:
-                from .profiles import resolve_pool_proxy_row
                 raw_proxy = str(account.proxy or "").strip()
                 if raw_proxy:
                     if account.proxy_status in {
@@ -652,11 +651,11 @@ class RiskController:
                             now + timedelta(minutes=5),
                             "proxy_unavailable",
                         )
-                    pool_row = (
-                        session.get(ProxyPool, account.proxy_id)
-                        if getattr(account, "proxy_id", None)
-                        else resolve_pool_proxy_row(session, raw_proxy)
-                    )
+                    if getattr(account, "proxy_id", None):
+                        pool_row = session.get(ProxyPool, account.proxy_id)
+                    else:
+                        from .profiles import resolve_pool_proxy_row
+                        pool_row = resolve_pool_proxy_row(session, raw_proxy)
                     if pool_row is not None and (
                         not pool_row.enabled
                         or pool_row.status in {"bad", "auth_error", "blocked", "disabled"}

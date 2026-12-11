@@ -366,6 +366,8 @@ def _normalize_video_renderer(node: Mapping[str, Any], *, default_author: str = 
                 continue
             bot = ov.get("thumbnailBottomOverlayViewModel") or {}
             for badge in (bot.get("badges") or []):
+                if not isinstance(badge, Mapping):
+                    continue
                 tb = (badge or {}).get("thumbnailBadgeViewModel") or {}
                 dur_txt = str(tb.get("text") or "").strip()
                 if dur_txt and ":" in dur_txt:

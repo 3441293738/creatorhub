@@ -244,6 +244,9 @@ def clean_youtube_handle(raw: str) -> str:
         decoded = unquote(text).strip()
         if _HANDLE_RE.fullmatch(decoded):
             return decoded
+    if text.startswith("/") and not text.startswith("//"):
+        # canonicalBaseUrl 等站内路径（如 `/@name`、`/channel/UC...`）按完整 URL 解析
+        text = f"https://www.youtube.com{text}"
     if "://" in text or is_youtube_host(text):
         cand = text if "://" in text else f"https://{text}"
         try:

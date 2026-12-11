@@ -1,54 +1,24 @@
-"""FastAPI 业务路由注册表：按领域挂载全部子路由与 AI 助手路由。"""
+"""FastAPI 业务路由注册表：按领域挂载全部子路由与 AI 助手路由。
+
+Phase 3：路由模块改为在 ``register_routes()`` 内按需导入，
+``import app.api`` 不再加载任何平台、引擎或浏览器实现。
+"""
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
 
-from ..agent.api import create_router as create_agent_router
-from . import login
-from . import contents
-from . import workbench
-from . import matrix
-from . import channels
-from . import douyin_cli
-from . import accounts
-from . import progress
-from . import task_queue
-from . import risk_control
-from . import browser_runtimes
-from . import account_works
-from . import follows
-from . import messages
-from . import account_actions
-from . import account_browser
-from . import proxies
-from . import settings
-from . import diagnostics
-from . import share_downloads
-from . import platform_tools
-from . import collections
-from . import monitors
-from . import growth_watches
-from . import reports
-from . import comments
-from . import danmaku
-from . import publishing
-from . import published_notes
-from . import comment_rules
-from . import community
-from . import notifications
-from . import announcements
-from . import transcripts
-from . import remix
-from . import pages
-
 
 async def _agent_create_collection(payload: dict, request: Request):
+    from . import collections
+
     return await collections.create_keyword_collection(
         collections.KeywordCollectionIn(**payload), request=request
     )
 
 
 async def _agent_create_monitor(payload: dict, request: Request):
+    from . import monitors
+
     return await monitors.add_monitor(
         monitors.TargetIn(**payload), request=request
     )
@@ -56,6 +26,46 @@ async def _agent_create_monitor(payload: dict, request: Request):
 
 def register_routes(app: FastAPI) -> None:
     """按业务域挂载全部 HTTP 路由，保持原有 URL 契约与执行语义不变。"""
+    from ..agent.api import create_router as create_agent_router
+    from . import (
+        account_actions,
+        account_browser,
+        accounts,
+        account_works,
+        announcements,
+        browser_runtimes,
+        channels,
+        collections,
+        comments,
+        comment_rules,
+        community,
+        contents,
+        danmaku,
+        diagnostics,
+        douyin_cli,
+        follows,
+        growth_watches,
+        login,
+        matrix,
+        messages,
+        monitors,
+        notifications,
+        pages,
+        platform_tools,
+        progress,
+        proxies,
+        published_notes,
+        publishing,
+        remix,
+        reports,
+        risk_control,
+        settings,
+        share_downloads,
+        task_queue,
+        transcripts,
+        workbench,
+    )
+
     app.include_router(login.router)
     app.include_router(contents.router)
     app.include_router(workbench.router)

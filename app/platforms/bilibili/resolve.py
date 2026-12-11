@@ -5,9 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from curl_cffi.requests import AsyncSession
 
-from ...browser.manager import normalize_proxy
 from ...netfp import impersonate_for_ua
 
 # 2024+ Bilibili 官方新版 BV <-> AID 转换常量
@@ -83,6 +81,7 @@ async def _follow_b23(text: str, user_agent: str, *, proxy: str = "") -> Optiona
     from ...netfp import curl_proxy_url
     clean_proxy = curl_proxy_url(proxy) or None
     try:
+        from curl_cffi.requests import AsyncSession
         async with AsyncSession(impersonate=impersonate_for_ua(ua), trust_env=False) as cli:
             r = await cli.get(
                 short.group(0),
