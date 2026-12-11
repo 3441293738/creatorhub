@@ -267,8 +267,8 @@ async def add_monitor(body: TargetIn, request: Request = None):
                     raise HTTPException(400, f"所选 {platform_name} 账号缺少登录会话，请重新登录")
             elif body.account_id:
                 monitor_acc = s.get(DouyinAccount, body.account_id)
-                if not monitor_acc or monitor_acc.platform != platform:
-                    raise HTTPException(400, "所选账号不存在或与监控平台不匹配")
+                if not monitor_acc or monitor_acc.platform != platform or monitor_acc.status != "active":
+                    raise HTTPException(400, "所选账号不存在、登录态已失效或与监控平台不匹配")
             else:
                 monitor_acc = None
             if (
@@ -319,7 +319,7 @@ async def add_monitor(body: TargetIn, request: Request = None):
                               exclude_keywords=metadata_service._dump_meta_tags(
                                   metadata_service._meta_tags(body.exclude_keywords)))
             s.add(t); s.flush()
-            return _target_dict(t)
+            return _target_dict(t, monitor_acc)
 
         payload, _created = submit_once(s, request=request, scope="monitor", body=body, create=create)
         return payload
@@ -430,7 +430,29 @@ async def update_monitor(tid: int, body: TargetUpdate):
         if body.tags is not None:
             t.tags = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags))
         s.add(t); s.commit(); s.refresh(t)
-        return _target_dict(t)
+        acc_row = s.get(DouyinAccount, t.account_id) if t.account_id else None
+        return _target_dict(t, acc_row)
+
+
+_ACCOUNT_REQUIRED_MONITOR_PLATFORMS = frozenset({
+    "douyin", "xhs", "rednote", "tiktok",
+    "instagram", "twitter", "facebook", "youtube",
+})
+
+
+def _ensure_monitor_account_active(s, target: MonitorTarget, *, action: str) -> None:
+    if target.account_id:
+        acc = s.get(DouyinAccount, target.account_id)
+        if not acc or acc.platform != target.platform or acc.status != "active":
+            raise HTTPException(
+                400,
+                f"绑定账号不存在或登录态已失效，无法{action}；请先重新登录或在「编辑」中更换有效账号",
+            )
+    elif target.platform in _ACCOUNT_REQUIRED_MONITOR_PLATFORMS:
+        raise HTTPException(
+            400,
+            f"该平台主页作品监控必须绑定有效账号，无法{action}；请先在「编辑」中绑定已登录账号",
+        )
 
 
 @router.get("/api/monitors")
@@ -443,9 +465,18 @@ async def list_monitors(platform: str | None = None):
         counts = dict(s.exec(select(ContentRecord.target_id, func.count(ContentRecord.id))
                              .where(ContentRecord.target_id.in_([t.id for t in ts]))
                              .group_by(ContentRecord.target_id)).all()) if ts else {}
+        acc_ids = list({int(t.account_id) for t in ts if t.account_id})
+        acc_map = (
+            {
+                int(a.id): a
+                for a in s.exec(select(DouyinAccount).where(DouyinAccount.id.in_(acc_ids))).all()
+                if a.id is not None
+            }
+            if acc_ids else {}
+        )
         out = []
         for t in ts:
-            d = _target_dict(t)
+            d = _target_dict(t, acc_map.get(int(t.account_id)) if t.account_id else None)
             d["content_count"] = counts.get(t.id, 0)
             out.append(d)
         return out
@@ -459,6 +490,8 @@ async def toggle_monitor(tid: int):
             raise HTTPException(404)
         if (t.target_kind or "creator") != "creator" and not t.enabled:
             raise HTTPException(400, "历史关键词监控已下线，无法重新启用；按关键词搜索请使用「关键词采集」")
+        if not t.enabled:
+            _ensure_monitor_account_active(s, t, action="启用监控")
         t.enabled = not t.enabled
         s.add(t); s.commit()
         return {"enabled": t.enabled}
@@ -474,6 +507,7 @@ async def run_now(tid: int, async_mode: bool = False):
             raise HTTPException(404, "监控目标不存在")
         if (target.target_kind or "creator") != "creator":
             raise HTTPException(400, "历史关键词监控已下线，无法继续抓取；按关键词搜索请使用「关键词采集」")
+        _ensure_monitor_account_active(s, target, action="立即抓取")
         label = (
             target.alias
             or target.nickname
@@ -658,11 +692,21 @@ async def target_contents(tid: int):
         return contents_service._content_records(s, rows)
 
 
-def _target_dict(t: MonitorTarget) -> dict:
+def _target_dict(t: MonitorTarget, acc: DouyinAccount | None = None) -> dict:
     nickname = (tiktok_display_text(t.nickname)
                 if t.platform == "tiktok" else t.nickname)
     if t.platform in {"tiktok", "instagram", "twitter"} and not nickname and t.sec_uid and not t.sec_uid.isdigit():
         nickname = f"@{t.sec_uid}"
+    if t.account_id:
+        account_status = (
+            str(acc.status or "active")
+            if (acc is not None and acc.platform == t.platform)
+            else "missing"
+        )
+        account_nickname = str(acc.nickname or "") if acc is not None else ""
+    else:
+        account_status = ""
+        account_nickname = ""
     return {
         "id": t.id, "platform": t.platform, "target_kind": t.target_kind,
         "keyword": t.keyword,
@@ -684,6 +728,8 @@ def _target_dict(t: MonitorTarget) -> dict:
         "include_keywords": metadata_service._load_meta_tags(t.include_keywords),
         "exclude_keywords": metadata_service._load_meta_tags(t.exclude_keywords),
         "account_id": t.account_id,
+        "account_status": account_status,
+        "account_nickname": account_nickname,
         "last_scan_at": t.last_scan_at.isoformat() if t.last_scan_at else None,
         "next_auto_run_at": utc_iso(row_deadline(t, app_runtime.cfg, kind="monitor")),
         "last_error": t.last_error,

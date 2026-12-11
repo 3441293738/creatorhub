@@ -42,11 +42,12 @@ class ImReceiverManager:
         with get_session() as session:
             account = session.get(DouyinAccount, account_id)
             platform = str(account.platform if account else "")
+            is_active = bool(account and account.status == "active")
         # XHS owns one account-wide socket in the resident first-party page.
         # SSE subscribers only consume events; they never create another socket.
-        if platform == "douyin" and (not st["task"] or st["task"].done()):
+        if is_active and platform == "douyin" and (not st["task"] or st["task"].done()):
             st["task"] = asyncio.create_task(self._run(account_id))
-        elif platform == "bilibili" and (not st["task"] or st["task"].done()):
+        elif is_active and platform == "bilibili" and (not st["task"] or st["task"].done()):
             st["task"] = asyncio.create_task(self._run_bilibili(account_id))
         return q
 
@@ -89,8 +90,8 @@ class ImReceiverManager:
         for _ in range(15):
             with get_session() as s:
                 acc = s.get(DouyinAccount, account_id)
-                if not acc or acc.platform != "douyin":
-                    _im_log.debug("实时私信跳过非抖音/不存在账号 account=%s", account_id)
+                if not acc or acc.platform != "douyin" or acc.status != "active":
+                    _im_log.debug("实时私信跳过非抖音/不存在/失效账号 account=%s", account_id)
                     return
                 uid = acc.uid
                 proxy = str(acc.proxy or "").strip()
@@ -145,7 +146,7 @@ class ImReceiverManager:
         from ..risk import OperationKind
         with get_session() as s:
             acc = s.get(DouyinAccount, account_id)
-            if not acc or acc.platform != "bilibili":
+            if not acc or acc.platform != "bilibili" or acc.status != "active":
                 return
             identity = self.browser.identity_for(acc)
             ua = (

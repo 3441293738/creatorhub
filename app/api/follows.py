@@ -161,6 +161,8 @@ async def _sync_follows_impl(account_id: int, direction: str = "following",
         acc = s.get(DouyinAccount, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
+        if acc.status != "active":
+            raise HTTPException(400, "账号登录态已失效，请重新登录后再同步")
         platform = acc.platform
         uid = acc.sec_uid or ""
         operation = "following_list" if direction == "following" else "followers_list"
@@ -539,6 +541,8 @@ async def start_follow_sync_job(account_id: int,
         account = s.get(DouyinAccount, account_id)
         if not account:
             raise HTTPException(404, "账号不存在")
+        if account.status != "active":
+            raise HTTPException(400, "账号登录态已失效，请重新登录后再同步")
         expected_total = (account.following_count if direction == "following"
                           else account.follower_count)
         account_platform = str(account.platform or "")

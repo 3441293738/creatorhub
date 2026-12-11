@@ -441,6 +441,8 @@ async def _repost_content(cid: int, body: RepostIn, target_platform: str, reques
             acc = s.get(DouyinAccount, body.account_id)
             if not acc or acc.platform != target_platform:
                 raise HTTPException(400, "请选择与目标平台匹配的已登录账号")
+            if not body.save_as_draft and acc.status != "active":
+                raise HTTPException(400, "所选账号登录态已失效，请先重新登录或更换账号（可先暂存本地草稿）")
             if target_platform == "rednote":
                 if not (acc.creator_storage_state or acc.storage_state):
                     raise HTTPException(400, "请先在账号页完成登录")

@@ -364,6 +364,8 @@ async def add_publish(body: PublishIn, request: Request = None):
                 )
             publish_action = _norm_publish_action(body.publish_action)
             save_as_draft = bool(body.save_as_draft)
+            if not save_as_draft and acc.status != "active":
+                raise HTTPException(400, "所选账号登录态已失效，请先重新登录或更换有效账号后再发布（可先勾选「暂存本地草稿」）")
             bili_opts = dict(body.bili_options or {})
             yt_opts = dict(body.yt_options or {})
             channels_opts: dict[str, Any] = {}
@@ -590,6 +592,9 @@ async def update_publish(tid: int, body: PublishUpdate):
             t.blocked_signal = ""
             t.next_allowed_at = None
         elif t.status in ("draft", "failed", "canceled"):
+            pub_acc = s.get(DouyinAccount, t.account_id) if t.account_id else None
+            if not pub_acc or pub_acc.platform != t.platform or pub_acc.status != "active":
+                raise HTTPException(400, "绑定账号不存在或登录态已失效，无法加入发布队列；请先重新登录或保存为本地草稿")
             t.status = "pending"
             t.error = ""
         s.add(t); s.commit(); s.refresh(t)
@@ -608,6 +613,9 @@ async def enqueue_publish_draft(tid: int):
             raise HTTPException(404, "发布任务不存在")
         if t.status not in ("draft", "failed", "canceled"):
             raise HTTPException(400, f"任务状态为 {t.status}，无法重新入队")
+        pub_acc = s.get(DouyinAccount, t.account_id) if t.account_id else None
+        if not pub_acc or pub_acc.platform != t.platform or pub_acc.status != "active":
+            raise HTTPException(400, "绑定账号不存在或登录态已失效，无法加入发布队列；请先在「账号矩阵」重新登录")
         if t.scheduled_at and not t.scheduled_at_is_utc:
             raise HTTPException(422, "请先编辑并确认预约时区，再加入队列")
         try:
@@ -655,6 +663,9 @@ async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bo
         t = s.get(PublishTask, tid)
         if not t or t.archived:
             return {"ok": False, "error": "任务不存在"}
+        pub_acc = s.get(DouyinAccount, t.account_id) if t.account_id else None
+        if not pub_acc or pub_acc.platform != t.platform or pub_acc.status != "active":
+            return {"ok": False, "error": "绑定账号不存在或登录态已失效，请先在「账号矩阵」重新登录"}
         if t.status == "draft":
             if t.scheduled_at and not t.scheduled_at_is_utc:
                 return {"ok": False, "error": "请先编辑并确认预约时区，再执行发布"}

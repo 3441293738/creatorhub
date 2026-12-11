@@ -34,21 +34,23 @@ class NoteTargetScanMixin:
             state = ""
             proxy = ""
             identity = None
-            if target.account_id:
-                acc = s.get(DouyinAccount, target.account_id)
-                if acc:
-                    if self._proxy_bad(acc):
-                        return self._mark_target_skip(
-                            target_id, "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP")
-                    state = acc.storage_state or ""
-                    proxy = acc.proxy or ""
-                    identity = (
-                        self.browser.identity_for(acc)
-                        if callable(getattr(self.browser, "identity_for", None))
-                        else None
-                    )
-            if identity is None and not target.account_id:
-                identity, proxy = self._anon_identity_proxy("xhs", session=s)
+            if not target.account_id:
+                return self._mark_target_skip(
+                    target_id, "小红书主页作品监控必须绑定已登录的小红书账号")
+            acc = s.get(DouyinAccount, target.account_id)
+            if not acc or acc.platform != "xhs" or acc.status != "active":
+                return self._mark_target_skip(
+                    target_id, "绑定的小红书账号不存在或登录态已失效，请重新绑定/登录")
+            if self._proxy_bad(acc):
+                return self._mark_target_skip(
+                    target_id, "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP")
+            state = acc.storage_state or ""
+            proxy = acc.proxy or ""
+            identity = (
+                self.browser.identity_for(acc)
+                if callable(getattr(self.browser, "identity_for", None))
+                else None
+            )
             known = set(s.exec(
                 select(ContentRecord.aweme_id)
                 .where(ContentRecord.target_id == target_id)).all())
@@ -410,18 +412,20 @@ class NoteTargetScanMixin:
             state = ""
             proxy = ""
             identity = None
-            if target.account_id:
-                acc = s.get(DouyinAccount, target.account_id)
-                if acc:
-                    if self._proxy_bad(acc):
-                        return self._mark_target_skip(
-                            target_id, "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP")
-                    state = acc.storage_state or acc.creator_storage_state or ""
-                    proxy = acc.proxy or ""
-                    if callable(getattr(self.browser, "identity_for", None)):
-                        identity = self.browser.identity_for(acc)
-            if identity is None and not target.account_id:
-                identity, proxy = self._anon_identity_proxy("rednote", session=s)
+            if not target.account_id:
+                return self._mark_target_skip(
+                    target_id, "海外小红书主页作品监控必须绑定已登录的海外小红书账号")
+            acc = s.get(DouyinAccount, target.account_id)
+            if not acc or acc.platform != "rednote" or acc.status != "active":
+                return self._mark_target_skip(
+                    target_id, "绑定的海外小红书账号不存在或登录态已失效，请重新绑定/登录")
+            if self._proxy_bad(acc):
+                return self._mark_target_skip(
+                    target_id, "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP")
+            state = acc.storage_state or acc.creator_storage_state or ""
+            proxy = acc.proxy or ""
+            if callable(getattr(self.browser, "identity_for", None)):
+                identity = self.browser.identity_for(acc)
             known = set(s.exec(
                 select(ContentRecord.aweme_id)
                 .where(ContentRecord.target_id == target_id)).all())

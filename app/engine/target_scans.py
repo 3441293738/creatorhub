@@ -351,12 +351,14 @@ class TargetScanMixin:
             proxy = ""
             if target.account_id:
                 acc = s.get(DouyinAccount, target.account_id)
-                if acc:
-                    if self._proxy_bad(acc):
-                        return self._mark_target_skip(
-                            target_id, "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP")
-                    identity, proxy = self._identity_proxy(acc, platform="kuaishou", session=s)
-            if identity is None and not target.account_id:
+                if not acc or acc.platform != "kuaishou" or acc.status != "active":
+                    return self._mark_target_skip(
+                        target_id, "绑定的快手账号不存在或登录态已失效，请重新绑定/登录或改为匿名抓取")
+                if self._proxy_bad(acc):
+                    return self._mark_target_skip(
+                        target_id, "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP")
+                identity, proxy = self._identity_proxy(acc, platform="kuaishou", session=s)
+            else:
                 identity, proxy = self._anon_identity_proxy("kuaishou", session=s)
             known = set(s.exec(
                 select(ContentRecord.aweme_id)

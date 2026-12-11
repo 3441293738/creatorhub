@@ -85,6 +85,8 @@ async def list_published_notes(account_id: int, platform: str | None = None):
         acc = s.get(DouyinAccount, account_id)
         if not acc or acc.platform not in ("xhs", "rednote"):
             raise HTTPException(400, "请选择一个已登录的小红书或海外小红书账号")
+        if acc.status != "active":
+            raise HTTPException(400, "该账号登录态已失效，请先在账号页重新登录")
         if platform and platform in ("xhs", "rednote") and acc.platform != platform:
             raise HTTPException(400, "所选账号与当前平台不匹配")
         acc_platform = acc.platform
@@ -332,6 +334,8 @@ async def publish_note_media(account_id: int, note_id: str,
         acc = s.get(DouyinAccount, account_id)
         if not acc or acc.platform not in ("xhs", "rednote"):
             raise HTTPException(400, "账号无效")
+        if acc.status != "active":
+            raise HTTPException(400, "该账号登录态已失效，请先重新登录")
         acc_platform = acc.platform
         state = acc.storage_state or acc.creator_storage_state or ""
         proxy = acc.proxy or ""
@@ -448,6 +452,8 @@ async def publish_note_comments(account_id: int, note_id: str,
         acc = s.get(DouyinAccount, account_id)
         if not acc or acc.platform not in ("xhs", "rednote"):
             raise HTTPException(400, "账号无效")
+        if acc.status != "active":
+            raise HTTPException(400, "该账号登录态已失效，请先重新登录")
         acc_platform = acc.platform
         state = acc.storage_state or acc.creator_storage_state or ""
         proxy = acc.proxy or ""

@@ -70,14 +70,38 @@ class DanmakuWatchUpdate(BaseModel):
     tags: list[str] | None = None
 
 
-def _danmaku_watch_dict(w: DanmakuWatch) -> dict:
+def _ensure_danmaku_account_active(s, watch: DanmakuWatch, *, account_id: int | None = None, action: str) -> None:
+    eff_aid = watch.account_id if account_id is None else account_id
+    if eff_aid:
+        acc = s.get(DouyinAccount, eff_aid)
+        if not acc or acc.platform != watch.platform or acc.status != "active":
+            raise HTTPException(
+                400,
+                f"绑定账号不存在或登录态已失效，无法{action}；请先重新登录或更换有效账号",
+            )
+
+
+def _danmaku_watch_dict(w: DanmakuWatch, acc: DouyinAccount | None = None) -> dict:
+    if w.account_id:
+        account_status = (
+            str(acc.status or "active")
+            if (acc is not None and acc.platform == w.platform)
+            else "missing"
+        )
+        account_nickname = str(acc.nickname or "") if acc is not None else ""
+    else:
+        account_status = ""
+        account_nickname = ""
     return {
         "id": w.id, "platform": w.platform, "kind": w.kind,
         "aweme_id": w.aweme_id, "sec_uid": w.sec_uid,
         "title": w.title, "avatar": w.avatar, "mode": w.mode,
         "alias": w.alias, "group_name": w.group_name,
         "tags": metadata_service._load_meta_tags(w.tags),
-        "account_id": w.account_id, "interval_seconds": w.interval_seconds,
+        "account_id": w.account_id,
+        "account_status": account_status,
+        "account_nickname": account_nickname,
+        "interval_seconds": w.interval_seconds,
         "effective_interval_seconds": w.interval_seconds or app_runtime.cfg.engine.scan_interval_seconds,
         "uses_global_interval": w.interval_seconds == 0,
         "recent_works": w.recent_works, "recent_days": w.recent_days,
@@ -114,7 +138,22 @@ async def list_danmaku_watches(platform: str | None = None):
         counts = dict(s.exec(select(DanmakuRecord.watch_id, func.count(DanmakuRecord.id))
                              .where(DanmakuRecord.watch_id.in_([w.id for w in watches]))
                              .group_by(DanmakuRecord.watch_id)).all()) if watches else {}
-        return [dict(_danmaku_watch_dict(w), danmaku_count=counts.get(w.id, 0)) for w in watches]
+        acc_ids = list({int(w.account_id) for w in watches if w.account_id})
+        acc_map = (
+            {
+                int(a.id): a
+                for a in s.exec(select(DouyinAccount).where(DouyinAccount.id.in_(acc_ids))).all()
+                if a.id is not None
+            }
+            if acc_ids else {}
+        )
+        return [
+            dict(
+                _danmaku_watch_dict(w, acc_map.get(int(w.account_id)) if w.account_id else None),
+                danmaku_count=counts.get(w.id, 0),
+            )
+            for w in watches
+        ]
 
 
 @router.post("/api/danmaku-watches")
@@ -208,15 +247,17 @@ async def add_danmaku_watch(body: DanmakuWatchIn):
         if mode == "creator":
             with get_session() as s:
                 acc = s.get(DouyinAccount, body.account_id) if body.account_id else None
-                if not acc or acc.platform != "douyin" or not acc.creator_storage_state:
-                    raise HTTPException(400, "创作中心弹幕模式需要选择已完成创作者登录的抖音账号")
+                if not acc or acc.platform != "douyin" or acc.status != "active" or not acc.creator_storage_state:
+                    raise HTTPException(400, "创作中心弹幕模式需要选择登录有效且已完成创作者登录的抖音账号")
                 if kind == "user" and acc.sec_uid and acc.sec_uid != sec_uid:
                     raise HTTPException(400, "创作中心账号与监控账号不一致")
 
     with get_session() as s:
-        if body.account_id and mode == "public":
+        if body.account_id:
             dm_acc = s.get(DouyinAccount, body.account_id)
-            if dm_acc and str(dm_acc.account_role or "hybrid").strip().lower() == "publish":
+            if not dm_acc or dm_acc.platform != platform or dm_acc.status != "active":
+                raise HTTPException(400, "所选账号不存在、登录态已失效或与弹幕监控平台不匹配")
+            if mode == "public" and str(dm_acc.account_role or "hybrid").strip().lower() == "publish":
                 raise HTTPException(
                     400,
                     "该账号角色设为「发布主号 (publish)」，禁止绑定公开作品弹幕轮询采集；请使用「创作中心弹幕模式」或改选「仅采集号 (crawler)」/「混合号 (hybrid)」",
@@ -249,7 +290,8 @@ async def add_danmaku_watch(body: DanmakuWatchIn):
         s.add(watch)
         s.commit()
         s.refresh(watch)
-        return _danmaku_watch_dict(watch)
+        acc_row = s.get(DouyinAccount, watch.account_id) if watch.account_id else None
+        return _danmaku_watch_dict(watch, acc_row)
 
 
 @router.put("/api/danmaku-watches/{wid}")
@@ -293,15 +335,22 @@ async def update_danmaku_watch(wid: int, body: DanmakuWatchUpdate):
         if new_mode not in ("public", "creator"):
             raise HTTPException(400, "弹幕来源须为 public 或 creator")
         new_account_id = body.account_id if body.account_id is not None else watch.account_id
+        if body.account_id is not None and body.account_id != 0:
+            bound_acc = s.get(DouyinAccount, body.account_id)
+            if not bound_acc or bound_acc.platform != watch.platform or bound_acc.status != "active":
+                raise HTTPException(400, "账号不存在、登录态已失效或与弹幕监控平台不匹配")
         if new_mode == "creator":
             if watch.platform != "douyin":
                 raise HTTPException(400, "创作中心弹幕模式仅支持抖音平台")
             acc = s.get(DouyinAccount, new_account_id) if new_account_id else None
-            if not acc or acc.platform != "douyin" or not acc.creator_storage_state:
-                raise HTTPException(400, "创作中心弹幕模式需要绑定已完成创作者登录的抖音账号")
+            if not acc or acc.platform != "douyin" or acc.status != "active" or not acc.creator_storage_state:
+                raise HTTPException(400, "创作中心弹幕模式需要绑定登录有效且已完成创作者登录的抖音账号")
             if watch.kind == "user" and acc.sec_uid and watch.sec_uid \
                     and acc.sec_uid != watch.sec_uid:
                 raise HTTPException(400, "创作中心账号与监控账号不一致")
+        eff_account_id = None if new_account_id == 0 else new_account_id
+        if body.enabled is True:
+            _ensure_danmaku_account_active(s, watch, account_id=eff_account_id, action="启用弹幕监控")
         if body.enabled is not None:
             watch.enabled = body.enabled
         if body.interval_seconds is not None:
@@ -309,7 +358,7 @@ async def update_danmaku_watch(wid: int, body: DanmakuWatchUpdate):
         if body.mode is not None:
             watch.mode = new_mode
         if body.account_id is not None:
-            watch.account_id = body.account_id
+            watch.account_id = eff_account_id
         if body.recent_works is not None:
             watch.recent_works = body.recent_works
         if body.recent_days is not None:
@@ -345,7 +394,8 @@ async def update_danmaku_watch(wid: int, body: DanmakuWatchUpdate):
         s.add(watch)
         s.commit()
         s.refresh(watch)
-        return _danmaku_watch_dict(watch)
+        acc_row = s.get(DouyinAccount, watch.account_id) if watch.account_id else None
+        return _danmaku_watch_dict(watch, acc_row)
 
 
 class DanmakuWatchBatchDeleteIn(BaseModel):
@@ -398,9 +448,17 @@ async def batch_delete_danmaku_watches(body: DanmakuWatchBatchDeleteIn):
 async def scan_danmaku_watch_now(wid: int):
     if app_runtime.engine is None:
         raise HTTPException(503, "引擎未就绪")
+    with get_session() as s:
+        watch = s.get(DanmakuWatch, wid)
+        if not watch:
+            raise HTTPException(404, "弹幕监控不存在")
+        _ensure_danmaku_account_active(s, watch, action="立即抓取")
     result = await app_runtime.engine.scan_danmaku_watch(wid)
-    if not result.get("ok") and not result.get("new_danmaku"):
-        raise HTTPException(400, result.get("error") or "弹幕抓取失败")
+    if isinstance(result, dict):
+        if result.get("skipped") and not result.get("new_danmaku"):
+            raise HTTPException(400, str(result.get("reason") or result.get("error") or "本轮抓取已跳过"))
+        if not result.get("ok") and not result.get("new_danmaku"):
+            raise HTTPException(400, str(result.get("error") or "弹幕抓取失败"))
     return result
 
 

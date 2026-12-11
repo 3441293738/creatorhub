@@ -601,7 +601,16 @@ async function refreshCommentRules() {
     const tgt = r.mode === "auto_comment"
       ? (r.target_kind === "keyword" ? "#" + esc(r.keyword) : esc((r.sec_uid || "").slice(0, 14)))
       : (r.target_kind === "work" ? esc(r.aweme_id) : "");
-    const acc = (ACCOUNTS.find(a => a.id === r.account_id) || {}).nickname || ("#" + r.account_id);
+    const accObj = r.account_id ? ACCOUNTS.find(a => a.id === r.account_id) : null;
+    const acc = (accObj && accObj.nickname) || r.account_nickname || ("#" + r.account_id);
+    const accStatus = r.account_id ? (r.account_status || (accObj ? accObj.status : "missing")) : "";
+    const accInvalid = Boolean(r.account_id && accStatus && accStatus !== "active");
+    const accCell = accInvalid
+      ? `<div>${esc(acc)}</div><div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)" title="绑定账号登录态已失效或已删除，自动执行已拦截，请重新登录或编辑更换账号">${ic("i-info")}${accStatus === "missing" ? "账号已删除" : "登录失效"}</div>`
+      : esc(acc);
+    const rulePill = (r.enabled && accInvalid)
+      ? `<span class="pill invalid" title="绑定账号登录态已失效或已删除，已拦截自动执行">${accStatus === "missing" ? "账号已删" : "账号失效"}</span>`
+      : `<span class="pill ${r.enabled ? "done" : "paused"}">${r.enabled ? "运行中" : "已停用"}</span>`;
     const cm = r.compose_mode || (r.use_ai ? "ai_with_fallback" : "template_only");
     const presetName = r.ai_preset_id ? (presets.find(p => p.id === r.ai_preset_id)?.name || r.ai_preset_id) : "";
     const badges = [
@@ -620,10 +629,10 @@ async function refreshCommentRules() {
       <td><b>${esc(r.name)}</b><div class="ac-rule-meta">${badges}</div></td>
       <td>${AC_MODE_T[r.mode] || r.mode}</td>
       <td class="wrap" style="max-width:180px">${AC_KIND_T[r.target_kind] || r.target_kind}${tgt ? `<div class="mut">${tgt}</div>` : ""}</td>
-      <td>${esc(acc)}</td>
+      <td>${accCell}</td>
       <td class="mut num">${esc(capTxt)} · ${Math.round(r.interval_seconds / 60)}分<div class="mut">单轮≤${r.max_per_run} · ≥${r.min_gap_seconds}s</div></td>
-      <td class="mut num">${r.last_run_at ? new Date(r.last_run_at + "Z").toLocaleString() : "—"}${r.last_error ? ` <span class="warn-ic" title="${esc(r.last_error)}">${ic("i-info")}</span>` : ""}${autoRunHint(r.next_auto_run_at)}</td>
-      <td><span class="pill ${r.enabled ? "done" : "paused"}">${r.enabled ? "运行中" : "已停用"}</span></td>
+      <td class="mut num">${r.last_run_at ? new Date(r.last_run_at + "Z").toLocaleString() : "—"}${r.last_error ? ` <span class="warn-ic" title="${esc(r.last_error)}">${ic("i-info")}</span>` : ""}${accInvalid ? "" : autoRunHint(r.next_auto_run_at)}</td>
+      <td>${rulePill}</td>
       <td class="acttd">
         <button class="ghost sm" onclick="previewRule(${r.id})">试跑预览</button>
         <button class="ghost sm" onclick="editRule(${r.id})">编辑</button>

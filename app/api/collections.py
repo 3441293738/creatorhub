@@ -501,6 +501,15 @@ async def retry_keyword_collection(job_id: int):
         if job.status in {"pending", "running"}:
             raise HTTPException(409, "任务仍在等待或执行中")
         account_id = int(job.account_id or 0)
+        if _collection_requires_account(job.platform, job.source_type or "keyword") or account_id:
+            acc = session.get(DouyinAccount, account_id) if account_id else None
+            if (
+                not acc
+                or acc.platform != job.platform
+                or acc.status != "active"
+                or (_collection_requires_account(job.platform, job.source_type or "keyword") and not acc.storage_state)
+            ):
+                raise HTTPException(400, "绑定账号不存在或登录态已失效，无法继续采集；请先重新登录或在「编辑」中更换有效账号")
 
     browser_synced = False
     if account_id and await login_sessions_service.has_active_open_browser(account_id):

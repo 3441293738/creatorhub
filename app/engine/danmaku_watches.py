@@ -59,6 +59,8 @@ class DanmakuWatchMixin:
                     acc = s.get(DouyinAccount, account_id)
                     if not acc:
                         return {"ok": False, "error": "账号不存在"}
+                    if acc.status != "active":
+                        return {"ok": False, "error": "账号登录态已失效，请重新登录"}
                     if platform == "bilibili":
                         bstate = acc.storage_state or acc.cookie or ""
                         bua = self._direct_request_ua(acc)
@@ -224,24 +226,30 @@ class DanmakuWatchMixin:
             proxy = ""
             if watch.account_id:
                 acc = s.get(DouyinAccount, watch.account_id)
-                if acc:
-                    if self._proxy_bad(acc):
-                        msg = "账号代理标记为不可用(proxy bad),已跳过"
-                        watch.last_scan_at = datetime.utcnow()
-                        watch.last_error = msg
-                        s.add(watch)
-                        s.commit()
-                        return {"ok": False, "new_danmaku": 0, "error": msg, "skipped": True}
-                    has_creator = bool(acc.creator_storage_state)
-                    state = acc.storage_state or acc.creator_storage_state or ""
-                    ua = self._direct_request_ua(acc)
-                    proxy = acc.proxy or ""
-                    direct_environment_source = acc
-                    account_mode = (resolve_transport(
-                        self.cfg, "douyin", "creator_danmaku", acc)["effective_mode"]
-                        if mode == "creator" else self.cfg.engine.douyin_read_mode)
-                    if account_mode != "api":
-                        identity = (
+                if not acc or acc.platform != "douyin" or acc.status != "active":
+                    msg = "绑定的抖音账号不存在或登录态已失效，请重新绑定/登录"
+                    watch.last_scan_at = datetime.utcnow()
+                    watch.last_error = msg
+                    s.add(watch)
+                    s.commit()
+                    return {"ok": False, "new_danmaku": 0, "error": msg, "skipped": True}
+                if self._proxy_bad(acc):
+                    msg = "账号代理标记为不可用(proxy bad),已跳过"
+                    watch.last_scan_at = datetime.utcnow()
+                    watch.last_error = msg
+                    s.add(watch)
+                    s.commit()
+                    return {"ok": False, "new_danmaku": 0, "error": msg, "skipped": True}
+                has_creator = bool(acc.creator_storage_state)
+                state = acc.storage_state or acc.creator_storage_state or ""
+                ua = self._direct_request_ua(acc)
+                proxy = acc.proxy or ""
+                direct_environment_source = acc
+                account_mode = (resolve_transport(
+                    self.cfg, "douyin", "creator_danmaku", acc)["effective_mode"]
+                    if mode == "creator" else self.cfg.engine.douyin_read_mode)
+                if account_mode != "api":
+                    identity = (
                         self.browser.identity_for(acc)
                         if callable(getattr(self.browser, "identity_for", None))
                         else None
@@ -560,17 +568,23 @@ class DanmakuWatchMixin:
             proxy = ""
             if watch.account_id:
                 acc = s.get(DouyinAccount, watch.account_id)
-                if acc:
-                    if self._proxy_bad(acc):
-                        msg = "账号代理标记为不可用(proxy bad),已跳过"
-                        watch.last_scan_at = datetime.utcnow()
-                        watch.last_error = msg
-                        s.add(watch)
-                        s.commit()
-                        return {"ok": False, "new_danmaku": 0, "error": msg, "skipped": True}
-                    state = acc.storage_state or acc.cookie or ""
-                    ua = self._direct_request_ua(acc)
-                    proxy = acc.proxy or ""
+                if not acc or acc.platform != "bilibili" or acc.status != "active":
+                    msg = "绑定的哔哩哔哩账号不存在或登录态已失效，请重新绑定/登录"
+                    watch.last_scan_at = datetime.utcnow()
+                    watch.last_error = msg
+                    s.add(watch)
+                    s.commit()
+                    return {"ok": False, "new_danmaku": 0, "error": msg, "skipped": True}
+                if self._proxy_bad(acc):
+                    msg = "账号代理标记为不可用(proxy bad),已跳过"
+                    watch.last_scan_at = datetime.utcnow()
+                    watch.last_error = msg
+                    s.add(watch)
+                    s.commit()
+                    return {"ok": False, "new_danmaku": 0, "error": msg, "skipped": True}
+                state = acc.storage_state or acc.cookie or ""
+                ua = self._direct_request_ua(acc)
+                proxy = acc.proxy or ""
             settings = {
                 "recent_works": watch.recent_works or self.cfg.engine.danmaku_recent_works,
                 "recent_days": watch.recent_days or self.cfg.engine.danmaku_recent_days,

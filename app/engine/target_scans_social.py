@@ -1719,9 +1719,9 @@ class SocialTargetScanMixin:
                 return {"ok": False, "error": "目标不存在"}
             first_scan = target.last_scan_at is None
             acc = s.get(DouyinAccount, target.account_id) if target.account_id else None
-            if acc and (acc.platform != "youtube" or acc.status != "active"):
+            if target.account_id and (not acc or acc.platform != "youtube" or acc.status != "active"):
                 return self._mark_target_skip(
-                    target_id, "绑定的 YouTube 账号状态异常或已失效，请重新登录"
+                    target_id, "绑定的 YouTube 账号不存在、平台不匹配或登录态已失效，请重新绑定/登录"
                 )
             if acc and self._proxy_bad(acc):
                 return self._mark_target_skip(

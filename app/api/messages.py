@@ -72,6 +72,8 @@ async def sync_dm(account_id: int):
         acc = s.get(DouyinAccount, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
+        if acc.status != "active":
+            raise HTTPException(400, "账号登录态已失效，请重新登录后再同步私信")
         platform = acc.platform
         dm_transport = (resolve_transport(app_runtime.cfg, platform, "dm_sync", acc)
                         if platform in {"douyin", "instagram", "twitter", "facebook", "youtube"} else None)
@@ -371,6 +373,8 @@ async def fetch_dm_conversation_history(account_id: int, conv_id: str,
         acc = s.get(DouyinAccount, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
+        if acc.status != "active":
+            raise HTTPException(400, "账号登录态已失效，请重新登录后再拉取私信记录")
         platform = acc.platform
         ig_mode = str(getattr(app_runtime.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
         tw_mode = str(getattr(app_runtime.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower()
@@ -633,6 +637,12 @@ async def delete_dm_auto_reply_rule(rule_id: int):
 async def poll_xhs_dm_automation_now(account_id: int):
     if app_runtime.engine is None:
         raise HTTPException(503, "引擎未就绪")
+    with get_session() as session:
+        acc = session.get(DouyinAccount, account_id)
+        if not acc or acc.platform != "xhs":
+            raise HTTPException(404, "小红书账号不存在")
+        if acc.status != "active":
+            raise HTTPException(400, "账号登录态已失效，请重新登录后再检查私信")
     result = await app_runtime.engine.poll_xhs_dm_now(account_id)
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "私信检查失败")

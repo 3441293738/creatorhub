@@ -382,6 +382,18 @@ async function monBatchDelete() {
     } catch (e) { toast("批量删除失败:" + e.message, "err"); }
   });
 }
+function _monitorAccountState(t) {
+  const acc = t.account_id ? ACCOUNTS.find(a => a.id === t.account_id) : null;
+  const accRequired = MONITOR_ACCOUNT_REQUIRED.includes(t.platform);
+  const status = t.account_id
+    ? (t.account_status || (acc ? acc.status : "missing"))
+    : "";
+  const nickname = (acc && acc.nickname) || t.account_nickname || "";
+  const invalid = Boolean(t.account_id && status && status !== "active");
+  const missingRequired = !t.account_id && accRequired;
+  const blocked = (t.target_kind || "creator") === "creator" && (invalid || missingRequired);
+  return { acc, accRequired, status, nickname, invalid, missingRequired, blocked };
+}
 function monRow(t) {
   const isLegacyKeyword = (t.target_kind || "creator") !== "creator";
   const plainLabel = isLegacyKeyword
@@ -389,19 +401,30 @@ function monRow(t) {
   const label = isLegacyKeyword
     ? `<span class="ic-text">${ic("i-hash")}${esc(t.keyword)}</span> <span class="pill q bare" title="关键词监控已下线，仅保留历史记录查看与删除；按词搜索请使用关键词采集">历史关键词(已下线)</span>`
     : esc(t.nickname || (t.sec_uid || "").slice(0, 12));
-  const acc = ACCOUNTS.find(a => a.id === t.account_id);
-  const accRequired = MONITOR_ACCOUNT_REQUIRED.includes(t.platform);
+  const { acc, accRequired, status: accStatus, nickname: accName, invalid: accInvalid, missingRequired: accMissingRequired, blocked: accBlocked } = _monitorAccountState(t);
+  const invalidReason = accStatus === "missing" ? "账号已删除" : "登录失效";
   const accTag = t.platform === "shipinhao"
-    ? `<div class="mut" style="font-size:11px;margin-top:2px">${acc ? `通道：本机微信客户端（附账号:${esc(acc.nickname)}）` : "通道：本机微信客户端"}</div>`
-    : acc
-    ? `<div class="mut" style="font-size:11px;margin-top:2px">账号:${esc(acc.nickname)}</div>`
+    ? (t.account_id && accInvalid
+      ? `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)" title="附带账号登录态已失效或已删除，自动采集已拦截，请重新登录或编辑解绑/更换账号">${ic("i-info")}通道：本机微信客户端（附账号:${esc(accName || "#" + t.account_id)} · ${invalidReason}）</div>`
+      : `<div class="mut" style="font-size:11.5px;margin-top:2px">${acc || accName ? `通道：本机微信客户端（附账号:${esc(accName)}）` : "通道：本机微信客户端"}</div>`)
+    : t.account_id && accInvalid
+    ? `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)" title="绑定账号登录态已失效或已删除，自动采集已拦截，请先重新登录或在「编辑」中更换账号">${ic("i-info")}账号:${esc(accName || "#" + t.account_id)} · ${invalidReason}</div>`
+    : acc || accName
+    ? `<div class="mut" style="font-size:11.5px;margin-top:2px">账号:${esc(accName)}</div>`
     : accRequired
-    ? `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--danger)">${ic("i-info")}未绑定账号</div>`
-    : `<div class="mut" style="font-size:11px;margin-top:2px">匿名抓取（未绑号）</div>`;
+    ? `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)">${ic("i-info")}未绑定账号</div>`
+    : `<div class="mut" style="font-size:11.5px;margin-top:2px">匿名抓取（未绑号）</div>`;
   const downloadLabel = t.download_enabled === false ? "仅记录"
     : ({ all: "全部下载", video: "仅视频", images: "仅图集" }[t.media_filter] || "全部下载");
   const showQualityPill = QUALITY_PLATFORMS.includes(t.platform) && t.download_enabled !== false && t.media_filter !== "images";
   const selected = selMon.has(t.id);
+  const statusPill = isLegacyKeyword
+    ? `<span class="pill paused">已下线</span>`
+    : (t.enabled && accBlocked)
+    ? `<span class="pill invalid" title="绑定账号登录态已失效或未绑定，已暂停自动采集，请先重新登录或在「编辑」中更换账号">${accMissingRequired ? "未绑账号" : (accStatus === "missing" ? "账号已删" : "账号失效")}</span>`
+    : t.enabled
+    ? `<span class="pill active">监控中</span>`
+    : `<span class="pill paused">已暂停</span>`;
   return `<tr${selected ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><label class="task-selection" title="选择此主页作品监控"><input type="checkbox" data-id="${t.id}" aria-label="选择主页作品监控 ${esc(plainLabel)}" onchange="monToggleOne(${t.id}, this.checked)"${selected ? " checked" : ""}></label></td>
     <td><div class="user-cell">${t.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(t.avatar))}" alt="" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((plainLabel || "监").replace(/^#/, "").slice(0, 1))}</span>`}<div><span title="${esc(plainLabel)}">${label}</span>${t.alias ? `<div class="alias-line" title="${esc(t.alias)}">${esc(t.alias)}</div>` : ""}${accTag}</div></div></td>
@@ -411,8 +434,8 @@ function monRow(t) {
     <td class="wrap" style="max-width:240px">
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span class="pill q bare">${downloadLabel}</span>${showQualityPill ? `<span class="pill q bare">${QMAP[t.video_quality] || "默认画质"}</span>` : ""}${monitorStrategySummary(t)}</div>
       ${t.download_dir ? `<div class="mut" title="${esc(t.download_dir)}" style="font-size:11px;margin-top:3px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">目录：${esc(t.download_dir)}</div>` : ""}</td>
-    <td class="mut">${t.last_scan_at ? new Date(t.last_scan_at + "Z").toLocaleString() : "—"}${t.last_error ? ` <span class="warn-ic" title="${esc(t.last_error)}">${ic("i-info")}</span>` : ""}${isLegacyKeyword ? "" : autoRunHint(t.next_auto_run_at)}</td>
-    <td><span class="pill ${isLegacyKeyword ? "paused" : (t.enabled ? "active" : "paused")}">${isLegacyKeyword ? "已下线" : (t.enabled ? "监控中" : "已暂停")}</span></td>
+    <td class="mut">${t.last_scan_at ? new Date(t.last_scan_at + "Z").toLocaleString() : "—"}${t.last_error ? ` <span class="warn-ic" title="${esc(t.last_error)}">${ic("i-info")}</span>` : ""}${isLegacyKeyword || accBlocked ? "" : autoRunHint(t.next_auto_run_at)}</td>
+    <td>${statusPill}</td>
     <td class="acttd">
       ${isLegacyKeyword ? "" : `<button class="ghost sm" onclick="runNow(${t.id})">立即抓取</button>
       <button class="ghost sm" onclick="editMonitor(${t.id})">编辑</button>
@@ -434,6 +457,21 @@ function renderMonitorRows() {
     return [monitorBaseName(t), t.alias, t.group_name, ...itemTags(t)]
       .join(" ").toLocaleLowerCase().includes(query);
   });
+  const subEl = $("mon-list-sub");
+  if (subEl) {
+    const creatorTargets = MONITORS.filter(t => (t.target_kind || "creator") === "creator");
+    let runningCount = 0;
+    let blockedEnabledCount = 0;
+    for (const t of creatorTargets) {
+      if (!t.enabled) continue;
+      if (_monitorAccountState(t).blocked) blockedEnabledCount += 1;
+      else runningCount += 1;
+    }
+    if (runningCount && blockedEnabledCount) subEl.textContent = `${runningCount} 运行中 · ${blockedEnabledCount} 账号失效`;
+    else if (runningCount) subEl.textContent = `${runningCount} 运行中`;
+    else if (blockedEnabledCount) subEl.textContent = `${blockedEnabledCount} 账号失效已拦截`;
+    else subEl.textContent = creatorTargets.length ? "已暂停" : "";
+  }
   if ($("mon-filter-count")) $("mon-filter-count").textContent = `显示 ${rows.length} / ${MONITORS.length}`;
   $("mon-table").innerHTML = rows.map(monRow).join("")
     || empty(9, "没有匹配的监控", "i-target", MONITORS.length ? "调整分组、标签或搜索条件" : "添加目标后，在这里查看采集进度。", MONITORS.length ? "" : "monitors");

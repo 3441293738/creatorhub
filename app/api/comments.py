@@ -60,14 +60,48 @@ class WatchUpdate(BaseModel):
     tags: list[str] | None = None
 
 
-def _watch_dict(w: CommentWatch) -> dict:
+_ACCOUNT_REQUIRED_WATCH_PLATFORMS = frozenset({
+    "xhs", "rednote", "tiktok", "instagram", "twitter", "facebook", "youtube",
+})
+
+
+def _ensure_watch_account_active(s, watch: CommentWatch, *, account_id: int | None = None, action: str) -> None:
+    eff_aid = watch.account_id if account_id is None else account_id
+    if eff_aid:
+        acc = s.get(DouyinAccount, eff_aid)
+        if not acc or acc.platform != watch.platform or acc.status != "active":
+            raise HTTPException(
+                400,
+                f"绑定账号不存在或登录态已失效，无法{action}；请先重新登录或在「编辑」中更换有效账号",
+            )
+    elif watch.platform in _ACCOUNT_REQUIRED_WATCH_PLATFORMS:
+        raise HTTPException(
+            400,
+            f"该平台评论监控必须绑定有效账号，无法{action}；请先在「编辑」中绑定已登录账号",
+        )
+
+
+def _watch_dict(w: CommentWatch, acc: DouyinAccount | None = None) -> dict:
+    if w.account_id:
+        account_status = (
+            str(acc.status or "active")
+            if (acc is not None and acc.platform == w.platform)
+            else "missing"
+        )
+        account_nickname = str(acc.nickname or "") if acc is not None else ""
+    else:
+        account_status = ""
+        account_nickname = ""
     return {
         "id": w.id, "platform": w.platform,
         "kind": w.kind, "aweme_id": w.aweme_id, "sec_uid": w.sec_uid,
         "title": w.title, "avatar": w.avatar, "mode": w.mode,
         "alias": w.alias, "group_name": w.group_name,
         "tags": metadata_service._load_meta_tags(w.tags),
-        "account_id": w.account_id, "interval_seconds": w.interval_seconds,
+        "account_id": w.account_id,
+        "account_status": account_status,
+        "account_nickname": account_nickname,
+        "interval_seconds": w.interval_seconds,
         "recent_works": w.recent_works, "recent_days": w.recent_days,
         "max_scrolls": w.max_scrolls,
         "enabled": w.enabled, "comment_count": w.comment_count,
@@ -87,7 +121,22 @@ async def list_watches(platform: str | None = None):
         counts = dict(s.exec(select(CommentRecord.watch_id, func.count(CommentRecord.id))
                              .where(CommentRecord.watch_id.in_([w.id for w in watches]))
                              .group_by(CommentRecord.watch_id)).all()) if watches else {}
-        return [dict(_watch_dict(w), comment_count=counts.get(w.id, 0)) for w in watches]
+        acc_ids = list({int(w.account_id) for w in watches if w.account_id})
+        acc_map = (
+            {
+                int(a.id): a
+                for a in s.exec(select(DouyinAccount).where(DouyinAccount.id.in_(acc_ids))).all()
+                if a.id is not None
+            }
+            if acc_ids else {}
+        )
+        return [
+            dict(
+                _watch_dict(w, acc_map.get(int(w.account_id)) if w.account_id else None),
+                comment_count=counts.get(w.id, 0),
+            )
+            for w in watches
+        ]
 
 
 async def _prefetch_douyin_video_meta(aweme_id: str, account_id: int | None) -> tuple[str, str]:
@@ -476,9 +525,10 @@ async def add_watch(body: WatchIn):
     with get_session() as s:
         if body.account_id:
             watch_acc = s.get(DouyinAccount, body.account_id)
+            if not watch_acc or watch_acc.platform != platform or watch_acc.status != "active":
+                raise HTTPException(400, "所选账号不存在、登录态已失效或与评论监控平台不匹配")
             if (
-                watch_acc is not None
-                and mode == "public"
+                mode == "public"
                 and str(watch_acc.account_role or "hybrid").strip().lower() == "publish"
             ):
                 raise HTTPException(
@@ -535,7 +585,8 @@ async def add_watch(body: WatchIn):
                           group_name=metadata_service._meta_text(body.group_name, 40),
                           tags=metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags)))
         s.add(w); s.commit(); s.refresh(w)
-        return _watch_dict(w)
+        acc_row = s.get(DouyinAccount, w.account_id) if w.account_id else None
+        return _watch_dict(w, acc_row)
 
 
 @router.put("/api/comment-watches/{wid}")
@@ -593,6 +644,8 @@ async def update_watch(wid: int, body: WatchUpdate):
             acc = s.get(DouyinAccount, new_account_id) if new_account_id else None
             if not acc or not acc.creator_storage_state:
                 raise HTTPException(400, "创作中心模式需要绑定已完成创作者登录的抖音账号")
+        if body.enabled is True:
+            _ensure_watch_account_active(s, w, account_id=new_account_id, action="启用评论监控")
         if body.mode is not None:
             w.mode = new_mode
         if body.alias is not None:
@@ -602,7 +655,8 @@ async def update_watch(wid: int, body: WatchUpdate):
         if body.tags is not None:
             w.tags = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags))
         s.add(w); s.commit(); s.refresh(w)
-        return _watch_dict(w)
+        acc_row = s.get(DouyinAccount, w.account_id) if w.account_id else None
+        return _watch_dict(w, acc_row)
 
 
 class WatchBatchDeleteIn(BaseModel):
@@ -646,7 +700,18 @@ async def batch_del_watches(body: WatchBatchDeleteIn):
 async def scan_watch_now(wid: int):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
-    return await app_runtime.engine.scan_comment_watch(wid)
+    with get_session() as s:
+        w = s.get(CommentWatch, wid)
+        if not w:
+            raise HTTPException(404, "评论监控不存在")
+        _ensure_watch_account_active(s, w, action="立即抓取")
+    result = await app_runtime.engine.scan_comment_watch(wid)
+    if isinstance(result, dict):
+        if result.get("skipped") and not result.get("new_comments"):
+            raise HTTPException(400, str(result.get("reason") or result.get("error") or "本轮抓取已跳过"))
+        if not result.get("ok") and not result.get("new_comments"):
+            raise HTTPException(400, str(result.get("error") or "评论抓取失败"))
+    return result
 
 
 @router.get("/api/comments")

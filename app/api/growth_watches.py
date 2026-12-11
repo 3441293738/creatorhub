@@ -1360,6 +1360,10 @@ async def update_growth_watch(watch_id: int, body: GrowthWatchUpdate):
         if body.interval_seconds is not None:
             w.interval_seconds = int(body.interval_seconds)
         if body.enabled is not None:
+            if body.enabled and w.account_id:
+                bound_acc = s.get(DouyinAccount, w.account_id)
+                if not bound_acc or bound_acc.platform != w.platform or bound_acc.status != "active":
+                    raise HTTPException(400, "绑定账号不存在或登录态已失效，无法启用增长监控；请先重新登录或更换有效账号")
             w.enabled = bool(body.enabled)
         if body.notify_enabled is not None:
             w.notify_enabled = bool(body.notify_enabled)
@@ -1477,8 +1481,13 @@ async def trigger_growth_watch_scan(watch_id: int):
     if app_runtime.engine is None:
         raise HTTPException(503, "后台监控引擎未就绪")
     with get_session() as s:
-        if s.get(WorkGrowthWatch, watch_id) is None:
+        w = s.get(WorkGrowthWatch, watch_id)
+        if w is None:
             raise HTTPException(404, "增长监控任务不存在")
+        if w.account_id:
+            acc = s.get(DouyinAccount, w.account_id)
+            if not acc or acc.platform != w.platform or acc.status != "active":
+                raise HTTPException(400, "绑定账号不存在或登录态已失效，无法立即采集；请先重新登录或更换有效账号")
     return await app_runtime.engine.scan_growth_watch(watch_id)
 
 

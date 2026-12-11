@@ -519,7 +519,7 @@ async def _process_one_share_link(
             if body.account_id:
                 with get_session() as s_acc:
                     acc = s_acc.get(DouyinAccount, body.account_id)
-                    if acc:
+                    if acc and acc.status == "active":
                         account_state = (
                             acc.storage_state
                             or acc.creator_storage_state

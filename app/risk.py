@@ -598,8 +598,6 @@ class RiskController:
         allow_invalid_probe: bool = False,
         interactive_read: bool = False,
     ) -> RiskDecision:
-        if not self.policy.enabled:
-            return RiskDecision(True)
         account_id = self._account_id(account_or_id)
         if not account_id:
             return RiskDecision(True)
@@ -623,22 +621,25 @@ class RiskController:
                 # A manual profile refresh is the recovery probe for accounts
                 # that were marked invalid by an inconclusive login check.
                 # A real auth failure still gets a 15-minute retry gap.
-                latest_auth = session.exec(
-                    select(RiskEvent)
-                    .where(RiskEvent.account_id == account_id)
-                    .where(RiskEvent.outcome == RiskCategory.AUTH.value)
-                    .order_by(RiskEvent.occurred_at.desc())
-                    .limit(1)
-                ).first()
-                if latest_auth is not None:
-                    next_at = latest_auth.occurred_at + timedelta(minutes=15)
-                    if next_at > now:
-                        return RiskDecision(
-                            False,
-                            "登录态校验失败后需等待再探测",
-                            next_at,
-                            "auth_probe_gap",
-                        )
+                if self.policy.enabled:
+                    latest_auth = session.exec(
+                        select(RiskEvent)
+                        .where(RiskEvent.account_id == account_id)
+                        .where(RiskEvent.outcome == RiskCategory.AUTH.value)
+                        .order_by(RiskEvent.occurred_at.desc())
+                        .limit(1)
+                    ).first()
+                    if latest_auth is not None:
+                        next_at = latest_auth.occurred_at + timedelta(minutes=15)
+                        if next_at > now:
+                            return RiskDecision(
+                                False,
+                                "登录态校验失败后需等待再探测",
+                                next_at,
+                                "auth_probe_gap",
+                            )
+            if not self.policy.enabled:
+                return RiskDecision(True)
             if kind != OperationKind.LOGIN:
                 from .profiles import resolve_pool_proxy_row
                 raw_proxy = str(account.proxy or "").strip()

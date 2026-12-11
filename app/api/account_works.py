@@ -727,6 +727,8 @@ async def set_rednote_work_visibility(work_id: int, body: RednoteVisibilityIn):
         acc = s.get(DouyinAccount, work.account_id)
         if not acc or acc.platform != "rednote":
             raise HTTPException(400, "绑定账号不存在或非海外小红书账号")
+        if acc.status != "active":
+            raise HTTPException(400, "该海外小红书账号登录态已失效，请重新登录")
         state = acc.creator_storage_state or acc.storage_state or ""
         proxy = acc.proxy or ""
         ua = account_profiles_service._direct_request_ua(acc)
@@ -763,6 +765,8 @@ async def remove_rednote_work(work_id: int):
         acc = s.get(DouyinAccount, work.account_id)
         if not acc or acc.platform != "rednote":
             raise HTTPException(400, "绑定账号不存在或非海外小红书账号")
+        if acc.status != "active":
+            raise HTTPException(400, "该海外小红书账号登录态已失效，请重新登录")
         state = acc.creator_storage_state or acc.storage_state or ""
         proxy = acc.proxy or ""
         ua = account_profiles_service._direct_request_ua(acc)

@@ -216,43 +216,47 @@ class CommentWatchMixin:
             douyin_detail_context = None
             if account_id:
                 acc = s.get(DouyinAccount, account_id)
-                if acc:
-                    if platform == "tiktok" and (
-                            acc.platform != "tiktok" or acc.status != "active"):
-                        msg = "绑定的 TikTok 账号不存在或登录态已失效"
-                        w.last_scan_at = datetime.utcnow()
-                        w.last_error = msg
-                        s.add(w); s.commit()
-                        return {"ok": False, "new_comments": 0, "error": msg}
-                    if (platform == "tiktok"
-                            and not (acc.storage_state
-                                     or acc.creator_storage_state)):
-                        msg = "绑定的 TikTok 账号缺少登录会话，请重新登录"
-                        w.last_scan_at = datetime.utcnow()
-                        w.last_error = msg
-                        s.add(w); s.commit()
-                        return {"ok": False, "new_comments": 0, "error": msg}
-                    if self._proxy_bad(acc):
-                        msg = "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP"
-                        w2 = s.get(CommentWatch, watch_id)
-                        if w2:
-                            w2.last_scan_at = datetime.utcnow()
-                            w2.last_error = msg
-                            s.add(w2); s.commit()
-                        return {"ok": False, "new_comments": 0, "error": msg, "skipped": True}
-                    state = acc.storage_state or acc.creator_storage_state or ""
-                    creator_state = acc.creator_storage_state or ""
-                    proxy = acc.proxy or ""
-                    has_creator = bool(creator_state)
-                    identity = (
-                        self.browser.identity_for(acc)
-                        if callable(getattr(self.browser, "identity_for", None))
-                        else None
-                    )
-                    ua = self._direct_request_ua(identity if identity is not None else acc)
-                    if platform == "douyin" and state:
-                        douyin_detail_context = validated_detail_context(
-                            get_setting(context_key(account_id), ""), acc, state, ua)
+                if not acc or acc.platform != platform or acc.status != "active":
+                    pname = {
+                        "douyin": "抖音", "xhs": "小红书", "rednote": "海外小红书",
+                        "kuaishou": "快手", "shipinhao": "视频号", "tiktok": "TikTok",
+                        "bilibili": "哔哩哔哩", "instagram": "Instagram",
+                        "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube",
+                    }.get(platform, platform)
+                    msg = f"绑定的 {pname} 账号不存在或登录态已失效，请重新绑定/登录"
+                    w.last_scan_at = datetime.utcnow()
+                    w.last_error = msg
+                    s.add(w); s.commit()
+                    return {"ok": False, "new_comments": 0, "error": msg, "skipped": True}
+                if (platform == "tiktok"
+                        and not (acc.storage_state
+                                 or acc.creator_storage_state)):
+                    msg = "绑定的 TikTok 账号缺少登录会话，请重新登录"
+                    w.last_scan_at = datetime.utcnow()
+                    w.last_error = msg
+                    s.add(w); s.commit()
+                    return {"ok": False, "new_comments": 0, "error": msg}
+                if self._proxy_bad(acc):
+                    msg = "账号代理标记为不可用(proxy bad),已跳过以免暴露真实 IP"
+                    w2 = s.get(CommentWatch, watch_id)
+                    if w2:
+                        w2.last_scan_at = datetime.utcnow()
+                        w2.last_error = msg
+                        s.add(w2); s.commit()
+                    return {"ok": False, "new_comments": 0, "error": msg, "skipped": True}
+                state = acc.storage_state or acc.creator_storage_state or ""
+                creator_state = acc.creator_storage_state or ""
+                proxy = acc.proxy or ""
+                has_creator = bool(creator_state)
+                identity = (
+                    self.browser.identity_for(acc)
+                    if callable(getattr(self.browser, "identity_for", None))
+                    else None
+                )
+                ua = self._direct_request_ua(identity if identity is not None else acc)
+                if platform == "douyin" and state:
+                    douyin_detail_context = validated_detail_context(
+                        get_setting(context_key(account_id), ""), acc, state, ua)
             if identity is None and not account_id:
                 identity, anon_px = self._anon_identity_proxy(platform, session=s)
                 proxy = proxy or anon_px

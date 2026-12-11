@@ -73,6 +73,8 @@ async def create_account_action(body: ActionIn, request: Request = None):
             acc = s.get(DouyinAccount, body.account_id)
             if not acc:
                 raise HTTPException(404, "账号不存在")
+            if acc.status != "active":
+                raise HTTPException(400, "账号登录态已失效，请重新登录后再执行操作")
             t = AccountActionTask(
                 platform=acc.platform, account_id=body.account_id, action=body.action,
                 target_uid=body.target_uid, target_sec_uid=body.target_sec_uid,

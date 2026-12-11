@@ -39,6 +39,8 @@ def _write_account_cookie_file(account_id: int | None) -> tuple[str, str, str]:
         acc = s.get(DouyinAccount, account_id)
         if not acc:
             raise HTTPException(404, "下载所选账号不存在")
+        if acc.status != "active":
+            raise HTTPException(400, "下载所选账号登录态已失效，请重新登录或切换其他账号")
         state_text = acc.storage_state or acc.creator_storage_state or ""
         raw_cookie = acc.cookie or ""
         platform = acc.platform

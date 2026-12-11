@@ -681,6 +681,8 @@ async def _xhs_native_share(
         account = session.get(DouyinAccount, account_id)
         if not account or account.platform != "xhs":
             return None
+        if account.status != "active":
+            raise ShareDownloadError("所选小红书账号登录态已失效，请重新登录后再下载")
         if not account_profiles_service._xhs_browser_reads_enabled(account):
             return None
         identity = app_runtime.browser.identity_for(account)
@@ -860,6 +862,8 @@ async def _rednote_native_share(
         account = session.get(DouyinAccount, account_id)
         if not account or account.platform != "rednote":
             return None
+        if account.status != "active":
+            raise ShareDownloadError("所选海外小红书账号登录态已失效，请重新登录后再下载")
         state = account.storage_state or account.creator_storage_state or ""
         identity = app_runtime.browser.identity_for(account) if app_runtime.browser is not None else None
 

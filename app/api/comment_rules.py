@@ -121,7 +121,7 @@ class CommentRuleUpdate(BaseModel):
     target: str | None = None
 
 
-def _rule_dict(r: CommentRule) -> dict:
+def _rule_dict(r: CommentRule, acc: DouyinAccount | None = None) -> dict:
     cm = effective_compose_mode(r)
     inc = parse_keyword_list(getattr(r, "include_keywords", "[]"), fallback_text=getattr(r, "reply_filter", ""))
     exc = parse_keyword_list(getattr(r, "exclude_keywords", "[]"), fallback_text=getattr(r, "skip_keywords", ""))
@@ -131,9 +131,22 @@ def _rule_dict(r: CommentRule) -> dict:
     scope = str(getattr(r, "comment_scope", "all") or "all").strip().lower()
     if scope not in VALID_COMMENT_SCOPES:
         scope = "all"
+    if r.account_id:
+        account_status = (
+            str(acc.status or "active")
+            if (acc is not None and acc.platform == r.platform)
+            else "missing"
+        )
+        account_nickname = str(acc.nickname or "") if acc is not None else ""
+    else:
+        account_status = ""
+        account_nickname = ""
     return {
         "id": r.id, "platform": r.platform, "name": r.name, "mode": r.mode,
-        "account_id": r.account_id, "target_kind": r.target_kind,
+        "account_id": r.account_id,
+        "account_status": account_status,
+        "account_nickname": account_nickname,
+        "target_kind": r.target_kind,
         "keyword": r.keyword, "sec_uid": r.sec_uid, "aweme_id": r.aweme_id,
         "templates": json.loads(r.templates or "[]"),
         "use_ai": cm != "template_only",
@@ -338,7 +351,17 @@ async def list_comment_rules(platform: str | None = None):
         q = select(CommentRule)
         if platform:
             q = q.where(CommentRule.platform == platform)
-        return [_rule_dict(r) for r in s.exec(q.order_by(CommentRule.id.desc())).all()]
+        rules = s.exec(q.order_by(CommentRule.id.desc())).all()
+        acc_ids = list({int(r.account_id) for r in rules if r.account_id})
+        acc_map = (
+            {
+                int(a.id): a
+                for a in s.exec(select(DouyinAccount).where(DouyinAccount.id.in_(acc_ids))).all()
+                if a.id is not None
+            }
+            if acc_ids else {}
+        )
+        return [_rule_dict(r, acc_map.get(int(r.account_id)) if r.account_id else None) for r in rules]
 
 
 @router.post("/api/comment-rules")
@@ -378,6 +401,8 @@ async def add_comment_rule(body: CommentRuleIn, request: Request = None):
         acc = s.get(DouyinAccount, body.account_id)
         if not acc or acc.platform != platform:
             raise HTTPException(400, f"请选择一个已登录的{_pn}账号")
+        if acc.status != "active":
+            raise HTTPException(400, f"所选{_pn}账号登录态已失效，请重新登录或更换账号")
         if not (acc.storage_state or acc.creator_storage_state or acc.cookie):
             raise HTTPException(400, "该账号未登录,发评论需要登录态")
         if mode == "auto_comment" and str(acc.account_role or "hybrid").strip().lower() == "publish":
@@ -421,7 +446,8 @@ async def add_comment_rule(body: CommentRuleIn, request: Request = None):
                 interval_seconds=max(60, body.interval_seconds),
                 enabled=body.enabled)
             s.add(r); s.flush()
-            return _rule_dict(r)
+            acc_row = s.get(DouyinAccount, r.account_id) if r.account_id else None
+            return _rule_dict(r, acc_row)
         payload, _ = submit_once(s, request=request, scope="comment-rule", body=body, create=create)
         return payload
 
@@ -439,12 +465,14 @@ async def update_comment_rule(rid: int, body: CommentRuleUpdate):
     eff_mode = body.mode if body.mode in ("auto_reply", "auto_comment") else cur_mode
     eff_acc_id = body.account_id if body.account_id is not None else cur_account_id
 
-    # 校验账号：平台一致 + 已登录（含 cookie）+ publish 主号不可绑定 auto_comment
-    if body.account_id is not None or body.mode is not None:
+    # 校验账号：平台一致 + 账号有效 + 已登录（含 cookie）+ publish 主号不可绑定 auto_comment
+    if body.account_id is not None or body.mode is not None or body.enabled is True:
         with get_session() as s:
             acc = s.get(DouyinAccount, eff_acc_id) if eff_acc_id else None
             if not acc or acc.platform != platform:
                 raise HTTPException(400, "账号无效或与规则平台不一致")
+            if acc.status != "active":
+                raise HTTPException(400, "绑定账号登录态已失效，请先重新登录或更换有效账号")
             if not (acc.storage_state or acc.creator_storage_state or acc.cookie):
                 raise HTTPException(400, "该账号未登录,发评论需要登录态")
             if eff_mode == "auto_comment" and str(acc.account_role or "hybrid").strip().lower() == "publish":
@@ -565,7 +593,8 @@ async def update_comment_rule(rid: int, body: CommentRuleUpdate):
         if body.enabled is not None:
             r.enabled = body.enabled
         s.add(r); s.commit(); s.refresh(r)
-        return _rule_dict(r)
+        acc_row = s.get(DouyinAccount, r.account_id) if r.account_id else None
+        return _rule_dict(r, acc_row)
 
 
 @router.delete("/api/comment-rules/{rid}")
@@ -604,6 +633,8 @@ async def duplicate_comment_rule(rid: int, body: DuplicateRuleIn | None = None):
         acc = s.get(DouyinAccount, target_acc_id) if target_acc_id else None
         if not acc or acc.platform != src.platform:
             raise HTTPException(400, "目标账号不存在或与源规则平台不一致")
+        if acc.status != "active":
+            raise HTTPException(400, "目标账号登录态已失效，请重新登录或选择其他账号")
         if not (acc.storage_state or acc.creator_storage_state or acc.cookie):
             raise HTTPException(400, "目标账号未登录，发评论需要登录态")
         if src.mode == "auto_comment" and str(acc.account_role or "hybrid").strip().lower() == "publish":
@@ -636,7 +667,7 @@ async def duplicate_comment_rule(rid: int, body: DuplicateRuleIn | None = None):
             require_review=src.require_review, enabled=False,
         )
         s.add(cloned); s.commit(); s.refresh(cloned)
-        return _rule_dict(cloned)
+        return _rule_dict(cloned, acc)
 
 
 @router.post("/api/comment-rules/{rid}/preview")
@@ -644,6 +675,13 @@ async def preview_comment_rule_now(rid: int, limit: int = 8):
     """真试跑预览（Dry-Run）：不落库也不实际发送，返回筛选统计与原文↔生成文案对照。"""
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
+    with get_session() as s:
+        r = s.get(CommentRule, rid)
+        if not r:
+            raise HTTPException(404, "规则不存在")
+        acc = s.get(DouyinAccount, r.account_id) if r.account_id else None
+        if not acc or acc.platform != r.platform or acc.status != "active":
+            raise HTTPException(400, "绑定账号不存在或登录态已失效，无法试跑预览；请先重新登录或更换账号")
     return await app_runtime.engine.preview_comment_rule(rid, limit=limit)
 
 
@@ -651,6 +689,13 @@ async def preview_comment_rule_now(rid: int, limit: int = 8):
 async def run_comment_rule_now(rid: int, as_draft: bool = False):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
+    with get_session() as s:
+        r = s.get(CommentRule, rid)
+        if not r:
+            raise HTTPException(404, "规则不存在")
+        acc = s.get(DouyinAccount, r.account_id) if r.account_id else None
+        if not acc or acc.platform != r.platform or acc.status != "active":
+            raise HTTPException(400, "绑定账号不存在或登录态已失效，无法执行规则；请先重新登录或更换账号")
     return await app_runtime.engine.run_comment_rule(rid, force_draft=as_draft)
 
 
