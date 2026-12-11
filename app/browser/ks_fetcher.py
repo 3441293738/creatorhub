@@ -1481,3 +1481,353 @@ async def post_ks_comment(mgr: BrowserManager, identity: Identity, photo_id: str
                 await page.close()
         except Exception:
             pass
+
+
+def _dig_ks_recommend_feeds(data: dict) -> list:
+    """兼容快手新版推荐流（GraphQL brilliantTypeData / visionRecommend 与 REST /rest/v/brilliant/feed）。"""
+    if not isinstance(data, dict):
+        return []
+    for key in ("feeds", "list", "photos"):
+        val = data.get(key)
+        if isinstance(val, list) and val:
+            return val
+    d = data.get("data")
+    if isinstance(d, dict):
+        for key in (
+            "brilliantTypeData",
+            "brilliantData",
+            "visionRecommend",
+            "visionHotRank",
+            "visionFeed",
+            "feeds",
+            "list",
+            "photos",
+        ):
+            val = d.get(key)
+            if isinstance(val, dict):
+                for inner in ("feeds", "list", "photos"):
+                    arr = val.get(inner)
+                    if isinstance(arr, list) and arr:
+                        return arr
+            elif isinstance(val, list) and val:
+                return val
+    return _dig_feeds(data) or _dig_rest_feeds(data)
+
+
+async def fetch_ks_home_feed(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    max_results: int = 20,
+    max_scrolls: int = 3,
+    settle_ms: int = 2600,
+    block_media: bool = True,
+) -> Tuple[List[dict], str]:
+    """在账号隔离浏览器中打开快手推荐页(/new-reco)拦截个性化首页推荐流。"""
+    import random
+
+    limit = max(1, min(35, int(max_results or 20)))
+    rounds = max(1, min(5, int(max_scrolls or 3)))
+    collected: Dict[str, dict] = {}
+    error = ""
+    risk_hit = ""
+    auth_hit = False
+    page = await mgr.new_page(identity, block_media)
+
+    async def on_response(resp):
+        nonlocal risk_hit, auth_hit
+        url = str(resp.url or "")
+        is_gql = GRAPHQL_API in url
+        is_rest_reco = any(m in url for m in (
+            "/rest/v/brilliant/feed",
+            "/rest/v/recommend/",
+            "/rest/v/feed/",
+            "/rest/n/feed/",
+        ))
+        if not is_gql and not is_rest_reco:
+            return
+        if is_gql:
+            op = ""
+            try:
+                post_data = resp.request.post_data or ""
+                m = re.search(r'"operationName"\s*:\s*"([^"]+)"', post_data)
+                op = (m.group(1) if m else "").lower()
+            except Exception:
+                pass
+            if op and not any(k in op for k in ("brilliant", "recommend", "feed", "reco")):
+                return
+        if resp.status in (401,):
+            auth_hit = True
+            return
+        if resp.status in (403, 429):
+            risk_hit = f"http_{resp.status}:快手推荐流触发频控/风控"
+            return
+        try:
+            data = await resp.json()
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        result_code = data.get("result")
+        if result_code in (2, 109, 401):
+            msg = str(data.get("error_msg") or data.get("message") or "").lower()
+            if "login" in msg or "登录" in msg:
+                auth_hit = True
+                return
+            if any(k in msg for k in ("verify", "captcha", "验证", "风控", "频繁")):
+                risk_hit = f"verification_required:{msg or result_code}"
+                return
+        for raw in _dig_ks_recommend_feeds(data):
+            if not isinstance(raw, dict):
+                continue
+            feed = raw if isinstance(raw.get("photo"), dict) else {
+                "photo": raw,
+                "author": raw.get("author") or raw.get("user") or {},
+            }
+            pid = _feed_id(feed)
+            if pid and pid not in collected:
+                collected[pid] = feed
+
+    page.on("response", on_response)
+    try:
+        await page.goto("https://www.kuaishou.com/new-reco", wait_until="domcontentloaded", timeout=30000)
+        await human_wait(page, max(2200, int(settle_ms)))
+        cur_url = str(getattr(page, "url", "") or "").lower()
+        if "passport" in cur_url or "/login" in cur_url:
+            auth_hit = True
+        elif any(k in cur_url for k in ("captcha", "verify")):
+            risk_hit = "verification_required:快手推荐页触发安全验证"
+
+        stagnant = 0
+        for _ in range(rounds):
+            if risk_hit or auth_hit or len(collected) >= limit:
+                break
+            before = len(collected)
+            await _ks_human_scroll(page)
+            await human_wait(page, int(random.uniform(2400, 4800)))
+            if len(collected) == before:
+                try:
+                    await page.keyboard.press("ArrowDown")
+                    await human_wait(page, int(random.uniform(1800, 3200)))
+                except Exception:
+                    pass
+            if len(collected) == before:
+                stagnant += 1
+                if stagnant >= 2:
+                    break
+            else:
+                stagnant = 0
+
+        if risk_hit:
+            error = risk_hit
+        elif auth_hit and not collected:
+            error = "logged_out:快手登录态已失效，请重新登录"
+        elif not collected:
+            error = "未拦截到快手首页推荐流（请确认账号已登录且未触发滑块验证）"
+    except Exception as exc:
+        error = f"打开快手推荐页失败: {exc!r}"
+    finally:
+        try:
+            await page.close()
+        except Exception:
+            pass
+    return list(collected.values())[:limit], error
+
+
+async def fetch_ks_video_detail(
+    mgr: BrowserManager,
+    identity: Identity,
+    photo_id: str,
+    *,
+    source_url: str = "",
+    block_media: bool = False,
+) -> Tuple[Optional[dict], str]:
+    """在隔离浏览器中打开快手单条作品页，拦截 visionVideoDetail / __APOLLO_STATE__ / 同源 GraphQL 获取实时互动指标。"""
+    pid = str(photo_id or "").strip()
+    url = str(source_url or "").strip() or (f"https://www.kuaishou.com/short-video/{pid}" if pid else "")
+    if not url:
+        return None, "missing_photo_id"
+
+    found: Optional[dict] = None
+    comment_count_hint: Optional[int] = None
+    risk_hit = ""
+    auth_hit = False
+    page = await mgr.new_page(identity, block_media=block_media)
+
+    async def on_response(resp):
+        nonlocal found, comment_count_hint, risk_hit, auth_hit
+        u = str(resp.url or "").lower()
+        if "kuaishou.com" not in u or ("graphql" not in u and "videodetail" not in u and "photo" not in u):
+            return
+        if resp.status in (401, 403, 429):
+            risk_hit = f"http_{resp.status}:快手单作品页触发限流/验证"
+            return
+        try:
+            data = await resp.json()
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        d = data.get("data") if isinstance(data.get("data"), dict) else {}
+        vcl = d.get("visionCommentList")
+        if isinstance(vcl, dict):
+            cc = vcl.get("commentCountV2") if vcl.get("commentCountV2") is not None else vcl.get("commentCount")
+            if isinstance(cc, (int, float)) and cc >= 0:
+                comment_count_hint = int(cc)
+        if found is not None:
+            return
+        vd = d.get("visionVideoDetail")
+        if isinstance(vd, dict) and isinstance(vd.get("photo"), dict):
+            photo = vd["photo"]
+            cand_id = str(photo.get("id") or photo.get("photoId") or "").strip()
+            if cand_id and (not pid or cand_id == pid):
+                found = {
+                    "photo": dict(photo),
+                    "author": dict(vd.get("author")) if isinstance(vd.get("author"), dict) else {},
+                }
+                return
+        for raw in _dig_feeds(data):
+            if not isinstance(raw, dict):
+                continue
+            cand_id = _feed_id(raw)
+            if cand_id and (not pid or cand_id == pid):
+                found = {
+                    "photo": dict(raw["photo"]) if isinstance(raw.get("photo"), dict) else dict(raw),
+                    "author": dict(raw.get("author") or raw.get("user") or {}) if isinstance(raw.get("author") or raw.get("user"), dict) else {},
+                }
+                return
+
+    async def _read_apollo() -> Optional[dict]:
+        try:
+            apollo_hit = await page.evaluate(
+                """(targetId) => {
+                    const pickFields = (p) => ({
+                        id: p.id || p.photoId || targetId || '',
+                        caption: p.caption || p.name || '',
+                        likeCount: p.likeCount ?? null,
+                        realLikeCount: p.realLikeCount ?? null,
+                        viewCount: p.viewCount ?? p.playCount ?? null,
+                        commentCount: p.commentCount ?? null,
+                        shareCount: p.shareCount ?? null,
+                        coverUrl: p.coverUrl || p.cover_url || p.webpCoverUrl || '',
+                        photoUrl: p.photoUrl || p.photo_url || '',
+                        timestamp: p.timestamp ?? p.createTime ?? null,
+                        duration: p.duration ?? null,
+                    });
+                    const root = window.__APOLLO_STATE__;
+                    const client = (root && (root.defaultClient || root)) || null;
+                    if (!client || typeof client !== 'object') return null;
+                    let photo = null;
+                    if (targetId) {
+                        photo = client['VisionVideoDetailPhoto:' + targetId] || null;
+                    }
+                    if (!photo) {
+                        for (const [k, v] of Object.entries(client)) {
+                            if (!v || typeof v !== 'object') continue;
+                            if (k.startsWith('VisionVideoDetailPhoto:') || (targetId && (v.id === targetId || v.photoId === targetId) && (v.likeCount != null || v.realLikeCount != null || v.viewCount != null || v.caption))) {
+                                photo = v;
+                                break;
+                            }
+                        }
+                    }
+                    if (!photo) return null;
+                    let author = {};
+                    for (const [k, v] of Object.entries(client)) {
+                        if (k.startsWith('VisionVideoDetailAuthor:') && v && typeof v === 'object') {
+                            author = { id: v.id || '', name: v.name || v.userName || '' };
+                            break;
+                        }
+                    }
+                    return { photo: pickFields(photo), author };
+                }""",
+                pid,
+            )
+            if isinstance(apollo_hit, dict) and isinstance(apollo_hit.get("photo"), dict) and apollo_hit["photo"].get("id"):
+                return apollo_hit
+        except Exception as exc:
+            _log.debug("fetch_ks_video_detail apollo eval failed: %s", exc)
+        return None
+
+    async def _fetch_in_page_graphql() -> Optional[dict]:
+        if not pid:
+            return None
+        try:
+            gql_res = await page.evaluate(
+                """async (targetId) => {
+                    try {
+                        const r = await fetch('https://www.kuaishou.com/graphql', {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: { 'content-type': 'application/json' },
+                            body: JSON.stringify({
+                                operationName: 'visionVideoDetail',
+                                variables: { photoId: targetId, page: 'detail' },
+                                query: 'query visionVideoDetail($photoId: String, $type: String, $page: String, $webPageArea: String) { visionVideoDetail(photoId: $photoId, type: $type, page: $page, webPageArea: $webPageArea) { status type author { id name } photo { id duration caption likeCount realLikeCount coverUrl timestamp viewCount } } }'
+                            })
+                        });
+                        const data = await r.json();
+                        const vd = data && data.data && data.data.visionVideoDetail;
+                        if (vd && vd.photo && vd.photo.id) {
+                            return { photo: vd.photo, author: vd.author || {} };
+                        }
+                    } catch (_) {}
+                    return null;
+                }""",
+                pid,
+            )
+            if isinstance(gql_res, dict) and isinstance(gql_res.get("photo"), dict):
+                return gql_res
+        except Exception as exc:
+            _log.debug("fetch_ks_video_detail graphql fallback failed: %s", exc)
+        return None
+
+    page.on("response", on_response)
+    try:
+        await page.goto(url, wait_until="domcontentloaded", timeout=35000)
+        for _ in range(10):
+            await human_wait(page, 450)
+            cur_url = str(getattr(page, "url", "") or "").lower()
+            if "passport" in cur_url or "/login" in cur_url:
+                auth_hit = True
+                break
+            if any(k in cur_url for k in ("captcha", "verify")):
+                risk_hit = "verification_required:快手作品页触发安全验证"
+                break
+            if found is None:
+                found = await _read_apollo()
+            if found is not None and comment_count_hint is not None:
+                break
+
+        if found is None and not risk_hit and not auth_hit:
+            found = await _fetch_in_page_graphql()
+
+        if found is not None:
+            if comment_count_hint is not None and isinstance(found.get("photo"), dict):
+                if found["photo"].get("commentCount") is None:
+                    found["photo"]["commentCount"] = comment_count_hint
+            return found, ""
+        if risk_hit:
+            return None, risk_hit
+        if auth_hit:
+            return None, "logged_out:快手登录态已失效，请重新登录"
+        _log.warning("fetch_ks_video_detail 未解析到数据: pid=%s url=%s", pid, getattr(page, "url", ""))
+        return None, "未解析到快手作品详情数据"
+    except Exception as exc:
+        return None, f"打开快手作品页失败: {exc!r}"
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass

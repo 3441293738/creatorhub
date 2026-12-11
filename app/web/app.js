@@ -2042,6 +2042,9 @@ const PAGE_META = {
   collections: {
     title: "关键词采集", desc: "按关键词批量搜索作品、抓取评论并按需下载媒体。"
   },
+  "feed-collections": {
+    title: "首页推荐流", desc: "采集 11 平台指定登录账号真实的个性化首页推荐内容（视频号走本机微信通道），全局去重保留分账号发现记录，采下分离按需批量下载。"
+  },
   comments: {
     title: "评论监控", desc: "订阅作品或账号评论，按来源、分组和标签筛选。"
   },
@@ -2105,6 +2108,10 @@ function updatePageContext(name = CURRENT_TAB) {
       effectiveDesc = `对比 ${pfName} 各账号涨粉、播放、0播异常与聚合私信，或下钻单账号明细。`;
     } else if (name === "growth-monitor") {
       effectiveDesc = `追踪 ${pfName} 自有账号、创作者主页或指定作品的播放与点赞增长曲线，触发阈值自动推送预警。`;
+    } else if (name === "feed-collections") {
+      effectiveDesc = pfIsChannels(PLATFORM)
+        ? "通过本机桌面微信代理通道零风控被动捕获或主动探测视频号首页推荐流，自动去重并按需解密下载。"
+        : `采集 ${pfName} 指定登录账号真实的个性化首页推荐流，多账号独立记录、全局去重并支持勾选批量下载。`;
     } else if (name === "publish") {
       effectiveDesc = `支持 ${pfName} 单账号精细发布或同平台多账号错峰群发。`;
     }
@@ -2161,8 +2168,10 @@ function switchPlatform(pf) {
   if (typeof selShareHistory !== "undefined") selShareHistory.clear();
   applyPlatformUI();
   ["t-interval", "w-interval", "d-w-interval"].forEach(id => $(id)?._monitorIntervalSync?.());
-  // 切换后立刻刷新对应数据
-  refreshAccounts(); refreshMonitors(); refreshContents(); refreshWatches(); refreshComments(); refreshDanmakuWatches(); refreshDanmaku(); refreshCollections();
+  // 切换后立刻刷新对应数据与全部侧边栏角标
+  refreshAccounts();
+  if (typeof refreshNavBadges === "function") refreshNavBadges({ quiet: true });
+  refreshMonitors(); refreshContents(); refreshWatches(); refreshComments(); refreshDanmakuWatches(); refreshDanmaku(); refreshCollections();
   updateTaskQueuePlatformLabel();
   if (CURRENT_TAB === "queue") refreshTaskQueue(true); else refreshTaskQueueBadge();
   if (CURRENT_TAB === "share-download" && typeof renderShareHistoryRows === "function") renderShareHistoryRows(true);
@@ -10328,6 +10337,16 @@ const CreatorHubChannelsProtocol = (() => {
     box.innerHTML = preview + extra;
   }
 
+  function isSystemProxyOverridden(proxy) {
+    if (!proxy || !proxy.running || !proxy.system_proxy_managed) return false;
+    if (proxy.system_proxy_overridden) return true;
+    const sp = proxy.system_proxy || {};
+    if (!sp.supported) return false;
+    const expected = `127.0.0.1:${proxy.proxy_port || 2023}`.toLowerCase();
+    const cur = String(sp.proxy_server || "").trim().toLowerCase();
+    return !sp.proxy_enable || !cur.includes(expected);
+  }
+
   function renderProxy(proxy) {
     if (!proxy) return;
     const badge = $("ch-proxy-badge");
@@ -10345,6 +10364,8 @@ const CreatorHubChannelsProtocol = (() => {
     const connectedPages = Number(proxy.connected_pages || 0);
     const ca = proxy.ca || {};
     const caTrusted = !!ca.trusted;
+    const proxyHijacked = isSystemProxyOverridden(proxy);
+    const curSysSrv = String(proxy.system_proxy?.proxy_server || "").trim();
 
     if (badge) {
       if (!running) {
@@ -10353,6 +10374,9 @@ const CreatorHubChannelsProtocol = (() => {
       } else if (readyPages > 0) {
         badge.className = "pill done";
         badge.textContent = "运行中 · 页面就绪";
+      } else if (proxyHijacked) {
+        badge.className = "pill failed";
+        badge.textContent = "系统代理被占用";
       } else if (connectedPages > 0) {
         badge.className = "pill pending";
         badge.textContent = "运行中 · 加载中";
@@ -10364,9 +10388,11 @@ const CreatorHubChannelsProtocol = (() => {
     if (statusText) {
       if (running) {
         const sysProxy = proxy.system_proxy || {};
-        const sysLabel = proxy.system_proxy_managed && sysProxy.proxy_enable
-          ? `WinINet 系统代理已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + (proxy.proxy_port || 2023))}`
-          : "系统代理未托管（手动模式）";
+        const sysLabel = proxyHijacked
+          ? `Windows 系统代理已被外部改写（当前：${sysProxy.proxy_enable && curSysSrv ? curSysSrv : "已关闭"}，非 127.0.0.1:${proxy.proxy_port || 2023}）`
+          : (proxy.system_proxy_managed && sysProxy.proxy_enable
+            ? `WinINet 系统代理已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + (proxy.proxy_port || 2023))}`
+            : "系统代理未托管（手动模式）");
         const upProxy = proxy.upstream_proxy || {};
         const upLabel = upProxy.enabled && upProxy.server
           ? ` · 链式上游 ${upProxy.server}`
@@ -10428,6 +10454,14 @@ const CreatorHubChannelsProtocol = (() => {
         pagesBox.hidden = false;
         if (!caTrusted && proxy.system_proxy_managed) {
           pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0"><b>需要信任本机证书</b>：点击右侧按钮并在系统弹窗点击「是」，即可让微信信任本地视频号桥接。</span></div><div class="channels-proxy-page-meta"><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.installProxyCert()"><svg aria-hidden="true"><use href="#i-shield"/></svg>安装根证书</button></div></div>`;
+        } else if (proxyHijacked) {
+          const curDesc = proxy.system_proxy?.proxy_enable && curSysSrv
+            ? `当前指向 <code>${esc(curSysSrv)}</code>（疑似 Clash / 代理软件覆盖或开启了「系统代理守卫」）`
+            : "当前 Windows 系统代理已被关闭";
+          const chainNote = proxy.system_proxy?.proxy_enable && curSysSrv
+            ? `重新接管后会自动链式保留 <code>${esc(curSysSrv)}</code> 作为上游代理，不影响正常上网。`
+            : "";
+          pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0"><b>系统代理未指向本机视频号通道</b>：${curDesc}，导致微信打开桥接链接绕过本机代理并跳到官方「登录视频号助手」页面。请先关闭代理软件的「系统代理守卫」，再点击右侧按钮恢复。${chainNote}</span></div><div class="channels-proxy-page-meta"><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.reclaimSystemProxy()"><svg aria-hidden="true"><use href="#i-refresh"/></svg>重新接管系统代理</button></div></div>`;
         } else if (proxy.wechat_needs_restart) {
           const tipHtml = `<b>开启前微信已在运行 · 按顺序点右侧两步即可</b>：先点「<b>① 一键重开微信</b>」让微信加载新代理，登录后点「<b>② 复制桥接链接并打开微信</b>」发到「文件传输助手」点开一次（点开即自动变绿，以后重启自动恢复）。`;
           pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0">${tipHtml}</span></div><div class="channels-proxy-page-meta"><button type="button" class="ghost sm" onclick="CreatorHubChannelsProtocol.restartWechat()">① 一键重开微信</button><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.copyAndOpenWechat(${jsArg(bridgeUrl)})"><svg aria-hidden="true"><use href="#i-copy"/></svg>② 复制桥接链接并打开微信</button></div></div>`;
@@ -10503,9 +10537,18 @@ const CreatorHubChannelsProtocol = (() => {
       } else if (data.configured) {
         if (cfgState.connection_mode === "proxy") {
           if (proxyState.running) {
-            badge.className = "pill pending";
-            badge.textContent = "等待微信点开链接";
-            summaryText.textContent = "本地代理已就绪并正在实时监听，请在电脑微信「文件传输助手」点开桥接链接（点开后自动变绿，无需手动检测）。";
+            if (isSystemProxyOverridden(proxyState)) {
+              const curSrv = String(proxyState.system_proxy?.proxy_server || "").trim();
+              badge.className = "pill failed";
+              badge.textContent = "系统代理被占用";
+              summaryText.textContent = curSrv && proxyState.system_proxy?.proxy_enable
+                ? `Windows 系统代理当前被 ${curSrv} 占用（如 Clash / 代理软件），微信打开桥接链接会绕过本机代理跳到官方登录页；请先关闭代理软件的「系统代理守卫」再点下方「重新接管系统代理」（会自动链式保留 ${curSrv}）。`
+                : `Windows 系统代理已被外部关闭，微信流量未经过本机 127.0.0.1:${proxyState.proxy_port || 2023}；请点下方「重新接管系统代理」。`;
+            } else {
+              badge.className = "pill pending";
+              badge.textContent = "等待微信点开链接";
+              summaryText.textContent = "本地代理已就绪并正在实时监听，请在电脑微信「文件传输助手」点开桥接链接（点开后自动变绿，无需手动检测）。";
+            }
           } else {
             badge.className = "pill pending";
             badge.textContent = "已保存 · 未启动";
@@ -10818,6 +10861,37 @@ const CreatorHubChannelsProtocol = (() => {
     if (lastStatus?.proxy) renderProxy(lastStatus.proxy);
   }
 
+  async function reclaimSystemProxy() {
+    const proxyPort = Number($("ch-proto-proxy-port")?.value || lastStatus?.proxy?.proxy_port || 2023);
+    setMsg("正在重新接管 Windows 系统代理（自动链式保留原本地代理）…");
+    try {
+      await api("/api/channels/protocol/proxy/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ disable_auto_start: false }),
+      });
+      const data = await api("/api/channels/protocol/proxy/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          proxy_port: proxyPort,
+          enable_system_proxy: true,
+          apply_to_config: true,
+          auto_install_cert: true,
+        }),
+      });
+      applyConfigToForm(data, true);
+      renderStatus(data);
+      const upSrv = data?.proxy?.upstream_proxy?.enabled ? data.proxy.upstream_proxy.server : "";
+      const note = upSrv ? `（已链式保留上游代理 ${upSrv}）` : "";
+      setMsg(`已重新接管系统代理至 127.0.0.1:${data?.proxy?.proxy_port || proxyPort}${note} ✓ 请在微信重新点开桥接链接`, "success");
+      toast(`已重新接管系统代理${note}`, "ok");
+    } catch (e) {
+      setMsg("重新接管系统代理失败：" + e.message, "error");
+      toast("重新接管系统代理失败：" + e.message, "err", 6000);
+    }
+  }
+
   async function stopProxy() {
     const btn = $("ch-proxy-stop-btn");
     stopAutoPoll();
@@ -11047,6 +11121,7 @@ const CreatorHubChannelsProtocol = (() => {
     reset,
     startProxy,
     stopProxy,
+    reclaimSystemProxy,
     installProxyCert,
     uninstallProxyCert,
     downloadProxyCert,
@@ -16221,6 +16296,18 @@ async function monBatchDelete() {
     } catch (e) { toast("批量删除失败:" + e.message, "err"); }
   });
 }
+function _monitorAccountState(t) {
+  const acc = t.account_id ? ACCOUNTS.find(a => a.id === t.account_id) : null;
+  const accRequired = MONITOR_ACCOUNT_REQUIRED.includes(t.platform);
+  const status = t.account_id
+    ? (t.account_status || (acc ? acc.status : "missing"))
+    : "";
+  const nickname = (acc && acc.nickname) || t.account_nickname || "";
+  const invalid = Boolean(t.account_id && status && status !== "active");
+  const missingRequired = !t.account_id && accRequired;
+  const blocked = (t.target_kind || "creator") === "creator" && (invalid || missingRequired);
+  return { acc, accRequired, status, nickname, invalid, missingRequired, blocked };
+}
 function monRow(t) {
   const isLegacyKeyword = (t.target_kind || "creator") !== "creator";
   const plainLabel = isLegacyKeyword
@@ -16228,19 +16315,30 @@ function monRow(t) {
   const label = isLegacyKeyword
     ? `<span class="ic-text">${ic("i-hash")}${esc(t.keyword)}</span> <span class="pill q bare" title="关键词监控已下线，仅保留历史记录查看与删除；按词搜索请使用关键词采集">历史关键词(已下线)</span>`
     : esc(t.nickname || (t.sec_uid || "").slice(0, 12));
-  const acc = ACCOUNTS.find(a => a.id === t.account_id);
-  const accRequired = MONITOR_ACCOUNT_REQUIRED.includes(t.platform);
+  const { acc, accRequired, status: accStatus, nickname: accName, invalid: accInvalid, missingRequired: accMissingRequired, blocked: accBlocked } = _monitorAccountState(t);
+  const invalidReason = accStatus === "missing" ? "账号已删除" : "登录失效";
   const accTag = t.platform === "shipinhao"
-    ? `<div class="mut" style="font-size:11px;margin-top:2px">${acc ? `通道：本机微信客户端（附账号:${esc(acc.nickname)}）` : "通道：本机微信客户端"}</div>`
-    : acc
-    ? `<div class="mut" style="font-size:11px;margin-top:2px">账号:${esc(acc.nickname)}</div>`
+    ? (t.account_id && accInvalid
+      ? `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)" title="附带账号登录态已失效或已删除，自动采集已拦截，请重新登录或编辑解绑/更换账号">${ic("i-info")}通道：本机微信客户端（附账号:${esc(accName || "#" + t.account_id)} · ${invalidReason}）</div>`
+      : `<div class="mut" style="font-size:11.5px;margin-top:2px">${acc || accName ? `通道：本机微信客户端（附账号:${esc(accName)}）` : "通道：本机微信客户端"}</div>`)
+    : t.account_id && accInvalid
+    ? `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)" title="绑定账号登录态已失效或已删除，自动采集已拦截，请先重新登录或在「编辑」中更换账号">${ic("i-info")}账号:${esc(accName || "#" + t.account_id)} · ${invalidReason}</div>`
+    : acc || accName
+    ? `<div class="mut" style="font-size:11.5px;margin-top:2px">账号:${esc(accName)}</div>`
     : accRequired
-    ? `<div class="ic-text" style="font-size:11px;margin-top:2px;color:var(--danger)">${ic("i-info")}未绑定账号</div>`
-    : `<div class="mut" style="font-size:11px;margin-top:2px">匿名抓取（未绑号）</div>`;
+    ? `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)">${ic("i-info")}未绑定账号</div>`
+    : `<div class="mut" style="font-size:11.5px;margin-top:2px">匿名抓取（未绑号）</div>`;
   const downloadLabel = t.download_enabled === false ? "仅记录"
     : ({ all: "全部下载", video: "仅视频", images: "仅图集" }[t.media_filter] || "全部下载");
   const showQualityPill = QUALITY_PLATFORMS.includes(t.platform) && t.download_enabled !== false && t.media_filter !== "images";
   const selected = selMon.has(t.id);
+  const statusPill = isLegacyKeyword
+    ? `<span class="pill paused">已下线</span>`
+    : (t.enabled && accBlocked)
+    ? `<span class="pill invalid" title="绑定账号登录态已失效或未绑定，已暂停自动采集，请先重新登录或在「编辑」中更换账号">${accMissingRequired ? "未绑账号" : (accStatus === "missing" ? "账号已删" : "账号失效")}</span>`
+    : t.enabled
+    ? `<span class="pill active">监控中</span>`
+    : `<span class="pill paused">已暂停</span>`;
   return `<tr${selected ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><label class="task-selection" title="选择此主页作品监控"><input type="checkbox" data-id="${t.id}" aria-label="选择主页作品监控 ${esc(plainLabel)}" onchange="monToggleOne(${t.id}, this.checked)"${selected ? " checked" : ""}></label></td>
     <td><div class="user-cell">${t.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(t.avatar))}" alt="" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((plainLabel || "监").replace(/^#/, "").slice(0, 1))}</span>`}<div><span title="${esc(plainLabel)}">${label}</span>${t.alias ? `<div class="alias-line" title="${esc(t.alias)}">${esc(t.alias)}</div>` : ""}${accTag}</div></div></td>
@@ -16250,8 +16348,8 @@ function monRow(t) {
     <td class="wrap" style="max-width:240px">
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span class="pill q bare">${downloadLabel}</span>${showQualityPill ? `<span class="pill q bare">${QMAP[t.video_quality] || "默认画质"}</span>` : ""}${monitorStrategySummary(t)}</div>
       ${t.download_dir ? `<div class="mut" title="${esc(t.download_dir)}" style="font-size:11px;margin-top:3px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">目录：${esc(t.download_dir)}</div>` : ""}</td>
-    <td class="mut">${t.last_scan_at ? new Date(t.last_scan_at + "Z").toLocaleString() : "—"}${t.last_error ? ` <span class="warn-ic" title="${esc(t.last_error)}">${ic("i-info")}</span>` : ""}${isLegacyKeyword ? "" : autoRunHint(t.next_auto_run_at)}</td>
-    <td><span class="pill ${isLegacyKeyword ? "paused" : (t.enabled ? "active" : "paused")}">${isLegacyKeyword ? "已下线" : (t.enabled ? "监控中" : "已暂停")}</span></td>
+    <td class="mut">${t.last_scan_at ? new Date(t.last_scan_at + "Z").toLocaleString() : "—"}${t.last_error ? ` <span class="warn-ic" title="${esc(t.last_error)}">${ic("i-info")}</span>` : ""}${isLegacyKeyword || accBlocked ? "" : autoRunHint(t.next_auto_run_at)}</td>
+    <td>${statusPill}</td>
     <td class="acttd">
       ${isLegacyKeyword ? "" : `<button class="ghost sm" onclick="runNow(${t.id})">立即抓取</button>
       <button class="ghost sm" onclick="editMonitor(${t.id})">编辑</button>
@@ -16273,6 +16371,21 @@ function renderMonitorRows() {
     return [monitorBaseName(t), t.alias, t.group_name, ...itemTags(t)]
       .join(" ").toLocaleLowerCase().includes(query);
   });
+  const subEl = $("mon-list-sub");
+  if (subEl) {
+    const creatorTargets = MONITORS.filter(t => (t.target_kind || "creator") === "creator");
+    let runningCount = 0;
+    let blockedEnabledCount = 0;
+    for (const t of creatorTargets) {
+      if (!t.enabled) continue;
+      if (_monitorAccountState(t).blocked) blockedEnabledCount += 1;
+      else runningCount += 1;
+    }
+    if (runningCount && blockedEnabledCount) subEl.textContent = `${runningCount} 运行中 · ${blockedEnabledCount} 账号失效`;
+    else if (runningCount) subEl.textContent = `${runningCount} 运行中`;
+    else if (blockedEnabledCount) subEl.textContent = `${blockedEnabledCount} 账号失效已拦截`;
+    else subEl.textContent = creatorTargets.length ? "已暂停" : "";
+  }
   if ($("mon-filter-count")) $("mon-filter-count").textContent = `显示 ${rows.length} / ${MONITORS.length}`;
   $("mon-table").innerHTML = rows.map(monRow).join("")
     || empty(9, "没有匹配的监控", "i-target", MONITORS.length ? "调整分组、标签或搜索条件" : "添加目标后，在这里查看采集进度。", MONITORS.length ? "" : "monitors");
@@ -17852,6 +17965,29 @@ async function danmakuWatchBatchDelete() {
     } catch (e) { toast("批量删除失败:" + e.message, "err"); }
   });
 }
+function _watchAccountMeta(w, requiredPlatforms) {
+  const acc = w.account_id ? ACCOUNTS.find(a => a.id === w.account_id) : null;
+  const status = w.account_id
+    ? (w.account_status || (acc ? acc.status : "missing"))
+    : "";
+  const nickname = (acc && acc.nickname) || w.account_nickname || "";
+  const invalid = Boolean(w.account_id && status && status !== "active");
+  const missingRequired = !w.account_id && Array.isArray(requiredPlatforms) && requiredPlatforms.includes(w.platform);
+  const blocked = invalid || missingRequired;
+  const invalidReason = status === "missing" ? "账号已删除" : "登录失效";
+  let accTag = "";
+  if (w.account_id && invalid) {
+    accTag = `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)" title="绑定账号登录态已失效或已删除，自动采集已拦截，请先重新登录或在「编辑」中更换账号">${ic("i-info")}账号:${esc(nickname || "#" + w.account_id)} · ${invalidReason}</div>`;
+  } else if (w.account_id && nickname) {
+    accTag = `<div class="mut" style="font-size:11.5px;margin-top:2px">账号:${esc(nickname)}</div>`;
+  } else if (missingRequired) {
+    accTag = `<div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)">${ic("i-info")}未绑定账号</div>`;
+  }
+  const statusPill = (w.enabled && blocked)
+    ? `<span class="pill invalid" title="绑定账号登录态已失效或未绑定，已暂停自动采集，请先重新登录或更换账号">${missingRequired ? "未绑账号" : (status === "missing" ? "账号已删" : "账号失效")}</span>`
+    : `<span class="pill ${w.enabled ? "active" : "paused"}">${w.enabled ? "监控中" : "已暂停"}</span>`;
+  return { accTag, statusPill, blocked };
+}
 function danmakuWatchRow(w) {
   const base = esc(danmakuWatchBaseName(w));
   const source = w.mode === "creator" ? "创作中心" : "公开视频";
@@ -17860,6 +17996,7 @@ function danmakuWatchRow(w) {
   const avatar = w.avatar
     ? '<img class="avatar" src="' + esc(safeMediaUrl(w.avatar)) + '" referrerpolicy="no-referrer">' : "";
   const alias = w.alias ? '<div class="alias-line">' + esc(w.alias) + "</div>" : "";
+  const { accTag, statusPill, blocked } = _watchAccountMeta(w, w.mode === "creator" ? ["douyin"] : []);
   const interval = w.interval_seconds
     ? monitorIntervalText(w.interval_seconds)
     : "跟随全局" + (w.effective_interval_seconds ? "（" + monitorIntervalText(w.effective_interval_seconds) + "）" : "");
@@ -17871,14 +18008,13 @@ function danmakuWatchRow(w) {
   const selected = selDanmakuWatch.has(w.id);
   return '<tr' + (selected ? ' class="is-selected"' : '') + '>' +
     '<td class="task-check-cell"><label class="task-selection" title="选择此弹幕监控"><input type="checkbox" data-id="' + w.id + '" aria-label="选择弹幕监控 ' + base + '" onchange="danmakuWatchToggleOne(' + w.id + ', this.checked)"' + (selected ? ' checked' : '') + '></label></td>' +
-    '<td><div class="user-cell">' + avatar + '<div><span title="' + base + '">' + base + "</span>" + alias + scope + "</div></div></td>" +
+    '<td><div class="user-cell">' + avatar + '<div><span title="' + base + '">' + base + "</span>" + alias + accTag + scope + "</div></div></td>" +
     "<td>" + metaChips(w) + "</td>" +
     "<td>" + (w.kind === "video" ? "单条视频" : "账号作品") + ' · <span class="mut">' + source + "</span></td>" +
     `<td class="num"><button type="button" class="ghost sm monitor-record-link" data-danmaku-records="${w.id}" onclick="showWatchRecords('danmaku',${w.id})">查看记录 <span>${fmtNum(w.danmaku_count || 0)}</span></button></td>` +
     '<td class="num">' + interval + "</td>" +
-    '<td class="mut">' + (w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—") + error + autoRunHint(w.next_auto_run_at) + "</td>" +
-    '<td><span class="pill ' + (w.enabled ? "active" : "paused") + '">' +
-      (w.enabled ? "监控中" : "已暂停") + "</span></td>" +
+    '<td class="mut">' + (w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—") + error + (blocked ? "" : autoRunHint(w.next_auto_run_at)) + "</td>" +
+    "<td>" + statusPill + "</td>" +
     '<td class="acttd">' +
       '<button class="ghost sm" onclick="scanDanmakuWatch(' + w.id + ')">立即抓取</button>' +
       '<button class="ghost sm" onclick="editDanmakuWatch(' + w.id + ')">编辑</button>' +
@@ -17964,7 +18100,11 @@ async function addDanmakuWatch() {
 }
 async function refreshDanmakuWatches() {
   const isCurrent = beginViewRequest("danmaku-watches");
-  if (!["douyin", "bilibili"].includes(PLATFORM)) return;
+  if (!["douyin", "bilibili"].includes(PLATFORM)) {
+    DANMAKU_WATCHES = [];
+    if ($("tb-danmaku")) $("tb-danmaku").textContent = "0";
+    return;
+  }
   const rows = await api("/api/danmaku-watches?platform=" + encodeURIComponent(PLATFORM));
   if (!isCurrent()) return;
   DANMAKU_WATCHES = rows;
@@ -18351,17 +18491,18 @@ function watchRow(w) {
   const isNotePlatform = w.platform === "xhs" || w.platform === "rednote";
   const kindLabel = w.kind === "video" ? (isNotePlatform ? "笔记" : "视频") : (isNotePlatform ? "创作者" : "账号");
   const srcLabel = isNotePlatform ? "公开" : (SRC[w.mode] || w.mode);
+  const { accTag, statusPill, blocked } = _watchAccountMeta(w, WATCH_ACCOUNT_REQUIRED);
   const selected = selWatch.has(w.id);
   return `<tr${selected ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><label class="task-selection" title="选择此评论监控"><input type="checkbox" data-id="${w.id}" aria-label="选择评论监控 ${base}" onchange="watchToggleOne(${w.id}, this.checked)"${selected ? " checked" : ""}></label></td>
-    <td><div class="user-cell">${w.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(w.avatar))}" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((watchBaseName(w) || "评").slice(0, 1))}</span>`}<div><span title="${base}">${base}</span>${w.alias ? `<div class="alias-line" title="${esc(w.alias)}">${esc(w.alias)}</div>` : ""}</div></div></td>
+    <td><div class="user-cell">${w.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(w.avatar))}" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((watchBaseName(w) || "评").slice(0, 1))}</span>`}<div><span title="${base}">${base}</span>${w.alias ? `<div class="alias-line" title="${esc(w.alias)}">${esc(w.alias)}</div>` : ""}${accTag}</div></div></td>
     <td>${metaChips(w)}</td>
     <td>${kindLabel} · <span class="mut">${srcLabel}</span></td>
     <td class="num"><button type="button" class="ghost sm monitor-record-link" data-comment-records="${w.id}" onclick="showWatchRecords('comment',${w.id})">查看记录 <span>${fmtNum(w.comment_count || 0)}</span></button></td>
     <td class="num">${monitorIntervalText(w.interval_seconds)}
       ${w.kind === "user" && (w.recent_works || w.recent_days) ? `<div class="mut" style="font-size:11px">${w.recent_works ? `近 ${w.recent_works} 个` : "全局作品数"} · ${w.recent_days ? `${w.recent_days} 天` : "全局天数"}</div>` : ""}</td>
-    <td class="mut">${w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—"}${w.last_error ? ` <span class="warn-ic" title="${esc(w.last_error)}">${ic("i-info")}</span>` : ""}${autoRunHint(w.next_auto_run_at)}</td>
-    <td><span class="pill ${w.enabled ? "active" : "paused"}">${w.enabled ? "监控中" : "已暂停"}</span></td>
+    <td class="mut">${w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—"}${w.last_error ? ` <span class="warn-ic" title="${esc(w.last_error)}">${ic("i-info")}</span>` : ""}${blocked ? "" : autoRunHint(w.next_auto_run_at)}</td>
+    <td>${statusPill}</td>
     <td class="acttd">
       <button class="ghost sm" onclick="scanWatch(${w.id})">立即抓取</button>
       <button class="ghost sm" onclick="editWatchMeta(${w.id})">编辑</button>
@@ -18917,6 +19058,8 @@ function syncPublishPlatformFields() {
 async function loadBiliPartitions(accountId) {
   const sel = $("pub-bili-tid");
   if (!sel || !accountId || PLATFORM !== "bilibili") return;
+  const matched = Array.isArray(ACCOUNTS) ? ACCOUNTS.find(a => Number(a.id) === Number(accountId)) : null;
+  if (matched && matched.platform && matched.platform !== "bilibili") return;
   const current = sel.value || "21";
   let data = BILI_PARTITION_CACHE.get(Number(accountId));
   if (!data) {
@@ -21054,7 +21197,16 @@ async function refreshCommentRules() {
     const tgt = r.mode === "auto_comment"
       ? (r.target_kind === "keyword" ? "#" + esc(r.keyword) : esc((r.sec_uid || "").slice(0, 14)))
       : (r.target_kind === "work" ? esc(r.aweme_id) : "");
-    const acc = (ACCOUNTS.find(a => a.id === r.account_id) || {}).nickname || ("#" + r.account_id);
+    const accObj = r.account_id ? ACCOUNTS.find(a => a.id === r.account_id) : null;
+    const acc = (accObj && accObj.nickname) || r.account_nickname || ("#" + r.account_id);
+    const accStatus = r.account_id ? (r.account_status || (accObj ? accObj.status : "missing")) : "";
+    const accInvalid = Boolean(r.account_id && accStatus && accStatus !== "active");
+    const accCell = accInvalid
+      ? `<div>${esc(acc)}</div><div class="ic-text" style="font-size:11.5px;margin-top:2px;color:var(--danger)" title="绑定账号登录态已失效或已删除，自动执行已拦截，请重新登录或编辑更换账号">${ic("i-info")}${accStatus === "missing" ? "账号已删除" : "登录失效"}</div>`
+      : esc(acc);
+    const rulePill = (r.enabled && accInvalid)
+      ? `<span class="pill invalid" title="绑定账号登录态已失效或已删除，已拦截自动执行">${accStatus === "missing" ? "账号已删" : "账号失效"}</span>`
+      : `<span class="pill ${r.enabled ? "done" : "paused"}">${r.enabled ? "运行中" : "已停用"}</span>`;
     const cm = r.compose_mode || (r.use_ai ? "ai_with_fallback" : "template_only");
     const presetName = r.ai_preset_id ? (presets.find(p => p.id === r.ai_preset_id)?.name || r.ai_preset_id) : "";
     const badges = [
@@ -21073,10 +21225,10 @@ async function refreshCommentRules() {
       <td><b>${esc(r.name)}</b><div class="ac-rule-meta">${badges}</div></td>
       <td>${AC_MODE_T[r.mode] || r.mode}</td>
       <td class="wrap" style="max-width:180px">${AC_KIND_T[r.target_kind] || r.target_kind}${tgt ? `<div class="mut">${tgt}</div>` : ""}</td>
-      <td>${esc(acc)}</td>
+      <td>${accCell}</td>
       <td class="mut num">${esc(capTxt)} · ${Math.round(r.interval_seconds / 60)}分<div class="mut">单轮≤${r.max_per_run} · ≥${r.min_gap_seconds}s</div></td>
-      <td class="mut num">${r.last_run_at ? new Date(r.last_run_at + "Z").toLocaleString() : "—"}${r.last_error ? ` <span class="warn-ic" title="${esc(r.last_error)}">${ic("i-info")}</span>` : ""}${autoRunHint(r.next_auto_run_at)}</td>
-      <td><span class="pill ${r.enabled ? "done" : "paused"}">${r.enabled ? "运行中" : "已停用"}</span></td>
+      <td class="mut num">${r.last_run_at ? new Date(r.last_run_at + "Z").toLocaleString() : "—"}${r.last_error ? ` <span class="warn-ic" title="${esc(r.last_error)}">${ic("i-info")}</span>` : ""}${accInvalid ? "" : autoRunHint(r.next_auto_run_at)}</td>
+      <td>${rulePill}</td>
       <td class="acttd">
         <button class="ghost sm" onclick="previewRule(${r.id})">试跑预览</button>
         <button class="ghost sm" onclick="editRule(${r.id})">编辑</button>
@@ -22203,6 +22355,104 @@ async function refreshTaskQueue(resetPage = false) {
   }
 }
 
+let NAV_BADGES_ENDPOINT_MISSING = false;
+function applyNavBadges(counts = {}) {
+  const map = {
+    accounts: "tb-acc",
+    feed: "tb-feed",
+    monitors: "tb-mon",
+    collections: "tb-col",
+    watches: "tb-watch",
+    danmaku: "tb-danmaku",
+    growth: "tb-growth",
+    publish: "tb-pub",
+    autocomment: "tb-ac",
+    queue: "tb-queue",
+    risk: "tb-risk",
+  };
+  for (const [key, id] of Object.entries(map)) {
+    if (!(key in counts)) continue;
+    const el = $(id);
+    if (!el) continue;
+    const n = Number(counts[key] || 0);
+    el.textContent = key === "queue" ? fmtNum(n) : String(n);
+  }
+}
+
+async function _fetchQuietJson(url) {
+  try {
+    const r = await apiFetch(url);
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (_) {
+    return null;
+  }
+}
+
+async function refreshNavBadges({ quiet = true } = {}) {
+  const scope = GLOBAL_MODE ? "all" : PLATFORM;
+  const isCurrent = beginViewRequest("nav-badges", () => String(GLOBAL_MODE));
+  if (!NAV_BADGES_ENDPOINT_MISSING) {
+    try {
+      const r = await apiFetch("/api/nav-badges?platform=" + encodeURIComponent(scope));
+      if (r.ok) {
+        const data = await r.json();
+        if (!isCurrent()) return;
+        applyNavBadges(data || {});
+        return;
+      }
+      if (r.status === 404) {
+        NAV_BADGES_ENDPOINT_MISSING = true;
+      } else {
+        return;
+      }
+    } catch (_) {
+      return;
+    }
+  }
+  // 兼容未重启旧后端时的降级汇总：静默并行拉取现有轻量接口，确保首屏与切平台角标即时显示。
+  const isGlobal = scope === "all";
+  const pfQs = isGlobal ? "" : ("?platform=" + encodeURIComponent(scope));
+  const [feedSum, growthRes, riskSum, queueSum, pubRows, monRows, colRows, watchRows, dmRows, acRows] =
+    await Promise.all([
+      _fetchQuietJson("/api/feed-tasks/summary" + pfQs),
+      _fetchQuietJson("/api/growth-watches" + pfQs),
+      _fetchQuietJson("/api/risk-control/summary" + pfQs),
+      _fetchQuietJson("/api/task-queue/summary?platform=" + encodeURIComponent(scope)),
+      _fetchQuietJson("/api/publish" + (isGlobal ? "" : ("?platform=" + encodeURIComponent(pfHasPublish(scope) ? scope : "xhs")))),
+      isGlobal ? Promise.resolve(null) : _fetchQuietJson("/api/monitors" + pfQs),
+      isGlobal ? Promise.resolve(null) : _fetchQuietJson("/api/collections" + pfQs),
+      isGlobal ? Promise.resolve(null) : _fetchQuietJson("/api/comment-watches" + pfQs),
+      (!isGlobal && ["douyin", "bilibili"].includes(scope)) ? _fetchQuietJson("/api/danmaku-watches" + pfQs) : Promise.resolve([]),
+      isGlobal ? Promise.resolve(null) : _fetchQuietJson("/api/comment-rules" + pfQs),
+    ]);
+  if (!isCurrent()) return;
+  const counts = {};
+  if (feedSum) counts.feed = Number(feedSum.task_active || feedSum.task_total || 0);
+  if (growthRes) counts.growth = Number(growthRes.kpi?.active_watches || growthRes.kpi?.total_watches || 0);
+  if (riskSum) counts.risk = Number(riskSum.abnormal || 0);
+  if (queueSum) counts.queue = Number(queueSum.summary?.active || 0);
+  if (Array.isArray(pubRows)) counts.publish = pubRows.length;
+  if (!isGlobal) {
+    if (Array.isArray(monRows)) counts.monitors = monRows.length;
+    if (Array.isArray(colRows)) {
+      const scopedCols = colRows.filter(j => j.platform === scope);
+      const activeCols = scopedCols.filter(j => ["pending", "running"].includes(j.status)).length;
+      counts.collections = activeCols || scopedCols.length;
+    }
+    if (Array.isArray(watchRows)) counts.watches = watchRows.length;
+    counts.danmaku = Array.isArray(dmRows) ? dmRows.length : 0;
+    if (Array.isArray(acRows)) counts.autocomment = acRows.length;
+  } else {
+    counts.monitors = 0;
+    counts.collections = 0;
+    counts.watches = 0;
+    counts.danmaku = 0;
+    counts.autocomment = 0;
+  }
+  applyNavBadges(counts);
+}
+
 async function refreshTaskQueueBadge({ quiet = true } = {}) {
   if (TASK_QUEUE_BADGE_LOADING || CURRENT_TAB === "queue") return;
   const isCurrent = beginViewRequest("task-queue-badge");
@@ -22282,6 +22532,7 @@ async function loop() {
   };
   const jobs = editing ? [] : [...(refreshers[tab] || [])];
   if (tab !== "queue") jobs.push(() => refreshTaskQueueBadge({ quiet: true }));
+  if (!NAV_BADGES_ENDPOINT_MISSING) jobs.push(() => refreshNavBadges({ quiet: true }));
   try {
     const results = await Promise.allSettled(jobs.map(fn => Promise.resolve().then(() => fn())));
     const failed = _apiFailures > failuresBefore || results.some(result => result.status === "rejected");
@@ -22316,7 +22567,7 @@ GLOBAL_MODE = (() => { try { const g = localStorage.getItem("dym-global"); retur
 if ($("queue-platform") && GLOBAL_MODE) $("queue-platform").value = "all";
 
 // restore last-selected section (default: 总览);旧版四个独立页已并入「账号管理」
-const VALID_TABS = ["overview", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "collections", "monitors", "comments", "danmaku", "hub", "growth-monitor", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "notifications", "settings"];
+const VALID_TABS = ["overview", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "feed-collections", "collections", "monitors", "comments", "danmaku", "hub", "growth-monitor", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "notifications", "settings"];
 const LEGACY_HUB_TABS = ["myworks", "following", "fans", "dm"];
 switchTab((() => {
   try {
@@ -22343,7 +22594,7 @@ updateTaskQueuePlatformLabel();
 setupMonitorInterval("t-interval", 300);
 setupMonitorInterval("w-interval", 600);
 setupMonitorInterval("d-w-interval", 0, true);
-onTypeChange(); bindPubFilePicker(); onPubType(); populateWatchAccount(); applyDanmakuForm(); resetAcReviewDefaultForPlatform(PLATFORM); onAcMode(); if (CURRENT_TAB !== "settings") loadSettings({ full: false, quiet: true }); refreshAccounts({ quiet: true }); window.CreatorHubProgress?.start?.(); if (CURRENT_TAB === "accounts") { refreshTaskQueueBadge({ quiet: true }); POLL_TIMER = setTimeout(loop, POLL_DELAY); } else { loop(); }
+onTypeChange(); bindPubFilePicker(); onPubType(); populateWatchAccount(); applyDanmakuForm(); resetAcReviewDefaultForPlatform(PLATFORM); onAcMode(); if (CURRENT_TAB !== "settings") loadSettings({ full: false, quiet: true }); refreshAccounts({ quiet: true }); refreshNavBadges({ quiet: true }); window.CreatorHubProgress?.start?.(); if (CURRENT_TAB === "accounts") { refreshTaskQueueBadge({ quiet: true }); POLL_TIMER = setTimeout(loop, POLL_DELAY); } else { loop(); }
 enhanceAllSelects();   // 把所有原生 <select> 升级为美化下拉
 if (typeof syncShareHistoryPlatformControl === "function") syncShareHistoryPlatformControl();
 enhanceAllMetaControls(); // 分组/标签：当前平台词库下拉，可搜索并新增
@@ -22473,6 +22724,7 @@ window.CreatorHubBridge = {
       notifications: [refreshChannels, refreshNotificationHistory, refreshWebhooks], settings: [loadSettings],
       "risk-control": [refreshRiskCenter], hub: [refreshHubSummary, refreshHubPanel, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       "growth-monitor": [() => window.dispatchEvent(new Event("creatorhub:growth:refresh"))],
+      "feed-collections": [() => window.dispatchEvent(new Event("creatorhub:feed:refresh"))],
       "share-download": [refreshShareHistory],
     };
     await Promise.allSettled((refreshers[CURRENT_TAB] || []).map(fn => Promise.resolve().then(() => fn())));

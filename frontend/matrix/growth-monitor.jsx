@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from "react";
-import { Icon, Sheet, SelectBox } from "../ui/primitives";
+import { Icon, Sheet, SelectBox, RichPager, paginateSlice } from "../ui/primitives";
 import { selectionMarker, reveal } from "../ui/motion";
 import {
   PLATFORMS,
@@ -761,13 +761,20 @@ export function WorkGrowthMonitor({ ctx }) {
 
   const [kpi, setKpi] = useState({});
   const [watches, setWatches] = useState([]);
+  const [watchPage, setWatchPage] = useState(1);
+  const [watchPageSize, setWatchPageSize] = useState(12);
   const [alerts, setAlerts] = useState([]);
+  const [alertPage, setAlertPage] = useState(1);
+  const [alertPageSize, setAlertPageSize] = useState(20);
+  const [alertsMeta, setAlertsMeta] = useState({ page: 1, page_size: 20, total: 0, pages: 1 });
   const [caps, setCaps] = useState({});
   const [channels, setChannels] = useState([]);
   const [allAccounts, setAllAccounts] = useState([]);
 
   // 二期：自有账号统一健康收口视图状态
   const [healthData, setHealthData] = useState(null);
+  const [healthPage, setHealthPage] = useState(1);
+  const [healthPageSize, setHealthPageSize] = useState(12);
   const [adoptingIds, setAdoptingIds] = useState({});
 
   // 趋势视图状态（含二期排行榜排序、搜索与多作品同屏对比）
@@ -776,6 +783,8 @@ export function WorkGrowthMonitor({ ctx }) {
   const [selectedItemId, setSelectedItemId] = useState("");
   const [workSearch, setWorkSearch] = useState("");
   const [workSort, setWorkSort] = useState("latest");
+  const [workPage, setWorkPage] = useState(1);
+  const [workPageSize, setWorkPageSize] = useState(12);
   const [trendViewMode, setTrendViewMode] = useState("single"); // single | compare
   const [compareIds, setCompareIds] = useState([]);
   const [compareData, setCompareData] = useState(null);
@@ -786,6 +795,7 @@ export function WorkGrowthMonitor({ ctx }) {
   const [trendMode, setTrendMode] = useState("total"); // total | delta | rate_per_hour
   const [trendDays, setTrendDays] = useState(30);
   const [loadingTrend, setLoadingTrend] = useState(false);
+  const [titleExpanded, setTitleExpanded] = useState(false);
 
   // 正在手动采集的任务集合
   const [scanningIds, setScanningIds] = useState({});
@@ -805,7 +815,27 @@ export function WorkGrowthMonitor({ ctx }) {
 
   useEffect(() => {
     setPfFilter("auto");
+    setWatchPage(1);
+    setAlertPage(1);
+    setHealthPage(1);
   }, [ctx.platform, ctx.globalMode]);
+
+  useEffect(() => {
+    setWatchPage(1);
+  }, [effectivePf, statusFilter, query]);
+
+  useEffect(() => {
+    setAlertPage(1);
+    setHealthPage(1);
+  }, [effectivePf]);
+
+  useEffect(() => {
+    setWorkPage(1);
+  }, [selectedWatchId, workSearch, workSort]);
+
+  useEffect(() => {
+    setTitleExpanded(false);
+  }, [selectedWatchId, selectedItemId]);
 
   // FLIP 滑动指示器：切回页面、抽屉开关或角标数字变化时强制重算几何位置，防止 stale 偏移
   useLayoutEffect(() => {
@@ -863,6 +893,34 @@ export function WorkGrowthMonitor({ ctx }) {
     } catch (_) {}
   }, [ctx.tab, effectivePf]);
 
+  const loadAlerts = useCallback(async (overridePage, overrideSize) => {
+    if (ctx.tab !== "growth-monitor") return;
+    try {
+      const targetPage = Math.max(1, Number(overridePage ?? alertPage) || 1);
+      const targetSize = Math.max(1, Number(overrideSize ?? alertPageSize) || 20);
+      const alertParams = new URLSearchParams({
+        page: String(targetPage),
+        page_size: String(targetSize),
+      });
+      if (effectivePf && effectivePf !== "all") alertParams.set("platform", effectivePf);
+      const aRes = await matrixApi(`/api/growth-watches/alerts?${alertParams.toString()}`).catch(() => ({
+        items: [],
+        page: 1,
+        page_size: targetSize,
+        total: 0,
+        pages: 1,
+      }));
+      const list = Array.isArray(aRes?.items) ? aRes.items : [];
+      setAlerts(list);
+      setAlertsMeta({
+        page: Number(aRes?.page || targetPage || 1),
+        page_size: Number(aRes?.page_size || targetSize || 20),
+        total: Number(aRes?.total ?? list.length),
+        pages: Number(aRes?.pages || 1),
+      });
+    } catch (_) {}
+  }, [ctx.tab, effectivePf, alertPage, alertPageSize]);
+
   // 加载监控列表与预警
   const loadWatches = useCallback(async () => {
     if (ctx.tab !== "growth-monitor") return;
@@ -875,23 +933,16 @@ export function WorkGrowthMonitor({ ctx }) {
       else if (statusFilter === "error") params.set("enabled", "error");
       if (query.trim()) params.set("q", query.trim());
 
-      const alertParams = new URLSearchParams({ limit: "120" });
-      if (effectivePf && effectivePf !== "all") alertParams.set("platform", effectivePf);
-
-      const [wRes, aRes] = await Promise.all([
-        matrixApi(`/api/growth-watches?${params.toString()}`),
-        matrixApi(`/api/growth-watches/alerts?${alertParams.toString()}`).catch(() => ({ items: [] })),
-      ]);
+      const wRes = await matrixApi(`/api/growth-watches?${params.toString()}`);
       const list = Array.isArray(wRes?.items) ? wRes.items : [];
       setWatches(list);
       setKpi(wRes?.kpi || {});
-      setAlerts(Array.isArray(aRes?.items) ? aRes.items : []);
 
-      // 同步侧边栏活跃任务角标
+      // 同步侧边栏任务角标（仅当与顶栏平台范围一致时更新）
       const badge = document.getElementById("tb-growth");
-      if (badge) {
-        const activeCnt = Number(wRes?.kpi?.active_watches || 0);
-        badge.textContent = String(activeCnt);
+      if (badge && (!ctx.globalMode || pfFilter === "auto")) {
+        const cnt = Number(wRes?.kpi?.active_watches || wRes?.kpi?.total_watches || 0);
+        badge.textContent = String(cnt);
       }
 
       if (list.length) {
@@ -1019,20 +1070,40 @@ export function WorkGrowthMonitor({ ctx }) {
     }
   }, [ctx.tab, loadMeta, loadWatches, loadHealthSummary, openCreateSheet]);
 
-  // 后台初次加载角标，不阻塞首屏
   useEffect(() => {
-    matrixApi("/api/growth-watches")
-      .then(res => {
-        const badge = document.getElementById("tb-growth");
-        if (badge) badge.textContent = String(Number(res?.kpi?.active_watches || 0));
-      })
-      .catch(() => {});
-  }, []);
+    if (ctx.tab === "growth-monitor") {
+      loadAlerts();
+    }
+  }, [ctx.tab, loadAlerts]);
+
+  // 后台按当前顶栏平台范围同步角标（切平台时实时刷新，防止串显全平台总数）
+  useEffect(() => {
+    if (ctx.tab === "growth-monitor") return;
+    let cancelled = false;
+    const scopePf = ctx.globalMode ? "" : String(ctx.platform || "");
+    const t = setTimeout(() => {
+      const qs = scopePf && scopePf !== "all" ? `?platform=${encodeURIComponent(scopePf)}` : "";
+      matrixApi(`/api/growth-watches${qs}`)
+        .then(res => {
+          if (cancelled) return;
+          const badge = document.getElementById("tb-growth");
+          if (badge) {
+            badge.textContent = String(Number(res?.kpi?.active_watches || res?.kpi?.total_watches || 0));
+          }
+        })
+        .catch(() => {});
+    }, 140);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [ctx.tab, ctx.globalMode, ctx.platform]);
 
   useEffect(() => {
     const onRefresh = () => {
       loadMeta();
       loadWatches();
+      loadAlerts();
       loadHealthSummary();
       if (selectedWatchId) loadWatchDetail(selectedWatchId);
     };
@@ -1515,7 +1586,7 @@ export function WorkGrowthMonitor({ ctx }) {
             { id: "watches", label: "监控任务", count: watches.length },
             { id: "trend", label: "数据与趋势" },
             { id: "health", label: "账号健康", count: healthAbnormalCount > 0 ? healthAbnormalCount : undefined, warn: healthAbnormalCount > 0 },
-            { id: "alerts", label: "预警记录", count: alerts.length },
+            { id: "alerts", label: "预警记录", count: alertsMeta.total || alerts.length },
           ].map(tab => (
             <button
               key={tab.id}
@@ -1630,9 +1701,12 @@ export function WorkGrowthMonitor({ ctx }) {
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="gm-watch-grid">
-              {watches.map(w => {
+          ) : (() => {
+            const pagedWatches = paginateSlice(watches, watchPage, watchPageSize);
+            return (
+              <>
+                <div className="gm-watch-grid">
+                  {pagedWatches.items.map(w => {
                 const pf = PF_MAP[w.platform] || { name: w.platform, color: "var(--acc)" };
                 const scopeInfo = SCOPE_META[w.scope_kind] || SCOPE_META.account;
                 const isScanning = Boolean(scanningIds[w.id]);
@@ -1761,8 +1835,24 @@ export function WorkGrowthMonitor({ ctx }) {
                   </article>
                 );
               })}
-            </div>
-          )
+                </div>
+                <RichPager
+                  page={pagedWatches.page}
+                  pages={pagedWatches.pages}
+                  total={pagedWatches.total}
+                  pageSize={pagedWatches.pageSize}
+                  pageSizes={[8, 12, 24, 48]}
+                  unitLabel="个任务"
+                  ariaLabel="增长监控任务分页"
+                  onPage={setWatchPage}
+                  onPageSize={nextSize => {
+                    setWatchPageSize(nextSize);
+                    setWatchPage(1);
+                  }}
+                />
+              </>
+            );
+          })()
         )}
 
         {/* ══ 视图 2：作品数据与历史趋势（含榜单排行 + 多作品同屏对比 + 报表导出） ══ */}
@@ -1777,7 +1867,7 @@ export function WorkGrowthMonitor({ ctx }) {
                   placeholder="请选择监控任务"
                   options={watches.map(w => ({
                     value: String(w.id),
-                    label: `[${PF_MAP[w.platform]?.short || w.platform}] ${w.display_title}`,
+                    label: `[${PF_MAP[w.platform]?.short || w.platform}] ${String(w.display_title || "").replace(/\s+/g, " ").trim()}`,
                     dot: PF_MAP[w.platform]?.color,
                     count: w.tracked_work_count,
                   }))}
@@ -1882,9 +1972,12 @@ export function WorkGrowthMonitor({ ctx }) {
                           : "没有匹配当前搜索词的作品。"}
                       </span>
                     </div>
-                  ) : (
-                    <div className="gm-inset-list gm-work-scroll">
-                      {filteredSortedWorks.map(it => {
+                  ) : (() => {
+                    const pagedWorks = paginateSlice(filteredSortedWorks, workPage, workPageSize);
+                    return (
+                      <>
+                        <div className="gm-inset-list gm-work-scroll">
+                          {pagedWorks.items.map(it => {
                         const isSel = trendViewMode === "single" && it.item_id === selectedItemId;
                         const cmpIdx = compareIds.indexOf(it.item_id);
                         const isCmp = cmpIdx >= 0;
@@ -1962,8 +2055,25 @@ export function WorkGrowthMonitor({ ctx }) {
                           </div>
                         );
                       })}
-                    </div>
-                  )}
+                        </div>
+                        <RichPager
+                          compact
+                          page={pagedWorks.page}
+                          pages={pagedWorks.pages}
+                          total={pagedWorks.total}
+                          pageSize={pagedWorks.pageSize}
+                          pageSizes={[8, 12, 24, 48]}
+                          unitLabel="条作品"
+                          ariaLabel="追踪作品列表分页"
+                          onPage={setWorkPage}
+                          onPageSize={nextSize => {
+                            setWorkPageSize(nextSize);
+                            setWorkPage(1);
+                          }}
+                        />
+                      </>
+                    );
+                  })()}
                 </aside>
 
                 {/* 右侧：单作品详情趋势 OR 多作品同屏对比 */}
@@ -2111,7 +2221,29 @@ export function WorkGrowthMonitor({ ctx }) {
                     <>
                       <div className="gm-chart-work-head">
                         <div className="gm-chart-work-copy">
-                          <h3>{selectedTrackedItem.title || selectedTrackedItem.item_id}</h3>
+                          {(() => {
+                            const fullTitle = String(selectedTrackedItem.title || selectedTrackedItem.item_id || "").trim();
+                            const isLong = fullTitle.length > 68 || fullTitle.includes("\n");
+                            return (
+                              <>
+                                <h3
+                                  className={`gm-chart-work-title ${titleExpanded ? "is-expanded" : ""}`}
+                                  title={fullTitle}
+                                >
+                                  {fullTitle}
+                                </h3>
+                                {isLong && (
+                                  <button
+                                    type="button"
+                                    className="gm-title-toggle"
+                                    onClick={() => setTitleExpanded(v => !v)}
+                                  >
+                                    {titleExpanded ? "收起标题" : "展开完整标题"}
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()}
                           <div className="gm-chart-work-sub">
                             {selectedTrackedItem.author_name && <span>作者：{selectedTrackedItem.author_name}</span>}
                             {selectedTrackedItem.publish_time > 0 && <span>发布：{fmtShortTime(selectedTrackedItem.publish_time)}</span>}
@@ -2347,14 +2479,16 @@ export function WorkGrowthMonitor({ ctx }) {
                   </button>
                 </div>
               </div>
-            ) : (
-              <div className="gm-alert-list-card">
-                <div className="gm-panel-head">
-                  <b>自有账号健康与监控覆盖（{healthData.items.length} 个账号）</b>
-                  <span className="mut">接入后每 30 分钟自动同步近 14 天最新 15 条作品</span>
-                </div>
-                <div className="gm-inset-list">
-                  {healthData.items.map(row => {
+            ) : (() => {
+              const pagedHealth = paginateSlice(healthData.items, healthPage, healthPageSize);
+              return (
+                <div className="gm-alert-list-card">
+                  <div className="gm-panel-head">
+                    <b>自有账号健康与监控覆盖（{healthData.items.length} 个账号）</b>
+                    <span className="mut">接入后每 30 分钟自动同步近 14 天最新 15 条作品</span>
+                  </div>
+                  <div className="gm-inset-list">
+                    {pagedHealth.items.map(row => {
                     const pf = PF_MAP[row.platform] || { name: row.platform_label || row.platform, color: "var(--acc)" };
                     const roleLbl = ROLE_META[row.account_role]?.label || "通用号";
                     const isAdopting = Boolean(adoptingIds[row.account_id]);
@@ -2441,9 +2575,24 @@ export function WorkGrowthMonitor({ ctx }) {
                       </div>
                     );
                   })}
+                  </div>
+                  <RichPager
+                    page={pagedHealth.page}
+                    pages={pagedHealth.pages}
+                    total={pagedHealth.total}
+                    pageSize={pagedHealth.pageSize}
+                    pageSizes={[8, 12, 24, 48]}
+                    unitLabel="个账号"
+                    ariaLabel="自有账号健康分页"
+                    onPage={setHealthPage}
+                    onPageSize={nextSize => {
+                      setHealthPageSize(nextSize);
+                      setHealthPage(1);
+                    }}
+                  />
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 
@@ -2458,12 +2607,12 @@ export function WorkGrowthMonitor({ ctx }) {
           ) : (
             <div className="gm-alert-list-card">
               <div className="gm-panel-head">
-                <b>历史预警触发记录（最近 {alerts.length} 条）</b>
+                <b>历史预警触发记录（共 {alertsMeta.total || alerts.length} 条）</b>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <button type="button" className="ghost sm" onClick={handleExportOverview}>
                     <Icon name="download" />导出 Excel
                   </button>
-                  <button type="button" className="ghost sm" onClick={loadWatches}>
+                  <button type="button" className="ghost sm" onClick={() => loadAlerts(alertPage, alertPageSize)}>
                     <Icon name="refresh" />刷新
                   </button>
                 </div>
@@ -2517,6 +2666,20 @@ export function WorkGrowthMonitor({ ctx }) {
                   );
                 })}
               </div>
+              <RichPager
+                page={alertsMeta.page || alertPage}
+                pages={alertsMeta.pages || 1}
+                total={alertsMeta.total || alerts.length}
+                pageSize={alertsMeta.page_size || alertPageSize}
+                pageSizes={[10, 20, 50, 100]}
+                unitLabel="条预警"
+                ariaLabel="历史预警记录分页"
+                onPage={next => setAlertPage(next)}
+                onPageSize={nextSize => {
+                  setAlertPageSize(nextSize);
+                  setAlertPage(1);
+                }}
+              />
             </div>
           )
         )}

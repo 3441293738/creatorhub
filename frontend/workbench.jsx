@@ -12,6 +12,7 @@ import { VideoRemixStudio } from "./matrix/remix-studio";
 import { RemixSettingsPage } from "./matrix/remix-setup-modal";
 import { HubMatrixDashboard } from "./matrix/hub-matrix";
 import { WorkGrowthMonitor } from "./matrix/growth-monitor";
+import { FeedCollectionsCenter } from "./matrix/feed-collections";
 import { MatrixBatchPublisher } from "./matrix/matrix-publish";
 import { PF_MAP } from "./matrix/constants";
 
@@ -129,6 +130,7 @@ const remixStudioTarget = $("wb-remix-studio-root");
 const remixSettingsTarget = $("wb-remix-settings-root");
 const hubMatrixTarget = $("wb-hub-matrix-root");
 const growthMonitorTarget = $("wb-growth-monitor-root");
+const feedCollectionsTarget = $("wb-feed-collections-root");
 const matrixPublishTarget = $("wb-matrix-publish-root");
 
 // Existing account actions stay authoritative, including platform conditions.
@@ -326,7 +328,7 @@ let readSerial = 0;
 const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], "media-hub": ["/api/matrix/media-hub", "/api/transcripts"], "remix-studio": ["/api/remix"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
   monitors: ["/api/monitors", "/api/contents"], comments: ["/api/comment-watches", "/api/comments"], danmaku: ["/api/danmaku"],
   collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
-  settings: ["/api/settings", "/api/transcripts/settings", "/api/remix/settings", "/api/channels/protocol"], notifications: ["/api/notifications", "/api/webhooks"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"], "growth-monitor": ["/api/growth-watches"] };
+  settings: ["/api/settings", "/api/transcripts/settings", "/api/remix/settings", "/api/channels/protocol"], notifications: ["/api/notifications", "/api/webhooks"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"], "growth-monitor": ["/api/growth-watches"], "feed-collections": ["/api/feed-tasks", "/api/feed-works"] };
 let menuOpen = false, sheetOpen = false;
 let lastContext = context();
 const drafts = new Map();
@@ -498,6 +500,7 @@ function App() {
       {composers[ctx.tab] && (!ctx.globalMode || ctx.tab === "notifications") && <button type="button" id="wb-create" onClick={() => openComposer(ctx.tab)}><Icon name="plus" />{composerTitle(ctx.tab, ctx.platform)}</button>}
       {ctx.tab === "overview" && <button type="button" onClick={() => { bridge.navigate("publish", true); setTimeout(() => window.CreatorHubWorkbench?.showSection?.("publish", ctx.globalMode ? "matrix" : "editor"), 0); }}><Icon name="send" />{ctx.globalMode ? "矩阵多号群发" : `发布 ${PF_MAP[ctx.platform]?.name || "平台"} 内容`}</button>}
       {ctx.tab === "growth-monitor" && <button type="button" onClick={() => window.dispatchEvent(new Event("creatorhub:growth:create"))}><Icon name="plus" />新建增长监控</button>}
+      {ctx.tab === "feed-collections" && <button type="button" onClick={() => window.dispatchEvent(new Event("creatorhub:feed:create"))}><Icon name="plus" />新建推荐流任务</button>}
     </div>, actionTarget)}
     {createPortal(showConnection && <div className="wb-connection" role="status"><Icon name={!online ? "offline" : "alert"} /><span><b>{!online ? "当前离线" : "部分数据刷新失败"}</b> · 已保留输入与已加载的记录；提交前请确认连接恢复。</span>
       <button className="ghost sm" onClick={retry} disabled={!online || retrying}>{retrying ? "正在重试…" : "重新加载"}</button></div>, connectionTarget)}
@@ -508,6 +511,7 @@ function App() {
     {remixSettingsTarget && createPortal(<RemixSettingsPage ctx={ctx} />, remixSettingsTarget)}
     {hubMatrixTarget && createPortal(<HubMatrixDashboard ctx={ctx} />, hubMatrixTarget)}
     {growthMonitorTarget && createPortal(<WorkGrowthMonitor ctx={ctx} />, growthMonitorTarget)}
+    {feedCollectionsTarget && createPortal(<FeedCollectionsCenter ctx={ctx} />, feedCollectionsTarget)}
     {matrixPublishTarget && createPortal(<MatrixBatchPublisher ctx={ctx} />, matrixPublishTarget)}
     {createPortal(<AgentAssistant page={ctx} />, $("agent-root"))}
     {createPortal(<PublishPreview revision={previewVersion} contextVersion={`${ctx.platform}/${accountsVersion}`} />, previewTarget)}

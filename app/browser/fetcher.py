@@ -1780,3 +1780,117 @@ async def fetch_creator_comments(mgr: BrowserManager, identity: Identity,
 
     new = [c for cid, c in collected.items() if cid not in known_cids]
     return new, error
+
+
+async def fetch_douyin_home_feed(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    max_results: int = 20,
+    max_scrolls: int = 3,
+    settle_ms: int = 2600,
+    block_media: bool = True,
+    context=None,
+) -> Tuple[List[dict], str]:
+    """在账号隔离浏览器中打开抖音首页「推荐」流并拦截 /aweme/v1/web/tab/feed/ 响应。
+
+    采用低频拟人翻页与阅读停留；遇到登录失效或验证码中间页立刻停止并回报上层熔断。
+    """
+    import random
+
+    limit = max(1, min(40, int(max_results or 20)))
+    rounds = max(1, min(5, int(max_scrolls or 3)))
+    collected: Dict[str, dict] = {}
+    error = ""
+    risk_hit = ""
+    auth_hit = False
+
+    if context is not None:
+        page = next((candidate for candidate in context.pages
+                     if candidate.url == "about:blank"), None)
+        page = page or await context.new_page()
+    else:
+        page = await mgr.new_page(identity, block_media)
+
+    async def on_response(resp):
+        nonlocal risk_hit, auth_hit
+        url = str(resp.url or "")
+        if not any(m in url for m in (
+            "/aweme/v1/web/tab/feed/",
+            "/aweme/v1/web/module/feed/",
+            "/aweme/v1/web/aweme/feed/",
+        )):
+            return
+        try:
+            payload = await resp.json()
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        if _douyin_search_needs_verification(payload):
+            risk_hit = "verification_required:抖音推荐流触发安全验证"
+            return
+        code = payload.get("status_code")
+        if code not in (None, 0, "0"):
+            msg = str(payload.get("status_msg") or "").lower()
+            if str(code) in {"8", "2483"} or "login" in msg or "未登录" in msg:
+                auth_hit = True
+            elif any(k in msg for k in ("verify", "captcha", "risk", "验证", "风控")):
+                risk_hit = f"verification_required:{msg or code}"
+            return
+        for raw in (payload.get("aweme_list") or []):
+            if not isinstance(raw, dict):
+                continue
+            if raw.get("is_ads") or raw.get("raw_ad_data") or raw.get("cell_room"):
+                continue
+            aid = str(raw.get("aweme_id") or "").strip()
+            if aid and aid not in collected:
+                collected[aid] = raw
+
+    page.on("response", on_response)
+    try:
+        await page.goto("https://www.douyin.com/?recommend=1", wait_until="domcontentloaded", timeout=30000)
+        await human_wait(page, max(2200, int(settle_ms)))
+        cur_url = str(getattr(page, "url", "") or "").lower()
+        if any(k in cur_url for k in ("verify", "captcha", "verifycenter")):
+            risk_hit = "verification_required:抖音首页弹出安全验证页"
+        elif await douyin_login_prompt_visible(page) is True and not collected:
+            auth_hit = True
+
+        stagnant = 0
+        for _ in range(rounds):
+            if risk_hit or auth_hit or len(collected) >= limit:
+                break
+            before = len(collected)
+            # 首页推荐流通过下键或滚轮切换，穿插拟人阅读停留避免“0 完播速刷”污染推荐画像
+            for _step in range(3):
+                if len(collected) >= limit or risk_hit or auth_hit:
+                    break
+                try:
+                    await page.keyboard.press("ArrowDown")
+                except Exception:
+                    await human_scroll(page, distance=760, direction=1, settle=False)
+                await human_wait(page, int(random.uniform(1400, 2600)))
+            await human_wait(page, int(random.uniform(1200, 2200)))
+            if len(collected) == before:
+                stagnant += 1
+                if stagnant >= 2:
+                    break
+            else:
+                stagnant = 0
+
+        if risk_hit:
+            error = risk_hit
+        elif auth_hit and not collected:
+            error = "logged_out:抖音登录态已失效，请重新登录"
+        elif not collected:
+            error = "未拦截到抖音首页推荐流响应（可能页面结构变化或账号需人工验证）"
+    except Exception as exc:
+        error = f"打开抖音首页推荐流失败: {exc!r}"
+    finally:
+        if context is None:
+            try:
+                await page.close()
+            except Exception:
+                pass
+    return list(collected.values())[:limit], error

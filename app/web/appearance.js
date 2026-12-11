@@ -53,14 +53,28 @@
       ? window.getComputedStyle(document.body).getPropertyValue("--bg").trim() : "";
     meta.content = background || (snapshot().resolvedTheme === "dark" ? "#090b10" : "#f5f5f7");
   }
+  let _themeFrame = 0;
   function apply() {
     const state = snapshot();
+    const prevTheme = root.dataset.theme;
+    const themeChanged = Boolean(prevTheme && prevTheme !== state.resolvedTheme && document.body);
+    if (themeChanged) {
+      if (_themeFrame) cancelAnimationFrame(_themeFrame);
+      root.classList.add("theme-switching");
+    }
     root.dataset.theme = state.resolvedTheme;
     root.dataset.themeMode = state.theme;
     root.dataset.density = state.density;
     root.dataset.motion = state.motion;
     root.dataset.transparency = state.transparency;
     root.style.colorScheme = state.resolvedTheme;
+    if (themeChanged) {
+      void root.offsetHeight;
+      _themeFrame = requestAnimationFrame(() => {
+        _themeFrame = 0;
+        root.classList.remove("theme-switching");
+      });
+    }
     syncBrowserChrome();
     syncControls();
     window.dispatchEvent(new CustomEvent("creatorhub:appearance", { detail: state }));

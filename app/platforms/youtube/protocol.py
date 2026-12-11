@@ -401,7 +401,7 @@ def parse_youtube_count(text: Any) -> int:
     if not raw:
         return 0
     best = 0
-    for token in re.findall(r"\d+(?:[.,]\d+)?\s*[KkMmBb万億亿千]?", raw):
+    for token in re.findall(r"\d+(?:[.,]\d+)?\s*[KkMmBb万萬億亿千]?", raw):
         t = token.replace(" ", "").replace("\u00a0", "")
         mult = 1.0
         low = t.lower()
@@ -413,7 +413,7 @@ def parse_youtube_count(text: Any) -> int:
             mult, t = 1_000_000_000.0, t[:-1]
         elif t.endswith("千"):
             mult, t = 1_000.0, t[:-1]
-        elif t.endswith("万"):
+        elif t.endswith(("万", "萬")):
             mult, t = 10_000.0, t[:-1]
         elif t.endswith(("亿", "億")):
             mult, t = 100_000_000.0, t[:-1]

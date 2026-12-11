@@ -755,6 +755,25 @@
       downloaded: platform === "shipinhao" ? 0 : contents(platform).filter(item => item.download_status === "done").length,
       comments: platform === "shipinhao" ? 0 : comments(platform).length,
     };
+    if (path === "/api/nav-badges") {
+      const scope = url.searchParams.get("platform") || "all";
+      const isAll = !scope || scope === "all";
+      const scopedAccs = isAll ? accounts : accounts.filter(item => item.platform === scope);
+      return {
+        platform: isAll ? "all" : scope,
+        accounts: scopedAccs.length,
+        feed: 1,
+        monitors: isAll || scope === "shipinhao" ? 0 : 1,
+        collections: isAll ? 0 : 1,
+        watches: isAll || scope === "shipinhao" ? 0 : 1,
+        danmaku: !isAll && ["douyin", "bilibili"].includes(scope) ? 1 : 0,
+        growth: 1,
+        publish: 1,
+        autocomment: isAll || scope === "shipinhao" ? 0 : 1,
+        queue: Number(taskQueue(url).summary?.active || 0),
+        risk: 0,
+      };
+    }
     if (path === "/api/progress/tasks") return { tasks: [] };
     if (path === "/api/browser-backends") return {
       default: "local",
@@ -945,6 +964,60 @@
         downloaded_count: 2, processed_keyword_count: 2, current_step: "已完成",
         account_id: platformAccount(pf).id, created_at: iso(3600) + "Z", finished_at: iso(1800) + "Z",
       }];
+    }
+    if (path === "/api/feed-tasks/capabilities") {
+      return {
+        platforms: [
+          { platform: "douyin", label: "抖音", risk_level: "medium", risk_label: "中风险", transport_label: "签名 API 优先 / 隔离浏览器回退", min_interval_seconds: 2700, default_interval_seconds: 7200, default_schedule_mode: "manual", default_max_items: 20, max_items_cap: 40, daily_run_cap: 16, requires_account: true, channels: [{ value: "recommend", label: "首页推荐" }], note: "遇验证即停，不反复弹窗。" },
+          { platform: "xhs", label: "小红书", risk_level: "high", risk_label: "高风险", transport_label: "可见置底隔离浏览器优先", min_interval_seconds: 5400, default_interval_seconds: 10800, default_schedule_mode: "manual", default_max_items: 15, max_items_cap: 30, daily_run_cap: 8, requires_account: true, channels: [{ value: "recommend", label: "发现页推荐" }], note: "仅采列表元数据以降低风控。" },
+          { platform: "shipinhao", label: "视频号", risk_level: "high", risk_label: "微信本机通道", transport_label: "本机桌面微信零风控被动捕获优先", min_interval_seconds: 7200, default_interval_seconds: 14400, default_schedule_mode: "manual", default_max_items: 20, max_items_cap: 30, daily_run_cap: 6, requires_account: false, channels: [{ value: "recommend", label: "本机微信推荐流" }], note: "在电脑微信刷视频号首页即可自动捕获入库。" },
+        ],
+        channels_proxy: { running: true, state: "ready", ready_pages: 1, connected_pages: 1, passive_feed_batches: 3, passive_feed_items: 18 },
+        shared_exit_warnings: [],
+      };
+    }
+    if (path === "/api/feed-tasks/summary") {
+      return { task_total: 3, task_active: 3, task_paused_risk: 0, work_total: 2, multi_account_works: 1, downloaded_works: 1, discovery_total: 3 };
+    }
+    if (path === "/api/feed-tasks") {
+      return [
+        { id: 701, platform: "douyin", platform_label: "抖音", account_id: 1, account_label: "演示抖音采集号", name: "抖音 · 演示采集号", feed_channel: "recommend", schedule_mode: "manual", enabled: true, interval_seconds: 7200, max_items_per_run: 20, daily_run_used: 2, daily_run_cap: 16, total_discovered: 38, last_scan_at: iso(1200) + "Z", risk_level: "medium", risk_label: "中风险", transport_label: "签名 API 优先 / 隔离浏览器回退" },
+        { id: 702, platform: "shipinhao", platform_label: "视频号", account_id: 0, account_label: "本机微信通道", name: "本机微信视频号推荐流", feed_channel: "recommend", schedule_mode: "manual", enabled: true, interval_seconds: 14400, max_items_per_run: 20, daily_run_used: 0, daily_run_cap: 6, total_discovered: 18, last_scan_at: iso(900) + "Z", risk_level: "high", risk_label: "微信本机通道", transport_label: "本机桌面微信被动捕获优先" },
+      ];
+    }
+    if (path === "/api/feed-works") {
+      return {
+        items: [
+          { id: 801, platform: "douyin", platform_label: "抖音", item_id: "7400001", source_url: "https://www.douyin.com/video/7400001", desc: "极简桌面搭建与效率工具清单分享", media_type: "video", cover_url: "", author_name: "效率实验室", publish_time: Math.floor(Date.now() / 1000) - 7200, duration: 48, like_count: 12800, comment_count: 342, collect_count: 4120, share_count: 680, play_count: null, download_status: "skipped", has_local_media: false, first_seen_at: iso(3600) + "Z", last_seen_at: iso(600) + "Z", discovery_count: 2, distinct_account_count: 2, discovered_accounts: [{ account_id: 1, account_label: "抖音采集号 A", capture_mode: "active", discovered_at: iso(600) + "Z" }, { account_id: 2, account_label: "抖音采集号 B", capture_mode: "active", discovered_at: iso(3600) + "Z" }] },
+          { id: 802, platform: "shipinhao", platform_label: "视频号", item_id: "1450002", source_url: "https://channels.weixin.qq.com/web/pages/feed?oid=1450002", desc: "本机微信被动捕获 · 实体店自然流获客复盘", media_type: "video", cover_url: "", author_name: "增长观察", publish_time: Math.floor(Date.now() / 1000) - 10800, duration: 92, like_count: 4320, comment_count: 156, collect_count: 890, share_count: 540, play_count: null, download_status: "done", has_local_media: true, first_seen_at: iso(900) + "Z", last_seen_at: iso(900) + "Z", discovery_count: 1, distinct_account_count: 1, discovered_accounts: [{ account_id: 0, account_label: "本机微信通道", capture_mode: "passive", discovered_at: iso(900) + "Z" }] },
+        ],
+        page: 1, page_size: 24, total: 2, pages: 1, has_prev: false, has_next: false,
+      };
+    }
+    if (path === "/api/feed-works/insights") {
+      return {
+        summary: { work_total: 2, discovery_total: 3, account_count: 2, multi_account_works: 1, fresh_72h_works: 2, high_collect_works: 2, high_discuss_works: 2, avg_likes: 8560 },
+        available_groups: [{ name: "效率工具组", color: "blue" }, { name: "实体获客组", color: "emerald" }],
+        topics: [{ term: "效率工具", display_term: "#效率工具", kind: "hashtag", work_count: 1, account_count: 2, cooccur_count: 1, cooccur_rate: 1, fresh_count: 1, avg_likes: 12800, max_likes: 12800, avg_comments: 342, avg_collects: 4120, avg_collect_ratio: 0.32, heat_score: 82.4, platforms: ["douyin"] }],
+        hashtags: [{ term: "效率工具", display_term: "#效率工具", kind: "hashtag", work_count: 1, account_count: 2, cooccur_count: 1, cooccur_rate: 1, fresh_count: 1, avg_likes: 12800, max_likes: 12800, avg_comments: 342, avg_collects: 4120, avg_collect_ratio: 0.32, heat_score: 82.4, platforms: ["douyin"] }],
+        keywords: [{ term: "桌面搭建", display_term: "桌面搭建", kind: "keyword", work_count: 1, account_count: 2, cooccur_count: 1, cooccur_rate: 1, fresh_count: 1, avg_likes: 12800, max_likes: 12800, avg_comments: 342, avg_collects: 4120, avg_collect_ratio: 0.32, heat_score: 79.4, platforms: ["douyin"] }],
+        breakouts: [{ id: 801, platform: "douyin", platform_label: "抖音", item_id: "7400001", desc: "极简桌面搭建与效率工具清单分享", author_name: "效率实验室", cover_url: "", source_url: "https://www.douyin.com/video/7400001", media_type: "video", duration: 48, like_count: 12800, comment_count: 342, collect_count: 4120, breakout_score: 88.5, collect_ratio: 0.32, comment_ratio: 0.027, signals: [{ key: "multi", label: "2 号共现", tone: "acc" }, { key: "high_collect", label: "高收藏干货", tone: "info" }], tracked_growth_watch_id: null }],
+        account_profiles: [{ account_id: 1, platform: "douyin", platform_label: "抖音", account_label: "抖音采集号 A", group_name: "效率工具组", work_count: 1, discovery_count: 1, unique_work_count: 0, shared_work_count: 1, cooccur_rate: 1, avg_likes: 12800, median_likes: 12800, avg_duration: 48, fresh_72h_pct: 100, focus_pct: 100, focus_label: "样本积累中", top_hashtags: [{ term: "效率工具", count: 1 }], top_keywords: [] }],
+        group_profiles: [{ group_name: "效率工具组", raw_group_name: "效率工具组", color: "blue", account_count: 2, work_count: 1, avg_likes: 12800, cooccur_works: 1, top_hashtags: [{ term: "效率工具", count: 1 }] }],
+        overlap_pairs: [{ account_a_id: 1, account_a_label: "抖音采集号 A", account_b_id: 2, account_b_label: "抖音采集号 B", shared_works: 1, jaccard_pct: 100, same_group: true, group_label: "效率工具组", cross_platform: false }],
+        duration_buckets: [{ key: "15_60s", label: "15 ~ 60 秒黄金段", work_count: 1, share_pct: 50, avg_likes: 12800 }, { key: "1_3m", label: "1 ~ 3 分钟中视频", work_count: 1, share_pct: 50, avg_likes: 4320 }],
+      };
+    }
+    if (/^\/api\/feed-works\/\d+\/track-growth$/.test(path)) {
+      return { ok: true, already_exists: false, watch_id: 901, message: "已转入「作品增长监控」" };
+    }
+    if (/^\/api\/feed-works\/\d+\/discoveries$/.test(path)) {
+      const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || 20));
+      const items = [{ id: 1, account_id: 1, account_label: "抖音采集号 A", capture_mode: "active", feed_channel: "recommend", position: 3, metrics: { like_count: 12800, comment_count: 342 }, discovered_at: iso(600) + "Z" }];
+      return { discoveries: items, page: 1, page_size: pageSize, total: items.length, pages: 1, has_prev: false, has_next: false };
+    }
+    if (/^\/api\/feed-works\/\d+\/media$/.test(path)) {
+      return { media_type: "video", cover_url: "", medias: [], source_url: "" };
     }
     if (/^\/api\/collections\/\d+\/contents$/.test(path)) {
       const pf = url.searchParams.get("platform") || "douyin";

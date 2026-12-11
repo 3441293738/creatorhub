@@ -257,6 +257,9 @@ async def lifespan(app: FastAPI):
         if recovered:
             log.warning("启动时检测到 %d 条上次中断的写/采集任务，已按安全边界标记待核对或待恢复", recovered)
         app_runtime.engine.start()
+        app_runtime.channels_proxy.set_feed_capture_callback(
+            app_runtime.engine.ingest_channels_passive_feed
+        )
 
         from app.engine.im_receiver import ImReceiverManager
         app_runtime.im_receiver = ImReceiverManager(app_runtime.browser)

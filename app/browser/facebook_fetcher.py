@@ -1484,3 +1484,91 @@ async def fetch_facebook_dm_history(
         return [], f"同步 Facebook Messenger 历史消息失败: {exc!r}"
     finally:
         await _close_facebook_page(mgr, identity, page)
+
+
+async def fetch_facebook_home_feed(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    feed_channel: str = "home",
+    max_results: int = 15,
+    max_scrolls: int = 3,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """在账号隔离浏览器中打开 Facebook 首页/Watch/Reels 拦截 Comet 推荐流（严禁裸 HTTP）。"""
+    import random
+
+    channel = str(feed_channel or "home").strip().lower()
+    target_url = (
+        "https://www.facebook.com/watch/"
+        if channel == "watch"
+        else ("https://www.facebook.com/reel/" if channel == "reels" else "https://www.facebook.com/")
+    )
+    limit = max(1, min(25, int(max_results or 15)))
+    rounds = max(1, min(4, int(max_scrolls or 3)))
+    ctx, page = await _open_facebook_page(mgr, identity)
+    items_by_id: Dict[str, Dict[str, Any]] = {}
+    scores_by_id: Dict[str, int] = {}
+
+    async def on_response(resp):
+        try:
+            if not any(h in str(resp.url or "") for h in GQL_ENDPOINT_HINTS) or resp.status >= 400:
+                return
+            txt = await resp.text()
+            for obj in parse_ndjson_payloads(txt):
+                for st in extract_graphql_posts(obj):
+                    if isinstance(st, dict) and (st.get("is_sponsored") or st.get("sponsored_data")):
+                        continue
+                    _merge_post_candidate(items_by_id, scores_by_id, st)
+        except Exception:
+            pass
+
+    page.on("response", on_response)
+    req_observer = _attach_gql_request_observer(page)
+    try:
+        await page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
+        await human_wait(page, 2800)
+        await dismiss_facebook_overlays(page)
+        health_err = await check_facebook_page_health(page)
+        if health_err:
+            return [], health_err
+
+        for obj in await _extract_inline_sjs_payloads(page, ("comet_sections", "permalink_url", '"Story"')):
+            for st in extract_graphql_posts(obj):
+                if isinstance(st, dict) and (st.get("is_sponsored") or st.get("sponsored_data")):
+                    continue
+                _merge_post_candidate(items_by_id, scores_by_id, st)
+
+        stagnant = 0
+        for _ in range(rounds):
+            if len(items_by_id) >= limit:
+                break
+            before = len(items_by_id)
+            try:
+                dom_rows = await page.evaluate(_DOM_EXTRACT_POSTS_JS)
+                for r in (dom_rows or []):
+                    _merge_post_candidate(items_by_id, scores_by_id, r)
+            except Exception:
+                pass
+            await _scroll_feed_down(page, distance=1200)
+            await human_wait(page, int(random.uniform(2800, 5200)))
+            health_err = await check_facebook_page_health(page)
+            if health_err:
+                return list(items_by_id.values())[:limit], health_err
+            if len(items_by_id) == before:
+                stagnant += 1
+                if stagnant >= 2:
+                    break
+            else:
+                stagnant = 0
+
+        rows = list(items_by_id.values())[:limit]
+        return rows, ("" if rows else "未拦截到 Facebook 首页推荐流")
+    except Exception as exc:
+        return list(items_by_id.values())[:limit], f"打开 Facebook 推荐流失败: {exc!r}"
+    finally:
+        _detach_gql_request_observer(page, req_observer)
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+        await _close_facebook_page(mgr, identity, page)

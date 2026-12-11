@@ -128,6 +128,8 @@ function syncPublishPlatformFields() {
 async function loadBiliPartitions(accountId) {
   const sel = $("pub-bili-tid");
   if (!sel || !accountId || PLATFORM !== "bilibili") return;
+  const matched = Array.isArray(ACCOUNTS) ? ACCOUNTS.find(a => Number(a.id) === Number(accountId)) : null;
+  if (matched && matched.platform && matched.platform !== "bilibili") return;
   const current = sel.value || "21";
   let data = BILI_PARTITION_CACHE.get(Number(accountId));
   if (!data) {

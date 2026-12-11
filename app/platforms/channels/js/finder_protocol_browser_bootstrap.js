@@ -142,6 +142,24 @@
       pc: { url: '/cgi-bin/micromsg-bin/pc_findergetfeedh5url', cmdid: 22299 },
       ilink: { url: '/cgi-bin/micromsg-bin/pc_findergetfeedh5url', cmdid: 22299 },
     },
+    FinderPcFlow: {
+      scope: 'finderProfile',
+      securityOnce: true,
+      pc: { url: '/cgi-bin/micromsg-bin/pc_finderpcflow', cmdid: 11597 },
+      ilink: { url: '/cgi-bin/micromsg-bin/ilink_finderpcflow', cmdid: 15308 },
+    },
+    FinderGetRecommend: {
+      scope: 'finderLive',
+      securityOnce: true,
+      pc: { url: '/cgi-bin/micromsg-bin/pc_findergetpcrecommend', cmdid: 6638 },
+      ilink: { url: '/cgi-bin/micromsg-bin/ilink_findergetpcrecommend', cmdid: 8623 },
+    },
+    FinderStream: {
+      scope: 'finderProfile',
+      securityOnce: true,
+      pc: { url: '/cgi-bin/micromsg-bin/pc_finderstream', cmdid: 8060 },
+      ilink: { url: '/cgi-bin/micromsg-bin/ilink_finderstream', cmdid: 22319 },
+    },
   });
 
   const getNativeBridgeKind = () => {
@@ -156,6 +174,8 @@
 
   const createNativeBridgeDriver = () => {
     let cachedH5AuthToken = '';
+    const cachedTokensByScope = new Map();
+    const securityCheckedApis = new Set();
 
     const invokeRaw = (bridgeKind, method, params, timeoutMs = 15000) =>
       new Promise((resolve) => {
@@ -183,30 +203,52 @@
         }
       });
 
-    const requestH5Auth = async () => {
+    const requestH5Auth = async (scope = 'finderLive') => {
       if (typeof globalThis.WeixinJSBridge?.invoke !== 'function') {
         return '';
       }
+      const reqScope = scope || 'finderLive';
       const res = await invokeRaw(
         'weixin',
         'finderH5Auth',
-        { h5Version: 3774873601, scope: 'finderLive' },
+        { h5Version: 3774873601, scope: reqScope },
         10000
       );
-      const tok = typeof res?.h5AuthToken === 'string' ? res.h5AuthToken : '';
+      let tok = typeof res?.h5AuthToken === 'string' ? res.h5AuthToken : '';
+      if (!tok && reqScope !== 'finderLive') {
+        const fallback = await invokeRaw(
+          'weixin',
+          'finderH5Auth',
+          { h5Version: 3774873601, scope: 'finderLive' },
+          10000
+        );
+        tok = typeof fallback?.h5AuthToken === 'string' ? fallback.h5AuthToken : '';
+      }
       if (tok) {
         cachedH5AuthToken = tok;
+        cachedTokensByScope.set(reqScope, tok);
       }
       return tok;
     };
 
-    const callOnce = async (bridgeKind, spec, snakeData, { token = '', includeScope = true } = {}) => {
+    const callOnce = async (
+      bridgeKind,
+      apiName,
+      spec,
+      snakeData,
+      { token = '', includeScope = true } = {}
+    ) => {
       const target = bridgeKind === 'ilink' ? spec.ilink || spec.pc : spec.pc;
+      let isSecurityCheck = false;
+      if (spec.securityOnce && !securityCheckedApis.has(apiName)) {
+        isSecurityCheck = true;
+        securityCheckedApis.add(apiName);
+      }
       const params = {
         req_json: JSON.stringify(snakeData),
         url: target.url,
         cgi_cmdid: target.cmdid,
-        is_security_check: false,
+        is_security_check: isSecurityCheck,
       };
       if (bridgeKind !== 'ilink') {
         params.h5AuthToken = token || '';
@@ -264,25 +306,27 @@
         };
       }
       const snakeData = toSnake(enriched);
+      const scope = spec.scope || 'finderLive';
+      const scopedTok = cachedTokensByScope.get(scope) || cachedH5AuthToken;
 
       // First attempt: standard PC CLIENT_AUTH (or cached h5AuthToken if already acquired).
-      let res = await callOnce(bridgeKind, spec, snakeData, {
-        token: cachedH5AuthToken,
-        includeScope: !cachedH5AuthToken,
+      let res = await callOnce(bridgeKind, apiName, spec, snakeData, {
+        token: scopedTok,
+        includeScope: !scopedTok,
       });
       if (res.errCode === 0 || bridgeKind === 'ilink') {
         return { errCode: res.errCode, errMsg: res.errMsg, data: res.data };
       }
 
       // Second attempt (WeChat 4.2+ general H5 WebView fallback): acquire h5AuthToken via finderH5Auth and retry.
-      const freshToken = await requestH5Auth();
+      const freshToken = await requestH5Auth(scope);
       if (freshToken) {
-        res = await callOnce(bridgeKind, spec, snakeData, {
+        res = await callOnce(bridgeKind, apiName, spec, snakeData, {
           token: freshToken,
           includeScope: false,
         });
         if (res.errCode !== 0) {
-          res = await callOnce(bridgeKind, spec, snakeData, {
+          res = await callOnce(bridgeKind, apiName, spec, snakeData, {
             token: freshToken,
             includeScope: true,
           });
@@ -297,6 +341,17 @@
       finderGetCommentDetail: (data) => callCgi('FinderGetCommentDetail', data),
       finderUserPage: (data) => callCgi('FinderUserPage', data),
       finderGetFeedH5Url: (data) => callCgi('FinderGetFeedH5Url', data),
+      finderPcFlow: (data = {}) =>
+        callCgi('FinderPcFlow', {
+          ...data,
+          finderBasereq: { exptFlag: 1, ...(data.finderBasereq || {}) },
+        }),
+      finderGetRecommend: (data = {}) =>
+        callCgi('FinderGetRecommend', {
+          ...data,
+          finderBasereq: { exptFlag: 1, ...(data.finderBasereq || {}) },
+        }),
+      finderStream: (data = {}) => callCgi('FinderStream', data),
       finderSearch: async (data) => {
         const primary = await callCgi('FinderSearch', data);
         const baseRet =
@@ -391,6 +446,9 @@
               'finderGetFeedH5Url',
               'finderInit',
               'finderLiveUserPage',
+              'finderPcFlow',
+              'finderGetRecommend',
+              'finderStream',
             ]) {
               if (typeof svc[methodName] === 'function' && !extraMethods[methodName]) {
                 extraMethods[methodName] = svc[methodName].bind(svc);
@@ -418,6 +476,9 @@
             'finderUserPage',
             'finderGetFeedH5Url',
             'finderInit',
+            'finderPcFlow',
+            'finderGetRecommend',
+            'finderStream',
           ]) {
             extraMethods[methodName] = nativeDriver[methodName];
           }
@@ -435,6 +496,9 @@
         'finderUserPage',
         'finderGetFeedH5Url',
         'finderInit',
+        'finderPcFlow',
+        'finderGetRecommend',
+        'finderStream',
       ]) {
         if (typeof feedService[methodName] === 'function') {
           extraMethods[methodName] = feedService[methodName].bind(feedService);
@@ -491,6 +555,9 @@
       'finderUserPage',
       'finderGetFeedH5Url',
       'finderInit',
+      'finderPcFlow',
+      'finderGetRecommend',
+      'finderStream',
     ]) {
       const bound = withNativeFallback(extraMethods[methodName], methodName);
       if (bound) {
@@ -498,9 +565,18 @@
       }
     }
 
+    const hasActiveRecommend = [
+      'finderPcFlow',
+      'finderGetRecommend',
+      'finderStream',
+    ].some((name) => typeof extraMethods[name] === 'function');
+
     const capabilities = ['finderGetCommentList'];
     for (const k of Object.keys(extraMethods)) capabilities.push(k);
     if (callSearch) capabilities.push('finderSearch');
+    if (hasActiveRecommend && !capabilities.includes('finderStream')) {
+      capabilities.push('finderStream');
+    }
 
     async function fetchCommentsPage({
       objectId,
@@ -641,6 +717,125 @@
       return await extraMethods.finderInit();
     }
 
+    async function fetchRecommendFeed({
+      lastBuffer = '',
+      sessionBuffer = '',
+      channel = 'recommend',
+      tabType = 4,
+      pullType = 0,
+      displayTabType = 0,
+    } = {}) {
+      if (!hasActiveRecommend) {
+        throw Error('channels_passive_only:Current WeChat Finder module does not export an active recommend stream method');
+      }
+      validCursor(lastBuffer, 'lastBuffer');
+      validCursor(sessionBuffer, 'sessionBuffer');
+
+      const extractBatch = (res) => {
+        const d = res && typeof res.data === 'object' ? res.data : res;
+        if (!d || typeof d !== 'object') return [];
+        const list = d.object || d.objectList || d.object_list || d.feeds || [];
+        return Array.isArray(list) ? list : [];
+      };
+      const isSuccess = (res) =>
+        Boolean(res && typeof res === 'object' && Number(res.errCode ?? 0) === 0);
+
+      const ch = String(channel || 'recommend').trim().toLowerCase();
+      const targetDisplayTab =
+        Number(displayTabType) ||
+        (ch === 'follow' ? 3 : ch === 'friend' ? 8 : Number(tabType) || 4);
+      const effectivePullType = lastBuffer ? 2 : Number(pullType || 0);
+
+      // Dedicated tabs (关注=3, 朋友=8) use official FinderStream directly.
+      if (ch === 'follow' || ch === 'friend' || targetDisplayTab === 3 || targetDisplayTab === 8) {
+        if (typeof extraMethods.finderStream !== 'function') {
+          throw Error('channels_passive_only:finderStream is unavailable for current WeChat build');
+        }
+        const res = await extraMethods.finderStream({
+          displayTabType: targetDisplayTab,
+          lastBuffer: lastBuffer || '',
+          pullType: effectivePullType,
+        });
+        return { ...(res || {}), _usedApi: 'FinderStream' };
+      }
+
+      // Main 首页推荐流: try official PC CGIs in priority order:
+      // 1) FinderPcFlow (pc_finderpcflow, cmdid 11597) — PC 首页「推荐」主信息流
+      // 2) FinderGetRecommend (pc_findergetpcrecommend, cmdid 6638) — PC 推荐网格/卡片流 (feedService 直接导出)
+      // 3) FinderStream (pc_finderstream, cmdid 8060, displayTabType=4) — 通用推荐流
+      const plan = [];
+      if (typeof extraMethods.finderPcFlow === 'function') {
+        plan.push({
+          api: 'FinderPcFlow',
+          fn: () =>
+            extraMethods.finderPcFlow({
+              finderBasereq: { exptFlag: 1 },
+              lastBuffer: lastBuffer || '',
+              scene: 1,
+              sessionBuffer: sessionBuffer || '',
+              longitude: 0,
+              latitude: 0,
+            }),
+        });
+      }
+      if (typeof extraMethods.finderGetRecommend === 'function') {
+        plan.push({
+          api: 'FinderGetRecommend',
+          fn: () =>
+            extraMethods.finderGetRecommend({
+              finderBasereq: { exptFlag: 1 },
+              lastBuffer: lastBuffer || '',
+              scene: 1,
+              sessionBuffer: sessionBuffer || '',
+              longitude: 0,
+              latitude: 0,
+            }),
+        });
+      }
+      if (typeof extraMethods.finderStream === 'function') {
+        plan.push({
+          api: 'FinderStream',
+          fn: () =>
+            extraMethods.finderStream({
+              displayTabType: targetDisplayTab,
+              lastBuffer: lastBuffer || '',
+              pullType: effectivePullType,
+            }),
+        });
+      }
+
+      const attempts = [];
+      let lastOk = null;
+      let lastErr = null;
+      for (const step of plan) {
+        try {
+          const res = await step.fn();
+          const batch = extractBatch(res);
+          const ok = isSuccess(res);
+          attempts.push({
+            api: step.api,
+            errCode: res?.errCode ?? null,
+            errMsg: String(res?.errMsg || ''),
+            count: batch.length,
+          });
+          if (ok && batch.length > 0) {
+            return { ...res, _usedApi: step.api, _attempts: attempts };
+          }
+          if (ok) {
+            lastOk = { ...res, _usedApi: step.api, _attempts: attempts };
+          } else {
+            lastErr = { ...(res || {}), _usedApi: step.api, _attempts: attempts };
+          }
+        } catch (err) {
+          const msg = String((err && err.message) || err || 'unknown');
+          attempts.push({ api: step.api, errCode: -1, errMsg: msg, count: 0 });
+          lastErr = { errCode: -1, errMsg: msg, data: {}, _usedApi: step.api, _attempts: attempts };
+        }
+      }
+      if (lastOk) return lastOk;
+      return lastErr || { errCode: -1, errMsg: 'No recommend feed CGI returned items', data: {}, _attempts: attempts };
+    }
+
     globalThis.__finderCommentsProtocol = {
       origin,
       fetchPage: fetchCommentsPage,
@@ -655,6 +850,7 @@
       search,
       fetchFeedShareUrl,
       initFinder,
+      fetchRecommendFeed,
     };
 
     return {

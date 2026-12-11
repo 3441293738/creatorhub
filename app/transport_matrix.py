@@ -122,6 +122,12 @@ TRANSPORT_SPECS: tuple[dict[str, Any], ...] = (
      "requires_channels_cdp": True,
      "auth_protocol": "finderGetCommentDetail + finder-preview API + WxIsaac64 128KiB XOR",
      "wire_protocol": "HTTPS JSON + encrypted MP4 stream"},
+    {"platform": "shipinhao", "operation": "home_feed", "label": "本机微信首页推荐流（被动旁路捕获优先）",
+     "setting": "channels_read_mode", "api": True, "browser": False,
+     "requires_channels_cdp": True,
+     "auth_protocol": "WeixinJSBridge 只读旁路观察 + Finder Stream 能力探测",
+     "wire_protocol": "Same-origin Loopback WS",
+     "note": "开启内置视频号代理后，在桌面微信刷首页推荐流即可零风控实时去重入库"},
     # Bilibili WBI / Cookie / Broadcast Protobuf + member.bilibili.com RPA.
     {"platform": "bilibili", "operation": "public_monitor", "label": "空间/搜索/评论/弹幕读取",
      "setting": "bilibili_read_mode", "api": True, "browser": True,

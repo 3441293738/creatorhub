@@ -20,7 +20,7 @@ from app.engine.collection import KeywordCollector
 from app.engine.dm_automation import XhsDmAutomation
 from app.engine.downloader import Downloader
 from app.engine.monitor_helpers import _AccountCheckBusy, _WRITE_SUBMIT_PREFIX, log
-from app.models import AccountActionTask, CommentTask, CommentWatch, ContentRecord, DanmakuWatch, DouyinAccount, KeywordCollectionContent, KeywordCollectionJob, MonitorTarget, PublishTask
+from app.models import AccountActionTask, CommentTask, CommentWatch, ContentRecord, DanmakuWatch, DouyinAccount, FeedWork, KeywordCollectionContent, KeywordCollectionJob, MonitorTarget, PublishTask
 from app.operations import record_account_operation
 from app.platforms.xhs import XhsApiError
 from app.profiles import account_requires_dedicated_proxy, pick_ephemeral_proxy, resolve_pool_proxy_row
@@ -33,6 +33,8 @@ from app.engine.comment_watches import CommentWatchMixin
 from app.engine.comment_watches_ext import CommentWatchPlatformsMixin
 from app.engine.danmaku_watches import DanmakuWatchMixin
 from app.engine.download_jobs import MediaDownloadMixin
+from app.engine.feed_downloads import FeedDownloadMixin
+from app.engine.feed_watches import FeedWatchMixin
 from app.engine.growth_watches import GrowthWatchMixin
 from app.engine.health_probes import HealthProbeMixin
 from app.engine.publish_jobs import PublishJobMixin
@@ -49,6 +51,8 @@ class MonitorEngine(
     NoteTargetScanMixin,
     DanmakuWatchMixin,
     GrowthWatchMixin,
+    FeedWatchMixin,
+    FeedDownloadMixin,
     CommentWatchMixin,
     WorkSyncMixin,
     CommentWatchPlatformsMixin,
@@ -251,6 +255,15 @@ class MonitorEngine(
                     col_rec.error = "服务重启时下载已中断，可在采集结果中重新下载"
                 s.add(col_rec)
                 recovered += 1
+            for fw in s.exec(
+                    select(FeedWork).where(
+                        FeedWork.download_status.in_(("pending", "downloading"))
+                    )).all():
+                fw.download_status = "skipped"
+                if not str(fw.download_error or "").strip():
+                    fw.download_error = "服务重启时下载已中断，可在推荐流结果中重新下载"
+                s.add(fw)
+                recovered += 1
             if recovered:
                 s.commit()
         return recovered
@@ -308,6 +321,17 @@ class MonitorEngine(
             await asyncio.gather(*col_dl_tasks, return_exceptions=True)
         if isinstance(col_dl_map, dict):
             col_dl_map.clear()
+        feed_dl_map = getattr(self, "_feed_download_tasks", None) or {}
+        feed_dl_tasks = [
+            t for t in set(feed_dl_map.values())
+            if not t.done() and t is not asyncio.current_task()
+        ]
+        for t in feed_dl_tasks:
+            t.cancel()
+        if feed_dl_tasks:
+            await asyncio.gather(*feed_dl_tasks, return_exceptions=True)
+        if isinstance(feed_dl_map, dict):
+            feed_dl_map.clear()
         await self.dm_automation.stop()
 
     def set_dm_event_sink(self, sink) -> None:
@@ -334,17 +358,20 @@ class MonitorEngine(
     async def _operation_guard(self, account_id, kind: OperationKind,
                                fallback_key: str = "", operation_target=None,
                                skip_busy: bool = False):
-        """Serialize by global limit, network exit, then account profile."""
+        """Serialize by account profile first, then global limit and network exit.
+
+        Acquiring the per-account Profile lock BEFORE `_active_sem` and `network_guard`
+        ensures that waiting on a single account with a manually-opened browser window
+        never holds the shared `"direct"` / proxy exit semaphore hostage for other accounts.
+        """
         account = operation_target or self._load_account(account_id)
         key = f"acc:{account_id}" if account_id else (fallback_key or "anon")
         lock = self.browser.lock_for(key)
         if skip_busy and lock.locked():
             raise _AccountCheckBusy()
-        async with self._active_sem:
-            async with self.risk.network_guard(account):
-                if skip_busy and lock.locked():
-                    raise _AccountCheckBusy()
-                async with lock:
+        async with lock:
+            async with self._active_sem:
+                async with self.risk.network_guard(account):
                     if account_id and self._load_account(account_id) is None:
                         raise AccountUnavailableError("绑定账号已删除，操作已停止")
                     yield account
@@ -708,6 +735,7 @@ class MonitorEngine(
                 await self._scan_comment_watches()
                 await self._scan_danmaku_watches()
                 await self._scan_growth_watches()
+                await self._scan_feed_tasks()
                 if maintenance_due:
                     await self._retry_failed()
                     await self._process_risk_recovery()

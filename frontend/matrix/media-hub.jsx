@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { Icon, SelectBox } from "../ui/primitives";
+import { Icon, SelectBox, RichPager } from "../ui/primitives";
 import { selectionMarker } from "../ui/motion";
 import {
   PLATFORMS,
@@ -123,6 +123,7 @@ export function MediaHubGallery({ ctx }) {
   const [sort, setSort] = useState("latest");
   const [layout, setLayout] = useState("grid"); // grid | table
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(24);
   const viewSegRef = useRef(null);
   const studioTabsRef = useRef(null);
   useLayoutEffect(() => selectionMarker(viewSegRef.current, "button.active"), []);
@@ -242,7 +243,7 @@ export function MediaHubGallery({ ctx }) {
         source_kind: sourceKind,
         sort,
         page: String(page),
-        page_size: "24",
+        page_size: String(pageSize),
       });
       if (mediaType) params.set("media_type", mediaType);
       if (localOnly) params.set("local_only", "true");
@@ -256,7 +257,7 @@ export function MediaHubGallery({ ctx }) {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [effectivePf, sourceKind, mediaType, localOnly, transcriptOnly, minLikes, query, sort, page]);
+  }, [effectivePf, sourceKind, mediaType, localOnly, transcriptOnly, minLikes, query, sort, page, pageSize]);
 
   useEffect(() => {
     if (ctx.tab === "media-hub") loadList();
@@ -1504,17 +1505,20 @@ export function MediaHubGallery({ ctx }) {
         )}
 
         {/* Pagination */}
-        {data.pages > 1 && (
-          <div className="mx-pager">
-            <button type="button" className="ghost sm" disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))}>
-              <Icon name="prev" />上一页
-            </button>
-            <span className="mut">第 {data.page} / {data.pages} 页 · 共 {fmtCount(data.total)} 条</span>
-            <button type="button" className="ghost sm" disabled={page >= data.pages} onClick={() => setPage(p => Math.min(data.pages, p + 1))}>
-              下一页<Icon name="next" />
-            </button>
-          </div>
-        )}
+        <RichPager
+          page={data.page || page}
+          pages={data.pages || 1}
+          total={data.total || 0}
+          pageSize={data.page_size || pageSize}
+          pageSizes={[12, 24, 48, 96]}
+          unitLabel="条素材"
+          ariaLabel="汇总预览库分页"
+          onPage={setPage}
+          onPageSize={nextSize => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+        />
       </div>
 
       {/* Wide Two-Column Studio Workbench Modal */}

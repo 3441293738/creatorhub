@@ -1735,3 +1735,112 @@ def build_growth_overview_report(
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()
+
+
+
+def build_feed_works_report(
+    works: Sequence[Any],
+    discoveries: Sequence[Any],
+    *,
+    platform_labels: Mapping[str, str] | None = None,
+) -> bytes:
+    """导出多平台首页个性化推荐流结果（Sheet1 去重作品列表 + Sheet2 分账号发现记录）。"""
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    pf_map = dict(platform_labels or {
+        "douyin": "抖音", "xhs": "小红书", "rednote": "海外小红书",
+        "kuaishou": "快手", "shipinhao": "视频号", "tiktok": "TikTok",
+        "bilibili": "哔哩哔哩", "instagram": "Instagram", "twitter": "Twitter / X",
+        "facebook": "Facebook", "youtube": "YouTube",
+    })
+    work_title_map = {
+        int(_value(w, "id") or 0): _text(_value(w, "desc")) or _text(_value(w, "item_id"))
+        for w in works
+    }
+    work_item_map = {
+        int(_value(w, "id") or 0): _text(_value(w, "item_id"))
+        for w in works
+    }
+    dl_labels = {
+        "skipped": "仅采元数据",
+        "pending": "等待下载",
+        "downloading": "下载中",
+        "done": "已下载",
+        "failed": "下载失败",
+    }
+
+    _write_table(
+        workbook,
+        "推荐作品去重列表",
+        (
+            "平台", "作品ID", "标题/正文", "作者", "类型", "发布时间",
+            "点赞", "评论", "收藏", "分享", "播放",
+            "发现次数", "发现账号数", "首次采集时间", "最近采集时间", "下载状态", "作品链接",
+        ),
+        (
+            (
+                pf_map.get(_text(_value(w, "platform")), _text(_value(w, "platform"))),
+                _text(_value(w, "item_id")),
+                _text(_value(w, "desc")),
+                _text(_value(w, "author_name")),
+                "图集" if _text(_value(w, "media_type")) == "images" else ("纯文本" if _text(_value(w, "media_type")) == "text" else "视频"),
+                datetime.fromtimestamp(int(_value(w, "publish_time") or 0)) if int(_value(w, "publish_time") or 0) > 0 else "",
+                _value(w, "like_count"),
+                _value(w, "comment_count"),
+                _value(w, "collect_count"),
+                _value(w, "share_count"),
+                _value(w, "play_count"),
+                int(_value(w, "discovery_count") or 1),
+                int(_value(w, "distinct_account_count") or 1),
+                _utc_to_local_dt(_value(w, "first_seen_at")),
+                _utc_to_local_dt(_value(w, "last_seen_at")),
+                dl_labels.get(_text(_value(w, "download_status")), _text(_value(w, "download_status"))),
+                _text(_value(w, "source_url")),
+            )
+            for w in works
+        ),
+        widths=(12, 22, 42, 18, 8, 20, 12, 12, 12, 12, 14, 10, 12, 20, 20, 12, 44),
+        date_columns={6, 14, 15},
+        number_columns={7, 8, 9, 10, 11, 12, 13},
+        number_formats={
+            7: "#,##0", 8: "#,##0", 9: "#,##0", 10: "#,##0", 11: "#,##0",
+            12: "#,##0", 13: "#,##0",
+        },
+        tab_color="16A34A",
+        freeze_panes="D2",
+        row_height=26,
+    )
+
+    _write_table(
+        workbook,
+        "分账号发现记录",
+        (
+            "发现时间", "平台", "发现账号", "捕获方式", "频道", "推荐顺位",
+            "作品ID", "作品标题", "当时互动快照",
+        ),
+        (
+            (
+                _utc_to_local_dt(_value(d, "discovered_at")),
+                pf_map.get(_text(_value(d, "platform")), _text(_value(d, "platform"))),
+                _text(_value(d, "account_label")) or (f"账号 #{_value(d, 'account_id')}" if _value(d, "account_id") else "本机微信通道"),
+                "被动旁路" if _text(_value(d, "capture_mode")) == "passive" else "主动采集",
+                _text(_value(d, "feed_channel")) or "recommend",
+                int(_value(d, "position") or 0),
+                work_item_map.get(int(_value(d, "work_id") or 0), ""),
+                work_title_map.get(int(_value(d, "work_id") or 0), ""),
+                _text(_value(d, "metrics_snapshot_json")),
+            )
+            for d in discoveries
+        ),
+        widths=(20, 12, 20, 12, 12, 10, 22, 40, 36),
+        date_columns={1},
+        number_columns={6},
+        number_formats={6: "#,##0"},
+        tab_color="2563EB",
+        freeze_panes="D2",
+        row_height=24,
+    )
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()

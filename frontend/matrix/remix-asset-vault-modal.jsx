@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { Icon, SelectBox } from "../ui/primitives";
+import { Icon, SelectBox, RichPager, paginateSlice } from "../ui/primitives";
 import { matrixApi, matrixToast } from "./constants";
 
 const KIND_TABS = [
@@ -40,6 +40,8 @@ export function RemixAssetVaultModal({
   const [loading, setLoading] = useState(false);
   const [kindFilter, setKindFilter] = useState("");
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(12);
 
   // 新建 / 编辑表单状态
   const [editorOpen, setEditorOpen] = useState(false);
@@ -521,7 +523,7 @@ export function RemixAssetVaultModal({
                     key={t.id || "all"}
                     type="button"
                     className={kindFilter === t.id ? "active" : ""}
-                    onClick={() => setKindFilter(t.id)}
+                    onClick={() => { setKindFilter(t.id); setPage(1); }}
                   >
                     {t.label}
                   </button>
@@ -530,29 +532,33 @@ export function RemixAssetVaultModal({
               <input
                 className="rx-vault-search"
                 value={query}
-                onChange={e => setQuery(e.target.value)}
+                onChange={e => { setQuery(e.target.value); setPage(1); }}
                 placeholder="搜名称或外貌/场景词…"
               />
             </div>
 
-            <div className="rx-vault-grid">
-              {loading ? (
-                <div className="rx-vault-empty-state">正在加载资产库…</div>
-              ) : filteredItems.length === 0 ? (
-                <div className="rx-vault-empty-state">
-                  <Icon name="sparkles" />
-                  <b>还没有保存的角色 / 产品 / 场景资产</b>
-                  <p>
-                    先建好固定主角定妆图、商品主体图或场景环境图（支持本地上传或 AI 直接生图），
-                    再挂成画布节点复用到全片每一个镜头，跨镜切景别也不变样。
-                  </p>
-                  <button type="button" className="sm" onClick={startCreate}>
-                    <Icon name="plus" />
-                    <span>创建第一个资产</span>
-                  </button>
-                </div>
-              ) : (
-                filteredItems.map(asset => (
+            {(() => {
+              const pagedAssets = paginateSlice(filteredItems, page, pageSize);
+              return (
+                <>
+                  <div className="rx-vault-grid">
+                    {loading ? (
+                      <div className="rx-vault-empty-state">正在加载资产库…</div>
+                    ) : filteredItems.length === 0 ? (
+                      <div className="rx-vault-empty-state">
+                        <Icon name="sparkles" />
+                        <b>还没有保存的角色 / 产品 / 场景资产</b>
+                        <p>
+                          先建好固定主角定妆图、商品主体图或场景环境图（支持本地上传或 AI 直接生图），
+                          再挂成画布节点复用到全片每一个镜头，跨镜切景别也不变样。
+                        </p>
+                        <button type="button" className="sm" onClick={startCreate}>
+                          <Icon name="plus" />
+                          <span>创建第一个资产</span>
+                        </button>
+                      </div>
+                    ) : (
+                      pagedAssets.items.map(asset => (
                   <div key={asset.id} className="rx-vault-card">
                     <div className="rx-vault-card-thumb">
                       {asset.preview_url ? (
@@ -631,7 +637,27 @@ export function RemixAssetVaultModal({
                   </div>
                 ))
               )}
-            </div>
+                  </div>
+                  {!loading && filteredItems.length > 0 && (
+                    <RichPager
+                      compact
+                      page={pagedAssets.page}
+                      pages={pagedAssets.pages}
+                      total={pagedAssets.total}
+                      pageSize={pagedAssets.pageSize}
+                      pageSizes={[8, 12, 24, 48]}
+                      unitLabel="个资产"
+                      ariaLabel="资产库分页"
+                      onPage={setPage}
+                      onPageSize={nextSize => {
+                        setPageSize(nextSize);
+                        setPage(1);
+                      }}
+                    />
+                  )}
+                </>
+              );
+            })()}
           </div>
         )}
       </div>

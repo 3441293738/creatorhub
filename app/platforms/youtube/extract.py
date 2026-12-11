@@ -244,6 +244,19 @@ def parse_youtube_timestamp(val: Any) -> int:
         return max(0, int(dt.timestamp()))
     except Exception:
         pass
+    # 中文绝对日期如 "2026年12月5日" / "首播日期：2026年12月5日"（必须在相对时间之前解析，否则 "2026年" 会命中相对时间）
+    m_cn = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", s)
+    if m_cn:
+        try:
+            dt = datetime(
+                int(m_cn.group(1)),
+                int(m_cn.group(2)),
+                int(m_cn.group(3)),
+                tzinfo=timezone.utc,
+            )
+            return max(0, int(dt.timestamp()))
+        except ValueError:
+            pass
     # 英文日期如 "Nov 15, 2025" / "Premiered Nov 15, 2025"
     m_date = re.search(r"([A-Z][a-z]{2,8}\s+\d{1,2},\s+\d{4})", s)
     if m_date:
@@ -396,6 +409,14 @@ def _normalize_video_renderer(node: Mapping[str, Any], *, default_author: str = 
             canon = str(be.get("canonicalBaseUrl") or "").strip()
             if canon and not channel_handle:
                 channel_handle = clean_youtube_handle(f"{YOUTUBE_BASE}{canon}")
+            if not author_name:
+                av_a11y = str(dec_av.get("a11yLabel") or "").strip()
+                m_ch = (
+                    re.search(r"[「『](.+?)[」』]", av_a11y)
+                    or re.search(r"(?:Go to channel|前往頻道|去频道)\s+(.+)$", av_a11y, re.I)
+                )
+                if m_ch:
+                    author_name = m_ch.group(1).strip()
 
         rows = ((lmeta.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows") or []
         for row_idx, row in enumerate(rows):
@@ -410,7 +431,7 @@ def _normalize_video_renderer(node: Mapping[str, Any], *, default_author: str = 
                 combo = f"{acc_lbl} {txt}".lower()
                 if not (txt or acc_lbl):
                     continue
-                if icon_name == "PLAY_ARROW_OUTLINED" or any(k in combo for k in ("view", "观看", "觀看", "次播放")):
+                if icon_name == "PLAY_ARROW_OUTLINED" or any(k in combo for k in ("view", "观看", "觀看", "收看", "次播放")):
                     views = max(views, _to_int(txt or acc_lbl))
                     continue
                 ts_cand = parse_youtube_timestamp(acc_lbl or txt) or parse_youtube_timestamp(txt)
@@ -418,7 +439,7 @@ def _normalize_video_renderer(node: Mapping[str, Any], *, default_author: str = 
                     create_time = ts_cand
                     published_txt = acc_lbl or txt
                     continue
-                if row_idx == 0 and len(rows) > 1 and not author_name and txt:
+                if row_idx == 0 and not author_name and txt:
                     author_name = txt
 
         nav_url = str(((on_tap.get("commandMetadata") or {}).get("webCommandMetadata") or {}).get("url") or "")
@@ -763,7 +784,9 @@ def extract_video_detail(
 
     like_count = 0
     comment_count = 0
+    has_comment_section = False
     avatar = ""
+    is_live = bool(vd.get("isLive"))
 
     # 从 initial_data 提取精确点赞数、评论数、作者头像与 handle
     if isinstance(initial_data, Mapping):
@@ -791,11 +814,13 @@ def extract_video_detail(
                 lbr = (sl.get("likeButton") or {}).get("toggleButtonRenderer") or {}
                 like_count = max(like_count, _to_int(_text_of(lbr.get("defaultText")) or ((lbr.get("accessibilityData") or {}).get("accessibilityData") or {}).get("label")))
             if "commentsEntryPointHeaderRenderer" in cur and isinstance(cur["commentsEntryPointHeaderRenderer"], Mapping):
+                has_comment_section = True
                 ce = cur["commentsEntryPointHeaderRenderer"]
                 comment_count = max(comment_count, _to_int(_text_of(ce.get("commentCount"))))
             if cur.get("panelIdentifier") == "engagement-panel-comments-section":
                 hdr = ((cur.get("header") or {}).get("engagementPanelTitleHeaderRenderer")) or {}
                 if isinstance(hdr, Mapping):
+                    has_comment_section = True
                     comment_count = max(comment_count, _to_int(_text_of(hdr.get("contextualInfo"))))
             for v in cur.values():
                 if isinstance(v, (Mapping, list)):
@@ -841,10 +866,125 @@ def extract_video_detail(
         "channel_handle": channel_handle,
         "avatar": avatar,
         "is_short": is_short,
+        "is_live": is_live,
+        "has_comment_section": has_comment_section,
         "source_url": canon_url,
         "direct_formats": media_urls,
         "keywords": list(vd.get("keywords") or []) if isinstance(vd.get("keywords"), list) else [],
     }, comments_token
+
+
+def extract_next_video_stats(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """从单次 `/youtubei/v1/next` 响应提取点赞数、评论数、精确播放量、作者名、头像与发布时间。"""
+    if not isinstance(payload, Mapping):
+        return {}
+    like_count = 0
+    comment_count = 0
+    play_count = 0
+    author_name = ""
+    channel_id = ""
+    channel_handle = ""
+    avatar = ""
+    title = ""
+    publish_time = 0
+    has_like_widget = False
+    has_comment_widget = False
+
+    stack: List[Any] = [payload]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, list):
+            stack.extend(cur)
+            continue
+        if not isinstance(cur, Mapping):
+            continue
+
+        if "videoPrimaryInfoRenderer" in cur and isinstance(cur["videoPrimaryInfoRenderer"], Mapping):
+            vpi = cur["videoPrimaryInfoRenderer"]
+            title = title or _text_of(vpi.get("title"))
+            vc = (vpi.get("viewCount") or {}).get("videoViewCountRenderer") or {}
+            if isinstance(vc, Mapping):
+                play_count = max(
+                    play_count,
+                    _to_int(vc.get("originalViewCount")),
+                    _to_int(_text_of(vc.get("viewCount"))),
+                    _to_int(_text_of(vc.get("shortViewCount"))),
+                )
+            dt_txt = _text_of(vpi.get("dateText"))
+            if dt_txt and not publish_time:
+                publish_time = parse_youtube_timestamp(dt_txt)
+
+        if "videoOwnerRenderer" in cur and isinstance(cur["videoOwnerRenderer"], Mapping):
+            vor = cur["videoOwnerRenderer"]
+            author_name = author_name or _text_of(vor.get("title"))
+            avatar = avatar or _pick_thumbnail(vor.get("thumbnail"))
+            be = ((vor.get("navigationEndpoint") or {}).get("browseEndpoint")) or {}
+            if not channel_id and be.get("browseId"):
+                channel_id = str(be["browseId"]).strip()
+            canon = str(be.get("canonicalBaseUrl") or "").strip()
+            if canon and not channel_handle:
+                channel_handle = clean_youtube_handle(f"{YOUTUBE_BASE}{canon}")
+
+        if "likeButtonViewModel" in cur and isinstance(cur["likeButtonViewModel"], Mapping):
+            has_like_widget = True
+            lb = cur["likeButtonViewModel"]
+            toggled = ((lb.get("toggleButtonViewModel") or {}).get("toggleButtonViewModel") or {})
+            def_btn = ((toggled.get("defaultButtonViewModel") or {}).get("buttonViewModel") or {})
+            like_count = max(like_count, _to_int(def_btn.get("title") or def_btn.get("accessibilityText")))
+
+        if "segmentedLikeDislikeButtonRenderer" in cur and isinstance(cur["segmentedLikeDislikeButtonRenderer"], Mapping):
+            has_like_widget = True
+            sl = cur["segmentedLikeDislikeButtonRenderer"]
+            lbr = (sl.get("likeButton") or {}).get("toggleButtonRenderer") or {}
+            like_count = max(
+                like_count,
+                _to_int(
+                    _text_of(lbr.get("defaultText"))
+                    or ((lbr.get("accessibilityData") or {}).get("accessibilityData") or {}).get("label")
+                ),
+            )
+
+        if "commentsEntryPointHeaderRenderer" in cur and isinstance(cur["commentsEntryPointHeaderRenderer"], Mapping):
+            has_comment_widget = True
+            ce = cur["commentsEntryPointHeaderRenderer"]
+            comment_count = max(comment_count, _to_int(_text_of(ce.get("commentCount"))))
+
+        if cur.get("panelIdentifier") == "engagement-panel-comments-section":
+            hdr = ((cur.get("header") or {}).get("engagementPanelTitleHeaderRenderer")) or {}
+            if isinstance(hdr, Mapping):
+                has_comment_widget = True
+                comment_count = max(comment_count, _to_int(_text_of(hdr.get("contextualInfo"))))
+
+        if "factoidRenderer" in cur and isinstance(cur["factoidRenderer"], Mapping):
+            fr = cur["factoidRenderer"]
+            lbl = f"{_text_of(fr.get('label'))} {str(fr.get('accessibilityText') or '')}".lower()
+            val_txt = _text_of(fr.get("value")) or str(fr.get("accessibilityText") or "")
+            if any(k in lbl for k in ("like", "喜歡", "喜欢", "赞", "讚")):
+                has_like_widget = True
+                like_count = max(like_count, _to_int(val_txt))
+            elif any(k in lbl for k in ("view", "观看", "觀看", "收看")):
+                play_count = max(play_count, _to_int(val_txt))
+            elif not publish_time:
+                ts_cand = parse_youtube_timestamp(fr.get("accessibilityText") or "")
+                if ts_cand > 0:
+                    publish_time = ts_cand
+
+        for v in cur.values():
+            if isinstance(v, (Mapping, list)):
+                stack.append(v)
+
+    return {
+        "title": title,
+        "play_count": play_count,
+        "like_count": like_count if (has_like_widget or like_count > 0) else None,
+        "comment_count": comment_count if (has_comment_widget or comment_count > 0) else None,
+        "author_name": author_name,
+        "channel_id": channel_id,
+        "channel_handle": channel_handle,
+        "avatar": avatar,
+        "publish_time": publish_time,
+        "_stats_enriched": bool(has_like_widget or has_comment_widget or play_count > 0 or author_name),
+    }
 
 
 def extract_comments(payload: Mapping[str, Any], *, video_id: str = "") -> Tuple[List[Dict[str, Any]], str]:

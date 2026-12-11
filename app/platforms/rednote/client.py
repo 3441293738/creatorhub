@@ -616,6 +616,32 @@ class RednoteApiClient:
             creator_origin=True,
         )
 
+    async def homefeed(
+        self,
+        *,
+        cursor_score: str = "",
+        category: str = "homefeed_recommend",
+        num: int = 20,
+        refresh_type: int = 1,
+        note_index: int = 0,
+    ) -> dict:
+        """读取海外小红书(rednote.com)发现页个性化推荐流（严守海外域名边界）。"""
+        data = {
+            "cursor_score": str(cursor_score or ""),
+            "num": max(10, min(35, int(num or 20))),
+            "refresh_type": int(refresh_type or 1),
+            "note_index": max(0, int(note_index or 0)),
+            "unread_begin_note_id": "",
+            "unread_end_note_id": "",
+            "unread_note_count": 0,
+            "category": str(category or "homefeed_recommend"),
+            "search_key": "",
+            "need_num": max(10, min(35, int(num or 20))),
+            "image_formats": ["jpg", "webp", "avif"],
+            "need_filter_image": False,
+        }
+        return await self._post("/api/sns/web/v1/homefeed", data)
+
 
 __all__ = [
     "RednoteApiClient",

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Optional, Tuple
 import asyncio
 import logging
+import tempfile
 
 from app.browser import (
     fetch_account_works,
@@ -19,6 +20,7 @@ from app.browser import (
     fetch_douyin_account_works_api,
     fetch_facebook_post_detail,
     fetch_ig_posts,
+    fetch_ks_video_detail,
     fetch_ks_videos,
     fetch_rednote_note_detail,
     fetch_rednote_notes,
@@ -334,7 +336,7 @@ def _sample_from_channels_raw(obj: dict, *, source: str = "", is_own_creator: bo
             "collect_count": collect_raw,
             "share_count": share_raw,
         },
-        work_status=str(_first_non_null(obj, "statusText", "auditStatus") or ""),
+        work_status=str(_first_non_null(obj, "statusText", "auditStatus", "state_desc") or ""),
         source=source,
     )
 
@@ -404,7 +406,7 @@ def _sample_from_bili_raw(raw: dict, *, source: str = "", from_space_list: bool 
             "collect_count": collect_raw,
             "share_count": share_raw,
         },
-        work_status=str(_first_non_null(obj, "statusText", "auditStatus") or ""),
+        work_status=str(_first_non_null(raw, "statusText", "auditStatus", "state_desc") or ""),
         source=source,
     )
 
@@ -431,13 +433,21 @@ async def _inspect_via_share_downloader(
         except Exception:
             cookie_file = ""
     try:
-        sd = ShareDownloader(timeout_seconds=max(15, int(timeout or 30)))
-        meta = await sd.inspect(
+        sd = ShareDownloader(
+            Path(tempfile.gettempdir()) / "creatorhub_growth_inspect",
+            user_agent=eff_ua,
+            timeout=float(max(15, int(timeout or 30))),
+        )
+        raw_res = await sd.inspect(
             url,
             cookie_file=cookie_file,
             proxy=eff_proxy,
-            user_agent=eff_ua,
         )
+        meta = raw_res.get("metadata") if isinstance(raw_res, dict) and isinstance(raw_res.get("metadata"), dict) else raw_res
+        if isinstance(meta, dict) and not meta.get("id") and isinstance(meta.get("entries"), list) and meta["entries"]:
+            first_entry = meta["entries"][0]
+            if isinstance(first_entry, dict):
+                meta = first_entry
         if not isinstance(meta, dict) or not meta:
             return None, "empty_metadata"
         iid = str(meta.get("id") or "").strip()
@@ -803,7 +813,10 @@ async def _fetch_growth_samples_core(
                     prof, perr = await tcli.fetch_self_profile()
                     if not perr and prof:
                         target_u = str(prof.get("unique_id") or prof.get("uid") or "")
-                raw_tweets, err = await tcli.fetch_user_tweets(target_u, max_pages=max_pages) if target_u else ([], "missing_uid")
+                raw_tweets, _tw_user, err = (
+                    await tcli.fetch_user_tweets(target_u, max_pages=max_pages)
+                    if target_u else ([], {}, "missing_uid")
+                )
             works = [w for w in (parse_twitter_creator_work(it) for it in (raw_tweets or [])) if w]
             source = "api"
 
@@ -976,8 +989,8 @@ async def _fetch_growth_samples_core(
                 raw_items = list(tk_res.items or [])
                 err = "" if raw_items or tk_res.category == "empty_valid" else (tk_res.error or "")
             if not raw_items and engine.browser is not None and identity is not None:
-                raw_items, _, err = await fetch_tiktok_profile_works(
-                    engine.browser, identity, target_ref, set(), max_scrolls=max_pages, block_media=block_media
+                raw_items, err = await fetch_tiktok_profile_works(
+                    engine.browser, identity, target_ref, known_ids=set(), max_scrolls=max_pages, block_media=block_media
                 )
                 source = "browser"
             if err and not raw_items:
@@ -1026,7 +1039,7 @@ async def _fetch_growth_samples_core(
         if platform == "twitter":
             tcli = TwitterClient(state or raw_cookie, ua, proxy=proxy, timeout=timeout)
             async with tcli.session_scope():
-                raw_tweets, err = await tcli.fetch_user_tweets(target_ref, max_pages=max_pages)
+                raw_tweets, _tw_user, err = await tcli.fetch_user_tweets(target_ref, max_pages=max_pages)
             if err and not raw_tweets:
                 return [], "api", err
             works = [w for w in (parse_twitter_creator_work(it) for it in (raw_tweets or [])) if w]
@@ -1161,7 +1174,14 @@ async def _fetch_growth_samples_core(
                 raw_metrics={
                     "play_count": raw_detail.get("play_count") if raw_detail.get("play_count") is not None else raw_detail.get("view_count"),
                     "like_count": raw_detail.get("like_count"),
-                    "comment_count": raw_detail.get("comment_count"),
+                    "comment_count": (
+                        None
+                        if (
+                            (raw_detail.get("is_live") or raw_detail.get("has_comment_section") is False)
+                            and not (raw_detail.get("comment_count") or 0)
+                        )
+                        else raw_detail.get("comment_count")
+                    ),
                     "collect_count": None,
                     "share_count": None,
                 },
@@ -1184,7 +1204,7 @@ async def _fetch_growth_samples_core(
         async with tcli.session_scope():
             raw_node, err = await tcli.fetch_tweet_detail(target_url or item_id)
             if not raw_node:
-                raw_node, err2 = await tcli.fetch_tweet_syndication(target_url or item_id)
+                _syn_aw, raw_node, err2 = await tcli.fetch_tweet_syndication(target_url or item_id)
                 err = err2 or err
         if not raw_node and engine.browser is not None and identity is not None:
             raw_node, err = await fetch_twitter_tweet_detail(engine.browser, identity, target_url or item_id)
@@ -1359,6 +1379,21 @@ async def _fetch_growth_samples_core(
 
     if platform == "kuaishou":
         url_for_inspect = target_url or f"https://www.kuaishou.com/short-video/{item_id}"
+        ks_err = ""
+        if engine.browser is not None and identity is not None:
+            raw_ks, ks_err = await fetch_ks_video_detail(
+                engine.browser,
+                identity,
+                item_id,
+                source_url=url_for_inspect,
+                block_media=block_media,
+            )
+            if isinstance(raw_ks, dict):
+                sample = _sample_from_ks_raw(raw_ks, source="browser")
+                if sample:
+                    if item_id:
+                        sample.item_id = item_id
+                    return [sample], "browser", ""
         sample, err = await _inspect_via_share_downloader(
             url_for_inspect, platform="kuaishou",
             account_id=(account.id if account else None),
@@ -1368,6 +1403,6 @@ async def _fetch_growth_samples_core(
             if item_id:
                 sample.item_id = item_id
             return [sample], "share_inspect", ""
-        return [], "share_inspect", err or "无法获取快手单作品数据"
+        return [], "browser" if ks_err else "share_inspect", ks_err or err or "无法获取快手单作品数据"
 
     return [], "", f"暂不支持平台 {platform} 的单作品采集"

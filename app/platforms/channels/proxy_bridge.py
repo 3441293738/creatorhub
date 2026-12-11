@@ -83,6 +83,7 @@ ALLOWED_BRIDGE_METHODS = frozenset(
         "search",
         "fetchFeedShareUrl",
         "initFinder",
+        "fetchRecommendFeed",
     }
 )
 _HOP_BY_HOP_HEADERS = frozenset(
@@ -375,7 +376,15 @@ class ChannelsProxyManager:
         self._wechat_preexisting: bool = False
         self._cached_finder_module_url: str = ""
         self._cached_finder_module_at: float = 0.0
+        self._feed_capture_callback: Any = None
+        self._passive_feed_batches: int = 0
+        self._passive_feed_items: int = 0
+        self._last_passive_feed_at: float = 0.0
         self._lock = asyncio.Lock()
+
+    def set_feed_capture_callback(self, callback: Any) -> None:
+        """注册桌面微信视频号推荐流被动旁路捕获回调（零主动发包）。"""
+        self._feed_capture_callback = callback
 
     def _ws_token_path(self) -> Path:
         return (self._data_dir / _WS_TOKEN_FILENAME).resolve()
@@ -540,12 +549,24 @@ class ChannelsProxyManager:
             and not ready_pages
         )
 
+        active_port = int(self._bound_port or self._proxy_port or 2023)
+        expected_proxy = f"127.0.0.1:{active_port}"
+        cur_sys_server = str(sys_proxy.get("proxy_server") or "").strip().lower()
+        system_proxy_overridden = bool(
+            self.running
+            and self._system_proxy_managed
+            and sys_proxy.get("supported")
+            and (not sys_proxy.get("proxy_enable") or expected_proxy.lower() not in cur_sys_server)
+        )
+
         return {
             "running": self.running,
             "state": state,
             "listen_host": "127.0.0.1",
-            "proxy_port": int(self._bound_port or self._proxy_port),
+            "proxy_port": active_port,
             "system_proxy_managed": self._system_proxy_managed,
+            "system_proxy_overridden": system_proxy_overridden,
+            "expected_proxy_server": expected_proxy,
             "system_proxy": sys_proxy,
             "upstream_proxy": dict(self._upstream_proxy),
             "ca": ca_status,
@@ -562,6 +583,9 @@ class ChannelsProxyManager:
             "liteapp_detected": self._liteapp_detected,
             "wechat_running": wechat_running,
             "wechat_needs_restart": wechat_needs_restart,
+            "passive_feed_batches": self._passive_feed_batches,
+            "passive_feed_items": self._passive_feed_items,
+            "last_passive_feed_at": self._last_passive_feed_at,
             "bridge_entry_url": DEFAULT_BRIDGE_ENTRY_URL,
             "alt_bridge_entry_url": ALT_BRIDGE_ENTRY_URL,
             "started_at": self._started_at,
@@ -585,8 +609,20 @@ class ChannelsProxyManager:
 
             if self.running:
                 if port == self._proxy_port or (port != 0 and port == self._bound_port):
-                    if enable_system_proxy_flag and not self._system_proxy_managed:
-                        active_port = int(self._bound_port or self._proxy_port)
+                    active_port = int(self._bound_port or self._proxy_port)
+                    cur_sys = get_system_proxy_state(data_dir=self._data_dir, backend=self._proxy_backend)
+                    expected = f"127.0.0.1:{active_port}".lower()
+                    cur_overridden = bool(
+                        cur_sys.get("supported")
+                        and (not cur_sys.get("proxy_enable") or expected not in str(cur_sys.get("proxy_server") or "").lower())
+                    )
+                    if enable_system_proxy_flag and (not self._system_proxy_managed or cur_overridden):
+                        if cur_overridden:
+                            restore_system_proxy(
+                                data_dir=self._data_dir,
+                                expected_port=active_port,
+                                backend=self._proxy_backend,
+                            )
                         self._upstream_proxy = await asyncio.to_thread(
                             resolve_upstream_proxy,
                             data_dir=self._data_dir,
@@ -980,6 +1016,28 @@ class ChannelsProxyManager:
                     if pid:
                         self._pages.pop(pid, None)
                     break
+                elif msg_type == "feed_captured":
+                    raw_items = msg.get("items")
+                    if isinstance(raw_items, list) and raw_items:
+                        clean_items = [it for it in raw_items if isinstance(it, dict)][:40]
+                        if clean_items:
+                            self._passive_feed_batches += 1
+                            self._passive_feed_items += len(clean_items)
+                            self._last_passive_feed_at = time.time()
+                            cb = self._feed_capture_callback
+                            if callable(cb):
+                                try:
+                                    res = cb(
+                                        clean_items,
+                                        api_url=str(msg.get("apiUrl") or ""),
+                                        page_url=_sanitize_page_url(str(msg.get("url") or "")),
+                                    )
+                                    if asyncio.iscoroutine(res):
+                                        bg_task = asyncio.create_task(res)
+                                        self._client_tasks.add(bg_task)
+                                        bg_task.add_done_callback(self._on_client_task_done)
+                                except Exception as exc:
+                                    logger.warning("Channels passive feed callback error: %s", exc)
                 elif msg_type == "result":
                     req_id = str(msg.get("id") or "")
                     fut = self._pending.get(req_id)

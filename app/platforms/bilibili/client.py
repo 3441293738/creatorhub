@@ -1753,3 +1753,83 @@ class BilibiliClient:
             "msg_key": str(data.get("msg_key") or ""),
             "msg_content": data.get("msg_content"),
         }
+
+    # ── 首页个性化推荐流 ──
+    async def fetch_home_recommend(
+        self,
+        *,
+        max_results: int = 20,
+        max_pages: int = 3,
+        page_size: int = 12,
+    ) -> Tuple[List[dict], str]:
+        """使用登录态 SESSDATA + WBI 签名直连拉取 B 站首页个性化推荐流。"""
+        from app.pacing import jittered_sleep
+
+        limit = max(1, min(50, int(max_results or 20)))
+        pages = max(1, min(4, int(max_pages or 3)))
+        ps = max(8, min(30, int(page_size or 12)))
+        collected: Dict[str, dict] = {}
+        err = ""
+
+        await self.ensure_buvid()
+        for idx in range(pages):
+            if len(collected) >= limit:
+                break
+            if idx > 0:
+                await jittered_sleep(1.8, ratio=0.4, min_delay=1.2)
+            payload, req_err = await self._get_wbi_json(
+                f"{API_BASE}/x/web-interface/wbi/index/top/feed/rcmd",
+                {
+                    "web_location": "1430650",
+                    "y_num": "5",
+                    "fresh_type": "4",
+                    "feed_version": "V8",
+                    "fresh_idx_1h": str(idx + 1),
+                    "fetch_row": str(idx * 4 + 1),
+                    "fresh_idx": str(idx + 1),
+                    "brush": str(idx + 1),
+                    "homepage_ver": "1",
+                    "ps": str(ps),
+                    "last_y_num": "5",
+                    "screen": "1536-864",
+                },
+                referer=f"{WWW_BASE}/",
+            )
+            if req_err:
+                err = req_err
+                break
+            if not isinstance(payload, Mapping):
+                err = "B 站推荐流返回异常"
+                break
+            code = payload.get("code")
+            if code not in (None, 0, "0"):
+                msg = str(payload.get("message") or f"code={code}")
+                if code in (-101,):
+                    err = "logged_out:B 站登录态已失效，请重新登录"
+                elif code in (-352, -412, -509, -799):
+                    err = f"bili_risk_code={code}:{msg}"
+                else:
+                    err = f"B 站推荐流拒绝({code}): {msg}"
+                break
+            data = payload.get("data") if isinstance(payload.get("data"), Mapping) else {}
+            items = data.get("item") if isinstance(data.get("item"), list) else []
+            if not items:
+                break
+            added = 0
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                if raw.get("goto") and str(raw.get("goto")) not in {"av", "ugc", "video"}:
+                    continue
+                bvid = str(raw.get("bvid") or "").strip()
+                aid = str(raw.get("id") or raw.get("aid") or "").strip()
+                key = bvid or aid
+                if not key or key in collected:
+                    continue
+                collected[key] = raw
+                added += 1
+                if len(collected) >= limit:
+                    break
+            if added == 0:
+                break
+        return list(collected.values())[:limit], err

@@ -9,7 +9,25 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.db import get_session
-from app.models import AccountActionTask, AccountOperationLog, AccountWork, CommentRecord, CommentTask, ContentRecord, DmConversation, DouyinAccount, FollowEdge, KeywordCollectionJob, MonitorTarget, PublishTask
+from app.models import (
+    AccountActionTask,
+    AccountOperationLog,
+    AccountWork,
+    CommentRecord,
+    CommentRule,
+    CommentTask,
+    CommentWatch,
+    ContentRecord,
+    DanmakuWatch,
+    DmConversation,
+    DouyinAccount,
+    FeedCollectionTask,
+    FollowEdge,
+    KeywordCollectionJob,
+    MonitorTarget,
+    PublishTask,
+    WorkGrowthWatch,
+)
 from app.services import login_sessions as login_sessions_service
 from app.services import metadata as metadata_service
 
@@ -31,6 +49,73 @@ async def overview_summary(platform: str = "douyin"):
             "downloaded": count(ContentRecord, ContentRecord.download_status == "done"),
             "comments": count(CommentRecord),
         }
+
+
+@router.get("/api/nav-badges")
+async def nav_badges(platform: str = "all"):
+    """一次查询返回左侧导航全部角标计数，避免首屏或切平台时需点进对应页面才显示数量。"""
+    from app.api import risk_control as risk_control_api
+    from app.api import task_queue as task_queue_api
+
+    pf = str(platform or "all").strip().lower()
+    valid_pfs = {
+        "douyin", "xhs", "rednote", "kuaishou", "shipinhao",
+        "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube",
+    }
+    if pf in ("", "all"):
+        pf = ""
+    elif pf not in valid_pfs:
+        raise HTTPException(422, "平台类型无效")
+
+    with get_session() as session:
+        def _cnt(model, *conds) -> int:
+            return int(session.exec(select(func.count()).select_from(model).where(*conds)).one() or 0)
+
+        pf_cond = (lambda m: (m.platform == pf,)) if pf else (lambda m: ())
+
+        accounts_cnt = _cnt(DouyinAccount, *pf_cond(DouyinAccount))
+        feed_active = _cnt(FeedCollectionTask, *pf_cond(FeedCollectionTask), FeedCollectionTask.enabled == True)  # noqa: E712
+        feed_total = _cnt(FeedCollectionTask, *pf_cond(FeedCollectionTask))
+        growth_active = _cnt(WorkGrowthWatch, *pf_cond(WorkGrowthWatch), WorkGrowthWatch.enabled == True)  # noqa: E712
+        growth_total = _cnt(WorkGrowthWatch, *pf_cond(WorkGrowthWatch))
+        publish_cnt = _cnt(PublishTask, *pf_cond(PublishTask))
+
+        if pf:
+            monitors_cnt = _cnt(MonitorTarget, MonitorTarget.platform == pf)
+            col_active = _cnt(
+                KeywordCollectionJob,
+                KeywordCollectionJob.platform == pf,
+                KeywordCollectionJob.status.in_(["pending", "running"]),
+            )
+            col_total = _cnt(KeywordCollectionJob, KeywordCollectionJob.platform == pf)
+            collections_cnt = col_active or col_total
+            watches_cnt = _cnt(CommentWatch, CommentWatch.platform == pf)
+            danmaku_cnt = _cnt(DanmakuWatch, DanmakuWatch.platform == pf) if pf in ("douyin", "bilibili") else 0
+            autocomment_cnt = _cnt(CommentRule, CommentRule.platform == pf)
+        else:
+            monitors_cnt = 0
+            collections_cnt = 0
+            watches_cnt = 0
+            danmaku_cnt = 0
+            autocomment_cnt = 0
+
+    q_res = await task_queue_api.task_queue_summary(platform=pf or "all")
+    r_res = await risk_control_api.get_risk_control_summary(platform=pf or None)
+
+    return {
+        "platform": pf or "all",
+        "accounts": accounts_cnt,
+        "feed": feed_active or feed_total,
+        "monitors": monitors_cnt,
+        "collections": collections_cnt,
+        "watches": watches_cnt,
+        "danmaku": danmaku_cnt,
+        "growth": growth_active or growth_total,
+        "publish": publish_cnt,
+        "autocomment": autocomment_cnt,
+        "queue": int((q_res.get("summary") or {}).get("active") or 0),
+        "risk": int(r_res.get("abnormal") or 0),
+    }
 
 
 # ─────────── 本账号管理:计数汇总(账号管理面板徽章,纯查库不触发抓取)───────────

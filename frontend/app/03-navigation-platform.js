@@ -206,6 +206,9 @@ const PAGE_META = {
   collections: {
     title: "关键词采集", desc: "按关键词批量搜索作品、抓取评论并按需下载媒体。"
   },
+  "feed-collections": {
+    title: "首页推荐流", desc: "采集 11 平台指定登录账号真实的个性化首页推荐内容（视频号走本机微信通道），全局去重保留分账号发现记录，采下分离按需批量下载。"
+  },
   comments: {
     title: "评论监控", desc: "订阅作品或账号评论，按来源、分组和标签筛选。"
   },
@@ -269,6 +272,10 @@ function updatePageContext(name = CURRENT_TAB) {
       effectiveDesc = `对比 ${pfName} 各账号涨粉、播放、0播异常与聚合私信，或下钻单账号明细。`;
     } else if (name === "growth-monitor") {
       effectiveDesc = `追踪 ${pfName} 自有账号、创作者主页或指定作品的播放与点赞增长曲线，触发阈值自动推送预警。`;
+    } else if (name === "feed-collections") {
+      effectiveDesc = pfIsChannels(PLATFORM)
+        ? "通过本机桌面微信代理通道零风控被动捕获或主动探测视频号首页推荐流，自动去重并按需解密下载。"
+        : `采集 ${pfName} 指定登录账号真实的个性化首页推荐流，多账号独立记录、全局去重并支持勾选批量下载。`;
     } else if (name === "publish") {
       effectiveDesc = `支持 ${pfName} 单账号精细发布或同平台多账号错峰群发。`;
     }
@@ -325,8 +332,10 @@ function switchPlatform(pf) {
   if (typeof selShareHistory !== "undefined") selShareHistory.clear();
   applyPlatformUI();
   ["t-interval", "w-interval", "d-w-interval"].forEach(id => $(id)?._monitorIntervalSync?.());
-  // 切换后立刻刷新对应数据
-  refreshAccounts(); refreshMonitors(); refreshContents(); refreshWatches(); refreshComments(); refreshDanmakuWatches(); refreshDanmaku(); refreshCollections();
+  // 切换后立刻刷新对应数据与全部侧边栏角标
+  refreshAccounts();
+  if (typeof refreshNavBadges === "function") refreshNavBadges({ quiet: true });
+  refreshMonitors(); refreshContents(); refreshWatches(); refreshComments(); refreshDanmakuWatches(); refreshDanmaku(); refreshCollections();
   updateTaskQueuePlatformLabel();
   if (CURRENT_TAB === "queue") refreshTaskQueue(true); else refreshTaskQueueBadge();
   if (CURRENT_TAB === "share-download" && typeof renderShareHistoryRows === "function") renderShareHistoryRows(true);

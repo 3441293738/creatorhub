@@ -957,3 +957,109 @@ class ChannelsProtocolClient:
         if not include_replies:
             normalized = [c for c in normalized if not c.get("reply_to")]
         return normalized[:limit], audit, err
+
+    async def fetch_recommend_feeds(
+        self,
+        *,
+        channel: str = "recommend",
+        max_results: int = 20,
+        max_pages: int = 2,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """通过已连接的本机桌面微信 Finder 协议拉取首页个性化推荐流 / 关注流 / 朋友流。
+
+        依次使用官方 PC 视频号 CGI：
+        - 推荐流 (`recommend`): ``FinderPcFlow`` (`pc_finderpcflow`, cmdid 11597)
+          → ``FinderGetRecommend`` (`pc_findergetpcrecommend`, cmdid 6638)
+          → ``FinderStream`` (`pc_finderstream`, cmdid 8060, displayTabType=4)
+        - 关注流 (`follow`): ``FinderStream`` (displayTabType=3)
+        - 朋友流 (`friend`): ``FinderStream`` (displayTabType=8)
+        """
+        ch = str(channel or "recommend").strip().lower()
+        display_tab = 3 if ch == "follow" else (8 if ch == "friend" else 4)
+        limit = max(1, min(30, int(max_results or 20)))
+        pages = max(1, min(2, int(max_pages or 2)))
+        collected: dict[str, dict[str, Any]] = {}
+        last_buffer = ""
+        session_buffer = ""
+        err = ""
+        try:
+            for page_idx in range(pages):
+                if len(collected) >= limit:
+                    break
+                if page_idx > 0:
+                    await asyncio.sleep(2.2)
+                raw = await self._eval_call(
+                    "fetchRecommendFeed",
+                    {
+                        "channel": ch,
+                        "lastBuffer": last_buffer,
+                        "sessionBuffer": session_buffer,
+                        "tabType": display_tab,
+                        "displayTabType": display_tab,
+                        "pullType": 2 if page_idx > 0 else 0,
+                    },
+                )
+                if not isinstance(raw, dict):
+                    err = "微信推荐流返回非对象结构"
+                    break
+                err_code = raw.get("errCode")
+                if err_code not in (None, 0, "0"):
+                    attempts = raw.get("_attempts")
+                    if isinstance(attempts, list) and attempts:
+                        detail = "; ".join(
+                            f"{a.get('api')}:err={a.get('errCode')}/{a.get('errMsg') or 'empty'}"
+                            for a in attempts
+                            if isinstance(a, dict)
+                        )
+                        err = f"微信推荐流接口返回异常（{detail}）"
+                    else:
+                        err = str(raw.get("errMsg") or f"errCode={err_code}")
+                    break
+                data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+                batch = (
+                    data.get("object")
+                    or data.get("objectList")
+                    or data.get("object_list")
+                    or data.get("feeds")
+                    or []
+                )
+                if not isinstance(batch, list) or not batch:
+                    break
+                added = 0
+                for item in batch:
+                    if not isinstance(item, dict):
+                        continue
+                    oid = str(
+                        item.get("id")
+                        or item.get("objectId")
+                        or item.get("object_id")
+                        or item.get("exportId")
+                        or ""
+                    ).strip()
+                    if oid and oid not in collected:
+                        collected[oid] = item
+                        added += 1
+                        if len(collected) >= limit:
+                            break
+                next_buf = str(data.get("lastBuffer") or data.get("last_buffer") or "")
+                next_sess = str(
+                    data.get("sessionBuffer")
+                    or data.get("session_buffer")
+                    or (batch[0].get("sessionBuffer") if isinstance(batch[0], dict) else "")
+                    or (batch[0].get("session_buffer") if isinstance(batch[0], dict) else "")
+                    or ""
+                )
+                if next_sess:
+                    session_buffer = next_sess
+                if not next_buf or next_buf == last_buffer or added == 0:
+                    break
+                last_buffer = next_buf
+        except Exception as exc:
+            msg = sanitize_bridge_error(exc)
+            if "channels_passive_only" in msg or "Unsupported Finder RPC method" in msg:
+                return [], (
+                    "channels_passive_only:已连接的微信桥接窗口仍为旧版脚本，尚未加载最新推荐流协议；"
+                    "请在电脑微信中刷新当前桥接页（或重新点开一次 https://channels.weixin.qq.com/platform/bridge）后再试"
+                )
+            return list(collected.values())[:limit], f"本机微信视频号推荐流拉取失败: {msg}"
+        return list(collected.values())[:limit], err

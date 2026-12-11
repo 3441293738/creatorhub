@@ -439,3 +439,96 @@ async def post_bili_comment(
                 await page.close()
         except Exception:
             pass
+
+
+async def fetch_bili_home_feed(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    max_results: int = 20,
+    max_scrolls: int = 3,
+    settle_ms: int = 2200,
+    block_media: bool = True,
+) -> Tuple[List[dict], str]:
+    """在账号隔离浏览器中打开 B 站首页拦截个性化推荐流（/index/top/feed/rcmd）。"""
+    import random
+
+    limit = max(1, min(50, int(max_results or 20)))
+    rounds = max(1, min(4, int(max_scrolls or 3)))
+    collected: Dict[str, dict] = {}
+    error = ""
+    risk_hit = ""
+    auth_hit = False
+    page = await mgr.new_page(identity, block_media)
+
+    async def on_response(resp):
+        nonlocal risk_hit, auth_hit
+        url = str(resp.url or "")
+        if "/index/top/feed/rcmd" not in url and "/index/top/rcmd" not in url:
+            return
+        if resp.status in (412, 429):
+            risk_hit = f"http_{resp.status}:B 站推荐流触发风控校验"
+            return
+        try:
+            body = await resp.json()
+        except Exception:
+            return
+        if not isinstance(body, dict):
+            return
+        code = body.get("code")
+        if code == -101:
+            auth_hit = True
+            return
+        if code in (-352, -412, -509, -799):
+            risk_hit = f"bili_risk_code={code}:{body.get('message') or '触发风控'}"
+            return
+        items = (body.get("data") or {}).get("item") or []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            if raw.get("goto") and str(raw.get("goto")) not in {"av", "ugc", "video"}:
+                continue
+            key = str(raw.get("bvid") or raw.get("id") or "").strip()
+            if key and key not in collected:
+                collected[key] = raw
+
+    page.on("response", on_response)
+    try:
+        await page.goto("https://www.bilibili.com/", wait_until="domcontentloaded", timeout=35000)
+        await human_wait(page, max(2000, int(settle_ms)))
+        if "passport.bilibili.com" in str(page.url or ""):
+            auth_hit = True
+
+        stagnant = 0
+        for _ in range(rounds):
+            if risk_hit or auth_hit or len(collected) >= limit:
+                break
+            before = len(collected)
+            await human_scroll(page, distance=1100, settle=False)
+            await human_wait(page, int(random.uniform(2200, 4200)))
+            if len(collected) == before:
+                stagnant += 1
+                if stagnant >= 2:
+                    break
+            else:
+                stagnant = 0
+
+        if risk_hit:
+            error = risk_hit
+        elif auth_hit and not collected:
+            error = "logged_out:B 站登录态已失效，请重新登录"
+        elif not collected:
+            error = "未拦截到 B 站首页推荐流"
+    except Exception as exc:
+        error = f"打开 B 站首页失败: {exc!r}"
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+        try:
+            if not page.is_closed():
+                await page.close()
+        except Exception:
+            pass
+    return list(collected.values())[:limit], error

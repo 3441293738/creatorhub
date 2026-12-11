@@ -815,3 +815,76 @@ async def fetch_youtube_subscriptions(
 
     items = list(collected.values())[:limit]
     return items, ("" if items else "empty")
+
+
+async def fetch_youtube_home_feed(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    max_items: int = 20,
+    max_scrolls: int = 3,
+    block_media: bool = False,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """在账号隔离浏览器中打开 YouTube 首页拦截个性化推荐流与 ytInitialData。"""
+    import random
+
+    limit = max(1, min(50, int(max_items or 20)))
+    rounds = max(1, min(4, int(max_scrolls or 3)))
+    collected: Dict[str, Dict[str, Any]] = {}
+
+    async with open_youtube_page(mgr, identity, block_media=block_media) as page:
+        async def on_response(resp):
+            try:
+                if "/youtubei/v1/browse" not in str(resp.url or "") or resp.status != 200:
+                    return
+                data = await resp.json()
+                rows, _ = extract_channel_videos(data)
+                for r in rows:
+                    vid = str(r.get("video_id") or "").strip()
+                    if vid and vid not in collected:
+                        collected[vid] = r
+            except Exception:
+                pass
+
+        page.on("response", on_response)
+        try:
+            await _goto_youtube(page, HOME_URL, identity=identity)
+            await _dismiss_consent_if_present(page)
+            await human_wait(page, 2200)
+            auth_err = await _check_page_auth_block(page)
+            if auth_err:
+                return [], auth_err
+            if not await _page_logged_in(page):
+                return [], "logged_out:YouTube 首页显示未登录，请重新登录"
+
+            init_data, _ = await _read_page_yt_initial(page)
+            if init_data:
+                rows, _ = extract_channel_videos(init_data)
+                for r in rows:
+                    vid = str(r.get("video_id") or "").strip()
+                    if vid and vid not in collected:
+                        collected[vid] = r
+
+            stagnant = 0
+            for _ in range(rounds):
+                if len(collected) >= limit:
+                    break
+                before = len(collected)
+                await human_scroll(page, distance=1400, settle=False)
+                await human_wait(page, int(random.uniform(2200, 4200)))
+                if len(collected) == before:
+                    stagnant += 1
+                    if stagnant >= 2:
+                        break
+                else:
+                    stagnant = 0
+        except Exception as exc:
+            return list(collected.values())[:limit], f"打开 YouTube 首页推荐流失败: {exc!r}"
+        finally:
+            try:
+                page.remove_listener("response", on_response)
+            except Exception:
+                pass
+
+    items = list(collected.values())[:limit]
+    return items, ("" if items else "未拦截到 YouTube 首页推荐流")

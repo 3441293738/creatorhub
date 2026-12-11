@@ -9,7 +9,8 @@ from .models import (AccountIdReservation, DouyinAccount, ContentRecord,
                      CommentRecord, CommentWatchIdReservation, DanmakuWatch,
                      DanmakuRecord, DanmakuWatchIdReservation,
                      GrowthWatchIdReservation, WorkGrowthWatch,
-                     WorkMetricSnapshot)
+                     WorkMetricSnapshot, FeedTaskIdReservation,
+                     FeedCollectionTask, FeedDiscovery)
 
 _engine = None
 
@@ -69,6 +70,31 @@ def _reserve_watch_id(mapper, connection, watch):
         watch.id = int(result.inserted_primary_key[0])
     else:
         connection.execute(table.insert().prefix_with("OR IGNORE").values(id=watch.id))
+
+
+@event.listens_for(FeedCollectionTask, "before_insert")
+def _reserve_feed_task_id(_mapper, connection, task):
+    table = FeedTaskIdReservation.__table__
+    if task.id is None:
+        highest = max(int(connection.execute(select(func.max(column))).scalar() or 0)
+                      for column in (FeedCollectionTask.id, FeedDiscovery.task_id))
+        if highest > 0:
+            connection.execute(table.insert().prefix_with("OR IGNORE").values(id=highest))
+        result = connection.execute(table.insert().values())
+        task.id = int(result.inserted_primary_key[0])
+    else:
+        connection.execute(table.insert().prefix_with("OR IGNORE").values(id=task.id))
+
+
+def _seed_feed_task_id_watermark(engine):
+    with engine.begin() as connection:
+        if connection.execute(select(FeedTaskIdReservation.id).limit(1)).first() is not None:
+            return
+        highest = max(int(connection.execute(select(func.max(column))).scalar() or 0)
+                      for column in (FeedCollectionTask.id, FeedDiscovery.task_id))
+        if highest > 0:
+            connection.execute(FeedTaskIdReservation.__table__.insert()
+                               .prefix_with("OR IGNORE").values(id=highest))
 
 
 def _seed_watch_id_watermarks(engine):
@@ -205,6 +231,7 @@ def init_db(db_path: str):
     _seed_account_id_watermark(_engine)
     _seed_monitor_id_watermark(_engine)
     _seed_watch_id_watermarks(_engine)
+    _seed_feed_task_id_watermark(_engine)
     return _engine
 
 

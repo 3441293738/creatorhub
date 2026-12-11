@@ -41,6 +41,8 @@ def row_deadline(row, cfg, *, kind: str) -> datetime | None:
     """One calculation shared by the scheduler and its next-run UI."""
     if not row.enabled:
         return None
+    if kind == "feed_task" and str(getattr(row, "schedule_mode", "manual") or "manual") != "interval":
+        return None
     last_at = row.last_run_at if kind == "comment_rule" else row.last_scan_at
     interval = row.interval_seconds
     if kind == "danmaku" and not interval:

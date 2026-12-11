@@ -28,6 +28,7 @@
     'search',
     'fetchFeedShareUrl',
     'initFinder',
+    'fetchRecommendFeed',
   ]);
 
   const pageId =
@@ -272,6 +273,154 @@
     }
   }
 
+  function safeParseBridgeResp(rawText) {
+    const src = String(rawText || '');
+    let out = '';
+    let inStr = false;
+    let esc = false;
+    let i = 0;
+    while (i < src.length) {
+      const ch = src[i];
+      if (inStr) {
+        out += ch;
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '-' || (ch >= '0' && ch <= '9')) {
+        let j = i + (ch === '-' ? 1 : 0);
+        while (j < src.length && src[j] >= '0' && src[j] <= '9') j += 1;
+        const isFloat = j < src.length && (src[j] === '.' || src[j] === 'e' || src[j] === 'E');
+        const digitsOnly = src.slice(ch === '-' ? i + 1 : i, j);
+        if (!isFloat && digitsOnly.length >= 16) {
+          out += '"' + src.slice(i, j) + '"';
+          i = j;
+          continue;
+        }
+      }
+      out += ch;
+      i += 1;
+    }
+    return JSON.parse(out);
+  }
+
+  function extractPassiveFeedObjects(parsed) {
+    if (!parsed || typeof parsed !== 'object') return [];
+    const candidates = [
+      parsed.object,
+      parsed.objectList,
+      parsed.object_list,
+      parsed.feeds,
+      parsed.list,
+      parsed.data && parsed.data.object,
+      parsed.data && parsed.data.objectList,
+      parsed.data && parsed.data.object_list,
+    ];
+    for (const arr of candidates) {
+      if (!Array.isArray(arr) || !arr.length) continue;
+      const valid = arr.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          (item.id || item.objectId || item.object_id || item.exportId || item.export_id) &&
+          (item.objectDesc || item.object_desc || item.desc || item.nickname || item.username)
+      );
+      if (valid.length) return valid.slice(0, 40);
+    }
+    return [];
+  }
+
+  function shouldInspectBridgeUrl(apiUrl) {
+    const u = String(apiUrl || '').toLowerCase();
+    if (!u) return false;
+    if (
+      u.includes('comment') ||
+      u.includes('search') ||
+      u.includes('userpage') ||
+      u.includes('finderinit') ||
+      u.includes('h5url') ||
+      u.includes('like') ||
+      u.includes('follow') ||
+      u.includes('statsreport') ||
+      u.includes('adreport') ||
+      u.includes('adfeedback') ||
+      u.includes('batchget') ||
+      u.includes('checkprefetch') ||
+      u.includes('feedback') ||
+      u.includes('reddot')
+    ) {
+      return false;
+    }
+    return (
+      u.includes('pcflow') ||
+      u.includes('getpcrecommend') ||
+      u.includes('stream') ||
+      u.includes('timeline') ||
+      u.includes('recommend') ||
+      u.includes('feedlist') ||
+      u.includes('finderfeed')
+    );
+  }
+
+  const passiveQueue = [];
+  function flushPassiveQueue() {
+    while (passiveQueue.length && socket && socket.readyState === WebSocket.OPEN) {
+      const payload = passiveQueue.shift();
+      sendJson(payload);
+    }
+  }
+
+  function attachPassiveFeedTap() {
+    for (const bridgeName of ['WeixinJSBridge', 'IlinkJSBridge']) {
+      const bridgeObj = globalThis[bridgeName];
+      if (!bridgeObj || typeof bridgeObj.invoke !== 'function') continue;
+      if (bridgeObj.invoke.__creatorhubFeedTap) continue;
+      const origInvoke = bridgeObj.invoke.bind(bridgeObj);
+      const wrapped = function (method, params, cb) {
+        const apiUrl = params && typeof params === 'object' ? String(params.url || '') : '';
+        if (method === 'finderH5ExtTransfer' && typeof cb === 'function' && shouldInspectBridgeUrl(apiUrl)) {
+          const wrappedCb = function (resp) {
+            try {
+              const rawJson = resp && resp.jsapi_resp && resp.jsapi_resp.resp_json;
+              if (typeof rawJson === 'string' && rawJson.length > 20) {
+                const parsed = safeParseBridgeResp(rawJson);
+                const items = extractPassiveFeedObjects(parsed);
+                if (items.length) {
+                  const msg = {
+                    type: 'feed_captured',
+                    pageId,
+                    url: String(globalThis.location?.href || ''),
+                    apiUrl,
+                    items,
+                  };
+                  if (!sendJson(msg)) {
+                    passiveQueue.push(msg);
+                    if (passiveQueue.length > 20) passiveQueue.shift();
+                  }
+                }
+              }
+            } catch {}
+            return cb.apply(this, arguments);
+          };
+          return origInvoke(method, params, wrappedCb);
+        }
+        return origInvoke(method, params, cb);
+      };
+      wrapped.__creatorhubFeedTap = true;
+      try {
+        bridgeObj.invoke = wrapped;
+      } catch {}
+    }
+  }
+
   function connectSocket() {
     if (closed || !TOKEN) {
       return;
@@ -288,8 +437,10 @@
     }
     socket.addEventListener('open', async () => {
       reconnectAttempts = 0;
+      attachPassiveFeedTap();
       await ensureProtocolLoaded();
       sendJson({ type: 'hello', ...snapshotMeta() });
+      flushPassiveQueue();
       updateBridgePageUi();
     });
     socket.addEventListener('message', (event) => {
@@ -333,8 +484,10 @@
   }
 
   const onJsBridgeReady = () => {
+    attachPassiveFeedTap();
     void ensureProtocolLoaded().then(() => {
       sendJson({ type: 'hello', ...snapshotMeta() });
+      flushPassiveQueue();
       updateBridgePageUi();
     });
   };
@@ -381,5 +534,6 @@
   globalThis.addEventListener('beforeunload', shutdown);
   globalThis.addEventListener('pagehide', shutdown);
 
+  attachPassiveFeedTap();
   connectSocket();
 })();

@@ -671,8 +671,12 @@ class RiskController:
             state = self._state(session, account_id)
             if self._cooldown_active():
                 if state.manual_review_required and kind != OperationKind.LOGIN:
+                    detail = str(getattr(state, "last_risk_reason", "") or "").strip()
+                    reason = "平台要求人工验证；请在账号浏览器中处理后前往「风控中心」解除锁定"
+                    if detail:
+                        reason = f"{reason}（原记录：{detail[:160]}）"
                     return RiskDecision(
-                        False, "平台要求人工验证；请在账号浏览器中处理后人工解除暂停",
+                        False, reason,
                         signal="manual_review_required")
                 if state.retry_not_before and state.retry_not_before > now \
                         and kind != OperationKind.LOGIN:

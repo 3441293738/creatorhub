@@ -1188,3 +1188,126 @@ async def fetch_xhs_creator_profile(
         "ok": 1,
     }
     return normalized, ""
+
+
+async def fetch_xhs_home_feed(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    max_results: int = 15,
+    max_scrolls: int = 3,
+    settle_ms: int = 2600,
+    keep_context: bool = False,
+) -> Tuple[List[dict], str]:
+    """在置底可见隔离浏览器中打开小红书发现页(/explore)拦截 homefeed 个性化推荐流。
+
+    严格低频翻页 + 拟人停留，不逐条点进详情，完整保留卡片 xsec_token 与 xsec_source。
+    """
+    limit = max(1, min(30, int(max_results or 15)))
+    rounds = max(1, min(4, int(max_scrolls or 3)))
+    collected: Dict[str, dict] = {}
+    error = ""
+    page_failure = ""
+    logged_out = False
+
+    def _ingest_items(items) -> None:
+        if not isinstance(items, list):
+            return
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            model_type = it.get("model_type") or it.get("modelType")
+            if model_type not in (None, "", "note", "normal", "video"):
+                continue
+            card = it.get("note_card") or it.get("noteCard") or it
+            nid = str(
+                it.get("id")
+                or (card.get("note_id") if isinstance(card, dict) else "")
+                or (card.get("id") if isinstance(card, dict) else "")
+                or ""
+            ).strip()
+            if nid and nid not in collected:
+                collected[nid] = it
+
+    async def on_response(resp):
+        nonlocal logged_out, page_failure
+        url = str(resp.url or "")
+        if "xiaohongshu.com" not in url:
+            return
+        if "/api/sns/web/v1/homefeed" not in url:
+            return
+        if resp.status in (401,):
+            logged_out = True
+            return
+        if resp.status in (406, 461, 471, 429):
+            page_failure = f"http_{resp.status}:小红书推荐流触发安全验证/风控"
+            return
+        try:
+            body = await resp.json()
+        except Exception:
+            return
+        if not isinstance(body, dict):
+            return
+        code = body.get("code")
+        if code in (-100, -101, 10001):
+            logged_out = True
+            return
+        if code in (300011, 300012, 300013, 300015, 300031, -510001):
+            page_failure = f"xhs_risk_code={code}:{body.get('msg') or '触发小红书风控'}"
+            return
+        data = body.get("data") or {}
+        if isinstance(data, dict):
+            _ingest_items(data.get("items"))
+
+    try:
+        async with _visible_page_scope(mgr, identity, keep_context) as page:
+            page.on("response", on_response)
+            inbox = _ResponseInbox(
+                page,
+                lambda r: "/api/sns/web/v1/homefeed" in str(r.url or "") and r.status == 200,
+            )
+            await page.goto(f"{_BASE}/explore", wait_until="domcontentloaded", timeout=30000)
+            await inbox.wait(max(3500, min(10000, settle_ms * 2)), on_response)
+            await mgr.xhs_interaction.pause(1.5, 2.8)
+
+            # 首屏有时通过 SSR __INITIAL_STATE__.feed.feeds 注入，作为接口拦截补充
+            if len(collected) < limit:
+                try:
+                    ssr_feeds = await page.evaluate(
+                        """() => {
+                            const st = window.__INITIAL_STATE__;
+                            const feeds = st && st.feed && st.feed.feeds;
+                            if (!feeds) return [];
+                            const raw = feeds._rawValue || feeds.value || feeds;
+                            return Array.isArray(raw) ? raw.slice(0, 40) : [];
+                        }"""
+                    )
+                    _ingest_items(_decamel(ssr_feeds))
+                except Exception:
+                    pass
+
+            page_failure = page_failure or await _xhs_page_failure(page)
+            stagnant = 0
+            for _ in range(rounds):
+                if page_failure or logged_out or len(collected) >= limit:
+                    break
+                before = len(collected)
+                await mgr.xhs_interaction.scroll_step(page, distance=920)
+                await mgr.xhs_interaction.pause(2.6, 5.2)
+                page_failure = page_failure or await _xhs_page_failure(page)
+                if len(collected) == before:
+                    stagnant += 1
+                    if stagnant >= 2:
+                        break
+                else:
+                    stagnant = 0
+    except Exception as exc:
+        error = f"打开小红书发现页失败: {exc!r}"
+
+    if logged_out and not collected:
+        return [], "logged_out:小红书登录态已失效，请重新扫码登录"
+    if page_failure:
+        return list(collected.values())[:limit], page_failure
+    if not collected:
+        return [], error or "未拦截到小红书首页推荐流（可能未登录或触发验证）"
+    return list(collected.values())[:limit], ""

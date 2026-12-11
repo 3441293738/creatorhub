@@ -203,6 +203,16 @@ const CreatorHubChannelsProtocol = (() => {
     box.innerHTML = preview + extra;
   }
 
+  function isSystemProxyOverridden(proxy) {
+    if (!proxy || !proxy.running || !proxy.system_proxy_managed) return false;
+    if (proxy.system_proxy_overridden) return true;
+    const sp = proxy.system_proxy || {};
+    if (!sp.supported) return false;
+    const expected = `127.0.0.1:${proxy.proxy_port || 2023}`.toLowerCase();
+    const cur = String(sp.proxy_server || "").trim().toLowerCase();
+    return !sp.proxy_enable || !cur.includes(expected);
+  }
+
   function renderProxy(proxy) {
     if (!proxy) return;
     const badge = $("ch-proxy-badge");
@@ -220,6 +230,8 @@ const CreatorHubChannelsProtocol = (() => {
     const connectedPages = Number(proxy.connected_pages || 0);
     const ca = proxy.ca || {};
     const caTrusted = !!ca.trusted;
+    const proxyHijacked = isSystemProxyOverridden(proxy);
+    const curSysSrv = String(proxy.system_proxy?.proxy_server || "").trim();
 
     if (badge) {
       if (!running) {
@@ -228,6 +240,9 @@ const CreatorHubChannelsProtocol = (() => {
       } else if (readyPages > 0) {
         badge.className = "pill done";
         badge.textContent = "运行中 · 页面就绪";
+      } else if (proxyHijacked) {
+        badge.className = "pill failed";
+        badge.textContent = "系统代理被占用";
       } else if (connectedPages > 0) {
         badge.className = "pill pending";
         badge.textContent = "运行中 · 加载中";
@@ -239,9 +254,11 @@ const CreatorHubChannelsProtocol = (() => {
     if (statusText) {
       if (running) {
         const sysProxy = proxy.system_proxy || {};
-        const sysLabel = proxy.system_proxy_managed && sysProxy.proxy_enable
-          ? `WinINet 系统代理已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + (proxy.proxy_port || 2023))}`
-          : "系统代理未托管（手动模式）";
+        const sysLabel = proxyHijacked
+          ? `Windows 系统代理已被外部改写（当前：${sysProxy.proxy_enable && curSysSrv ? curSysSrv : "已关闭"}，非 127.0.0.1:${proxy.proxy_port || 2023}）`
+          : (proxy.system_proxy_managed && sysProxy.proxy_enable
+            ? `WinINet 系统代理已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + (proxy.proxy_port || 2023))}`
+            : "系统代理未托管（手动模式）");
         const upProxy = proxy.upstream_proxy || {};
         const upLabel = upProxy.enabled && upProxy.server
           ? ` · 链式上游 ${upProxy.server}`
@@ -303,6 +320,14 @@ const CreatorHubChannelsProtocol = (() => {
         pagesBox.hidden = false;
         if (!caTrusted && proxy.system_proxy_managed) {
           pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0"><b>需要信任本机证书</b>：点击右侧按钮并在系统弹窗点击「是」，即可让微信信任本地视频号桥接。</span></div><div class="channels-proxy-page-meta"><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.installProxyCert()"><svg aria-hidden="true"><use href="#i-shield"/></svg>安装根证书</button></div></div>`;
+        } else if (proxyHijacked) {
+          const curDesc = proxy.system_proxy?.proxy_enable && curSysSrv
+            ? `当前指向 <code>${esc(curSysSrv)}</code>（疑似 Clash / 代理软件覆盖或开启了「系统代理守卫」）`
+            : "当前 Windows 系统代理已被关闭";
+          const chainNote = proxy.system_proxy?.proxy_enable && curSysSrv
+            ? `重新接管后会自动链式保留 <code>${esc(curSysSrv)}</code> 作为上游代理，不影响正常上网。`
+            : "";
+          pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0"><b>系统代理未指向本机视频号通道</b>：${curDesc}，导致微信打开桥接链接绕过本机代理并跳到官方「登录视频号助手」页面。请先关闭代理软件的「系统代理守卫」，再点击右侧按钮恢复。${chainNote}</span></div><div class="channels-proxy-page-meta"><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.reclaimSystemProxy()"><svg aria-hidden="true"><use href="#i-refresh"/></svg>重新接管系统代理</button></div></div>`;
         } else if (proxy.wechat_needs_restart) {
           const tipHtml = `<b>开启前微信已在运行 · 按顺序点右侧两步即可</b>：先点「<b>① 一键重开微信</b>」让微信加载新代理，登录后点「<b>② 复制桥接链接并打开微信</b>」发到「文件传输助手」点开一次（点开即自动变绿，以后重启自动恢复）。`;
           pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0">${tipHtml}</span></div><div class="channels-proxy-page-meta"><button type="button" class="ghost sm" onclick="CreatorHubChannelsProtocol.restartWechat()">① 一键重开微信</button><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.copyAndOpenWechat(${jsArg(bridgeUrl)})"><svg aria-hidden="true"><use href="#i-copy"/></svg>② 复制桥接链接并打开微信</button></div></div>`;
@@ -378,9 +403,18 @@ const CreatorHubChannelsProtocol = (() => {
       } else if (data.configured) {
         if (cfgState.connection_mode === "proxy") {
           if (proxyState.running) {
-            badge.className = "pill pending";
-            badge.textContent = "等待微信点开链接";
-            summaryText.textContent = "本地代理已就绪并正在实时监听，请在电脑微信「文件传输助手」点开桥接链接（点开后自动变绿，无需手动检测）。";
+            if (isSystemProxyOverridden(proxyState)) {
+              const curSrv = String(proxyState.system_proxy?.proxy_server || "").trim();
+              badge.className = "pill failed";
+              badge.textContent = "系统代理被占用";
+              summaryText.textContent = curSrv && proxyState.system_proxy?.proxy_enable
+                ? `Windows 系统代理当前被 ${curSrv} 占用（如 Clash / 代理软件），微信打开桥接链接会绕过本机代理跳到官方登录页；请先关闭代理软件的「系统代理守卫」再点下方「重新接管系统代理」（会自动链式保留 ${curSrv}）。`
+                : `Windows 系统代理已被外部关闭，微信流量未经过本机 127.0.0.1:${proxyState.proxy_port || 2023}；请点下方「重新接管系统代理」。`;
+            } else {
+              badge.className = "pill pending";
+              badge.textContent = "等待微信点开链接";
+              summaryText.textContent = "本地代理已就绪并正在实时监听，请在电脑微信「文件传输助手」点开桥接链接（点开后自动变绿，无需手动检测）。";
+            }
           } else {
             badge.className = "pill pending";
             badge.textContent = "已保存 · 未启动";
@@ -693,6 +727,37 @@ const CreatorHubChannelsProtocol = (() => {
     if (lastStatus?.proxy) renderProxy(lastStatus.proxy);
   }
 
+  async function reclaimSystemProxy() {
+    const proxyPort = Number($("ch-proto-proxy-port")?.value || lastStatus?.proxy?.proxy_port || 2023);
+    setMsg("正在重新接管 Windows 系统代理（自动链式保留原本地代理）…");
+    try {
+      await api("/api/channels/protocol/proxy/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ disable_auto_start: false }),
+      });
+      const data = await api("/api/channels/protocol/proxy/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          proxy_port: proxyPort,
+          enable_system_proxy: true,
+          apply_to_config: true,
+          auto_install_cert: true,
+        }),
+      });
+      applyConfigToForm(data, true);
+      renderStatus(data);
+      const upSrv = data?.proxy?.upstream_proxy?.enabled ? data.proxy.upstream_proxy.server : "";
+      const note = upSrv ? `（已链式保留上游代理 ${upSrv}）` : "";
+      setMsg(`已重新接管系统代理至 127.0.0.1:${data?.proxy?.proxy_port || proxyPort}${note} ✓ 请在微信重新点开桥接链接`, "success");
+      toast(`已重新接管系统代理${note}`, "ok");
+    } catch (e) {
+      setMsg("重新接管系统代理失败：" + e.message, "error");
+      toast("重新接管系统代理失败：" + e.message, "err", 6000);
+    }
+  }
+
   async function stopProxy() {
     const btn = $("ch-proxy-stop-btn");
     stopAutoPoll();
@@ -922,6 +987,7 @@ const CreatorHubChannelsProtocol = (() => {
     reset,
     startProxy,
     stopProxy,
+    reclaimSystemProxy,
     installProxyCert,
     uninstallProxyCert,
     downloadProxyCert,

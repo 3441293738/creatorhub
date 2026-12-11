@@ -52,6 +52,13 @@
   --sh-card-hover:0 2px 5px rgba(20,22,28,.05),0 16px 34px -16px rgba(20,22,28,.11),inset 0 1px 0 rgba(255,255,255,.95);
   --control-h:42px; --card-padding:22px; --row-padding:11px;
 }
+/* Atomic Light/Dark switches: prevent color-transition stall/flash on buttons and inputs. */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg:#090b10; --bg-grad:#0d1018;

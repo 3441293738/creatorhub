@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple
 from urllib.parse import quote, urlparse
 
@@ -143,25 +144,132 @@ async def fetch_ig_self_profile(
                 pass
 
 
+def _is_ig_sponsored(node: Mapping) -> bool:
+    if not isinstance(node, Mapping):
+        return False
+    if node.get("ad_id") or node.get("ad_action") or node.get("injected") or node.get("ad"):
+        return True
+    if node.get("is_ad") is True:
+        return True
+    return False
+
+
+def _looks_like_ig_media(node: Mapping) -> bool:
+    if not isinstance(node, Mapping) or _is_ig_sponsored(node):
+        return False
+    code = str(node.get("code") or node.get("shortcode") or "").strip()
+    if not code:
+        return False
+    return any(
+        k in node
+        for k in (
+            "image_versions2",
+            "video_versions",
+            "display_url",
+            "media_type",
+            "caption",
+            "like_count",
+            "edge_liked_by",
+            "edge_media_preview_like",
+            "play_count",
+            "video_url",
+            "carousel_media",
+        )
+    )
+
+
+def _record_ig_media(media: Mapping, out: Dict[str, dict]) -> str:
+    if not isinstance(media, Mapping) or _is_ig_sponsored(media):
+        return ""
+    code = str(media.get("code") or media.get("shortcode") or media.get("pk") or "").strip()
+    if not code:
+        return ""
+    out.setdefault(code, dict(media))
+    u = media.get("user") if isinstance(media.get("user"), Mapping) else (
+        media.get("owner") if isinstance(media.get("owner"), Mapping) else {}
+    )
+    return str(u.get("full_name") or u.get("username") or "")
+
+
+def _parse_ig_json_chunks(text: str) -> List[dict]:
+    """解析 Instagram 单对象 JSON 或带 `for (;;);` / NDJSON 流式分块的 GraphQL 响应。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("for (;;);"):
+        raw = raw[9:].lstrip()
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            return [obj]
+        if isinstance(obj, list):
+            return [x for x in obj if isinstance(x, dict)]
+        return []
+    except Exception:
+        pass
+    out: List[dict] = []
+    for line in raw.splitlines():
+        chunk = line.strip()
+        if not chunk:
+            continue
+        if chunk.startswith("for (;;);"):
+            chunk = chunk[9:].lstrip()
+        if not chunk.startswith("{"):
+            continue
+        try:
+            obj = json.loads(chunk)
+            if isinstance(obj, dict):
+                out.append(obj)
+        except Exception:
+            continue
+    return out
+
+
 def _collect_media_items_from_payload(payload: object, out: Dict[str, dict]) -> str:
-    """从 Instagram v1 feed / web_profile_info / GraphQL 响应中递归抽取帖子对象。"""
+    """从 Instagram v1 feed / clips / explore / web_profile_info / Relay GraphQL 响应中递归抽取帖子与 Reels。"""
     author_name = ""
     if not isinstance(payload, Mapping):
         return author_name
 
-    # 1. REST v1 items[]
-    items = payload.get("items")
-    if isinstance(items, list):
-        for it in items:
-            if not isinstance(it, Mapping):
+    # 1. REST v1 items[] / feed_items[] (timeline / clips/home / clips/discover)
+    for list_key in ("items", "feed_items"):
+        items = payload.get(list_key)
+        if isinstance(items, list):
+            for it in items:
+                if not isinstance(it, Mapping) or _is_ig_sponsored(it):
+                    continue
+                if isinstance(it.get("media_or_ad"), Mapping):
+                    media = it["media_or_ad"]
+                elif isinstance(it.get("media"), Mapping):
+                    media = it["media"]
+                else:
+                    media = it
+                found_a = _record_ig_media(media, out)
+                if found_a and not author_name:
+                    author_name = found_a
+
+    # 1b. Explore sectional_items[]
+    sec_items = payload.get("sectional_items")
+    if isinstance(sec_items, list):
+        for sec in sec_items:
+            if not isinstance(sec, Mapping):
                 continue
-            media = it.get("media") if isinstance(it.get("media"), Mapping) else it
-            code = str(media.get("code") or media.get("shortcode") or media.get("pk") or "")
-            if code:
-                out.setdefault(code, dict(media))
-                u = media.get("user") if isinstance(media.get("user"), Mapping) else {}
-                if not author_name and (u.get("full_name") or u.get("username")):
-                    author_name = str(u.get("full_name") or u.get("username"))
+            lc = sec.get("layout_content") if isinstance(sec.get("layout_content"), Mapping) else {}
+            for sub_key in ("medias", "fill_items"):
+                arr = lc.get(sub_key)
+                if isinstance(arr, list):
+                    for entry in arr:
+                        if isinstance(entry, Mapping):
+                            m = entry.get("media") if isinstance(entry.get("media"), Mapping) else entry
+                            found_a = _record_ig_media(m, out)
+                            if found_a and not author_name:
+                                author_name = found_a
+            two = lc.get("two_by_two_item") if isinstance(lc.get("two_by_two_item"), Mapping) else {}
+            ch = two.get("channel") if isinstance(two.get("channel"), Mapping) else {}
+            if isinstance(ch.get("media"), Mapping):
+                found_a = _record_ig_media(ch["media"], out)
+                if found_a and not author_name:
+                    author_name = found_a
 
     # 2. web_profile_info -> data.user.edge_owner_to_timeline_media.edges
     data = payload.get("data") if isinstance(payload.get("data"), Mapping) else payload
@@ -186,15 +294,59 @@ def _collect_media_items_from_payload(payload: object, out: Dict[str, dict]) -> 
                             })
                             out.setdefault(code, enriched)
 
-    # 3. GraphQL xdt_api__v1__feed__user_timeline_graphql_connection
-    conn = data.get("xdt_api__v1__feed__user_timeline_graphql_connection")
-    if isinstance(conn, Mapping) and isinstance(conn.get("edges"), list):
-        for edge in conn["edges"]:
-            node = edge.get("node") if isinstance(edge, Mapping) else None
-            if isinstance(node, Mapping):
-                code = str(node.get("code") or node.get("shortcode") or node.get("pk") or "")
-                if code:
-                    out.setdefault(code, dict(node))
+    # 3. Relay GraphQL connections (Reels / Home Timeline / User Timeline / Explore)
+    for conn_key in (
+        "xdt_api__v1__clips__home__connection_v2",
+        "xdt_api__v1__clips__home__connection",
+        "xdt_api__v1__feed__timeline__connection",
+        "xdt_api__v1__feed__user_timeline_graphql_connection",
+        "xdt_api__v1__discover__topical_explore",
+    ):
+        conn = data.get(conn_key)
+        if not isinstance(conn, Mapping):
+            continue
+        edges = conn.get("edges")
+        if isinstance(edges, list):
+            for edge in edges:
+                node = edge.get("node") if isinstance(edge, Mapping) else None
+                if not isinstance(node, Mapping) or _is_ig_sponsored(node):
+                    continue
+                if isinstance(node.get("media"), Mapping):
+                    media = node["media"]
+                elif isinstance(node.get("explore_story"), Mapping) and isinstance(node["explore_story"].get("media"), Mapping):
+                    media = node["explore_story"]["media"]
+                elif isinstance(node.get("media_or_ad"), Mapping):
+                    media = node["media_or_ad"]
+                else:
+                    media = node
+                if _looks_like_ig_media(media):
+                    found_a = _record_ig_media(media, out)
+                    if found_a and not author_name:
+                        author_name = found_a
+
+    # 4. 兜底递归扫描 Relay SSR / 嵌套分块中的 media 节点（限深防爆栈）
+    stack: List[Tuple[object, int]] = [(payload, 0)]
+    visited = 0
+    while stack and visited < 3500:
+        cur, depth = stack.pop()
+        visited += 1
+        if depth > 14:
+            continue
+        if isinstance(cur, Mapping):
+            if _is_ig_sponsored(cur):
+                continue
+            if _looks_like_ig_media(cur):
+                found_a = _record_ig_media(cur, out)
+                if found_a and not author_name:
+                    author_name = found_a
+                continue
+            for v in cur.values():
+                if isinstance(v, (Mapping, list)):
+                    stack.append((v, depth + 1))
+        elif isinstance(cur, list):
+            for v in cur:
+                if isinstance(v, (Mapping, list)):
+                    stack.append((v, depth + 1))
     return author_name
 
 
@@ -598,3 +750,173 @@ async def post_ig_comment(
                 await page.close()
         except Exception:
             pass
+
+
+async def fetch_ig_home_feed(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    feed_channel: str = "home",
+    max_results: int = 15,
+    max_scrolls: int = 3,
+    settle_ms: int = 2800,
+    block_media: bool = False,
+) -> Tuple[List[dict], str]:
+    """在账号隔离浏览器中拦截 Instagram 个性化推荐流（home / explore / reels）。
+
+    严控滚动深度与阅读停留，命中 checkpoint/challenge/登录页立刻中止上报风控。
+    """
+    import random
+
+    channel = str(feed_channel or "home").strip().lower()
+    if channel not in {"home", "explore", "reels"}:
+        channel = "home"
+    target_url = (
+        "https://www.instagram.com/explore/"
+        if channel == "explore"
+        else ("https://www.instagram.com/reels/" if channel == "reels" else "https://www.instagram.com/")
+    )
+    limit = max(1, min(25, int(max_results or 15)))
+    rounds = max(1, min(4, int(max_scrolls or 3)))
+    collected: Dict[str, dict] = {}
+    risk_hit = ""
+    auth_hit = False
+    page = await mgr.new_page(identity, block_media)
+
+    async def on_response(resp):
+        nonlocal risk_hit, auth_hit
+        url = str(resp.url or "")
+        if "instagram.com" not in url:
+            return
+        if not any(m in url for m in (
+            "/api/v1/feed/timeline",
+            "/api/v1/discover/topical_explore",
+            "/api/v1/clips/home",
+            "/api/v1/clips/discover",
+            "/api/v1/clips/reels_media",
+            "/graphql/query",
+            "/api/graphql",
+        )):
+            return
+        if resp.status == 401:
+            auth_hit = True
+            return
+        if resp.status in (403, 429):
+            risk_hit = f"http_{resp.status}:Instagram 推荐流触发频控/风控"
+            return
+        try:
+            body_text = await resp.text()
+        except Exception:
+            return
+        for payload in _parse_ig_json_chunks(body_text):
+            msg = str(payload.get("message") or "").lower()
+            if any(k in msg for k in ("checkpoint_required", "challenge_required", "feedback_required", "login_required")):
+                if "login_required" in msg:
+                    auth_hit = True
+                else:
+                    risk_hit = f"{msg}:Instagram 触发安全校验"
+                return
+            _collect_media_items_from_payload(payload, collected)
+
+    async def _harvest_ssr_scripts() -> None:
+        try:
+            blobs = await page.evaluate(
+                """() => {
+                    const out = [];
+                    const scripts = document.querySelectorAll('script[type="application/json"]');
+                    for (const s of scripts) {
+                        const t = s.textContent || '';
+                        if (t.length < 200 || t.length > 4000000) continue;
+                        if (
+                            t.includes('xdt_api__v1__clips') ||
+                            t.includes('xdt_api__v1__feed__timeline') ||
+                            t.includes('xdt_api__v1__discover') ||
+                            t.includes('"video_versions"') ||
+                            t.includes('"media_or_ad"') ||
+                            t.includes('"sectional_items"')
+                        ) {
+                            out.push(t);
+                        }
+                    }
+                    return out.slice(0, 24);
+                }"""
+            )
+            for raw_blob in (blobs or []):
+                for obj in _parse_ig_json_chunks(raw_blob):
+                    _collect_media_items_from_payload(obj, collected)
+        except Exception:
+            pass
+
+    page.on("response", on_response)
+    try:
+        await page.goto(target_url, wait_until="domcontentloaded", timeout=40000)
+        await human_wait(page, max(2800, int(settle_ms)))
+        cur = str(getattr(page, "url", "") or "").lower()
+        if "/accounts/login" in cur:
+            auth_hit = True
+        elif any(k in cur for k in ("/challenge", "/checkpoint", "/accounts/suspended")):
+            risk_hit = f"checkpoint_required:Instagram 跳转安全验证({cur})"
+
+        if not risk_hit and not auth_hit:
+            await _harvest_ssr_scripts()
+
+        stagnant = 0
+        for _ in range(rounds):
+            if risk_hit or auth_hit or len(collected) >= limit:
+                break
+            before = len(collected)
+            if channel == "reels":
+                # Instagram Reels 使用全屏吸附容器，键盘下键 + 鼠标滚轮才能可靠触发下一批 Relay GraphQL 请求
+                try:
+                    await page.mouse.wheel(0, 900)
+                except Exception:
+                    pass
+                try:
+                    await page.keyboard.press("ArrowDown")
+                except Exception:
+                    pass
+                await human_wait(page, int(random.uniform(2400, 4200)))
+            else:
+                await human_scroll(page, distance=1100, settle=False)
+                await human_wait(page, int(random.uniform(2800, 5200)))
+            cur = str(getattr(page, "url", "") or "").lower()
+            if "/accounts/login" in cur:
+                auth_hit = True
+                break
+            if any(k in cur for k in ("/challenge", "/checkpoint", "/accounts/suspended")):
+                risk_hit = "checkpoint_required:Instagram 滚动期间触发安全验证"
+                break
+            if len(collected) == before:
+                stagnant += 1
+                if stagnant >= 2:
+                    break
+            else:
+                stagnant = 0
+
+        if not collected and not risk_hit and not auth_hit:
+            await _harvest_ssr_scripts()
+
+        if risk_hit:
+            return list(collected.values())[:limit], risk_hit
+        if auth_hit and not collected:
+            return [], "logged_out:Instagram 登录态已失效，请重新登录"
+        return list(collected.values())[:limit], ("" if collected else "未拦截到 Instagram 推荐流响应")
+    except Exception as exc:
+        return list(collected.values())[:limit], f"打开 Instagram 推荐流失败: {exc!r}"
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+        finish = getattr(mgr, "finish_page", None)
+        if callable(finish):
+            try:
+                await finish(identity, page)
+            except Exception:
+                pass
+        else:
+            try:
+                if not page.is_closed():
+                    await page.close()
+            except Exception:
+                pass

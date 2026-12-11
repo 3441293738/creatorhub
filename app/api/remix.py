@@ -13,6 +13,7 @@ import uuid
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field as PydanticField, ValidationError
+from sqlalchemy import func
 from sqlmodel import select
 
 from app.agent.privacy import redact
@@ -1325,15 +1326,33 @@ async def list_remix_jobs_endpoint(
     project_id: int = Query(default=0, ge=0),
     job_kind: str = "",
     limit: int = Query(default=30, ge=1, le=100),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
 ):
     with get_session() as session:
-        stmt = select(RemixJob)
+        filters = []
         if project_id > 0:
-            stmt = stmt.where(RemixJob.project_id == project_id)
+            filters.append(RemixJob.project_id == project_id)
         if job_kind.strip():
-            stmt = stmt.where(RemixJob.job_kind == job_kind.strip())
-        rows = list(session.exec(stmt.order_by(RemixJob.id.desc()).limit(limit)).all())
-    return {"items": [serialize_job(r) for r in rows]}
+            filters.append(RemixJob.job_kind == job_kind.strip())
+        total = int(session.exec(select(func.count(RemixJob.id)).where(*filters)).one() or 0)
+        stmt = select(RemixJob).where(*filters).order_by(RemixJob.id.desc())
+        if page is not None:
+            safe_size = max(1, min(100, int(page_size or 20)))
+            pages = max(1, (total + safe_size - 1) // safe_size)
+            safe_page = min(max(1, int(page or 1)), pages)
+            rows = list(session.exec(stmt.offset((safe_page - 1) * safe_size).limit(safe_size)).all())
+            return {
+                "items": [serialize_job(r) for r in rows],
+                "page": safe_page,
+                "page_size": safe_size,
+                "total": total,
+                "pages": pages,
+                "has_prev": safe_page > 1,
+                "has_next": safe_page < pages,
+            }
+        rows = list(session.exec(stmt.limit(limit)).all())
+    return {"items": [serialize_job(r) for r in rows], "total": total}
 
 
 @router.get("/api/remix/jobs/{job_id:int}")
@@ -2460,22 +2479,40 @@ async def list_mediagen_tasks_endpoint(
     node_id: str = "",
     kind: str = "",
     limit: int = Query(default=60, ge=1, le=200),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
 ):
     from ..remix.mediagen import serialize_gen_task
 
     with get_session() as session:
-        stmt = select(RemixGenTask)
+        filters = []
         if project_id > 0:
-            stmt = stmt.where(RemixGenTask.project_id == project_id)
+            filters.append(RemixGenTask.project_id == project_id)
         if scene_id.strip():
-            stmt = stmt.where(RemixGenTask.scene_id == scene_id.strip())
+            filters.append(RemixGenTask.scene_id == scene_id.strip())
         if node_id.strip():
-            stmt = stmt.where(RemixGenTask.node_id == node_id.strip())
+            filters.append(RemixGenTask.node_id == node_id.strip())
         if kind.strip() in {"video", "image"}:
-            stmt = stmt.where(RemixGenTask.kind == kind.strip())
-        rows = list(session.exec(stmt.order_by(RemixGenTask.id.desc()).limit(limit)).all())
+            filters.append(RemixGenTask.kind == kind.strip())
+        total = int(session.exec(select(func.count(RemixGenTask.id)).where(*filters)).one() or 0)
+        stmt = select(RemixGenTask).where(*filters).order_by(RemixGenTask.id.desc())
+        if page is not None:
+            safe_size = max(1, min(100, int(page_size or 20)))
+            pages = max(1, (total + safe_size - 1) // safe_size)
+            safe_page = min(max(1, int(page or 1)), pages)
+            rows = list(session.exec(stmt.offset((safe_page - 1) * safe_size).limit(safe_size)).all())
+            return {
+                "items": [serialize_gen_task(r) for r in rows],
+                "page": safe_page,
+                "page_size": safe_size,
+                "total": total,
+                "pages": pages,
+                "has_prev": safe_page > 1,
+                "has_next": safe_page < pages,
+            }
+        rows = list(session.exec(stmt.limit(limit)).all())
         items = [serialize_gen_task(r) for r in rows]
-    return {"items": items}
+    return {"items": items, "total": total}
 
 
 @router.get("/api/remix/mediagen/tasks/{task_id:int}")
@@ -2662,10 +2699,29 @@ async def sync_project_canvas_to_spec_endpoint(project_id: int, body: SaveCanvas
 async def list_remix_assets_endpoint(
     kind: str = Query(default=""),
     q: str = Query(default=""),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
 ):
     from ..remix.mediagen import list_remix_assets
 
-    return {"ok": True, "items": list_remix_assets(kind=kind, q=q)}
+    all_items = list_remix_assets(kind=kind, q=q)
+    total = len(all_items)
+    if page is not None:
+        safe_size = max(1, min(100, int(page_size or 20)))
+        pages = max(1, (total + safe_size - 1) // safe_size)
+        safe_page = min(max(1, int(page or 1)), pages)
+        start = (safe_page - 1) * safe_size
+        return {
+            "ok": True,
+            "items": all_items[start:start + safe_size],
+            "page": safe_page,
+            "page_size": safe_size,
+            "total": total,
+            "pages": pages,
+            "has_prev": safe_page > 1,
+            "has_next": safe_page < pages,
+        }
+    return {"ok": True, "items": all_items, "total": total}
 
 
 @router.post("/api/remix/assets")

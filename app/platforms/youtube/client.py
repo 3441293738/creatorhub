@@ -27,6 +27,7 @@ from .extract import (
     extract_channel_videos,
     extract_comments,
     extract_managed_channels,
+    extract_next_video_stats,
     extract_search_channels,
     extract_search_videos,
     extract_subscriptions,
@@ -755,6 +756,8 @@ class YouTubeClient:
         max_pages: int = 6,
         max_items: int = 120,
         include_shorts: bool = True,
+        enrich_stats: bool = True,
+        max_enrich: int = 30,
     ) -> Tuple[List[Dict[str, Any]], str]:
         """抓取本账号频道的视频 + Shorts 作品并标准化为 AccountWork 字典列表。"""
         raw_items, _author, err = await self.fetch_channel_videos(
@@ -764,7 +767,156 @@ class YouTubeClient:
             max_pages=max_pages,
             include_shorts=include_shorts,
         )
+        if raw_items and enrich_stats:
+            await self.enrich_home_feed_items(raw_items, max_enrich=min(len(raw_items), max_enrich))
         works = [w for w in (parse_youtube_creator_work(x) for x in raw_items) if w]
         if works:
             return works, ""
         return [], err or "empty"
+
+    # ── 首页个性化推荐流 ──
+    async def fetch_home_feed(
+        self,
+        *,
+        max_items: int = 20,
+        max_pages: int = 3,
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        """使用登录态 Cookie + SAPISIDHASH 直连拉取 YouTube 首页个性化推荐流（FEwhat_to_watch）。"""
+        limit = max(1, min(50, int(max_items or 20)))
+        pages_limit = max(1, min(4, int(max_pages or 3)))
+        items: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+
+        html_text, final_url, err = await self._get_html(
+            HOME_URL, referer=HOME_URL, allow_anonymous_fallback=False
+        )
+        if err and not html_text:
+            return [], err
+        if "accounts.google.com" in str(final_url or "").lower():
+            return [], "logged_out:YouTube 登录态已失效，请重新登录"
+
+        init_data = extract_yt_initial_data(html_text)
+        batch, cont = extract_channel_videos(init_data)
+        for row in batch:
+            vid = str(row.get("video_id") or "").strip()
+            if vid and vid not in seen:
+                seen.add(vid)
+                items.append(row)
+                if len(items) >= limit:
+                    break
+
+        # 若首屏 HTML 未返回推荐流，显式通过 Innertube FEwhat_to_watch 拉取一次
+        if not items:
+            cfg_err = await self._ensure_ytcfg()
+            if cfg_err and not self._api_key:
+                return [], cfg_err
+            data, b_err = await self._post_innertube(
+                INNERTUBE_BROWSE_URL,
+                {"browseId": "FEwhat_to_watch"},
+                referer=HOME_URL,
+            )
+            if b_err and not data:
+                return [], b_err
+            if data:
+                batch, cont = extract_channel_videos(data)
+                for row in batch:
+                    vid = str(row.get("video_id") or "").strip()
+                    if vid and vid not in seen:
+                        seen.add(vid)
+                        items.append(row)
+                        if len(items) >= limit:
+                            break
+
+        page_idx = 1
+        while cont and len(items) < limit and page_idx < pages_limit:
+            await asyncio.sleep(random.uniform(1.4, 2.8))
+            data, p_err = await self._post_innertube(
+                INNERTUBE_BROWSE_URL,
+                {"continuation": cont},
+                referer=HOME_URL,
+            )
+            if p_err or not data:
+                break
+            more, next_cont = extract_channel_videos(data)
+            added = 0
+            for row in more:
+                vid = str(row.get("video_id") or "").strip()
+                if vid and vid not in seen:
+                    seen.add(vid)
+                    items.append(row)
+                    added += 1
+                    if len(items) >= limit:
+                        break
+            if not added or not next_cont or next_cont == cont:
+                break
+            cont = next_cont
+            page_idx += 1
+
+        trimmed = items[:limit]
+        if trimmed:
+            await self.enrich_home_feed_items(trimmed, max_enrich=limit)
+        return trimmed, ("" if trimmed else (err or "empty"))
+
+    async def enrich_home_feed_items(
+        self,
+        items: List[Dict[str, Any]],
+        *,
+        max_enrich: int = 25,
+        concurrency: int = 4,
+    ) -> List[Dict[str, Any]]:
+        """补齐 YouTube 首页推荐流卡片缺失的点赞数、评论数、精确播放量与真实频道名。
+
+        YouTube 首页 FEwhat_to_watch 卡片接口不返回点赞数和评论数，通过轻量 `/youtubei/v1/next`
+        并发补齐（带限流信号量与随机抖动，单条失败不影响整体）。
+        """
+        if not items:
+            return items
+        await self._ensure_ytcfg()
+        sem = asyncio.Semaphore(max(1, min(6, int(concurrency or 4))))
+        targets = items[: max(1, min(50, int(max_enrich or 25)))]
+
+        async def _enrich_one(row: Dict[str, Any]) -> None:
+            if not isinstance(row, dict):
+                return
+            vid = str(row.get("video_id") or "").strip()
+            if not vid:
+                return
+            async with sem:
+                await asyncio.sleep(random.uniform(0.08, 0.25))
+                try:
+                    data, err = await self._post_innertube(
+                        INNERTUBE_NEXT_URL,
+                        {"videoId": vid},
+                        referer=HOME_URL,
+                    )
+                    if err or not isinstance(data, Mapping):
+                        return
+                    stats = extract_next_video_stats(data)
+                    if not stats:
+                        return
+                    if stats.get("like_count") is not None:
+                        row["like_count"] = int(stats["like_count"])
+                    if stats.get("comment_count") is not None:
+                        row["comment_count"] = int(stats["comment_count"])
+                    if int(stats.get("play_count") or 0) > int(row.get("play_count") or 0):
+                        row["play_count"] = int(stats["play_count"])
+                    if stats.get("author_name") and not str(row.get("author_name") or "").strip():
+                        row["author_name"] = str(stats["author_name"])
+                    elif stats.get("author_name") and str(row.get("author_name") or "").startswith("UC"):
+                        row["author_name"] = str(stats["author_name"])
+                    if stats.get("channel_id") and not row.get("channel_id"):
+                        row["channel_id"] = str(stats["channel_id"])
+                    if stats.get("channel_handle") and not row.get("channel_handle"):
+                        row["channel_handle"] = str(stats["channel_handle"])
+                    if stats.get("avatar") and not row.get("avatar"):
+                        row["avatar"] = str(stats["avatar"])
+                    if int(stats.get("publish_time") or 0) > 0:
+                        row["create_time"] = int(stats["publish_time"])
+                        row["publish_time"] = int(stats["publish_time"])
+                    if stats.get("_stats_enriched"):
+                        row["_stats_enriched"] = True
+                except Exception:
+                    return
+
+        await asyncio.gather(*(_enrich_one(r) for r in targets), return_exceptions=True)
+        return items

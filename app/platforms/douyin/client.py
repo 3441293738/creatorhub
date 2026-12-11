@@ -1900,3 +1900,87 @@ class DouyinClient:
             self.last_follow_meta.update(
                 has_more=True, complete=False, stop_reason="page_limit")
         return out
+
+    # ── 首页个性化推荐流 ──
+    async def fetch_home_feed(
+        self,
+        *,
+        max_results: int = 20,
+        max_pages: int = 3,
+        count: int = 12,
+    ) -> tuple[List[dict], str]:
+        """直连读取当前登录账号的抖音 Web 首页「推荐」流（/aweme/v1/web/tab/feed/）。
+
+        严格遵守低频翻页与风控即停：命中登录失效或安全验证立即返回错误，由上层熔断。
+        """
+        from app.pacing import jittered_sleep
+
+        limit = max(1, min(40, int(max_results or 20)))
+        pages = max(1, min(4, int(max_pages or 3)))
+        per_page = max(6, min(20, int(count or 12)))
+        collected: Dict[str, dict] = {}
+        error = ""
+
+        for page_idx in range(pages):
+            if len(collected) >= limit:
+                break
+            if page_idx == 0:
+                await jittered_sleep(0.9, ratio=0.35, min_delay=0.5)
+            else:
+                await jittered_sleep(4.2, ratio=0.40, min_delay=2.8)
+            params = {
+                "tag_id": "",
+                "share_aweme_id": "",
+                "live_insert_task_id": "",
+                "refresh_index": str(page_idx + 1),
+                "video_type_select": "1",
+                "globalwid": "",
+                "aweme_pc_rec_raw_data": '{"is_client":false,"ff_danmaku_status":1,"danmaku_switch_status":1,"is_auto_play":0,"is_full_screen":0,"is_full_webscreen":0,"is_mute":1,"is_speed":1,"is_visible":1,"related_recommend":1}',
+                "pull_type": "2" if page_idx > 0 else "1",
+                "min_window": "0",
+                "free_right": "0",
+                "fresh_type": "4" if page_idx > 0 else "0",
+                "count": str(per_page),
+                "publish_video_strategy_type": "2",
+            }
+            data = await self._get_json(
+                "/aweme/v1/web/tab/feed/",
+                params,
+                referer=f"{BASE}/?recommend=1",
+            )
+            if not isinstance(data, dict):
+                error = self.last_error or "empty_response"
+                break
+            code = data.get("status_code")
+            if code not in (None, 0, "0"):
+                msg = str(data.get("status_msg") or data.get("message") or "")
+                marker = msg.casefold()
+                if str(code) in {"8", "2483"} or any(w in marker for w in ("未登录", "登录后", "login")):
+                    error = "logged_out"
+                elif any(w in marker for w in ("verify", "captcha", "risk", "验证", "风控")):
+                    error = "verification_required"
+                else:
+                    error = f"api_rejected:status_code={code}"
+                break
+            batch = data.get("aweme_list") or []
+            if not isinstance(batch, list) or not batch:
+                if not collected:
+                    error = self.last_error or "empty_feed"
+                break
+            added = 0
+            for raw in batch:
+                if not isinstance(raw, dict):
+                    continue
+                aid = str(raw.get("aweme_id") or "").strip()
+                if not aid or aid in collected:
+                    continue
+                # 跳过直播间/纯广告卡片，保留真实推荐作品
+                if raw.get("is_ads") or raw.get("raw_ad_data") or raw.get("cell_room"):
+                    continue
+                collected[aid] = raw
+                added += 1
+                if len(collected) >= limit:
+                    break
+            if added == 0:
+                break
+        return list(collected.values())[:limit], error

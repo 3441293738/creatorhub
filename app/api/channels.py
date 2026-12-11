@@ -73,6 +73,7 @@ def _channels_status_payload() -> dict[str, Any]:
             "keyword_search": protocol_usable and read_mode != "browser",
             "creator_works": protocol_usable and read_mode != "browser",
             "full_comment_threads": protocol_usable and read_mode != "browser",
+            "recommend_feed_passive": bool(proxy_state.get("running")),
             "encrypted_video_decode": True,
             "share_preview": True,
         },

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { Icon, SelectBox } from "../ui/primitives";
+import { Icon, SelectBox, RichPager, paginateSlice } from "../ui/primitives";
 import { selectionMarker } from "../ui/motion";
 import { PLATFORMS, PF_MAP, matrixApi, matrixToast, fmtShortTime } from "./constants";
 import { RemixStage } from "./remix-stage";
@@ -123,13 +123,15 @@ export function VideoRemixStudio({ ctx }) {
   const [deleteCleanFiles, setDeleteCleanFiles] = useState(false);
   const [deletingProj, setDeletingProj] = useState(false);
   const [homeQuery, setHomeQuery] = useState("");
+  const [homePage, setHomePage] = useState(1);
+  const [homePageSize, setHomePageSize] = useState(12);
   const [homeDragOver, setHomeDragOver] = useState(false);
 
   const loadSettingsAndList = useCallback(async () => {
     try {
       const [sRes, pRes] = await Promise.all([
         matrixApi("/api/remix/settings"),
-        matrixApi("/api/remix/projects?page_size=50"),
+        matrixApi("/api/remix/projects?page_size=100"),
       ]);
       setSettings(sRes);
       const list = Array.isArray(pRes.items) ? pRes.items : [];
@@ -1681,7 +1683,7 @@ export function VideoRemixStudio({ ctx }) {
                     <input
                       type="search"
                       value={homeQuery}
-                      onChange={e => setHomeQuery(e.target.value)}
+                      onChange={e => { setHomeQuery(e.target.value); setHomePage(1); }}
                       placeholder="搜索工程标题或平台…"
                     />
                   </label>
@@ -1690,9 +1692,12 @@ export function VideoRemixStudio({ ctx }) {
 
               {filteredHomeProjects.length === 0 ? (
                 <div className="mx-empty-compact">未找到匹配「{homeQuery}」的二创工程</div>
-              ) : (
-                <div className="rx-home-proj-grid">
-                  {filteredHomeProjects.map(p => {
+              ) : (() => {
+                const pagedHome = paginateSlice(filteredHomeProjects, homePage, homePageSize);
+                return (
+                  <>
+                    <div className="rx-home-proj-grid">
+                      {pagedHome.items.map(p => {
                     const pfKey = p.target_platform || p.platform || "douyin";
                     const pfMeta = PF_MAP[pfKey] || { short: pfKey, color: "#64748b" };
                     const hasOut = Boolean(p.last_output_path);
@@ -1746,8 +1751,24 @@ export function VideoRemixStudio({ ctx }) {
                       </div>
                     );
                   })}
-                </div>
-              )}
+                    </div>
+                    <RichPager
+                      page={pagedHome.page}
+                      pages={pagedHome.pages}
+                      total={pagedHome.total}
+                      pageSize={pagedHome.pageSize}
+                      pageSizes={[12, 24, 48]}
+                      unitLabel="个工程"
+                      ariaLabel="二创工程分页"
+                      onPage={setHomePage}
+                      onPageSize={nextSize => {
+                        setHomePageSize(nextSize);
+                        setHomePage(1);
+                      }}
+                    />
+                  </>
+                );
+              })()}
             </section>
           )}
         </div>

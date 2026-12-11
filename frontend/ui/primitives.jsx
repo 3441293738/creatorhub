@@ -1,5 +1,5 @@
 // Shared accessible dialog, menu, tabs, and select primitives built on Radix UI.
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
@@ -163,3 +163,217 @@ export function SelectBox({
 }
 
 export const Tabs = TabsPrimitive;
+
+function buildPagerRange(current, totalPages) {
+  const pages = Math.max(1, Number(totalPages) || 1);
+  const page = Math.min(pages, Math.max(1, Number(current) || 1));
+  if (pages <= 7) {
+    return Array.from({ length: pages }, (_, idx) => idx + 1);
+  }
+  const result = [1];
+  let start = Math.max(2, page - 1);
+  let end = Math.min(pages - 1, page + 1);
+  if (page <= 3) {
+    start = 2;
+    end = 5;
+  } else if (page >= pages - 2) {
+    start = pages - 4;
+    end = pages - 1;
+  }
+  if (start > 2) result.push("...");
+  for (let p = start; p <= end; p++) result.push(p);
+  if (end < pages - 1) result.push("...");
+  result.push(pages);
+  return result;
+}
+
+export function paginateSlice(list, page, pageSize) {
+  const arr = Array.isArray(list) ? list : [];
+  const total = arr.length;
+  const safeSize = Math.max(1, Number(pageSize) || 20);
+  const pages = Math.max(1, Math.ceil(total / safeSize));
+  const safePage = Math.min(pages, Math.max(1, Number(page) || 1));
+  const start = (safePage - 1) * safeSize;
+  return {
+    items: arr.slice(start, start + safeSize),
+    total,
+    page: safePage,
+    pageSize: safeSize,
+    pages,
+  };
+}
+
+export function RichPager({
+  page = 1,
+  pages,
+  total = 0,
+  pageSize = 20,
+  pageSizes = [12, 24, 48, 96],
+  unitLabel = "条",
+  ariaLabel = "分页导航",
+  onPage,
+  onPageSize,
+  surface = true,
+  compact = false,
+  className = "",
+}) {
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const safeSize = Math.max(1, Number(pageSize) || 20);
+  const safePages = Math.max(1, Number(pages) || Math.ceil(safeTotal / safeSize) || 1);
+  const safePage = Math.min(safePages, Math.max(1, Number(page) || 1));
+  const [jumpText, setJumpText] = useState(String(safePage));
+
+  useEffect(() => {
+    setJumpText(String(safePage));
+  }, [safePage]);
+
+  if (safeTotal === 0) return null;
+
+  const startIdx = (safePage - 1) * safeSize + 1;
+  const endIdx = Math.min(safeTotal, safePage * safeSize);
+  const pageNums = buildPagerRange(safePage, safePages);
+  const sizeOptions = [...new Set([...(pageSizes || []), safeSize])].sort((a, b) => a - b);
+
+  const goTo = target => {
+    if (typeof onPage !== "function") return;
+    const clamped = Math.min(safePages, Math.max(1, Math.round(Number(target) || 1)));
+    if (clamped !== safePage) onPage(clamped);
+  };
+
+  const commitJump = () => {
+    const val = Number(jumpText);
+    if (!Number.isFinite(val) || val < 1) {
+      setJumpText(String(safePage));
+      return;
+    }
+    const clamped = Math.min(safePages, Math.max(1, Math.round(val)));
+    setJumpText(String(clamped));
+    goTo(clamped);
+  };
+
+  return (
+    <div
+      className={`rich-pager ${surface ? "rich-pager-surface" : ""} ${compact ? "is-compact" : ""} ${className}`.trim()}
+      role="region"
+      aria-label={ariaLabel}
+    >
+      <div className="rich-pager-summary">
+        <span className="rich-pager-range">
+          <b>{startIdx.toLocaleString()}–{endIdx.toLocaleString()}</b> / 共 <b>{safeTotal.toLocaleString()}</b> {unitLabel}
+        </span>
+        {safePages <= 1 && (
+          <span className="rich-pager-page-tag">第 1 / 1 页</span>
+        )}
+        {typeof onPageSize === "function" && (
+          <div className="rich-pager-size-wrap">
+            <SelectBox
+              className="rich-pager-size-select"
+              value={String(safeSize)}
+              onChange={v => {
+                const next = Number(v) || safeSize;
+                if (next !== safeSize) onPageSize(next);
+              }}
+              ariaLabel="每页显示条数"
+              options={sizeOptions.map(sz => ({ value: String(sz), label: `每页 ${sz} ${unitLabel}` }))}
+            />
+          </div>
+        )}
+      </div>
+
+      {safePages > 1 && (
+        <nav className="rich-pager-nav" aria-label={ariaLabel}>
+          {!compact && (
+            <button
+              type="button"
+              className="ghost sm rich-pager-icon"
+              disabled={safePage <= 1}
+              onClick={() => goTo(1)}
+              title="第一页"
+              aria-label="第一页"
+            >
+              <Icon name="first" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="ghost sm rich-pager-step"
+            disabled={safePage <= 1}
+            onClick={() => goTo(safePage - 1)}
+            title="上一页"
+            aria-label="上一页"
+          >
+            <Icon name="prev" />
+            <span>上一页</span>
+          </button>
+          <div className="rich-pager-pages">
+            {pageNums.map((token, idx) => (
+              token === "..." ? (
+                <span key={`el-${idx}`} className="rich-pager-ellipsis" aria-hidden="true">…</span>
+              ) : (
+                <button
+                  key={token}
+                  type="button"
+                  className={`ghost sm rich-pager-num ${token === safePage ? "is-active" : ""}`}
+                  aria-current={token === safePage ? "page" : undefined}
+                  onClick={() => goTo(token)}
+                >
+                  {token}
+                </button>
+              )
+            ))}
+          </div>
+          <button
+            type="button"
+            className="ghost sm rich-pager-step"
+            disabled={safePage >= safePages}
+            onClick={() => goTo(safePage + 1)}
+            title="下一页"
+            aria-label="下一页"
+          >
+            <span>下一页</span>
+            <Icon name="next" />
+          </button>
+          {!compact && (
+            <button
+              type="button"
+              className="ghost sm rich-pager-icon"
+              disabled={safePage >= safePages}
+              onClick={() => goTo(safePages)}
+              title="最后一页"
+              aria-label="最后一页"
+            >
+              <Icon name="last" />
+            </button>
+          )}
+        </nav>
+      )}
+
+      {safePages > 1 && !compact && (
+        <div className="rich-pager-tools">
+          <label className="rich-pager-jump">
+            <span>跳至</span>
+            <input
+              type="number"
+              className="rich-pager-input"
+              min={1}
+              max={safePages}
+              step={1}
+              value={jumpText}
+              inputMode="numeric"
+              aria-label="跳转页码"
+              onChange={e => setJumpText(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitJump();
+                }
+              }}
+            />
+            <span>页</span>
+            <button type="button" className="ghost sm rich-pager-go" onClick={commitJump}>确定</button>
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}

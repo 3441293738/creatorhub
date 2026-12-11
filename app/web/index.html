@@ -11942,7 +11942,8 @@
     <button class="navitem" data-tab="media-hub" onclick="switchTab('media-hub', true)"><svg><use href="#i-image"/></svg><span class="nav-label">汇总预览库</span></button>
     <button class="navitem" data-tab="remix-studio" onclick="switchTab('remix-studio', true)"><svg><use href="#i-film"/></svg><span class="nav-label">视频二创</span></button>
     <button class="navitem" data-tab="accounts" onclick="switchTab('accounts', true)"><svg><use href="#i-card"/></svg><span class="nav-label">账号矩阵</span><span class="nav-badge" id="tb-acc">0</span></button>
-    <div class="nav-sep single-pf-only" id="nav-sep-collect">采集与监控</div>
+    <div class="nav-sep" id="nav-sep-collect">采集与监控</div>
+    <button class="navitem" data-tab="feed-collections" onclick="switchTab('feed-collections', true)"><svg><use href="#i-sparkles"/></svg><span class="nav-label">首页推荐流</span><span class="nav-badge" id="tb-feed">0</span></button>
     <button class="navitem single-pf-only notsh-only" data-tab="monitors" onclick="switchTab('monitors', true)"><svg><use href="#i-target"/></svg><span class="nav-label">主页作品监控</span><span class="nav-badge" id="tb-mon">0</span></button>
     <button class="navitem single-pf-only collect-only" data-tab="collections" onclick="switchTab('collections', true)"><svg><use href="#i-hash"/></svg><span class="nav-label" id="nav-collections-label">关键词采集</span><span class="nav-badge" id="tb-col">0</span></button>
     <button class="navitem single-pf-only notsh-only" data-tab="comments" onclick="switchTab('comments', true)"><svg><use href="#i-msg"/></svg><span class="nav-label">评论监控</span><span class="nav-badge" id="tb-watch">0</span></button>
@@ -15905,7 +15906,7 @@
   <div class="card" data-section="targets">
     <div class="card-head">
       <span class="card-ic"><svg><use href="#i-target"/></svg></span>
-      <h2>监控列表 <span class="sub">运行中</span></h2>
+      <h2>监控列表 <span class="sub" id="mon-list-sub"></span></h2>
     </div>
     <div class="manage-toolbar">
       <input type="search" id="mon-search" placeholder="搜索用户或别名" aria-label="搜索监控目标" oninput="onMonitorFilter()">
@@ -16363,6 +16364,11 @@
   <!-- ───────── 作品增长监控与预警（多平台时序追踪与阈值通知） ───────── -->
   <section data-panel="growth-monitor" style="display:none">
     <div id="wb-growth-monitor-root" class="wb-react-island"></div>
+  </section>
+
+  <!-- ───────── 全平台首页个性化推荐流采集（采下分离、全局去重、分账号发现记录） ───────── -->
+  <section data-panel="feed-collections" style="display:none">
+    <div id="wb-feed-collections-root" class="wb-react-island"></div>
   </section>
 
   <!-- ───────── 账号管理(矩阵跨号对比大盘 + 聚合私信 + 单账号明细) ───────── -->

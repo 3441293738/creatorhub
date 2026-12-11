@@ -215,7 +215,11 @@ async function addDanmakuWatch() {
 }
 async function refreshDanmakuWatches() {
   const isCurrent = beginViewRequest("danmaku-watches");
-  if (!["douyin", "bilibili"].includes(PLATFORM)) return;
+  if (!["douyin", "bilibili"].includes(PLATFORM)) {
+    DANMAKU_WATCHES = [];
+    if ($("tb-danmaku")) $("tb-danmaku").textContent = "0";
+    return;
+  }
   const rows = await api("/api/danmaku-watches?platform=" + encodeURIComponent(PLATFORM));
   if (!isCurrent()) return;
   DANMAKU_WATCHES = rows;
