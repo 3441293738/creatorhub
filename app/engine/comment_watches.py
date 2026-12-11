@@ -452,7 +452,14 @@ class CommentWatchMixin:
             s.commit()
         newer = [c for c in fresh if c["create_time"] > prev_max]
         if not first_scan and newer:
-            await self._notify_comments(name, work_desc, newer)
+            await self._notify_comments(
+                name,
+                work_desc,
+                newer,
+                aweme_id=str(aweme_id or ""),
+                platform=platform,
+                watch_id=watch_id,
+            )
         return len(fresh)
 
     def _comment_watch_settings(self, watch_id: int) -> dict:
@@ -919,5 +926,11 @@ class CommentWatchMixin:
             s.commit()
         newer = [c for c in fresh if c["create_time"] > prev_max]
         if not first_scan and newer:
-            await self._notify_comments(name, "(创作中心)", newer)
+            await self._notify_comments(
+                name,
+                "(创作中心)",
+                newer,
+                platform="douyin",
+                watch_id=watch_id,
+            )
         return len(fresh), None

@@ -28,17 +28,88 @@ from app.risk import OperationKind
 from app.settings import get_setting
 
 
+def _collect_comment_work_ids(aweme_id: str, comments: list) -> list[str]:
+    ids: list[str] = []
+    primary = str(aweme_id or "").strip()
+    if primary:
+        ids.append(primary)
+    for c in comments or []:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("aweme_id") or "").strip()
+        if cid and cid not in ids:
+            ids.append(cid)
+    return ids
+
+
+def _format_comment_notification_body(
+    work_desc: str,
+    comments: list,
+    *,
+    aweme_id: str = "",
+) -> str:
+    head = " ".join(str(work_desc or "").split())[:20]
+    work_ids = _collect_comment_work_ids(aweme_id, comments)
+    lines: list[str] = []
+    if head or not work_ids:
+        lines.append(f"作品：{head}")
+    if work_ids:
+        if len(work_ids) == 1:
+            lines.append(f"作品 ID：{work_ids[0]}")
+        else:
+            shown = "、".join(work_ids[:6])
+            if len(work_ids) > 6:
+                shown += f" 等 {len(work_ids)} 个"
+            lines.append(f"作品 ID：{shown}")
+    multi_work = len(work_ids) > 1
+    for c in (comments or [])[:6]:
+        nick = c.get("user_nickname") or "用户"
+        content = (c.get("text") or "")[:40]
+        cid = str(c.get("aweme_id") or "").strip()
+        if multi_work and cid:
+            lines.append(f"· [{cid}] {nick}: {content}")
+        else:
+            lines.append(f"· {nick}: {content}")
+    if len(comments or []) > 6:
+        lines.append(f"… 等共 {len(comments)} 条")
+    return "\n".join(lines)
+
+
 class MediaDownloadMixin:
-    async def _notify_comments(self, target_name: str, work_desc: str, comments: list):
+    async def _notify_comments(
+        self,
+        target_name: str,
+        work_desc: str,
+        comments: list,
+        *,
+        aweme_id: str = "",
+        platform: str = "",
+        watch_id: int | None = None,
+    ):
         title = f"评论监控 · {target_name} 有 {len(comments)} 条新评论"
-        head = (work_desc or "")[:20]
-        lines = [f"作品：{head}"]
-        for c in comments[:6]:
-            lines.append(f"· {c['user_nickname']}: {c['text'][:40]}")
-        if len(comments) > 6:
-            lines.append(f"… 等共 {len(comments)} 条")
+        work_ids = _collect_comment_work_ids(aweme_id, comments)
+        body = _format_comment_notification_body(
+            work_desc, comments, aweme_id=aweme_id
+        )
+        webhook_extra: dict[str, object] = {
+            "target_name": target_name,
+            "work_desc": work_desc or "",
+            "aweme_id": work_ids[0] if len(work_ids) == 1 else str(aweme_id or "").strip(),
+            "work_ids": work_ids,
+            "new_count": len(comments),
+        }
+        if platform:
+            webhook_extra["platform"] = platform
+        if watch_id is not None:
+            webhook_extra["watch_id"] = watch_id
         try:
-            await broadcast_notification("new_comment", title, "\n".join(lines), level="info")
+            await broadcast_notification(
+                "new_comment",
+                title,
+                body,
+                level="info",
+                webhook_payload=webhook_extra,
+            )
         except Exception as e:
             log.warning("评论通知失败: %s", e)
 
