@@ -7,6 +7,7 @@ on:
       - "app/announcements.json"
       - "app/web/**"
       - "assets/screenshots/**"
+      - "assets/social-preview.png"
       - "guide/**"
       - "preview/**"
       - ".github/workflows/pages-preview.yml"

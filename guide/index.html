@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="CreatorHub 使用指南与功能手册：抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、Twitter、Facebook、YouTube 的安装登录、采集监控、下载、发布互动、配置与更新。">
-  <title>使用指南 · CreatorHub</title>
+  <meta name="description" content="CreatorHub 使用指南与功能手册：覆盖抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、X (Twitter)、Facebook、YouTube 十一大平台的账号矩阵与 AdsPower 托管、关键词与推荐流采集、作品增长监控预警、文案提取与 AI 拆解、AI 视频二创无限画布、矩阵群发、飞书/Webhook 通知及 MCP。">
+  <title>使用指南 · CreatorHub — 本地优先 11 平台 AI 创作与矩阵运营工作台</title>
   <link rel="stylesheet" href="guide.css">
 </head>
 <body>
@@ -25,16 +25,17 @@
       <p>按功能查阅</p>
       <a href="#matrix">全平台矩阵与汇总预览</a>
       <a href="#transcripts">视频/图文文案提取</a>
-      <a href="#remix">视频二创与爆款复刻</a>
-      <a href="#monitor">主页作品监控</a><a href="#collection">关键词采集</a>
+      <a href="#remix">视频二创与 AI 无限画布</a>
+      <a href="#monitor">主页作品监控</a><a href="#growth-monitor">作品增长监控预警</a>
+      <a href="#collection">关键词采集</a><a href="#feed-collections">首页推荐流采集</a>
       <a href="#comments">评论与弹幕监控</a><a href="#download">链接下载</a>
       <a href="#publish">发布、转发与矩阵群发</a><a href="#my-content">矩阵数据、私信与单号管理</a>
       <a href="#tiktok-tools">TikTok 用户互动</a>
-      <a href="#autocomment">自动评论与审核</a><a href="#notifications">通知</a>
+      <a href="#autocomment">自动评论与审核</a><a href="#notifications">通知与 Webhook</a>
       <a href="#queue">任务队列与风控</a><a href="#settings">设置与账号环境</a>
       <a href="#channels-wechat">视频号微信通道</a>
       <a href="#ai-agent">AI 助手与 MCP</a>
-      <a href="#browser-environment">浏览器与代理</a><a href="#cli-download">命令行下载</a>
+      <a href="#browser-environment">浏览器、AdsPower 与代理</a><a href="#cli-download">命令行下载</a>
       <p>日常维护</p>
       <a href="#backup">更新、备份与恢复</a><a href="#faq">常见问题</a><a href="#help">诊断与反馈</a>
     </nav>
@@ -66,16 +67,18 @@
       <tr><th scope="row">登录入口</th><td>扫码 / 创作者 / Cookie</td><td>主站 / 创作者</td><td>主站 / 创作者 / Cookie（推荐境外代理）</td><td>扫码 / 创作者</td><td>创作者助手扫码；他人内容走本机微信通道</td><td>TikTok Web 登录</td><td>扫码 / 网页 / Cookie</td><td>Instagram Web / Cookie</td><td>X Web 登录 / Token / Cookie</td><td>Facebook Web 登录 / Cookie（c_user+xs）</td><td>Google / YouTube Web 登录 / Cookie（SAPISID+SID）</td></tr>
       <tr><th scope="row">主页作品 / 评论监控</th><td>支持</td><td>支持</td><td>支持（评论只读）</td><td>支持</td><td>支持；需连接本机微信通道</td><td>支持；需绑定账号</td><td>支持</td><td>支持</td><td>支持</td><td>支持（个人/公共主页/群组）</td><td>支持（频道/Shorts/单视频评论）</td></tr>
       <tr><th scope="row">关键词采集</th><td>关键词搜索</td><td>关键词搜索</td><td>关键词搜索</td><td>关键词搜索</td><td>关键词搜索（微信通道）</td><td>关键词视频</td><td>关键词搜索</td><td>关键词 / 话题（#hashtag）</td><td>关键词 / 搜索算子 / #hashtag</td><td>关键词动态搜索</td><td>关键词视频（含上传时间/时长/排序筛选）</td></tr>
+      <tr><th scope="row">首页推荐流采集</th><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持（微信通道）</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td></tr>
+      <tr><th scope="row">作品增长监控预警</th><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td></tr>
       <tr><th scope="row">视频弹幕</th><td>支持</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>支持（XML 时间轴弹幕）</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
       <tr><th scope="row">内容下载</th><td>可选画质</td><td>图集 / 视频</td><td>图集 / 视频</td><td>支持</td><td>分享链接；加密视频需连接微信通道</td><td>视频；可随采集 / 监控下载</td><td>可选画质（含 1080P 无损合成）/ 图文动态</td><td>单图 / 轮播图集 / Reels / 视频</td><td>原图（最多 4 图）/ 最高码率 MP4 视频</td><td>帖子图片 / Reels / Watch 视频（fb.watch）</td><td>视频 / Shorts（yt-dlp + FFmpeg 无损合流 MP4）</td></tr>
       <tr><th scope="row">文案提取与 AI 拆解</th><td>视频 / 图文 / 评论融合</td><td>视频 / 多图笔记 / 评论融合</td><td>视频 / 多图笔记 / 评论融合</td><td>视频 / 图文 / 评论融合</td><td>解密视频 / 图文 / 评论融合</td><td>视频 / 字幕 / 评论融合</td><td>视频（含内封字幕）/ 图文动态</td><td>Reels / 轮播图集 / 单图</td><td>视频 / 多图 / 纯文本推文</td><td>Reels / Watch / 图文帖子</td><td>长视频 / Shorts（原生字幕优先）</td></tr>
       <tr><th scope="row">视频二创与爆款复刻</th><td>9:16 竖屏重排 / 字幕 / 配音 / 复刻</td><td>3:4 种草卡 / 图文轮播 / 字幕</td><td>3:4 双语种草 / 图文轮播</td><td>9:16 竖屏重剪 / 动态字幕</td><td>9:16 安全区防遮挡 / 剪映草稿</td><td>9:16 出海双语译制 / 多钩子裂变</td><td>16:9 横屏精剪 / 长片拆高光</td><td>Reels 9:16 / 4:5 轮播卡片</td><td>16:9 / 9:16 双语字幕成片</td><td>Reels 9:16 / 横屏包装</td><td>Shorts 切片 / 双语配音译制</td></tr>
-      <tr><th scope="row">发布</th><td>支持</td><td>图集 / 视频 / 定时</td><td>图集 / 视频 / 定时（页面 / 协议）</td><td>支持</td><td>支持</td><td>单视频 / 本地定时队列</td><td>分区视频投稿 / 图文动态 / 定时</td><td>单图 / 轮播 / Reels / Story / 首评 / 定时</td><td>纯文本 / 最多 4 图 / 单视频 / 回复权限 / 首评串推 / 定时</td><td>个人动态 / 公共主页（i_user）/ 群组 / Story / 首评 / 定时</td><td>YouTube Studio 视频 / Shorts / 多频道 / Tags / 播单 / 缩略图 / 首评</td></tr>
+      <tr><th scope="row">发布</th><td>支持</td><td>图集 / 视频 / 定时</td><td>图集 / 视频 / 定时（页面 / 协议）</td><td>支持</td><td>支持（合集与多类型链接挂载）</td><td>单视频 / 本地定时队列</td><td>分区视频投稿 / 图文动态 / 定时</td><td>单图 / 轮播 / Reels / Story / 首评 / 定时</td><td>纯文本 / 最多 4 图 / 单视频 / 回复权限 / 首评串推 / 定时</td><td>个人动态 / 公共主页（i_user）/ 群组 / Story / 首评 / 定时</td><td>YouTube Studio 视频 / Shorts / 多频道 / Tags / 播单 / 缩略图 / 首评</td></tr>
       <tr><th scope="row">自动评论规则</th><td>支持</td><td>支持</td><td>—</td><td>支持</td><td>—</td><td>—；使用手动评论 / 回复任务</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td><td>支持</td></tr>
       <tr><th scope="row">本账号管理</th><td>作品 / 关注 / 粉丝 / 私信</td><td>作品 / 关注 / 粉丝 / 私信</td><td>本账号作品 / 可见性 / 删除</td><td>作品 / 关注 / 粉丝</td><td>作品 / 数据 / 评论</td><td>本账号作品 / 数据</td><td>作品 / 关注 / 粉丝 / 私信 / 诊断数据</td><td>作品 / 关注 / 粉丝 / Direct 私信</td><td>推文 / 关注 / 粉丝 / 私信</td><td>动态 / 好友与关注 / 公共主页与群组 / Messenger 私信</td><td>频道视频 / 订阅列表 / 数据分析</td></tr>
       <tr><th scope="row">专属互动工具</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>用户搜索 / 关注 / 取关 / 私信 / 评论 / 回复</td><td>—</td><td>—</td><td>—</td><td>—</td><td>互动操作 / 真实观看 / 关键词养号 / 筛选发现与多频道</td></tr>
       </tbody></table></div>
-      <p><strong>主页作品监控</strong>用于持续追踪创作者主页、频道或群组的新发作品；<strong>关键词采集</strong>用于全平台一次性按搜索词批量收集；查看自有账号作品请使用「矩阵数据与私信 → 单账号精细管理」。通知渠道 Bark、钉钉、Telegram 全局共用。</p>
+      <p><strong>主页作品监控</strong>用于持续追踪创作者主页、频道或群组的新发作品；<strong>作品增长监控预警</strong>用于滑动窗口追踪播放量与点赞量起量信号；<strong>关键词采集</strong>与<strong>首页推荐流采集</strong>分别用于按搜索词或个性化推荐流收集爆款选题；查看自有账号作品请使用「矩阵数据与私信 → 单账号精细管理」。通知渠道（飞书机器人、钉钉、Bark、Telegram 与 Webhook 事件中心）全局共用。</p>
       <p>视频号有两条通道：创作者助手登录用于本账号作品、数据和发布；关键词搜索、他人主页、主页作品与评论监控和加密视频下载需要先连接<a href="#channels-wechat">本机微信通道</a>，不需要绑定网页账号。视频号不支持弹幕监控和自动评论规则。TikTok 暂不支持直播、短视频弹幕和图文发布；主动发送私信不等于支持私信会话同步或自动回复。</p>
       <figure><a href="images/overview-douyin.png"><img src="images/overview-douyin.png" alt="CreatorHub 工作概览，左侧为功能导航，顶部可切换平台" width="1600" loading="lazy"></a><figcaption>界面截图使用示例数据。点击图片可查看原图；实际入口会随平台变化。</figcaption></figure>
     </section>
@@ -218,6 +221,12 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
         <li><strong>创作工具箱四合一：</strong>点击顶栏「工具箱」可按需使用<strong>「长片拆高光」</strong>（自动对播客/访谈/回放章节打分，勾选一键批量拆成多条独立短视频工程并校准人物横向居中）、<strong>「看片写解说」</strong>（针对无台词实拍或空镜自动抽帧合成时间码九宫格拼图，识别画面内容生成卡准秒数的分镜与旁白）、<strong>「智能配素材」</strong>（按每镜台词语义自动从本地素材库去重匹配 B-Roll 铺满轨道）与<strong>「多钩子裂变」</strong>（固定主体内容，一键派生多组黄金前 3 秒开头与标题框赛马工程）。</li>
         <li><strong>5 秒极速试看、AB 卷帘对比与一键群发：</strong>全量渲染前可先「试看 5 秒」秒级核对排版与配音，成片生成后支持双屏同步或滑动卷帘对比原片改造效果，并可点击「去群发」连同成片、封面与文案一键送入矩阵多号错峰发布。</li>
       </ul>
+      <h3>4. 多厂商 AI 生图/生视频、节点式无限画布与持久化资产库</h3>
+      <ul>
+        <li><strong>多厂商 AI 视频与图像生成引擎：</strong>原生接入即梦官方（AK/SK V4 签名免 SDK）、火山方舟 Seedance（2.0 / 2.5 / 1.5）与 Seedream、MiniMax 海螺视频 H3（768P / 2K、音画同构与多模态参考）及 <code>image-01</code>、快手可灵 Kling（标准库 HS256 JWT AK/SK 鉴权，兼容中转），以及 New-API / DMXAPI / AiHubMix / OpenAI Videos 等聚合网关；内置 <code>SHA-256</code> 防误扣费缓存、SSE 实时进度与服务重启后单点拉取远端成片防重扣机制。</li>
+        <li><strong>节点式 API 无限画布：</strong>提供全局画风总纲、主体/产品参考图、分镜视频生成节点（自动提取尾帧衔接下一镜首帧）与合片输出节点的自由拖拽连线编排，并与 <code>RemixSpec</code> 分镜工程保持双向实时同步，支持批量生成与 AI 提示词优化。</li>
+        <li><strong>持久化角色 / 产品 / 场景资产库与两段式出片：</strong>支持本地上传或 AI 生成标准定妆参考图并绑定外貌描述与专属音色，可在无限画布中跨工程、跨镜头复用以锁定主体一致性，支持「先出首帧关键帧 → 再图生视频」两段式可控出片。</li>
+      </ul>
       <div class="success"><strong>完成标志：</strong>渲染完成后可在「最终成片」直接播放、定位本地输出目录、导出剪映草稿二次精修，或一键带入「矩阵多号群发」。</div>
     </section>
 
@@ -231,6 +240,18 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
       <h3>账号、历史与下载目录</h3>
       <ul><li><strong>海外小红书：</strong>目标支持 <code>www.rednote.com</code> 创作者主页链接或 24 位 user_id，需绑定主站登录有效的海外小红书账号（推荐配置非中国大陆代理）。</li><li><strong>TikTok：</strong>目标使用创作者主页、完整分享文案或 <code>@username</code>，识别后必须绑定有效的 TikTok 登录账号。主页作品读取使用浏览器；关键词采集的 <code>native</code> 设置不代表所有功能都不打开浏览器。</li><li><strong>Instagram：</strong>目标支持创作者主页链接、<code>@username</code> 或纯数字 UID，绑定有效 Instagram 账号后默认优先通过协议接口读取主页动态与 Reels，兼容失败时按混合策略回退账号浏览器，并支持首次历史回填。</li><li><strong>Twitter：</strong>目标支持 <code>x.com/&lt;username&gt;</code> 主页链接、<code>@username</code> 或数字 UID，绑定有效 Twitter 账号后默认优先通过 GraphQL 协议直连读取时间线，兼容受阻时自动回退账号隔离浏览器，并支持首次历史回填。</li><li><strong>Facebook：</strong>目标支持个人主页、公共主页（含 <code>/reels/</code>、<code>/videos/</code>、<code>/photos/</code>、<code>/posts/</code> 子标签页）或群组（<code>/groups/...</code>）链接，绑定有效 Facebook 账号后默认优先走 SSR + 动态 GraphQL 协议直采并在冷启动或兼容受阻时回退账号隔离浏览器，支持首次历史回填。</li><li><strong>YouTube：</strong>目标支持频道主页链接（<code>youtube.com/@handle</code> 或 <code>/channel/UC...</code>），绑定有效 YouTube 账号后默认优先走 SSR <code>ytInitialData</code> + Innertube Web 协议直采并在异常时回退账号隔离浏览器，自动覆盖常规视频与 Shorts 并支持首次历史回填。</li><li><strong>视频号：</strong>目标可填 <code>v2_...@finder</code> 创作者标识、主页链接，也可以直接粘贴一条 <code>weixin.qq.com/sph/...</code> 视频链接，点击“识别”会自动反查作者。视频号监控通过本机已登录的桌面微信读取，不需要也不能绑定网页账号；账号列显示“本机微信客户端”。支持首次历史回填。</li><li><strong>多账号订阅：</strong>抖音、小红书、海外小红书、快手支持不同执行账号分别订阅同一主页，各自维护扫描进度与采集策略。同账号同主页只保留一条任务，包括已暂停的任务。</li><li><strong>历史回填：</strong>默认只关注订阅后的新内容。需要旧作品时在新建目标时选择回填数量，先用小批量验证。</li><li><strong>共享目录：</strong>多个任务写入同一路径的同一媒体时串行写入并复用已有文件；需要分开保存时，为任务配置不同目录。</li></ul>
       <figure><a href="images/monitor-create.png"><img src="images/monitor-create.png" alt="新建主页作品监控抽屉，包含目标、账号、检查频率与采集选项" width="1600" loading="lazy"></a><figcaption>先填目标和账号，再决定检查频率与是否下载，最后考虑高级选项。</figcaption></figure>
+    </section>
+
+    <section id="growth-monitor">
+      <h2>作品增长监控与预警：自动捕获爆款起量信号</h2>
+      <p class="path">入口：全平台或单平台 → 增长监控与预警</p>
+      <p><strong>适用：</strong>覆盖全部十一个平台，可持续追踪指定作品或自有账号作品的<strong>播放量与点赞量增量变化</strong>，及时发现正在起量的潜力爆款或投放异常作品。</p>
+      <ol>
+        <li>新建增长监控规则，选择监控范围（单个/多个作品链接或账号近期作品）及目标指标（播放量 / 点赞量）。</li>
+        <li>配置滑动时间窗口、触发阈值与冷却策略，并按需勾选关联的<a href="#notifications">通知渠道</a>（飞书、钉钉、Bark、Telegram 或 Webhook）。</li>
+        <li>规则运行后可在面板查看多作品增长曲线对比、账号健康收口状态与历史告警记录，并支持一键导出分析报表。</li>
+      </ol>
+      <div class="success"><strong>完成标志：</strong>监控作品产生连续采样快照并在命中阈值时生成告警记录与外部推送。</div>
     </section>
 
     <section id="collection">
@@ -257,6 +278,18 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
       <h3>视频号关键词采集</h3>
       <ul><li><strong>本机微信通道：</strong>通过<a href="#channels-wechat">本机微信通道</a>执行关键词搜索，“使用账号”显示为“使用本机微信通道（无需网页账号）”。未连接微信通道时，任务会提示先去连接。</li><li>评论可读取主评论和二级回复；勾选下载媒体时，加密视频会在本地解密，并在保存前校验文件完整，校验不通过不会保存。</li><li>查看自有账号已发布视频与图文请进入「<a href="#my-content">矩阵数据与私信 → 单账号精细管理</a>」，持续监控他人创作者请进入「<a href="#monitor">主页作品监控</a>」。</li></ul>
       <div class="note">这不是定时监控。小红书与海外小红书需要有效的主站登录态；选择“最新发布”后会按发布时间处理候选。“页面可见但详情媒体未读取到”可能是访问参数过期或页面结构变化，不等同于账号失效。</div>
+    </section>
+
+    <section id="feed-collections">
+      <h2>首页推荐流采集：发现全平台热门选题</h2>
+      <p class="path">入口：全平台或单平台 → 推荐流采集</p>
+      <p><strong>适用：</strong>覆盖抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、X (Twitter)、Facebook 与 YouTube 全部十一个平台。无需提前预设搜索词，直接基于所选账号的真实首页个性化推荐流抓取高热度内容，适合日常选题洞察与养号后垂直赛道刷选。</p>
+      <ol>
+        <li>选择对应平台与已登录的采集账号（视频号走本机微信通道），设置采集轮次或条目上限后提交任务。</li>
+        <li>在结果列表按平台、发现账号、点赞/播放互动量与时间组合筛选去重，快速定位高潜选题。</li>
+        <li>对看中的作品按需勾选执行延迟批量下载，或导出选题报表，也可在汇总预览库直接进行<a href="#transcripts">文案拆解</a>与<a href="#remix">视频二创</a>。</li>
+      </ol>
+      <div class="success"><strong>完成标志：</strong>推荐流作品去重入库并展示分账号发现记录，可按需批量下载媒体或导出表格。</div>
     </section>
 
     <section id="comments">
@@ -287,7 +320,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
 
     <section id="publish">
       <h2>发布、转发与矩阵群发</h2><p class="path">入口：单平台 → 内容发布（撰写内容 / 矩阵多号群发 / 发布记录）；全平台 → 矩阵群发</p>
-      <p><strong>适用：</strong>抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、Twitter、Facebook、YouTube。各平台复用对应账号的独立登录会话或浏览器；海外小红书支持最多 18 张图片或视频发布（标题上限 20 权重，图文正文上限 900 UTF-16 编码单元，默认走 <code>creator.rednote.com</code> 页面流并可在高级设置切换 <code>api</code> 实验协议通道），哔哩哔哩支持创作中心分区视频投稿（自动提取并同步双比例封面、填写必填创作声明）与图文动态发布，Instagram 支持单图、最多 10 项混合轮播图集、Reels、动态视频与 Story 快拍发布，Twitter 支持纯文本推文、最多 4 张图片或单视频 / GIF 发布（含 280 / 4000 加权字数控制、回复权限与首评串推），Facebook 支持纯文本、最多 20 张图片或单视频发布至个人动态、公共主页（<code>i_user</code> 切换）、Facebook 群组或 Story 快拍并支持自动首评，YouTube 支持通过 YouTube Studio 上传常规视频或 Shorts（含多频道切换、Tags 标签、播放列表、自定义缩略图、儿童向声明、公开/不公开/私享/即时首映与发布后首评），TikTok 当前只支持单视频发布。</p>
+      <p><strong>适用：</strong>抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、Twitter、Facebook、YouTube。各平台复用对应账号的独立登录会话或浏览器；视频号支持选择已有合集及挂载剧集 / 小程序短剧 / 小程序 / 付费合集 / 公众号文章 / 红包封面链接与内容声明（内置挂载校验与失败保护），海外小红书支持最多 18 张图片或视频发布（标题上限 20 权重，图文正文上限 900 UTF-16 编码单元，默认走 <code>creator.rednote.com</code> 页面流并可在高级设置切换 <code>api</code> 实验协议通道），哔哩哔哩支持创作中心分区视频投稿（自动提取并同步双比例封面、填写必填创作声明）与图文动态发布，Instagram 支持单图、最多 10 项混合轮播图集、Reels、动态视频与 Story 快拍发布，Twitter 支持纯文本推文、最多 4 张图片或单视频 / GIF 发布（含 280 / 4000 加权字数控制、回复权限与首评串推），Facebook 支持纯文本、最多 20 张图片或单视频发布至个人动态、公共主页（<code>i_user</code> 切换）、Facebook 群组或 Story 快拍并支持自动首评，YouTube 支持通过 YouTube Studio 上传常规视频或 Shorts（含多频道切换、Tags 标签、播放列表、自定义缩略图、儿童向声明、公开/不公开/私享/即时首映与发布后首评），TikTok 当前只支持单视频发布。</p>
       <ol><li>切换到目标平台并选择发布账号。先确认创作者登录有效，特别是小红书与海外小红书。</li><li>添加自己拥有发布权的素材，填写标题、正文与话题；按表单要求检查素材类型。</li><li>在预览区域核对素材、账号和文案。TikTok 还可设置可见范围、评论、Duet 与 Stitch；平台定时由本地任务队列触发。</li><li>确认无误后提交一次，在“发布记录”和“任务队列”观察进度。</li><li>到平台侧核对作品。任务提交成功不代表已经通过平台审核或公开可见。</li></ol>
       <div class="note"><strong>遇到“结果待确认”：</strong>先去平台检查是否已经发出。不要直接重复提交，以免重复发布。连接中断或缺少成功证据时，本地状态可能无法立即确认平台结果。</div>
       <h3>转发已下载内容与跨平台多号群发</h3><p>项目支持将已下载的作品（从作品记录、下载历史或「汇总预览库」右侧快览栏）一键带入发布页或矩阵群发工作台（覆盖抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、Twitter、Facebook 与 YouTube 等目标平台所支持的媒体形态）。需要一套素材同步分发到多个平台或多个账号时，可使用「矩阵多号群发」按矩阵组勾选目标账号、设置错峰间隔分钟数并按平台单独微调标题。</p>
@@ -341,9 +374,13 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
     </section>
 
     <section id="notifications">
-      <h2>通知：不用一直盯着面板</h2><p class="path">入口：通知 → 添加通知渠道</p>
-      <ol><li>准备自己的 Bark、钉钉机器人或 Telegram 通知渠道信息。</li><li>选择渠道类型，填写名称和页面要求的地址、密钥或接收目标。</li><li>保存后发送测试通知，在接收端确认收到。</li><li>在提供通知选项的任务中按需启用提醒，检查实际任务产生事件后的通知结果。</li></ol>
-      <p><strong>完成标志：</strong>测试通知抵达正确的设备或群。通知配置全局共用，切换平台不需要重复创建。测试失败时先检查接收目标、网络和密钥，不要把含密钥的 URL 贴到公开 Issue。</p>
+      <h2>通知渠道与 Webhook 事件中心：不用一直盯着面板</h2><p class="path">入口：通知 → 通知渠道 / Webhook 事件中心 / 推送记录</p>
+      <ol>
+        <li>准备自己的<strong>飞书自定义机器人</strong>（支持交互卡片 / 文本 / 富文本、加签密钥、关键词与按告警级别自动切色）、<strong>钉钉机器人</strong>、<strong>Bark</strong> 或 <strong>Telegram</strong> 通道信息，也可在「Webhook 事件中心」配置自定义回调地址、签名密钥与脱敏请求头。</li>
+        <li>选择渠道类型并按需勾选订阅事件（主页监控新作品、评论/弹幕命中、增长预警触发、账号掉线、任务失败等），支持在保存前直接发送草稿连通测试。</li>
+        <li>保存后在接收端确认收到测试消息，并在「推送记录」查看 24 小时投递统计与历史明细，失败推送支持一键重发。</li>
+      </ol>
+      <p><strong>完成标志：</strong>测试通知或 Webhook 载荷抵达目标群/服务。通知配置全局共用，切换平台不需要重复创建。不要把含密钥的 Webhook URL 贴到公开 Issue。</p>
     </section>
 
     <section id="queue">
@@ -358,11 +395,15 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000</code></pre><p>激�
 
     <section id="settings">
       <h2>设置与账号环境</h2><p class="path">入口：系统设置；账号环境在“账号矩阵 → 浏览器内核 / 代理池”</p>
-      <dl><dt>外观与体验</dt><dd>切换浅色、深色等显示选项；平台配色与主题分别控制。</dd><dt>下载设置</dt><dd>调整保存目录与默认下载选项。改动后用一条内容确认实际落盘位置。</dd><dt>AI 文案</dt><dd>按页面字段配置自动评论与回复的文案生成渠道、模型与人设预设，在实际生成文案时核对效果。服务可能产生第三方费用，发送前检查生成内容；不用 AI 时可跳过。</dd><dt>文案提取</dt><dd>通过四选一场景卡片配置视频/图文语音转写与 AI 爆款拆解渠道（支持免额外语音 Key 视觉兜底、硅基流动 SenseVoice、Groq/OpenAI 与本地免 Key 服务），管理自定义拆解预设及 <code>.transcript.md</code> / <code>.srt</code> 自动落盘开关；步骤见<a href="#transcripts">视频/图文文案提取</a>。</dd><dt>采集与运行</dt><dd>调整浏览器、调度等运行参数。新手先保留默认，修改前记录原值，一次只调整一项。</dd><dt>视频号微信通道</dt><dd>连接本机已登录的桌面微信，开启视频号搜索、他人主页、评论与视频下载。只用本账号功能时可以不配置，步骤见<a href="#channels-wechat">视频号微信通道</a>。</dd><dt>日志与诊断</dt><dd>查看精简运行日志、按需临时开启调试级别、一键复制排查摘要或导出自动脱敏诊断包（<code>.zip</code>），可上传至 <a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">在线 AI 故障诊断</a> 快速定位问题原因。</dd></dl>
+      <dl><dt>外观与体验</dt><dd>切换浅色、深色等显示选项；平台配色与主题分别控制。</dd><dt>下载设置</dt><dd>调整保存目录与默认下载选项。改动后用一条内容确认实际落盘位置。</dd><dt>AI 文案</dt><dd>按页面字段配置自动评论与回复的文案生成渠道、模型与人设预设，在实际生成文案时核对效果。服务可能产生第三方费用，发送前检查生成内容；不用 AI 时可跳过。</dd><dt>文案提取</dt><dd>通过四选一场景卡片配置视频/图文语音转写与 AI 爆款拆解渠道（支持免额外语音 Key 视觉兜底、硅基流动 SenseVoice、Groq/OpenAI 与本地免 Key 服务），管理自定义拆解预设及 <code>.transcript.md</code> / <code>.srt</code> 自动落盘开关；步骤见<a href="#transcripts">视频/图文文案提取</a>。</dd><dt>视频二创</dt><dd>配置视频二创工坊配音渠道（支持同源复用文案提取密钥与声纹复刻）、即梦 Seedance / 海螺 H3 / 可灵与聚合网关 AI 生图生视频密钥、剪映草稿目录与 GPU 硬件加速编码；步骤见<a href="#remix">视频二创与 AI 无限画布</a>。</dd><dt>抖音官方 CLI</dt><dd>可选一键安装并按账号隔离授权抖音官方 <code>douyin-open-cli</code>，用于本账号作品列表同步与视频文案快速直取。</dd><dt>采集与运行</dt><dd>调整浏览器、调度等运行参数。新手先保留默认，修改前记录原值，一次只调整一项。</dd><dt>视频号微信通道</dt><dd>连接本机已登录的桌面微信，开启视频号搜索、他人主页、评论与视频下载。只用本账号功能时可以不配置，步骤见<a href="#channels-wechat">视频号微信通道</a>。</dd><dt>日志与诊断</dt><dd>查看精简运行日志、按需临时开启调试级别、一键复制排查摘要或导出自动脱敏诊断包（<code>.zip</code>），可上传至 <a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">在线 AI 故障诊断</a> 快速定位问题原因。</dd></dl>
       <h3 id="browser-environment">账号隔离与代理</h3><p>每个账号有独立的持久化浏览器 Profile、底层语言首选项、确定性硬件指纹种子与 TLS 握手指纹，Cookie、缓存和本地存储互不共享，也与日常个人 Chrome 配置完全分开。浏览器环境默认阻断非代理 WebRTC UDP 旁路泄露；Profile 带有跨进程占用保护，不要让其他 Chrome 进程同时打开项目账号的 Profile，也不要随意删除它。</p>
       <p><strong>弹性代理、跨区防错配与防关联风险提醒：</strong>系统不强制要求「一号一代理」，也不阻断「本机直连」——无论是无代理直接走本机网络，还是在同区代理节点较少时多个账号复用同一代理，均可正常完成登录、浏览器打开与读写任务。自动分配严格区分国内与海外平台（国内平台仅自动匹配中国大陆或未测节点，海外平台仅自动匹配非中国大陆或未测节点，绝不将反方向地区节点自动错配以免连接被拒）。当检测到<strong>海外平台本机直连</strong>、<strong>同平台多账号共用本机 IP</strong>或<strong>同平台多账号共用同一代理 / 出口 IP</strong>时，结构化代理选择器、全局大盘、账号矩阵与风控中心会自动高亮防关联提醒，建议多账号矩阵与海外平台尽量配置独立住宅代理以降低同 IP 连坐风险。<code>socks5://</code> 代理在协议与下载通道会自动升级为远程 DNS 解析（<code>socks5h://</code>）以防本地 DNS 污染。</p>
       <p><strong>代理池管理与批量导入：</strong>支持 HTTP、HTTPS、SOCKS5 及账号密码认证。除标准代理 URL 外，单条添加和批量导入均原生识别服务商常见的六种导出格式：<code>主机:端口:用户名:密码</code>、<code>主机,端口,用户名,密码</code>、<code>主机:端口@用户名:密码</code>、<code>用户名:密码:主机:端口</code>、<code>用户名:密码@主机:端口</code>、<code>主机:端口##用户名##密码</code>；未填备注时可按探测到的出口归属地自动命名，批量导入支持自动并发测速补齐归属地。代理池面板支持按连通状态、空闲/已绑、大陆/境外快速筛选及多选批量测速、按地区命名、启停与删除，并直接展示每个节点绑定的具体账号胶囊与网关通道特征标识；节点“编辑”支持同时修改备注、完整代理地址与账密并自动同步给关联账号。同出口多个账号集中触发风险时，可进入出口组熔断。不要把代理密码或账号 Profile 分享到公开反馈中。</p>
-      <h3>浏览器内核</h3><p>国内版小红书优先系统 Chrome/CDP；自动模式在未安装 Chrome 时可回退到可见 Patchright Chromium，实际后端可在账号列表确认。Fingerprint Chromium 是其他平台（含海外小红书、TikTok、Instagram、Twitter 等）的进阶可选项，国内版小红书不使用该组合；海外平台代理池自动分配仅挑选非中国大陆（或未测）节点，国内平台仅挑选中国大陆（或未测）节点。普通上手无需安装额外指纹浏览器。</p>
+      <h3>浏览器内核与 AdsPower 指纹浏览器托管</h3><p>国内版小红书优先系统 Chrome/CDP；自动模式在未安装 Chrome 时可回退到可见 Patchright Chromium，实际后端可在账号列表确认。多账号防关联或出海矩阵场景下，CreatorHub 原生集成 <strong>AdsPower 指纹浏览器（Local API）</strong>，同时保留开源 Fingerprint Chromium 作为非小红书平台的进阶可选项。普通上手无需安装额外指纹浏览器。</p>
+      <details><summary>进阶：接入 AdsPower 指纹浏览器（十一平台免扫码托管）</summary>
+      <p>在「账号矩阵 → 浏览器内核」启用 AdsPower Local API 集成后，可直接复用 AdsPower 为每个账号创建的独立指纹环境与代理隔离配置：</p>
+      <ol><li>启动本机 AdsPower 客户端，确认本地接口服务已开启，并在 CreatorHub 填写接口地址、可选 API Key 与空闲自动关闭开关，点击「检测连通」。</li><li>拉取并搜索筛选 AdsPower 环境列表，直接接管已登录对应平台的 Chromium 内核环境，<strong>免扫码一键导入</strong>为十一平台 CreatorHub 账号并绑定托管（暂不支持 Firefox 内核环境）。</li><li>CreatorHub 托管期间严格遵循「不注入指纹 / 不覆写 Emulation / 不回滚 Cookie」三不原则，并保护你手动打开的环境窗口。</li></ol>
+      </details>
       <details><summary>小红书：登录环境与读写通道</summary>
       <ul><li><code>xhs_browser_mode: auto</code> 优先启动系统稳定版 Chrome/CDP，并长期复用账号专用 Profile；<code>cdp</code> 为严格模式，缺少 Chrome 或 Profile 冲突时直接报错；<code>patchright</code> 显式使用 Patchright Chromium。</li><li>浏览器内核与读取方式是不同设置。<code>xhs_read_mode: api</code> 是当前默认读取方式，源码运行需准备 Node.js 依赖；<code>browser</code> 复用账号浏览器页面。</li><li>页面模式加载图片、字体和媒体，复用浏览器进程与 Profile；可见操作串行执行，搜索、滚动、输入和详情读取采用有界间隔。单轮上限仍按任务配置执行。</li><li>发布和评论默认使用 <code>browser</code>。提交只点击一次；连接中断或缺少成功证据时标记“结果待确认”，先去平台核对。</li><li>设备验证出现时保留当前可见窗口，自动任务暂停，不自动刷新、跳转或重复尝试；按平台提示完成验证后再检查任务。</li></ul>
       </details>

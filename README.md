@@ -1,39 +1,74 @@
-# CreatorHub
+<h1 align="center">CreatorHub</h1>
 
-本地运行的多平台内容管理工作台，支持 **抖音 / 小红书 / 海外小红书 / 快手 / 视频号 / TikTok / 哔哩哔哩 / Instagram / Twitter / Facebook / YouTube**。
+<p align="center">
+  <strong>简体中文</strong> · <a href="README_EN.md">English</a>
+</p>
 
-[在线预览](https://3441293738.github.io/creatorhub/) · [平台能力](#平台能力) · [使用指南](https://3441293738.github.io/creatorhub/guide/) · [AI 故障诊断](https://creatorhub-help.chatgpt666.com/) · [下载安装](https://github.com/3441293738/creatorhub/releases/latest) · [问题反馈](https://github.com/3441293738/creatorhub/issues) · [赞赏与交流](#赞赏与交流) · [授权说明](#授权说明)
+<p align="center">
+  <a href="https://github.com/3441293738/creatorhub/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/3441293738/creatorhub?style=flat-square&color=fe2c55"></a>
+  <a href="https://github.com/3441293738/creatorhub/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/3441293738/creatorhub?style=flat-square&color=f59e0b"></a>
+  <a href="#平台能力"><img alt="11 Platforms" src="https://img.shields.io/badge/Platforms-11%20Global%20%26%20CN-06b6d4?style=flat-square"></a>
+  <a href="https://github.com/3441293738/creatorhub/releases/latest"><img alt="Windows Installer" src="https://img.shields.io/badge/Desktop-Windows%20x64%20%7C%20macOS%20%7C%20Linux-10b981?style=flat-square"></a>
+  <a href="https://3441293738.github.io/creatorhub/guide/#ai-agent"><img alt="MCP Server" src="https://img.shields.io/badge/AI%20%26%20MCP-Ready-7c3aed?style=flat-square"></a>
+</p>
+
+<p align="center">
+  本地优先的 11 平台 AI 创作与矩阵运营工作台，支持 <strong>抖音 / 小红书 / 海外小红书 (RedNote) / 快手 / 视频号 / 哔哩哔哩 / TikTok / Instagram / X (Twitter) / Facebook / YouTube</strong>。
+</p>
+
+<p align="center">
+  <a href="https://3441293738.github.io/creatorhub/">在线预览</a> ·
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#平台能力">平台能力</a> ·
+  <a href="https://3441293738.github.io/creatorhub/guide/">使用指南</a> ·
+  <a href="https://creatorhub-help.chatgpt666.com/">AI 故障诊断</a> ·
+  <a href="https://github.com/3441293738/creatorhub/releases/latest">下载安装</a> ·
+  <a href="#赞助商">赞助商</a> ·
+  <a href="#赞赏与交流">赞赏与交流</a> ·
+  <a href="#授权说明">授权说明</a>
+</p>
 
 <p align="center">
   <a href="https://3441293738.github.io/creatorhub/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
-      <img alt="CreatorHub 本地多平台内容管理工作台动态架构预览" src="assets/hero-banner.svg" width="100%">
+      <img alt="CreatorHub 本地优先 11 平台 AI 创作与矩阵运营工作台架构预览" src="assets/hero-banner.svg" width="100%">
     </picture>
   </a>
 </p>
 
-统一管理多平台账号矩阵、汇总预览全站内容、采集与监控动态、下载素材、提取视频/图文文案与 AI 拆解、视频二创与爆款复刻，并执行跨平台发布与互动任务。账号登录态、数据库与媒体文件保存在本地，各平台能力以[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)为准。
+一站打通**多平台账号矩阵与 AdsPower 指纹托管**、**关键词与首页个性化推荐流采集**、**主页作品 / 评论 / 弹幕监控与爆款增长预警**、**三层视频图文文案提取与 AI 爆款拆解**、**节点式 AI 生图生视频无限画布与视频二创工坊**、**跨平台错峰矩阵群发与私信互动**，以及**内置流式 AI 助手与本地 MCP Server**。账号登录态、SQLite 数据库与媒体文件 100% 保存在本机，各平台详细能力以[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)为准。
 
-> 在线预览使用脱敏示例数据，仅展示界面与交互；真实登录、采集、下载和发布需要在本地运行。
+> 在线预览使用脱敏示例数据，仅展示界面与交互；真实登录、采集、下载、二创和发布需要在本地运行。
+
+## 核心能力
+
+| 模块 | 核心能力 | 文档入口 |
+|---|---|---|
+| **采集与选题洞察** | 11 平台关键词采集、**首页个性化推荐流采集与选题去重**、无水印视频/图集/原图封面与命令行下载 | [关键词采集](https://3441293738.github.io/creatorhub/guide/#collection) · [推荐流采集](https://3441293738.github.io/creatorhub/guide/#feed-collections) |
+| **监控与增长预警** | 主页作品 / 评论 / 弹幕秒级监控、**作品播放量与点赞量滑动窗口增长监控与预警**、飞书 / 钉钉 / Bark / Telegram / Webhook 推送 | [主页监控](https://3441293738.github.io/creatorhub/guide/#monitor) · [增长预警](https://3441293738.github.io/creatorhub/guide/#growth-monitor) · [通知中心](https://3441293738.github.io/creatorhub/guide/#notifications) |
+| **文案提取与 AI 拆解** | 原生字幕直读 / ASR 语音转写 / 视觉 OCR 三层流水线，融合高赞评论输出结构化拆解，支持 TXT / SRT / Markdown / Excel 与旁路归档 | [文案提取与拆解](https://3441293738.github.io/creatorhub/guide/#transcripts) |
+| **AI 二创与无限画布** | **节点式 AI 生图生视频无限画布**（原生接入即梦 Seedance / 海螺 H3 / 可灵 / 中转网关）、**持久化角色/产品/场景资产库**、爆款结构复刻、FFmpeg GPU 编译与剪映草稿导出 | [视频二创与画布](https://3441293738.github.io/creatorhub/guide/#remix) |
+| **矩阵群发与互动** | 11 平台一键/错峰矩阵群发、本地与平台双草稿箱、自定义封面、全平台聚合私信、自动评论与先审后发 | [发布与群发](https://3441293738.github.io/creatorhub/guide/#publish) · [矩阵与私信](https://3441293738.github.io/creatorhub/guide/#matrix) |
+| **环境隔离与 AI / MCP** | 独立 Profile / 代理池 / **AdsPower 指纹浏览器免扫码托管**、可配置风控中心、全局流式 **AI 助手**与本地只读 **MCP Server** | [浏览器与 AdsPower](https://3441293738.github.io/creatorhub/guide/#browser-environment) · [AI 助手与 MCP](https://3441293738.github.io/creatorhub/guide/#ai-agent) |
 
 ## 平台能力
 
 | 平台 | 主要功能 |
 |---|---|
-| 抖音 | 主页作品 / 评论 / 弹幕监控、关键词采集、下载、发布与私信管理 |
-| 小红书 | 主页笔记 / 评论监控、关键词采集、下载、发布与私信管理 |
-| 海外小红书 | 四域名隔离（`rednote.com`）、关键词采集、主页作品与只读评论监控、下载、本账号作品管理与图文视频发布 |
-| 快手 | 主页作品 / 评论监控、关键词采集、下载与发布 |
-| 视频号 | 本账号作品、数据与发布；连接本机微信后支持关键词采集、主页作品 / 评论监控与加密视频下载 |
-| TikTok | 关键词视频采集、主页作品 / 评论监控、下载、视频发布与用户互动 |
-| 哔哩哔哩 | 关键词采集、UP 主空间视频与动态监控、评论 / XML 弹幕监控、下载、分区投稿 / 图文动态发布与私信管理 |
-| Instagram | 关键词 / 话题采集、主页作品与评论监控、轮播与 Reels 下载、单图 / 轮播 / Reels / Story 发布与 Direct 私信管理 |
-| Twitter | 关键词推文采集、主页作品与回复监控、高清原图与最高码率视频下载、纯文本 / 最多 4 图 / 单视频发推（含回复权限与首评串推）、转推 / 引用与私信管理 |
-| Facebook | SSR + 动态 GraphQL 协议直采与隔离浏览器回退、关键词动态采集、个人/公共主页/群组作品与评论监控、帖子/Reels/Watch 媒体下载、多目标发布（个人动态 / Profile+ 公共主页 `i_user` 切换 / 群组 / Story 与首评）、7 种表情赞/分享/加群/加好友与 Messenger 私信管理 |
-| YouTube | SSR `ytInitialData` + Innertube Web (`/youtubei/v1/*`) + `SAPISIDHASH` 协议直采与隔离浏览器回退、关键词筛选采集、频道视频与 Shorts 主页监控及评论监控、`yt-dlp` + FFmpeg 无损合流下载、YouTube Studio 视频/Shorts 上传（多频道切换/标签/播单/缩略图/首映/首评）、点赞/点踩/订阅/评论互动与真实观看养号 |
+| 抖音 | 主页作品 / 评论 / 弹幕监控、关键词与推荐流采集、抖音官方 CLI 增强、下载、发布与私信管理 |
+| 小红书 | 主页笔记 / 评论监控、关键词与推荐流采集、下载、图文/视频发布（支持存草稿）与私信管理 |
+| 海外小红书 | 四域名隔离（`rednote.com`）、关键词与推荐流采集、主页作品与只读评论监控、下载、本账号作品管理与图文视频发布 |
+| 快手 | 主页作品 / 评论监控、关键词与推荐流采集、下载与发布 |
+| 视频号 | 本账号作品、数据与发布（支持合集与剧集/小程序/公众号链接挂载）；连接本机微信后支持关键词与推荐流采集、主页作品 / 评论监控与加密视频下载 |
+| TikTok | 关键词与推荐流视频采集、主页作品 / 评论监控、下载、视频发布与用户互动 |
+| 哔哩哔哩 | 关键词与推荐流采集、UP 主空间视频与动态监控、评论 / XML 弹幕监控、无损下载、分区投稿 / 图文动态发布与私信管理 |
+| Instagram | 关键词 / 话题与推荐流采集、主页作品与评论监控、轮播与 Reels 下载、单图 / 轮播 / Reels / Story 发布与 Direct 私信管理 |
+| X (Twitter) | 关键词与推荐流推文采集、主页作品与回复监控、原图与最高码率视频下载、纯文本 / 最多 4 图 / 单视频发推（含回复权限与首评串推）、转推 / 引用与私信管理 |
+| Facebook | SSR + 动态 GraphQL 协议直采与隔离浏览器回退、关键词与推荐流动态采集、个人/公共主页/群组作品与评论监控、帖子/Reels/Watch 媒体下载、多目标发布（个人动态 / Profile+ 公共主页 `i_user` 切换 / 群组 / Story 与首评）、7 种表情赞/分享/加群/加好友与 Messenger 私信管理 |
+| YouTube | SSR `ytInitialData` + Innertube Web (`/youtubei/v1/*`) + `SAPISIDHASH` 协议直采与隔离浏览器回退、关键词筛选与推荐流采集、频道视频与 Shorts 主页监控及评论监控、`yt-dlp` + FFmpeg 无损合流下载、YouTube Studio 视频/Shorts 上传（多频道切换/标签/播单/缩略图/首映/首评）、点赞/点踩/订阅/评论互动与真实观看养号 |
 
-> 视频号读取他人内容和下载视频需要先在「设置 → 视频号微信通道」连接本机已登录的桌面微信；TikTok 当前支持单视频发布，暂不支持图文发布与直播。详细能力、操作步骤和使用限制见[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)。
+> 以上十一大平台均统一支持**作品播放量/点赞量增长监控预警**、**汇总预览库**、**文案提取与 AI 拆解**及**视频二创与跨平台矩阵群发**。视频号读取他人内容和下载视频需要先在「设置 → 视频号微信通道」连接本机已登录的桌面微信；TikTok 当前支持单视频发布，暂不支持图文发布与直播。详细能力与限制见[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)。
 
 ## 快速开始
 
@@ -74,13 +109,13 @@ chmod +x start.sh
 详细功能、平台差异、操作步骤和配置统一维护在 **[使用指南](https://3441293738.github.io/creatorhub/guide/)**：
 
 - 按平台上手：[抖音](https://3441293738.github.io/creatorhub/guide/douyin/) · [小红书](https://3441293738.github.io/creatorhub/guide/xhs/) · [海外小红书](https://3441293738.github.io/creatorhub/guide/rednote/) · [快手](https://3441293738.github.io/creatorhub/guide/kuaishou/) · [视频号](https://3441293738.github.io/creatorhub/guide/shipinhao/) · [TikTok](https://3441293738.github.io/creatorhub/guide/tiktok/) · [哔哩哔哩](https://3441293738.github.io/creatorhub/guide/bilibili/) · [Instagram](https://3441293738.github.io/creatorhub/guide/instagram/) · [Twitter](https://3441293738.github.io/creatorhub/guide/twitter/) · [Facebook](https://3441293738.github.io/creatorhub/guide/facebook/) · [YouTube](https://3441293738.github.io/creatorhub/guide/youtube/)
-- 日常使用：[全平台矩阵与汇总预览](https://3441293738.github.io/creatorhub/guide/#matrix) · [文案提取与 AI 拆解](https://3441293738.github.io/creatorhub/guide/#transcripts) · [视频二创与爆款复刻](https://3441293738.github.io/creatorhub/guide/#remix) · [功能手册](https://3441293738.github.io/creatorhub/guide/#monitor) · [配置与账号环境](https://3441293738.github.io/creatorhub/guide/#settings) · [更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)
+- 日常使用：[全平台矩阵与汇总预览](https://3441293738.github.io/creatorhub/guide/#matrix) · [推荐流采集与选题](https://3441293738.github.io/creatorhub/guide/#feed-collections) · [作品增长监控与预警](https://3441293738.github.io/creatorhub/guide/#growth-monitor) · [文案提取与 AI 拆解](https://3441293738.github.io/creatorhub/guide/#transcripts) · [视频二创与 AI 无限画布](https://3441293738.github.io/creatorhub/guide/#remix) · [AI 助手与 MCP](https://3441293738.github.io/creatorhub/guide/#ai-agent) · [浏览器与 AdsPower 托管](https://3441293738.github.io/creatorhub/guide/#browser-environment) · [更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)
 - 故障排查：[在线 AI 故障诊断（CreatorHub AI Doctor）](https://creatorhub-help.chatgpt666.com/) — 遇到报错时，在工作台「系统设置 → 日志与诊断」导出脱敏诊断包（`.zip`）后上传，自动完成体检与源码级原因定位（详见[常见问题](https://3441293738.github.io/creatorhub/guide/#faq)与[问题反馈](https://3441293738.github.io/creatorhub/guide/#help)）
 - 开发参考：[配置示例](config.example.yaml) · [更新日志](CHANGELOG.md) · [文档维护](guide/README.md)
 
 ## 技术栈
 
-基于 Python、FastAPI、SQLite 与兼容 Playwright 的浏览器自动化接口。浏览器按平台使用系统 Chrome/CDP 或 [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright)。
+基于 **Python 3.10+**、**FastAPI**、**SQLite**、**React 19**、**FFmpeg** 与兼容 Playwright 的浏览器自动化栈（按平台使用系统 Chrome/CDP、[Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright)、Fingerprint Chromium 或 **AdsPower Local API**），并支持通过官方 Python SDK 接入本地只读 **MCP Server**。
 
 ## Star History
 
@@ -92,14 +127,29 @@ chmod +x start.sh
 ## 赞助商
 
 <p align="center">
+  <a href="https://www.adspower.net/share/creatorhub" target="_blank" rel="noopener noreferrer">
+    <img src="assets/sponsors/adspower-banner.jpg" alt="AdsPower 指纹浏览器：全球 1000 万+ 出海用户优选的多账号安全管理工具" width="100%">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.adspower.net/share/creatorhub" target="_blank" rel="noopener noreferrer"><strong>AdsPower 指纹浏览器</strong></a>，全球 1000 万+ 出海用户优选的多账号安全管理工具。
+  <br>
+  为每个账号创建独立浏览器环境，一台电脑安全管理上千账号，有效降低封号风险，适用于一切账号多开和 IP 隔离业务（CreatorHub 已原生支持 AdsPower Local API 免扫码接管托管）。
+  <br>
+  注册即赠 <strong>AdsPower 周卡会员一张</strong>（客户端左下角“免费试用”中手动激活）：<a href="https://www.adspower.net/share/creatorhub" target="_blank" rel="noopener noreferrer">立即注册领取 ↗</a>
+</p>
+
+<br>
+
+<p align="center">
   <a href="https://www.ipwo.net/?code=PPBFE3E2F" target="_blank" rel="noopener noreferrer">
     <img src="assets/sponsors/ipwo-banner.jpg" alt="IPWO 住宅代理：195+ 地区，多协议适配，动态 / 静态 / 不限量代理" width="100%">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://www.ipwo.net/?code=PPBFE3E2F" target="_blank" rel="noopener noreferrer">IPWO</a>
-  住宅代理资源，适用于爬虫开发、数据研究、市场分析等场景，为开发者探索更多数据应用方向提供支持。
+  <a href="https://www.ipwo.net/?code=PPBFE3E2F" target="_blank" rel="noopener noreferrer"><strong>IPWO 住宅代理</strong></a>资源，适用于爬虫开发、数据研究、市场分析等场景，为开发者探索更多数据应用方向提供支持。
   <br>
   覆盖 195+ 地区，包含动态代理 / 静态代理 / 不限量代理，支持 HTTP / HTTPS / SOCKS5 多种协议。
   可免费试用，优惠折扣码：<code>0201</code>。

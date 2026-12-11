@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" role="img" aria-labelledby="hero-title hero-desc">
-  <title id="hero-title">CreatorHub 本地多平台内容管理工作台动态架构预览</title>
-  <desc id="hero-desc">支持抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、Twitter、Facebook、YouTube 十一大平台的账号管理、作品与评论弹幕监控、批量采集、无水印下载与发布互动，数据100%保存在本地。</desc>
+  <title id="hero-title">CreatorHub 本地优先 11 平台 AI 创作与矩阵运营工作台动态架构预览</title>
+  <desc id="hero-desc">支持抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、X (Twitter)、Facebook、YouTube 十一大平台的账号矩阵与 AdsPower 托管、关键词与推荐流采集、作品与增长预警监控、文案拆解、AI 视频二创无限画布、矩阵群发与本地 MCP，数据 100% 保存在本地。</desc>
 
   <defs>
     <!-- Ambient Canvas & Surface Gradients -->
@@ -281,7 +281,7 @@
       <rect x="0" y="0" width="106" height="20" rx="10" fill="rgba(254,44,85,0.12)" stroke="rgba(254,44,85,0.28)" stroke-width="1"/>
       <circle cx="11" cy="10" r="3" fill="#fe2c55"/>
       <text x="20" y="14" fill="#fe2c55" font-size="10" font-weight="700" letter-spacing="0.4">十一平台接入</text>
-      <text x="114" y="14" fill="#5e6472" font-size="11" font-weight="600">统一登录 · 采集 · 互动</text>
+      <text x="114" y="14" fill="#5e6472" font-size="11" font-weight="600">采集 · AI 二创 · 矩阵群发</text>
     </g>
 
     <!-- Fiber-Optic Conduit Lines (Behind Cards & Workbench) -->
@@ -378,7 +378,7 @@
       <text x="46" y="17.5" fill="#16181d" font-size="11.4" font-weight="700">小红书</text>
       <rect x="174" y="5.5" width="66" height="14.5" rx="7.25" fill="rgba(255,36,66,0.12)"/>
       <text x="207" y="15.4" fill="#ff2442" font-size="8.5" font-weight="700" text-anchor="middle">图文 &amp; 视频</text>
-      <text x="46" y="32" fill="#5e6472" font-size="9">笔记监控 / 关键词与收藏 / 发布 / 私信</text>
+      <text x="46" y="32" fill="#5e6472" font-size="9">笔记监控 / 关键词与推荐流 / 发布 / 私信</text>
     </g>
 
     <!-- Platform 3: 海外小红书 Rednote (y=132..172) -->
@@ -468,7 +468,7 @@
       <g transform="translate(23, 20) scale(0.92) translate(-24, -21.5)">
         <path d="M17.4 14.3h2.5l3.9 5.2 4.5-5.2h2.0l-5.5 6.4 5.9 8.0h-2.5l-4.2-5.7-4.9 5.7h-2.0l5.8-6.7-5.5-7.7z" fill="#ffffff"/>
       </g>
-      <text x="46" y="17.5" fill="#16181d" font-size="11.4" font-weight="700">Twitter</text>
+      <text x="46" y="17.5" fill="#16181d" font-size="11.4" font-weight="700">X (Twitter)</text>
       <rect x="174" y="5.5" width="66" height="14.5" rx="7.25" fill="rgba(29,155,240,0.14)"/>
       <text x="207" y="15.4" fill="#0c7abf" font-size="8.5" font-weight="700" text-anchor="middle">推文 &amp; 串推</text>
       <text x="46" y="32" fill="#5e6472" font-size="9">推文与回复采集 / 多形态发推 / 私信</text>
@@ -521,9 +521,9 @@
         <path d="M18.5 18.5 L23 23" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
 
         <text x="38" y="14" fill="#16181d" font-size="13.8" font-weight="800" letter-spacing="0.2">CreatorHub</text>
-        <rect x="119" y="3" width="28" height="14" rx="4" fill="rgba(254,44,85,0.14)"/>
-        <text x="133" y="13" fill="#fe2c55" font-size="8.5" font-weight="700" text-anchor="middle">LITE</text>
-        <text x="38" y="27" fill="#7e8594" font-size="9.6">本地多平台内容工作台</text>
+        <rect x="119" y="3" width="24" height="14" rx="4" fill="rgba(254,44,85,0.14)"/>
+        <text x="131" y="13" fill="#fe2c55" font-size="8.5" font-weight="700" text-anchor="middle">AI</text>
+        <text x="38" y="27" fill="#7e8594" font-size="9.6">AI 创作与矩阵工作台</text>
       </g>
 
       <!-- Platform Switcher (.pswitch) in Header Center (x=556, y=39, 11 tabs) -->
@@ -561,56 +561,56 @@
       <g transform="translate(402, 90)" font-size="11.5" font-weight="600">
         <rect x="0" y="0" width="122" height="30" rx="8" fill="rgba(217,28,69,0.10)"/>
         <rect x="0" y="6" width="3" height="18" rx="1.5" fill="#fe2c55"/>
-        <text x="14" y="19" fill="#fe2c55" font-weight="700">工作概览</text>
+        <text x="14" y="19" fill="#fe2c55" font-weight="700">指挥概览</text>
 
         <g transform="translate(0, 34)">
-          <text x="14" y="19" fill="#2c3038">平台账号</text>
+          <text x="14" y="19" fill="#2c3038">账号矩阵</text>
           <rect x="88" y="6" width="26" height="16" rx="8" fill="rgba(20,22,28,0.06)"/>
           <text x="101" y="17" fill="#5e6472" font-size="10" text-anchor="middle" class="font-mono">11</text>
         </g>
 
         <g transform="translate(0, 66)">
-          <text x="14" y="19" fill="#2c3038">作品监控</text>
+          <text x="14" y="19" fill="#2c3038">监控与预警</text>
           <rect x="88" y="6" width="26" height="16" rx="8" fill="rgba(20,22,28,0.06)"/>
           <text x="101" y="17" fill="#5e6472" font-size="10" text-anchor="middle" class="font-mono">32</text>
         </g>
 
         <g transform="translate(0, 98)">
-          <text x="14" y="19" fill="#2c3038">关键词采集</text>
+          <text x="14" y="19" fill="#2c3038">推荐流采集</text>
           <rect x="88" y="6" width="26" height="16" rx="8" fill="rgba(37,244,238,0.14)"/>
           <text x="101" y="17" fill="#076c8e" font-size="10" text-anchor="middle" class="font-mono">16</text>
         </g>
 
         <g transform="translate(0, 130)">
-          <text x="14" y="19" fill="#2c3038">评论与弹幕</text>
+          <text x="14" y="19" fill="#2c3038">汇总预览库</text>
           <rect x="88" y="6" width="26" height="16" rx="8" fill="rgba(20,22,28,0.06)"/>
           <text x="101" y="17" fill="#5e6472" font-size="10" text-anchor="middle" class="font-mono">48</text>
         </g>
 
-        <text x="10" y="174" fill="#7e8594" font-size="9.5" font-weight="700" letter-spacing="0.5">工具与互动</text>
+        <text x="10" y="174" fill="#7e8594" font-size="9.5" font-weight="700" letter-spacing="0.5">AI 创作与分发</text>
 
         <g transform="translate(0, 182)">
-          <text x="14" y="19" fill="#2c3038">本账号与私信</text>
+          <text x="14" y="19" fill="#2c3038">AI 文案拆解</text>
         </g>
 
         <g transform="translate(0, 214)">
-          <text x="14" y="19" fill="#2c3038">批量发布</text>
+          <text x="14" y="19" fill="#2c3038">AI 二创画布</text>
           <rect x="92" y="6" width="22" height="16" rx="8" fill="rgba(20,22,28,0.06)"/>
           <text x="103" y="17" fill="#5e6472" font-size="10" text-anchor="middle" class="font-mono">5</text>
         </g>
 
         <g transform="translate(0, 246)">
-          <text x="14" y="19" fill="#2c3038">无水印下载</text>
+          <text x="14" y="19" fill="#2c3038">矩阵群发私信</text>
         </g>
 
         <g transform="translate(0, 278)">
-          <text x="14" y="19" fill="#2c3038">自动评论规则</text>
+          <text x="14" y="19" fill="#2c3038">AI 助手 · MCP</text>
         </g>
 
         <text x="10" y="322" fill="#7e8594" font-size="9.5" font-weight="700" letter-spacing="0.5">运维安全</text>
 
         <g transform="translate(0, 330)">
-          <text x="14" y="19" fill="#2c3038">风控与代理池</text>
+          <text x="14" y="19" fill="#2c3038">风控 · 隔离</text>
           <circle cx="105" cy="14" r="4" fill="#10b981"/>
         </g>
       </g>
@@ -623,7 +623,7 @@
           <circle cx="29" cy="27" r="5" fill="none" stroke="#fe2c55" stroke-width="1.8"/>
           <path d="M21 39c1.5-4 14.5-4 16 0" fill="none" stroke="#fe2c55" stroke-width="1.8" stroke-linecap="round"/>
           <text x="56" y="29" fill="#16181d" font-size="17" font-weight="800" class="font-mono">11 <tspan font-size="10.5" font-weight="600" fill="#10b981">在线</tspan></text>
-          <text x="56" y="45" fill="#5e6472" font-size="10.5">独立指纹账号</text>
+          <text x="56" y="45" fill="#5e6472" font-size="10.5">矩阵与指纹账号</text>
         </g>
 
         <g transform="translate(154, 0)">
@@ -632,7 +632,7 @@
           <circle cx="29" cy="31" r="8" fill="none" stroke="#06b6d4" stroke-width="1.8"/>
           <circle cx="29" cy="31" r="2.5" fill="#06b6d4"/>
           <text x="56" y="29" fill="#16181d" font-size="17" font-weight="800" class="font-mono">32 <tspan font-size="10.5" font-weight="600" fill="#06b6d4">巡检</tspan></text>
-          <text x="56" y="45" fill="#5e6472" font-size="10.5">作品与评论监控</text>
+          <text x="56" y="45" fill="#5e6472" font-size="10.5">监控与增长预警</text>
         </g>
 
         <g transform="translate(308, 0)">
@@ -640,7 +640,7 @@
           <rect x="12" y="14" width="34" height="34" rx="9" fill="rgba(16,185,129,0.12)"/>
           <path d="M29 22v11m0 0l-4-4m4 4l4-4M22 38h14" fill="none" stroke="#10b981" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
           <text x="56" y="29" fill="#16181d" font-size="17" font-weight="800" class="font-mono">1,580</text>
-          <text x="56" y="45" fill="#5e6472" font-size="10.5">已下载无水印素材</text>
+          <text x="56" y="45" fill="#5e6472" font-size="10.5">素材与文案拆解</text>
         </g>
 
         <g transform="translate(462, 0)">
@@ -648,7 +648,7 @@
           <rect x="12" y="14" width="34" height="34" rx="9" fill="rgba(245,158,11,0.14)"/>
           <path d="M22 25h14v9H26l-4 3v-12z" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linejoin="round"/>
           <text x="56" y="29" fill="#16181d" font-size="17" font-weight="800" class="font-mono">24.6k</text>
-          <text x="56" y="45" fill="#5e6472" font-size="10.5">抓取评论与弹幕</text>
+          <text x="56" y="45" fill="#5e6472" font-size="10.5">爆款评论与洞察</text>
         </g>
       </g>
 
@@ -708,39 +708,39 @@
         <rect x="218" y="12" width="66" height="20" rx="10" fill="rgba(16,185,129,0.14)"/>
         <text x="251" y="25" fill="#10b981" font-size="10" font-weight="700" text-anchor="middle">并发执行中</text>
 
-        <!-- Task Item 1 -->
+        <!-- Task Item 1: 爆款增长预警 -->
         <g transform="translate(12, 42)">
           <rect width="274" height="50" rx="10" fill="#f3f4f8" stroke="rgba(20,22,28,0.06)" stroke-width="1"/>
           <rect x="10" y="11" width="38" height="16" rx="5" fill="rgba(254,44,85,0.15)"/>
           <text x="29" y="22" fill="#fe2c55" font-size="9.5" font-weight="700" text-anchor="middle">抖音</text>
-          <text x="55" y="22" fill="#16181d" font-size="11.5" font-weight="700">作品监控 · @示例创作者</text>
+          <text x="55" y="22" fill="#16181d" font-size="11.2" font-weight="700">增长预警 · @示例创作者</text>
           <rect x="214" y="10" width="50" height="18" rx="9" fill="rgba(16,185,129,0.14)"/>
-          <text x="239" y="22" fill="#10b981" font-size="9.5" font-weight="700" text-anchor="middle">已归档</text>
-          <text x="12" y="40" fill="#5e6472" font-size="10.2">增量发现 3 条新作品 · 原画 MP4 与评论已入库</text>
+          <text x="239" y="22" fill="#10b981" font-size="9.5" font-weight="700" text-anchor="middle">已推送</text>
+          <text x="12" y="40" fill="#5e6472" font-size="10.2">近 1h 播放 +42k · 飞书告警与 AI 拆解就绪</text>
         </g>
 
-        <!-- Task Item 2: 海外小红书 混合通道采集 -->
+        <!-- Task Item 2: AI 二创无限画布 -->
         <g transform="translate(12, 100)">
           <rect width="274" height="54" rx="10" fill="#f3f4f8" stroke="rgba(6,182,212,0.30)" stroke-width="1"/>
-          <rect x="10" y="10" width="58" height="16" rx="5" fill="rgba(225,29,72,0.15)"/>
-          <text x="39" y="21" fill="#b91038" font-size="9.2" font-weight="700" text-anchor="middle">海外小红书</text>
-          <text x="74" y="21" fill="#16181d" font-size="10.2" font-weight="700">关键词采集 · #StudioNomad</text>
+          <rect x="10" y="10" width="46" height="16" rx="5" fill="rgba(124,58,237,0.14)"/>
+          <text x="33" y="21" fill="#6d28d9" font-size="9.2" font-weight="700" text-anchor="middle">AI 画布</text>
+          <text x="62" y="21" fill="#16181d" font-size="10.2" font-weight="700">Seedance 无限画布 · 资产库</text>
           <rect x="214" y="9" width="50" height="18" rx="9" fill="rgba(6,182,212,0.15)"/>
-          <text x="239" y="21" fill="#06b6d4" font-size="9.5" font-weight="700" text-anchor="middle">采集中</text>
+          <text x="239" y="21" fill="#06b6d4" font-size="9.5" font-weight="700" text-anchor="middle">生成中</text>
           <rect x="12" y="34" width="204" height="6" rx="3" fill="#eef0f6"/>
           <rect x="12" y="34" width="160" height="6" rx="3" fill="url(#progress-grad)" class="task-prog"/>
           <text x="226" y="40" fill="#5e6472" font-size="10" font-weight="700" class="font-mono">82%</text>
         </g>
 
-        <!-- Task Item 3: Facebook 协议采集与群组发布 -->
+        <!-- Task Item 3: 跨平台矩阵错峰群发 -->
         <g transform="translate(12, 162)">
           <rect width="274" height="48" rx="10" fill="#f3f4f8" stroke="rgba(20,22,28,0.06)" stroke-width="1"/>
-          <rect x="10" y="10" width="56" height="16" rx="5" fill="rgba(24,119,242,0.15)"/>
-          <text x="38" y="21" fill="#1877f2" font-size="9.1" font-weight="700" text-anchor="middle">Facebook</text>
-          <text x="72" y="21" fill="#16181d" font-size="11.2" font-weight="700">主页 / Reels 协议采集</text>
+          <rect x="10" y="10" width="54" height="16" rx="5" fill="rgba(24,119,242,0.15)"/>
+          <text x="37" y="21" fill="#1877f2" font-size="9.1" font-weight="700" text-anchor="middle">矩阵群发</text>
+          <text x="70" y="21" fill="#16181d" font-size="10.6" font-weight="700">11 平台错峰发布 · 6 账号</text>
           <rect x="214" y="9" width="50" height="18" rx="9" fill="rgba(245,158,11,0.15)"/>
           <text x="239" y="21" fill="#f59e0b" font-size="9.5" font-weight="700" text-anchor="middle">风控护航</text>
-          <text x="12" y="39" fill="#5e6472" font-size="10.2">SSR + 动态 GraphQL · 群组发布 &amp; 私信</text>
+          <text x="12" y="39" fill="#5e6472" font-size="10.2">AdsPower 托管 · 自动首评与双草稿箱</text>
         </g>
       </g>
 
@@ -752,7 +752,7 @@
           <rect width="34" height="34" rx="9" fill="rgba(254,44,85,0.12)"/>
           <path d="M11 17a6 6 0 0 1 12 0v5a2 2 0 0 1-2 2H13a2 2 0 0 1-2-2v-5z" fill="none" stroke="#fe2c55" stroke-width="1.7"/>
           <circle cx="17" cy="19" r="1.5" fill="#fe2c55"/>
-          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">本地账号隔离</text>
+          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">AdsPower 托管</text>
           <text x="42" y="30" fill="#5e6472" font-size="9.8">独立指纹与代理池</text>
         </g>
 
@@ -762,8 +762,8 @@
           <rect width="34" height="34" rx="9" fill="rgba(6,182,212,0.12)"/>
           <ellipse cx="17" cy="12" rx="7" ry="3" fill="none" stroke="#06b6d4" stroke-width="1.7"/>
           <path d="M10 12v10c0 1.7 3.1 3 7 3s7-1.3 7-3V12" fill="none" stroke="#06b6d4" stroke-width="1.7"/>
-          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">SQLite 本地库</text>
-          <text x="42" y="30" fill="#5e6472" font-size="9.8">作品与评论持久化</text>
+          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">AI 无限画布</text>
+          <text x="42" y="30" fill="#5e6472" font-size="9.8">生图生视频与资产库</text>
         </g>
 
         <line x1="306" y1="16" x2="306" y2="56" stroke="rgba(20,22,28,0.07)"/>
@@ -772,8 +772,8 @@
           <rect width="34" height="34" rx="9" fill="rgba(16,185,129,0.12)"/>
           <rect x="9" y="10" width="16" height="14" rx="2.5" fill="none" stroke="#10b981" stroke-width="1.7"/>
           <path d="M14 15l6 3-6 3v-6z" fill="#10b981"/>
-          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">原画媒体归档</text>
-          <text x="42" y="30" fill="#5e6472" font-size="9.8">视频与图集无水印</text>
+          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">文案拆解二创</text>
+          <text x="42" y="30" fill="#5e6472" font-size="9.8">字幕转写与剪映草稿</text>
         </g>
 
         <line x1="458" y1="16" x2="458" y2="56" stroke="rgba(20,22,28,0.07)"/>
@@ -781,8 +781,8 @@
         <g transform="translate(468, 16)">
           <rect width="34" height="34" rx="9" fill="rgba(245,158,11,0.14)"/>
           <path d="M17 9l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9v-5l7-3z" fill="none" stroke="#f59e0b" stroke-width="1.7"/>
-          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">双栈驱动引擎</text>
-          <text x="42" y="30" fill="#5e6472" font-size="9.8">协议直连 + 浏览器隔离</text>
+          <text x="42" y="15" fill="#16181d" font-size="11" font-weight="700">AI 助手 · MCP</text>
+          <text x="42" y="30" fill="#5e6472" font-size="9.8">双栈协议 + 本地优先</text>
         </g>
       </g>
     </g>
@@ -792,15 +792,15 @@
     <!-- ======================================================================= -->
     <g transform="translate(28, 500)">
       <text x="0" y="16" fill="#5e6472" font-size="11" font-weight="600">
-        <tspan fill="#fe2c55" font-weight="700">● 100% 本地运行：</tspan>不经过第三方云端中转，账号登录态、SQLite 数据库与下载媒体文件完整保存在本地目录
+        <tspan fill="#fe2c55" font-weight="700">● 100% 本地优先：</tspan>不经过第三方云端中转，账号登录态、SQLite 数据库、资产库与媒体文件完整保存在本机
       </text>
-      <g transform="translate(888, 0)" font-size="10.5" font-weight="600" class="font-mono">
-        <rect x="0" y="0" width="84" height="22" rx="6" fill="#eef0f6" stroke="rgba(20,22,28,0.08)"/>
-        <text x="42" y="15" fill="#2c3038" text-anchor="middle">Python 3.10+</text>
-        <rect x="92" y="0" width="68" height="22" rx="6" fill="#eef0f6" stroke="rgba(20,22,28,0.08)"/>
-        <text x="126" y="15" fill="#2c3038" text-anchor="middle">FastAPI</text>
-        <rect x="168" y="0" width="116" height="22" rx="6" fill="#eef0f6" stroke="rgba(20,22,28,0.08)"/>
-        <text x="226" y="15" fill="#2c3038" text-anchor="middle">CDP / Patchright</text>
+      <g transform="translate(798, 0)" font-size="10.2" font-weight="600" class="font-mono">
+        <rect x="0" y="0" width="112" height="22" rx="6" fill="#eef0f6" stroke="rgba(20,22,28,0.08)"/>
+        <text x="56" y="15" fill="#2c3038" text-anchor="middle">Python · FastAPI</text>
+        <rect x="120" y="0" width="116" height="22" rx="6" fill="#eef0f6" stroke="rgba(20,22,28,0.08)"/>
+        <text x="178" y="15" fill="#2c3038" text-anchor="middle">React 19 · FFmpeg</text>
+        <rect x="244" y="0" width="102" height="22" rx="6" fill="#eef0f6" stroke="rgba(20,22,28,0.08)"/>
+        <text x="295" y="15" fill="#2c3038" text-anchor="middle">AdsPower · MCP</text>
       </g>
     </g>
   </g>
