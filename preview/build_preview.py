@@ -239,6 +239,9 @@ def build(destination: Path) -> None:
         shutil.copy2(announcements_file, destination / "announcements.json")
     if SOCIAL_PREVIEW_SRC.is_file():
         shutil.copy2(SOCIAL_PREVIEW_SRC, destination / "social-preview.png")
+    for verify_file in sorted(PREVIEW.glob("google*.html")):
+        if verify_file.is_file():
+            shutil.copy2(verify_file, destination / verify_file.name)
     built_slugs = build_guide(destination / "guide")
     _write_sitemap_and_robots(destination, built_slugs)
     (destination / ".nojekyll").write_text("", encoding="utf-8")
