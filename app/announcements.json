@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "seq": 3,
-  "revision": "2026-12-10-v0.11.0",
-  "updated_at": "2026-12-10",
+  "seq": 4,
+  "revision": "2026-12-11-v0.12.0",
+  "updated_at": "2026-12-11",
   "auto_popup": true,
   "items": [
     {
@@ -73,14 +73,72 @@
       ]
     },
     {
-      "id": "update-v0.11.0",
+      "id": "update-v0.12.0",
       "category": "update",
       "severity": "info",
       "pinned": false,
       "auto_popup": true,
+      "published_at": "2026-12-11",
+      "version": "0.12.0",
+      "badge": "v0.12.0 更新",
+      "title": "全 11 平台首页推荐流选题洞察、作品增长监控预警与失效账号拦截加固",
+      "summary": "全新上线全 11 平台首页个性化推荐流采集与选题洞察、作品播放量/点赞量增长监控与多作品趋势对比；补齐全站统一分页与侧栏角标即时同步，同时全面加固失效账号拦截、评论通知附带作品 ID 与跨平台指标抓取修复。",
+      "points": [
+        {
+          "tag": "推荐流",
+          "tone": "info",
+          "title": "全 11 平台首页个性化推荐流采集与选题洞察",
+          "body": "支持全 11 平台首页推荐流采下分离、多账号去重发现与微信视频号本机代理零风控被动捕获；内置热词/#话题排行、多号共现爆款信号、账号/分组画像对照与一键转入增长监控。",
+          "action": {
+            "label": "前往首页推荐流",
+            "tab": "feed-collections"
+          }
+        },
+        {
+          "tag": "增长监控",
+          "tone": "info",
+          "title": "作品播放/点赞增长监控、多作品对比与账号健康收口",
+          "body": "支持本账号、创作者主页与单条作品五维指标时序追踪，提供累计/滑动窗口/小时增速/单次新增四类防误报预警、最多 5 条作品同屏对比、0 播/异常健康一键收口与 Excel/CSV 导出。",
+          "action": {
+            "label": "前往增长监控",
+            "tab": "growth-monitor"
+          }
+        },
+        {
+          "tag": "体验与修复",
+          "tone": "info",
+          "title": "侧栏角标即时同步、全站统一分页与跨平台抓取修复",
+          "body": "新增 /api/nav-badges 聚合同步彻底解决未点进页面不显示角标或跨平台串数；统一补齐推荐流、增长监控、汇总预览库与视频二创分页，修复 YouTube 繁体「萬」与快手/B 站/IG/视频号抓取及锁序卡死问题。",
+          "action": {
+            "label": "查看汇总预览库",
+            "tab": "media-hub"
+          }
+        },
+        {
+          "tag": "安全与通知",
+          "tone": "warn",
+          "title": "全平台失效账号拦截加固 & 评论通知默认附带作品 ID",
+          "body": "修复关闭全局风控时失效账号绕过拦截的问题，全平台监控、采集、发布与自动评论统一拦停失效账号并在列表清晰标注；评论监控推送与 Webhook 载荷默认附带作品 ID 等结构化字段。",
+          "action": {
+            "label": "查看通知渠道",
+            "tab": "notifications"
+          }
+        }
+      ],
+      "link": {
+        "label": "查看 Releases 与完整更新日志",
+        "url": "https://github.com/3441293738/creatorhub/releases"
+      }
+    },
+    {
+      "id": "update-v0.11.0",
+      "category": "update",
+      "severity": "info",
+      "pinned": false,
+      "auto_popup": false,
       "published_at": "2026-12-10",
       "version": "0.11.0",
-      "badge": "v0.11.0 更新",
+      "badge": "v0.11.0",
       "title": "AI 生图生视频无限画布与资产库、AdsPower 指纹托管、Liquid Glass 全站焕新",
       "summary": "视频二创全新上线多厂商 AI 生图/生视频、节点式无限画布与持久化角色/产品/场景资产库；正式接入 AdsPower 指纹浏览器并全面落地 Apple HIG + Liquid Glass 液态玻璃动效，同时新增视频号合集与链接挂载、飞书机器人通知、推送历史及采集评论统一分页。",
       "points": [

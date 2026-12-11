@@ -2,6 +2,33 @@
 
 此处记录各版本的用户可见变化；是否已经发布，以 GitHub Releases 中的正式安装包为准。
 
+## [0.12.0]
+
+### 全 11 平台首页个性化推荐流采集与选题洞察
+
+- **十一平台首页推荐流采集引擎（`app/engine/feed_fetch.py`、`app/engine/feed_watches.py`、`app/engine/feed_downloads.py`、`app/api/feed_collections.py`、`frontend/matrix/feed-collections.jsx`）**：新增覆盖抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、X (Twitter)、Facebook 与 YouTube 全 11 平台的首页个性化推荐流采集，支持手动单次与定时低频任务、每日次数上限、遇验证/风控即停及发布主号物理隔离；微信视频号新增本机桌面微信代理原生通道（`FinderPcFlow` / `FinderGetRecommend` / `FinderStream`）与系统代理接管检测，支持刷视频号时零风控被动捕获入库。
+- **多账号去重发现、采下分离与选题洞察（`app/engine/feed_insights.py`、`app/reporting.py`）**：同一作品被多个账号刷到时自动合并去重并独立记录各账号发现上下文（`FeedDiscovery`），默认仅采集元数据、按需单条或批量下载媒体，支持一键导出 Excel 报表与一键转入「作品增长监控」；内置选题洞察看板，自动聚合热词与 `#话题` 热度榜、多账号共现爆款信号、高收藏干货/高讨论度筛选、账号与分组画像对照、多号重叠率（Jaccard）及视频时长分布。
+
+### 作品播放量 / 点赞量增长监控、多作品对比与账号健康收口
+
+- **全 11 平台作品增长监控与多维防误报预警（`app/api/growth_watches.py`、`app/engine/growth_fetch.py`、`app/engine/growth_eval.py`、`app/engine/growth_watches.py`、`frontend/matrix/growth-monitor.jsx`）**：新增「增长监控」中心，支持「已登录本账号近期作品」「创作者主页近期作品」「指定单条作品链接」三种范围，按周期追踪播放量、点赞量、评论数、收藏数与分享数五维历史快照，按平台标注指标能力并支持深度详情补全（YouTube 详情赞评、B 站稿件点赞/收藏/转发、小红书创作平台观看数与审核状态）；支持累计达到、滑动时间窗新增（15 分钟–7 天）、每小时增速与单次新增四类预警规则（跨超长断档自动跳过防误报，支持单作品里程碑去重、冷却期与同轮合并推送），并同步新增 `work_growth` 通知事件与 `work.growth_alert` Webhook 事件。
+- **多作品同屏趋势对比、自有账号健康收口与多格式报表导出（`app/reporting.py`）**：支持单作品历史曲线及最多 5 条作品同屏趋势对比；新增自有账号「作品健康（持续 0 播 / 违规下架 / 限流）与增长监控」统一收口视图与一键接入能力；支持导出全局增长汇总 Excel、单任务 4-Sheet 深度分析 Excel 及单作品 UTF-8 BOM 时序 CSV。
+
+### 统一列表分页、侧栏角标即时同步与跨平台抓取 / 锁序修复
+
+- **侧栏角标即时同步与全站统一分页（`app/api/workbench.py`、`frontend/ui/primitives.jsx`、`frontend/app/16-autocomment-queue-boot.js`）**：新增 `/api/nav-badges` 聚合接口与前端首屏/切换平台角标即时同步，解决未点进标签页时不显示任务数量及跨平台串数问题；统一为首页推荐流、增长监控、汇总预览库、视频二创工程/任务与资产库补齐分页组件（`RichPager`），并优化 4 列卡片与长标题展示布局。
+- **跨平台指标抓取与并发锁序修复（`app/browser/*_fetcher.py`、`app/platforms/youtube/extract.py`、`app/engine/monitor.py`）**：修复 YouTube 繁体「萬」播放量数值缩水、`lockupViewModel` 作者名缺失、`/youtubei/v1/next` 赞评补齐与直播无评论区分辨；修复 TikTok/YouTube 导航返回值误判、Instagram Reels 拦截以及快手、B 站、视频号与 X (Twitter) 指标抓取异常；修复账号浏览器窗口开启期间推荐流采集等锁卡死与 `_operation_guard` 锁序阻塞问题，并将异常提示「打开平台页」改为打开对应账号独立浏览器环境。
+
+### 全平台失效账号拦截加固与评论监控通知增强
+
+- **全平台失效账号风控与采集监控拦截修复（`app/risk.py`、`app/api/monitors.py`、`app/api/comments.py`、`app/api/danmaku.py`、`app/api/comment_rules.py`、`app/engine/*`）**：修复关闭全局风控开关时失效账号绕过登录态校验继续执行任务的问题，在主页监控、评论监控、弹幕监控、自动评论、增长监控、关键词采集、发布及私信等全平台接口与后台调度中统一拦截失效/缺失账号；前端监控与观察列表补齐「账号失效 / 账号已删 / 未绑账号」状态标签与拦截计数提示。
+- **评论监控通知全渠道附带作品 ID 与结构化 Webhook 载荷（`app/engine/download_jobs.py`、`app/engine/comment_watches.py`）**：飞书、钉钉、Bark、Telegram 评论监控通知正文默认附带作品 ID（多作品场景逐条标注 `[作品ID]`），并在 Webhook 载荷中补充 `aweme_id`、`work_ids`、`work_desc`、`target_name`、`new_count`、`platform` 与 `watch_id` 结构化字段。
+
+### 文档展示、内置公告、客户端健康检查与升级说明
+
+- **双语 README、指南配图与站点 SEO 升级（`README.md`、`README_EN.md`、`guide/index.html`、`preview/build_preview.py`、`assets/`）**：全面升级中英文 README 与深浅双色架构横幅，更新全套产品截图、新增 AdsPower 赞助商展示，并为 GitHub Pages 在线预览与使用指南补齐 Open Graph / Twitter Card / JSON-LD、`sitemap.xml`、`robots.txt`、`social-preview.png` 及搜索引擎所有权验证文件。
+- **内置系统公告、客户端健康检查与静态在线预览兼容**：同步更新内置系统公告至 `v0.12.0`（`seq=4`）并重新构建前端与桌面端资源；补齐桌面增量更新健康检查对作品增长监控与预警引擎、全 11 平台推荐流采集与选题洞察、侧栏角标聚合接口、增长/推荐流报表导出及评论通知作品 ID 组装的校验，并完善静态在线预览的增长监控、多作品趋势对比、账号健康收口与推荐流演示兼容；v0.2.0 及以上 Windows 客户端可在启动中心检查更新，请先完成正在运行的任务，安装后手动启动服务。
+
 ## [0.11.0]
 
 ### 视频二创 AI 生图/生视频、API 无限画布与持久化资产库

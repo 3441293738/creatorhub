@@ -248,6 +248,7 @@
     { key: "publish_fail", label: "发布失败 / 待确认", desc: "发布任务失败或结果需人工核对时告警" },
     { key: "account_invalid", label: "账号登录失效", desc: "检测到账号登录态失效时立即告警" },
     { key: "work_health", label: "作品异常 / 0播告警", desc: "检测到作品违规、限流或持续 0 播时告警" },
+    { key: "work_growth", label: "作品增长预警", desc: "监控作品播放量、点赞量达到目标或增长激增时预警" },
   ];
   const demoNotificationChannels = [
     { id: 92, name: "飞书运营告警群（示例）", type: "feishu", enabled: true, events: ["account_invalid", "publish_fail", "publish_ok"], config: { webhook: "********", msg_type: "interactive", header_color: "auto", keyword: "CreatorHub" }, summary_tags: ["交互卡片", "关键词", "自动配色"], last_status: "ok", last_error: "", last_sent_at: iso(1800) + "Z", created_at: iso(86400) + "Z", updated_at: iso(1800) + "Z" },
@@ -263,6 +264,7 @@
     { key: "publish.completed", label: "发布成功 / 存草稿", group: "发布与作品", desc: "作品发布完成或保存至平台草稿箱" },
     { key: "publish.failed", label: "发布失败 / 待核对", group: "发布与作品", desc: "发布失败或结果需人工核对" },
     { key: "work.health_alert", label: "作品异常 / 0播告警", group: "发布与作品", desc: "作品状态异常、违规或持续 0 播告警" },
+    { key: "work.growth_alert", label: "作品增长预警", group: "发布与作品", desc: "作品播放量/点赞量达到设定阈值或出现增长激增" },
     { key: "monitor.new_work", label: "主页监控新作品", group: "监控采集", desc: "监控创作者主页发现新发布作品" },
     { key: "monitor.new_comment", label: "评论监控新评论", group: "监控采集", desc: "评论监控捕获到新评论" },
     { key: "monitor.new_danmaku", label: "弹幕监控新弹幕", group: "监控采集", desc: "弹幕监控捕获到新弹幕" },
@@ -273,6 +275,177 @@
   const demoWebhookEventLogs = [
     { id: 701, event_type: "publish.completed", event_label: "发布成功 / 存草稿", aggregate_type: "publish_task", aggregate_id: "51", payload: { platform: "douyin", title: "夏日城市漫游", status: "done" }, status: "delivered", attempts: 1, delivered_count: 1, last_error: "", created_at: iso(2400) + "Z", delivered_at: iso(2399) + "Z" },
   ];
+  const demoGrowthMetricSpecs = [
+    { key: "play_count", label: "播放量 / 浏览量", short: "播放", unit: "次" },
+    { key: "like_count", label: "点赞量", short: "点赞", unit: "赞" },
+    { key: "comment_count", label: "评论数", short: "评论", unit: "条" },
+    { key: "collect_count", label: "收藏数", short: "收藏", unit: "次" },
+    { key: "share_count", label: "分享 / 转发数", short: "分享", unit: "次" },
+  ];
+  const demoGrowthConditionSpecs = [
+    { key: "total", label: "累计达到", desc: "指标累计总量达到或超过设定值" },
+    { key: "window_delta", label: "滑动窗口新增达到", desc: "最近 N 分钟/小时内累计新增量达到设定值（不受调整采集频率影响）" },
+    { key: "rate_per_hour", label: "每小时增速达到", desc: "按真实时间差折算的每小时平均新增速度达到设定值（不受改频影响）" },
+    { key: "delta", label: "单次新增达到", desc: "相邻两次有效采集之间新增量达到设定值（跨超长断档自动跳过防误报）" },
+  ];
+  const demoGrowthCaps = {
+    douyin: {
+      account: { play_count: "partial", like_count: "supported", comment_count: "supported", collect_count: "supported", share_count: "supported", note: "抖音点赞/评论/收藏/分享稳定可用；开启官方 CLI 时自动补齐播放量。" },
+      creator: { play_count: "unsupported", like_count: "supported", comment_count: "supported", collect_count: "supported", share_count: "supported", note: "抖音公开主页建议重点监控点赞、评论与收藏。" },
+      work: { play_count: "partial", like_count: "supported", comment_count: "supported", collect_count: "supported", share_count: "supported", note: "单作品详情稳定返回互动指标。" },
+    },
+    bilibili: {
+      account: { play_count: "supported", like_count: "supported", comment_count: "supported", collect_count: "supported", share_count: "supported", note: "B 站稿件稳定返回播放、点赞、评论、收藏与转发。" },
+      creator: { play_count: "supported", like_count: "partial", comment_count: "supported", collect_count: "partial", share_count: "partial", can_enrich: true, enrich_note: "开启深度补全可拉取精确点赞/收藏/转发。", note: "UP 主空间列表含播放与评论，开启深度补全可补齐点赞收藏。" },
+      work: { play_count: "supported", like_count: "supported", comment_count: "supported", collect_count: "supported", share_count: "supported", note: "B 站单稿件完整返回五维指标。" },
+    },
+    youtube: {
+      account: { play_count: "supported", like_count: "partial", comment_count: "partial", collect_count: "unsupported", share_count: "unsupported", can_enrich: true, enrich_note: "开启深度补全可逐条拉取精确点赞与评论数。", note: "频道列表默认返回播放量，开启深度补全可补齐赞评。" },
+      creator: { play_count: "supported", like_count: "partial", comment_count: "partial", collect_count: "unsupported", share_count: "unsupported", can_enrich: true, enrich_note: "开启深度补全可逐条拉取精确点赞与评论数。", note: "YouTube 频道列表默认含播放量。" },
+      work: { play_count: "supported", like_count: "supported", comment_count: "supported", collect_count: "unsupported", share_count: "unsupported", note: "YouTube 单视频支持播放、点赞与评论追踪。" },
+    },
+  };
+  const demoGrowthWatches = [
+    {
+      id: 901, platform: "douyin", platform_label: "抖音", scope_kind: "account",
+      account_id: 1, account_name: "示例账号 A", account_status: "active",
+      target_url: "", target_id_ref: "DEMO_ACC_1", author_unique_id: "demo_creator_a",
+      title: "示例账号 A · 近期作品增长", display_title: "示例账号 A · 近期作品增长",
+      avatar: "", alias: "", group_name: "核心运营组", tags: ["起量监控"],
+      recent_works: 10, recent_days: 14, enrich_detail_metrics: false, enrich_detail_limit: 10,
+      health_alert_enabled: true, zero_play_hours: 6.0, interval_seconds: 1800, enabled: true,
+      notify_enabled: true, notify_channel_ids: [92],
+      bound_channels: [{ id: 92, name: "飞书运营告警群（示例）", type: "feishu", enabled: true }],
+      repeat_interval_seconds: 3600, alert_on_baseline: false, merge_notifications: true,
+      tracked_work_count: 2, snapshot_count: 12, alert_count: 1,
+      last_scan_at: iso(900) + "Z", last_success_at: iso(900) + "Z", next_auto_run_at: iso(-900) + "Z",
+      last_error: "", consecutive_failures: 0, created_at: iso(86400) + "Z", updated_at: iso(900) + "Z",
+      rules: [
+        { id: 1, watch_id: 901, name: "起量点赞破万", metric: "like_count", condition_type: "total", threshold: 10000, window_minutes: 60, once_per_work: true, enabled: true, label: "点赞量累计达到 1万" },
+        { id: 2, watch_id: 901, name: "1 小时激增预警", metric: "like_count", condition_type: "window_delta", threshold: 500, window_minutes: 60, once_per_work: false, enabled: true, label: "点赞量 1 小时内新增达到 500" },
+      ],
+      capabilities: demoGrowthCaps.douyin.account,
+    },
+    {
+      id: 902, platform: "bilibili", platform_label: "哔哩哔哩", scope_kind: "creator",
+      account_id: 5, account_name: "B站示例号", account_status: "active",
+      target_url: "https://space.bilibili.com/123456", target_id_ref: "123456", author_unique_id: "123456",
+      title: "效率工具实验室（对标 UP）", display_title: "效率工具实验室（对标 UP）",
+      avatar: "", alias: "", group_name: "竞品追踪", tags: ["爆款追踪"],
+      recent_works: 10, recent_days: 14, enrich_detail_metrics: true, enrich_detail_limit: 10,
+      health_alert_enabled: false, zero_play_hours: 6.0, interval_seconds: 3600, enabled: true,
+      notify_enabled: true, notify_channel_ids: [],
+      bound_channels: [],
+      repeat_interval_seconds: 3600, alert_on_baseline: false, merge_notifications: true,
+      tracked_work_count: 2, snapshot_count: 10, alert_count: 1,
+      last_scan_at: iso(1500) + "Z", last_success_at: iso(1500) + "Z", next_auto_run_at: iso(-2100) + "Z",
+      last_error: "", consecutive_failures: 0, created_at: iso(172800) + "Z", updated_at: iso(1500) + "Z",
+      rules: [
+        { id: 3, watch_id: 902, name: "播放量破 5 万", metric: "play_count", condition_type: "total", threshold: 50000, window_minutes: 60, once_per_work: true, enabled: true, label: "播放量累计达到 5万" },
+      ],
+      capabilities: demoGrowthCaps.bilibili.creator,
+    },
+  ];
+  const demoGrowthTrackedByWatch = {
+    901: [
+      {
+        id: 1001, watch_id: 901, platform: "douyin", item_id: "7400001",
+        title: "极简桌面搭建与效率工具清单分享", author_name: "示例账号 A", cover_url: "", remote_cover_url: "",
+        source_url: "https://www.douyin.com/video/7400001", media_type: "video", publish_time: now - 21600,
+        play_count: 68400, like_count: 12800, comment_count: 342, collect_count: 4120, share_count: 680,
+        play_delta: 8400, like_delta: 1420, comment_delta: 38, collect_delta: 410, share_delta: 75,
+        play_rate_per_hour: 16800, like_rate_per_hour: 2840, comment_rate_per_hour: 76, collect_rate_per_hour: 820, share_rate_per_hour: 150,
+        last_interval_seconds: 1800, last_gap_break: false, approx_metrics: {},
+        work_status: "正常", zero_play_alerted: false, status_alerted: "", detail_enriched: false,
+        snapshot_count: 6, first_captured_at: iso(18000) + "Z", last_captured_at: iso(900) + "Z", active_in_scope: true,
+      },
+      {
+        id: 1002, watch_id: 901, platform: "douyin", item_id: "7400002",
+        title: "把普通的一天剪成电影感 Vlog", author_name: "示例账号 A", cover_url: "", remote_cover_url: "",
+        source_url: "https://www.douyin.com/video/7400002", media_type: "video", publish_time: now - 43200,
+        play_count: 24600, like_count: 3280, comment_count: 96, collect_count: 1120, share_count: 184,
+        play_delta: 1800, like_delta: 240, comment_delta: 8, collect_delta: 95, share_delta: 12,
+        play_rate_per_hour: 3600, like_rate_per_hour: 480, comment_rate_per_hour: 16, collect_rate_per_hour: 190, share_rate_per_hour: 24,
+        last_interval_seconds: 1800, last_gap_break: false, approx_metrics: {},
+        work_status: "正常", zero_play_alerted: false, status_alerted: "", detail_enriched: false,
+        snapshot_count: 6, first_captured_at: iso(18000) + "Z", last_captured_at: iso(900) + "Z", active_in_scope: true,
+      },
+    ],
+    902: [
+      {
+        id: 1003, watch_id: 902, platform: "bilibili", item_id: "BV1DEMO902A",
+        title: "本地 AI 自动化运营工作流全链路实测", author_name: "效率工具实验室", cover_url: "", remote_cover_url: "",
+        source_url: "https://www.bilibili.com/video/BV1DEMO902A", media_type: "video", publish_time: now - 36000,
+        play_count: 58200, like_count: 4620, comment_count: 286, collect_count: 3180, share_count: 920,
+        play_delta: 6200, like_delta: 480, comment_delta: 24, collect_delta: 340, share_delta: 85,
+        play_rate_per_hour: 6200, like_rate_per_hour: 480, comment_rate_per_hour: 24, collect_rate_per_hour: 340, share_rate_per_hour: 85,
+        last_interval_seconds: 3600, last_gap_break: false, approx_metrics: {},
+        work_status: "正常", zero_play_alerted: false, status_alerted: "", detail_enriched: true,
+        snapshot_count: 5, first_captured_at: iso(18000) + "Z", last_captured_at: iso(1500) + "Z", active_in_scope: true,
+      },
+      {
+        id: 1004, watch_id: 902, platform: "bilibili", item_id: "BV1DEMO902B",
+        title: "十分钟搞定跨平台选题与爆款节奏拆解", author_name: "效率工具实验室", cover_url: "", remote_cover_url: "",
+        source_url: "https://www.bilibili.com/video/BV1DEMO902B", media_type: "video", publish_time: now - 72000,
+        play_count: 19400, like_count: 1520, comment_count: 74, collect_count: 980, share_count: 210,
+        play_delta: 1100, like_delta: 95, comment_delta: 5, collect_delta: 62, share_delta: 14,
+        play_rate_per_hour: 1100, like_rate_per_hour: 95, comment_rate_per_hour: 5, collect_rate_per_hour: 62, share_rate_per_hour: 14,
+        last_interval_seconds: 3600, last_gap_break: false, approx_metrics: {},
+        work_status: "正常", zero_play_alerted: false, status_alerted: "", detail_enriched: true,
+        snapshot_count: 5, first_captured_at: iso(18000) + "Z", last_captured_at: iso(1500) + "Z", active_in_scope: true,
+      },
+    ],
+  };
+  const demoGrowthAlerts = [
+    {
+      id: 301, watch_id: 901, watch_title: "示例账号 A · 近期作品增长", rule_id: 1,
+      platform: "douyin", platform_label: "抖音", item_id: "7400001",
+      work_title: "极简桌面搭建与效率工具清单分享", work_url: "https://www.douyin.com/video/7400001",
+      rule_label: "点赞量累计达到 1万", metric: "like_count", condition_type: "total",
+      threshold: 10000, current_value: 12800, delta_value: 1420, rate_per_hour: 2840,
+      notify_sent: true, notify_detail: "飞书运营告警群（示例）发送成功", created_at: iso(1200) + "Z",
+    },
+    {
+      id: 302, watch_id: 902, watch_title: "效率工具实验室（对标 UP）", rule_id: 3,
+      platform: "bilibili", platform_label: "哔哩哔哩", item_id: "BV1DEMO902A",
+      work_title: "本地 AI 自动化运营工作流全链路实测", work_url: "https://www.bilibili.com/video/BV1DEMO902A",
+      rule_label: "播放量累计达到 5万", metric: "play_count", condition_type: "total",
+      threshold: 50000, current_value: 58200, delta_value: 6200, rate_per_hour: 6200,
+      notify_sent: true, notify_detail: "演示 Bark 推送成功", created_at: iso(1800) + "Z",
+    },
+  ];
+  function buildDemoGrowthPoints(item) {
+    const steps = [0.22, 0.36, 0.54, 0.72, 0.87, 1.0];
+    const intervalSec = Math.max(1800, Number(item.last_interval_seconds || 1800));
+    let prevPlay = null, prevLike = null, prevComment = null, prevCollect = null, prevShare = null;
+    return steps.map((ratio, idx) => {
+      const play = item.play_count == null ? null : Math.round(item.play_count * ratio);
+      const like = item.like_count == null ? null : Math.round(item.like_count * ratio);
+      const comment = item.comment_count == null ? null : Math.round(item.comment_count * ratio);
+      const collect = item.collect_count == null ? null : Math.round(item.collect_count * ratio);
+      const share = item.share_count == null ? null : Math.round(item.share_count * ratio);
+      const pDelta = idx === 0 || play == null || prevPlay == null ? null : play - prevPlay;
+      const lDelta = idx === 0 || like == null || prevLike == null ? null : like - prevLike;
+      const cDelta = idx === 0 || comment == null || prevComment == null ? null : comment - prevComment;
+      const clDelta = idx === 0 || collect == null || prevCollect == null ? null : collect - prevCollect;
+      const sDelta = idx === 0 || share == null || prevShare == null ? null : share - prevShare;
+      const hrs = intervalSec / 3600;
+      prevPlay = play; prevLike = like; prevComment = comment; prevCollect = collect; prevShare = share;
+      return {
+        id: (item.id || 1000) * 10 + idx + 1,
+        captured_at: iso((steps.length - 1 - idx) * intervalSec + 900) + "Z",
+        play_count: play, like_count: like, comment_count: comment, collect_count: collect, share_count: share,
+        play_delta: pDelta, like_delta: lDelta, comment_delta: cDelta, collect_delta: clDelta, share_delta: sDelta,
+        play_rate_per_hour: pDelta == null ? null : Math.round(pDelta / hrs),
+        like_rate_per_hour: lDelta == null ? null : Math.round(lDelta / hrs),
+        comment_rate_per_hour: cDelta == null ? null : Math.round(cDelta / hrs),
+        collect_rate_per_hour: clDelta == null ? null : Math.round(clDelta / hrs),
+        share_rate_per_hour: sDelta == null ? null : Math.round(sDelta / hrs),
+        interval_seconds: idx === 0 ? 0 : intervalSec,
+        is_baseline: idx === 0, is_gap_break: false, is_approx: false, source: "demo",
+      };
+    });
+  }
   const demoRemixProject = {
     id: 301, title: "把普通的一天剪成电影感 Vlog（示例工程）", source_kind: "monitor", source_id: 101,
     platform: "douyin", target_platform: "douyin", aspect: "9:16", output_mode: "video",
@@ -915,14 +1088,17 @@
     if (path === "/api/remix/projects") return { items: [demoRemixProject], total: 1, page: 1, page_size: 20, pages: 1 };
     if (/^\/api\/remix\/projects\/\d+\/canvas$/.test(path)) return { ok: true, graph: buildDemoRemixCanvasGraph(), tasks: [] };
     if (/^\/api\/remix\/projects\/\d+$/.test(path)) return demoRemixProject;
-    if (path === "/api/remix/mediagen/tasks") return { items: [] };
+    if (path === "/api/remix/mediagen/tasks") return { items: [], page: 1, page_size: 20, total: 0, pages: 1, has_prev: false, has_next: false };
     if (path === "/api/remix/assets") {
       const kind = (url.searchParams.get("kind") || "").trim().toLowerCase();
       const q = (url.searchParams.get("q") || "").trim().toLowerCase();
-      const items = demoRemixAssets.filter(a => (!kind || a.kind === kind) && (!q || `${a.name} ${a.prompt_dna}`.toLowerCase().includes(q)));
-      return { ok: true, items };
+      const filtered = demoRemixAssets.filter(a => (!kind || a.kind === kind) && (!q || `${a.name} ${a.prompt_dna}`.toLowerCase().includes(q)));
+      const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || 20));
+      const total = filtered.length, pages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.max(1, Math.min(pages, Number(url.searchParams.get("page") || 1)));
+      return { ok: true, items: filtered.slice((page - 1) * pageSize, page * pageSize), page, page_size: pageSize, total, pages, has_prev: page > 1, has_next: page < pages };
     }
-    if (path === "/api/remix/jobs") return { items: [] };
+    if (path === "/api/remix/jobs") return { items: [], page: 1, page_size: 20, total: 0, pages: 1, has_prev: false, has_next: false };
     if (/^\/api\/remix\/jobs\/\d+$/.test(path)) return { id: Number(path.split("/").pop() || 1), project_id: demoRemixProject.id, status: "done", progress: 100, phase_label: "在线演示占位任务", output_path: "" };
     if (path === "/api/remix/replicate/candidates") {
       return {
@@ -1008,9 +1184,6 @@
         duration_buckets: [{ key: "15_60s", label: "15 ~ 60 秒黄金段", work_count: 1, share_pct: 50, avg_likes: 12800 }, { key: "1_3m", label: "1 ~ 3 分钟中视频", work_count: 1, share_pct: 50, avg_likes: 4320 }],
       };
     }
-    if (/^\/api\/feed-works\/\d+\/track-growth$/.test(path)) {
-      return { ok: true, already_exists: false, watch_id: 901, message: "已转入「作品增长监控」" };
-    }
     if (/^\/api\/feed-works\/\d+\/discoveries$/.test(path)) {
       const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || 20));
       const items = [{ id: 1, account_id: 1, account_label: "抖音采集号 A", capture_mode: "active", feed_channel: "recommend", position: 3, metrics: { like_count: 12800, comment_count: 342 }, discovered_at: iso(600) + "Z" }];
@@ -1018,6 +1191,123 @@
     }
     if (/^\/api\/feed-works\/\d+\/media$/.test(path)) {
       return { media_type: "video", cover_url: "", medias: [], source_url: "" };
+    }
+    if (path === "/api/growth-watches/capabilities") {
+      const allPfs = ["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"];
+      const caps = {};
+      for (const pf of allPfs) {
+        caps[pf] = demoGrowthCaps[pf] || {
+          account: { play_count: "supported", like_count: "supported", comment_count: "supported", collect_count: "partial", share_count: "partial", note: "在线演示模式示例能力表。" },
+          creator: { play_count: "supported", like_count: "supported", comment_count: "supported", collect_count: "partial", share_count: "partial", note: "在线演示模式示例能力表。" },
+          work: { play_count: "supported", like_count: "supported", comment_count: "supported", collect_count: "partial", share_count: "partial", note: "在线演示模式示例能力表。" },
+        };
+      }
+      return {
+        platforms: allPfs.map(key => ({ key, label: platformName[key] || key })),
+        metrics: demoGrowthMetricSpecs,
+        conditions: demoGrowthConditionSpecs,
+        capabilities: caps,
+        enrich_capabilities: {
+          "youtube:account": "逐条拉取视频详情补全精确点赞量与评论数（频道列表默认仅含播放量）",
+          "youtube:creator": "逐条拉取视频详情补全精确点赞量与评论数（频道列表默认仅含播放量）",
+          "bilibili:creator": "逐条拉取稿件详情补全精确点赞、收藏与转发数（UP主空间列表默认不含）",
+          "xhs:account": "尝试读取小红书创作平台「笔记管理」补全本账号观看数与审核状态",
+        },
+        interval_bounds: { min: 300, max: 86400, default: 1800 },
+      };
+    }
+    if (path === "/api/growth-watches") {
+      const pf = (url.searchParams.get("platform") || "").trim().toLowerCase();
+      const scoped = pf && pf !== "all" ? demoGrowthWatches.filter(w => w.platform === pf) : demoGrowthWatches.slice();
+      const kpi = {
+        total_watches: scoped.length,
+        active_watches: scoped.filter(w => w.enabled).length,
+        paused_watches: scoped.filter(w => !w.enabled).length,
+        error_watches: scoped.filter(w => w.last_error).length,
+        tracked_works: scoped.reduce((s, w) => s + (w.tracked_work_count || 0), 0),
+        total_snapshots: scoped.reduce((s, w) => s + (w.snapshot_count || 0), 0),
+        alerts_24h: demoGrowthAlerts.filter(a => !pf || pf === "all" || a.platform === pf).length,
+      };
+      let rows = scoped;
+      const enabledFilter = url.searchParams.get("enabled") || "";
+      if (enabledFilter === "true") rows = rows.filter(w => w.enabled);
+      else if (enabledFilter === "false") rows = rows.filter(w => !w.enabled);
+      else if (enabledFilter === "error") rows = rows.filter(w => w.last_error);
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      if (q) rows = rows.filter(w => `${w.display_title} ${w.target_id_ref} ${w.account_name} ${w.platform_label}`.toLowerCase().includes(q));
+      const total = rows.length;
+      if (url.searchParams.has("page")) {
+        const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || 20));
+        const pages = Math.max(1, Math.ceil(total / pageSize));
+        const page = Math.max(1, Math.min(pages, Number(url.searchParams.get("page") || 1)));
+        return { kpi, items: rows.slice((page - 1) * pageSize, page * pageSize), page, page_size: pageSize, total, pages, has_prev: page > 1, has_next: page < pages };
+      }
+      return { kpi, items: rows, total };
+    }
+    if (path === "/api/growth-watches/alerts") {
+      const pf = (url.searchParams.get("platform") || "").trim().toLowerCase();
+      const wid = Number(url.searchParams.get("watch_id") || 0);
+      let rows = demoGrowthAlerts.filter(a => (!pf || pf === "all" || a.platform === pf) && (!wid || a.watch_id === wid));
+      const pageSize = Math.max(1, Number(url.searchParams.get("page_size") || url.searchParams.get("limit") || 20));
+      const total = rows.length, pages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.max(1, Math.min(pages, Number(url.searchParams.get("page") || 1)));
+      return { items: rows.slice((page - 1) * pageSize, page * pageSize), page, page_size: pageSize, total, pages, has_prev: page > 1, has_next: page < pages };
+    }
+    if (path === "/api/growth-watches/health-summary") {
+      const pf = (url.searchParams.get("platform") || "").trim().toLowerCase();
+      const scopedAccs = pf && pf !== "all" ? accounts.filter(a => a.platform === pf) : accounts;
+      const items = scopedAccs.map(acc => {
+        const w = demoGrowthWatches.find(x => x.scope_kind === "account" && x.account_id === acc.id) || null;
+        return {
+          account_id: acc.id, platform: acc.platform, platform_label: platformName[acc.platform] || acc.platform,
+          display_name: acc.alias || acc.nickname || `账号 #${acc.id}`, avatar: "", status: acc.status || "active",
+          account_role: acc.account_role || "hybrid", synced_works_count: 3, zero_play_count: 0, bad_status_count: 0,
+          watch_id: w ? w.id : null, watch_enabled: Boolean(w && w.enabled), health_alert_enabled: Boolean(w && w.health_alert_enabled),
+          enrich_detail_metrics: Boolean(w && w.enrich_detail_metrics), zero_play_hours: w ? w.zero_play_hours : 6.0,
+          tracked_work_count: w ? w.tracked_work_count : 0, last_success_at: w ? w.last_success_at : null,
+          can_enrich: acc.platform === "xhs" || acc.platform === "youtube",
+        };
+      });
+      return {
+        legacy_work_health_enabled: false,
+        summary: {
+          total_accounts: items.length,
+          adopted_accounts: items.filter(x => x.watch_id != null).length,
+          health_enabled_accounts: items.filter(x => x.health_alert_enabled).length,
+          zero_play_works: 0, bad_status_works: 0,
+        },
+        items,
+      };
+    }
+    if (/^\/api\/growth-watches\/\d+\/items\/[^/]+\/trend$/.test(path)) {
+      const parts = path.split("/");
+      const wid = Number(parts[3] || 901);
+      const iid = decodeURIComponent(parts[5] || "");
+      const list = demoGrowthTrackedByWatch[wid] || demoGrowthTrackedByWatch[901];
+      const item = list.find(x => x.item_id === iid) || list[0];
+      const points = buildDemoGrowthPoints(item);
+      const available_metrics = demoGrowthMetricSpecs.map(m => m.key).filter(mk => points.some(p => p[mk] != null));
+      return { item, available_metrics, points, alerts: demoGrowthAlerts.filter(a => a.watch_id === wid && a.item_id === item.item_id) };
+    }
+    if (/^\/api\/growth-watches\/\d+\/compare$/.test(path)) {
+      const wid = Number(path.split("/")[3] || 901);
+      const wanted = String(url.searchParams.get("item_ids") || "").split(",").map(s => s.trim()).filter(Boolean).slice(0, 5);
+      const list = demoGrowthTrackedByWatch[wid] || demoGrowthTrackedByWatch[901];
+      const picked = wanted.length ? list.filter(x => wanted.includes(x.item_id)) : list.slice(0, 2);
+      return {
+        watch_id: wid,
+        days: Number(url.searchParams.get("days") || 30),
+        series: picked.map(item => ({ item, points: buildDemoGrowthPoints(item) })),
+      };
+    }
+    if (/^\/api\/growth-watches\/\d+$/.test(path)) {
+      const wid = Number(path.split("/")[3] || 901);
+      const watch = demoGrowthWatches.find(w => w.id === wid) || demoGrowthWatches[0];
+      return {
+        watch,
+        items: demoGrowthTrackedByWatch[watch.id] || demoGrowthTrackedByWatch[901],
+        alerts: demoGrowthAlerts.filter(a => a.watch_id === watch.id),
+      };
     }
     if (/^\/api\/collections\/\d+\/contents$/.test(path)) {
       const pf = url.searchParams.get("platform") || "douyin";
@@ -1618,6 +1908,54 @@
     if (path === "/api/webhooks/test-draft" || /^\/api\/webhooks\/\d+\/test$/.test(path)) {
       return { ok: true, status_code: 200, detail: "在线演示：Webhook 示例连通", latency_ms: 95, subscription: demoWebhookSubscriptions[0] };
     }
+    if (path === "/api/growth-watches/parse-link") {
+      const text = String(body.text || "").trim();
+      const pf = String(body.platform || "douyin").trim().toLowerCase() || "douyin";
+      const isWork = /\/video\/|\/explore\/|\/BV[0-9A-Za-z]+|\/watch|youtu\.be\/|\/status\/|\/reel\//i.test(text);
+      return {
+        ok: true, platform: pf, platform_label: platformName[pf] || pf,
+        scope_kind: isWork ? "work" : "creator",
+        target_id_ref: isWork ? "7400001" : "DEMO_CREATOR",
+        target_url: text || "https://www.douyin.com/video/7400001",
+        title: isWork ? "示例作品链接（在线演示）" : "示例创作者主页（在线演示）",
+        avatar: "", xsec_token: "", object_nonce_id: "", author_unique_id: "",
+        capabilities: (demoGrowthCaps[pf] || demoGrowthCaps.douyin)[isWork ? "work" : "creator"],
+      };
+    }
+    if (path === "/api/growth-watches/adopt-account") {
+      return { ok: true, watch_id: 901, created: false };
+    }
+    if (path === "/api/growth-watches") {
+      return { ok: true, item: demoGrowthWatches[0] };
+    }
+    if (/^\/api\/growth-watches\/\d+\/scan$/.test(path)) {
+      return { ok: true, fetched: 2, snapshots_written: 2, alerts_triggered: 0 };
+    }
+    if (/^\/api\/growth-watches\/\d+$/.test(path)) {
+      const wid = Number(path.split("/")[3] || 901);
+      const watch = demoGrowthWatches.find(w => w.id === wid) || demoGrowthWatches[0];
+      return { ok: true, item: { ...watch, ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}) } };
+    }
+    if (/^\/api\/feed-works\/\d+\/track-growth$/.test(path)) {
+      return { ok: true, already_exists: false, watch_id: 901, message: "已转入「作品增长监控」" };
+    }
+    if (/^\/api\/feed-tasks\/\d+\/run$/.test(path)) {
+      return { ok: true, fetched: 12, added: 4, skipped: 8, message: "在线演示：已完成示例推荐流采集" };
+    }
+    if (/^\/api\/feed-tasks\/\d+\/toggle$/.test(path)) {
+      return { id: Number(path.split("/")[3] || 701), enabled: true };
+    }
+    if (/^\/api\/feed-works\/\d+\/download$/.test(path)) {
+      return { ok: true, queued: true, status: "done" };
+    }
+    if (path === "/api/feed-works/batch-download") {
+      const ids = Array.isArray(body.work_ids) ? body.work_ids : [];
+      return { ok: true, queued: ids.length, skipped: 0 };
+    }
+    if (path === "/api/feed-works/batch-delete") {
+      const ids = Array.isArray(body.work_ids) ? body.work_ids : [];
+      return { ok: true, deleted: ids.length, files_removed: body.with_file ? ids.length : 0 };
+    }
     if (/\/run-now$/.test(path)) return { ok: true, created: 1, candidates: 1, review: true, new: 1, new_comments: 1 };
     if (/\/sync$/.test(path)) return { ok: true, fetched: 3, added: 1, source: "api" };
     if (/\/test$/.test(path)) return { ok: true, detail: "在线演示" };
@@ -1633,15 +1971,37 @@
     }
     await new Promise((resolve) => setTimeout(resolve, 90));
     const method = String((init && init.method) || "GET").toUpperCase();
-    if (method === "GET" && (url.pathname === "/api/reports/share-download-history.xlsx" || /^\/api\/collections\/\d+\/export\.xlsx$/.test(url.pathname))) {
+    if (
+      method === "GET" && (
+        url.pathname === "/api/reports/share-download-history.xlsx"
+        || /^\/api\/collections\/\d+\/export\.xlsx$/.test(url.pathname)
+        || url.pathname === "/api/feed-works/export.xlsx"
+        || url.pathname === "/api/growth-watches/export.xlsx"
+        || /^\/api\/growth-watches\/\d+\/export\.xlsx$/.test(url.pathname)
+      )
+    ) {
       const filename = url.pathname.includes("/collections/")
         ? "creatorhub_keyword_collection_demo.xlsx"
+        : url.pathname.includes("/feed-works/")
+        ? "creatorhub_feed_works_demo.xlsx"
+        : url.pathname.includes("/growth-watches/")
+        ? "creatorhub_growth_report_demo.xlsx"
         : "creatorhub_share_download_history_demo.xlsx";
       return new Response("CreatorHub demo Excel export", {
         status: 200,
         headers: {
           "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           "Content-Disposition": `attachment; filename="${filename}"`,
+        },
+      });
+    }
+    if (method === "GET" && /^\/api\/growth-watches\/\d+\/items\/[^/]+\/trend\.csv$/.test(url.pathname)) {
+      const csv = "\uFEFF采集时间,播放量,点赞量,评论数,收藏数,分享数\n" + buildDemoGrowthPoints(demoGrowthTrackedByWatch[901][0]).map(p => `${p.captured_at},${p.play_count},${p.like_count},${p.comment_count},${p.collect_count},${p.share_count}`).join("\n") + "\n";
+      return new Response(csv, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="creatorhub_growth_trend_demo.csv"',
         },
       });
     }
@@ -1762,7 +2122,7 @@
       return new Response(JSON.stringify({
         ok: true,
         use_bundled: true,
-        app_version: "0.11.0 (demo)",
+        app_version: "0.12.0 (demo)",
         source: "bundled",
         remote_enabled: false,
         remote_status: "disabled",

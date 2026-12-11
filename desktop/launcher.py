@@ -269,6 +269,13 @@ def update_health_check() -> int:
                 collection_comments as engine_collection_comments,
                 comment_watches as engine_comment_watches,
                 download_jobs as engine_download_jobs,
+                feed_downloads as engine_feed_downloads,
+                feed_fetch as engine_feed_fetch,
+                feed_insights as engine_feed_insights,
+                feed_watches as engine_feed_watches,
+                growth_eval as engine_growth_eval,
+                growth_fetch as engine_growth_fetch,
+                growth_watches as engine_growth_watches,
                 health_probes as engine_health_probes,
                 target_scans_social as engine_target_scans_social,
             )
@@ -339,6 +346,7 @@ def update_health_check() -> int:
                 diagnostics as api_diagnostics,
                 douyin_cli as api_douyin_cli,
                 feed_collections as api_feed_collections,
+                growth_watches as api_growth_watches,
                 matrix as api_matrix,
                 messages as api_messages,
                 notifications as api_notifications,
@@ -347,6 +355,7 @@ def update_health_check() -> int:
                 remix as api_remix,
                 task_queue as api_task_queue,
                 transcripts as api_transcripts,
+                workbench as api_workbench,
             )
             from desktop.controller import Controller
             from desktop.installer_assets import render_brand_icon
@@ -374,15 +383,15 @@ def update_health_check() -> int:
             assert ADSPOWER_BACKEND == "adspower" and AdsPowerClient and AdsPowerCdpBackend and adspower_settings.get_adspower_config and adspower_settings.public_adspower_config
             assert webrtc_disable_script and windowing.send_window_to_back and fetch_ks_creator_profile and _goto_login_page and _sanitize_previous_for_self_chain and media_tools.prepared_cover_file and media_tools.cover_to_data_uri
             assert format_browser_launch_error and is_browser_launch_closed_error and engine_health_probes.HealthProbeMixin._keepalive_failure_backoff_until and collections_service._collection_verify_url and collections_service._collection_content_url and collections_service._collection_comment_ordering and collections_service._collection_comment_query
-            assert engine_download_jobs.MediaDownloadMixin.cancel_content_download and engine_collection_comments.CollectionCommentsMixin.cancel_collection_download and engine_target_scans_social.SocialTargetScanMixin._enrich_youtube_awemes and engine_target_scans_social.SocialTargetScanMixin._persist_social_records and engine_comment_watches.is_placeholder_watch_title and engine_comment_watches.format_douyin_video_watch_meta and engine_comment_watches.douyin_video_author_payload
+            assert engine_download_jobs.MediaDownloadMixin.cancel_content_download and engine_download_jobs._collect_comment_work_ids and engine_download_jobs._format_comment_notification_body and engine_collection_comments.CollectionCommentsMixin.cancel_collection_download and engine_target_scans_social.SocialTargetScanMixin._enrich_youtube_awemes and engine_target_scans_social.SocialTargetScanMixin._persist_social_records and engine_comment_watches.is_placeholder_watch_title and engine_comment_watches.format_douyin_video_watch_meta and engine_comment_watches.douyin_video_author_payload
             assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account and lifecycle_service._install_win32_proactor_disconnect_fix
             assert api_browser_runtimes.get_adspower_browser_config and api_browser_runtimes.list_adspower_profiles and api_browser_runtimes.import_account_from_adspower and api_task_queue.batch_delete_tasks and api_task_queue.task_queue_clear_stats and api_task_queue.clear_task_queue and api_account_works.list_work_comments
             assert CHANNELS_LINK_TYPES and CHANNELS_MARK_TAGS and normalize_channels_options and validate_channels_options and fetch_channels_publish_meta and api_platform_tools.get_channels_publish_meta
-            assert "feishu" in app_notifier.CHANNEL_TYPES and app_notifier.record_delivery and app_notifier.send_one and notification_config.NOTIFICATION_EVENTS and notification_config.validate_channel_config and notification_config.config_summary_tags and event_center.WEBHOOK_EVENTS and event_center.merge_and_validate_headers and event_center.test_webhook_subscription
+            assert "feishu" in app_notifier.CHANNEL_TYPES and app_notifier.record_delivery and app_notifier.send_one and notification_config.NOTIFICATION_EVENTS and any(item.get("key") == "work_growth" for item in notification_config.NOTIFICATION_EVENTS) and notification_config.validate_channel_config and notification_config.config_summary_tags and event_center.WEBHOOK_EVENTS and any(item.get("key") == "work.growth_alert" for item in event_center.WEBHOOK_EVENTS) and event_center.merge_and_validate_headers and event_center.test_webhook_subscription
             assert api_notifications.notification_meta and api_notifications.list_notification_history and api_notifications.webhook_meta and api_notifications.webhook_stats and api_notifications.test_draft_webhook and app_models.NotificationDeliveryLog and app_models.RemixGenTask and app_models.RemixAsset
-            assert api_progress._register_progress_stream and api_progress._MAX_PROGRESS_STREAMS_PER_CLIENT >= 2 and api_messages._register_dm_stream and api_messages._MAX_DM_STREAMS_PER_CLIENT >= 2
-            from app.engine import feed_fetch as engine_feed_fetch, feed_watches as engine_feed_watches, feed_downloads as engine_feed_downloads
-            assert api_feed_collections.router and engine_feed_fetch.FEED_PLATFORM_SPECS and len(engine_feed_fetch.FEED_PLATFORM_SPECS) == 11 and engine_feed_watches.ingest_feed_items and engine_feed_downloads.FeedDownloadMixin and app_models.FeedCollectionTask and app_models.FeedWork and app_models.FeedDiscovery
+            assert api_progress._register_progress_stream and api_progress._MAX_PROGRESS_STREAMS_PER_CLIENT >= 2 and api_messages._register_dm_stream and api_messages._MAX_DM_STREAMS_PER_CLIENT >= 2 and api_workbench.nav_badges
+            assert api_feed_collections.router and engine_feed_fetch.FEED_PLATFORM_SPECS and len(engine_feed_fetch.FEED_PLATFORM_SPECS) == 11 and engine_feed_watches.ingest_feed_items and engine_feed_downloads.FeedDownloadMixin and engine_feed_insights.compute_feed_insights and engine_feed_insights.work_signal_summary and reporting.build_feed_works_report and app_models.FeedCollectionTask and app_models.FeedWork and app_models.FeedDiscovery
+            assert api_growth_watches.router and api_growth_watches.get_growth_capabilities and api_growth_watches.list_growth_watches and api_growth_watches.get_growth_health_summary and api_growth_watches.compare_work_growth_trends and api_growth_watches.export_growth_watch_xlsx and engine_growth_eval.SUPPORTED_PLATFORMS and len(engine_growth_eval.SUPPORTED_PLATFORMS) == 11 and engine_growth_eval.evaluate_and_persist_samples and engine_growth_eval.format_growth_alert_messages and engine_growth_fetch.fetch_growth_samples and engine_growth_watches.GrowthWatchMixin and reporting.build_growth_watch_report and reporting.build_growth_overview_report and app_models.GrowthWatchIdReservation and app_models.WorkGrowthWatch and app_models.WorkGrowthRule and app_models.WorkTrackedItem and app_models.WorkMetricSnapshot and app_models.WorkGrowthAlertState and app_models.WorkGrowthAlertLog
             assert configure_logging and read_log_tail and build_diagnostic_summary and build_diagnostic_zip and api_diagnostics and api_announcements.router and app_announcements.build_announcements_response and app_announcements.BUNDLED_ANNOUNCEMENTS_PATH.is_file() and api_matrix and api_matrix.delete_media_hub_items and api_progress and api_transcripts and api_transcripts.cleanup_transcript_local_files and api_remix.router and api_remix.submit_mediagen_task_endpoint and api_remix.get_project_canvas_endpoint and api_remix.list_remix_assets_endpoint and api_remix.generate_asset_image_endpoint
             assert transcript_config.public_transcript_settings and transcript_config.classify_model_id and transcript_media_prep.probe_media_streams and transcript_asr.test_asr_connection and transcript_analyzer.analyze_transcript and transcript_export.build_transcripts_workbook and transcript_pipeline.recover_interrupted_transcripts
             assert remix_config.all_recipes and remix_config.MEDIAGEN_PROVIDER_PRESETS and remix_config.MediaGenChannel and remix_config.resolve_runtime_mediagen_channel and remix_config.serialize_public_mediagen_channel and remix_schema.RemixPatch and remix_probe.select_video_encoder and remix_probe.detect_ffmpeg_filters and remix_probe.ffmpeg_supports_filter and remix_overlay.render_frame_chrome_png and remix_overlay.render_subtitle_overlay_concat and remix_subtitle.export_spec_to_srt and remix_subtitle.build_subtitle_cue_items and remix_tts.enroll_custom_voice_sample and remix_tts.delete_cloud_custom_voice and remix_director.generate_spec_with_director and remix_replicate.generate_replication_plan and remix_toolkit.analyze_highlight_chapters and remix_pipeline.enqueue_render_job
