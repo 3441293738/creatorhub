@@ -572,6 +572,7 @@ function applyPlatformUI() {
     if (pub && pub.style.display !== "none") switchTab("overview");
   }
   csSyncAll();   // 平台切换可能改了下拉选项/值,同步自定义下拉显示
+  if (typeof syncDmPlatformUI === "function") syncDmPlatformUI();
   if (typeof syncShareHistoryPlatformControl === "function") syncShareHistoryPlatformControl();
   if (typeof updateTaskQueuePlatformLabel === "function") updateTaskQueuePlatformLabel();
   requestAnimationFrame(() => window.dispatchEvent(new Event("creatorhub:layout")));

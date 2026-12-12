@@ -517,7 +517,19 @@ export function HubMatrixDashboard({ ctx }) {
                 {(inbox.items || []).length === 0 ? (
                   <tr>
                     <td colSpan={5}>
-                      <div className="mx-empty-compact">当前筛选范围内暂无私信会话（在单账号私信页同步后会自动汇聚到此）。</div>
+                      <div className="mx-empty-compact">
+                        {!ctx.globalMode && effectivePf === "kuaishou"
+                          ? "快手普通账号网页端暂未开放私信收件箱同步，可前往「单账号精细管理」点「打开浏览器收发」或使用快手 App。"
+                          : !ctx.globalMode && effectivePf === "shipinhao"
+                            ? "视频号网页端暂不支持私信同步，请在桌面微信中收发。"
+                            : !ctx.globalMode && effectivePf === "tiktok"
+                              ? "TikTok 暂未开放网页私信同步，请在单账号页点「打开浏览器收发」手动操作。"
+                              : !ctx.globalMode && effectivePf === "rednote"
+                                ? "海外小红书暂未开放网页私信同步。"
+                                : !ctx.globalMode && effectivePf === "youtube"
+                                  ? "YouTube 平台暂不提供站内私信功能。"
+                                  : "当前筛选范围内暂无私信会话（在单账号私信页同步后会自动汇聚到此）。"}
+                      </div>
                     </td>
                   </tr>
                 ) : (

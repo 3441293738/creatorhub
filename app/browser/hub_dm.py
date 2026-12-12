@@ -298,6 +298,12 @@ async def fetch_dm_conversations(mgr: BrowserManager, identity, platform: str,
     """打开私信页,拦截会话列表 XHR,启发式抽会话。无公开接口,首版用于标定。"""
     if platform == "rednote":
         return [], "unavailable:海外小红书暂未开放私信协议通道"
+    if platform == "kuaishou":
+        return [], "unavailable:快手普通账号网页端未开放完整私信收件箱，暂不支持自动同步；请点「打开浏览器收发」或使用快手 App"
+    if platform == "shipinhao":
+        return [], "unavailable:视频号网页端暂不支持私信会话同步，请在桌面微信中收发"
+    if platform == "tiktok":
+        return [], "unavailable:TikTok 暂未开放网页私信同步，请点「打开浏览器收发」手动操作"
     if platform == "youtube":
         return [], "unavailable:YouTube 平台暂不提供站内私信功能"
     if platform == "twitter":
@@ -361,9 +367,13 @@ async def fetch_dm_conversations(mgr: BrowserManager, identity, platform: str,
             return await fetch_dm_conversations(
                 mgr, identity, platform, settle_ms, max_scrolls,
                 _xhs_visible=True)
-    url = _DM_NAV.get(platform, _DM_NAV["douyin"])
+    url = _DM_NAV.get(platform)
+    if not url:
+        return [], f"unavailable:暂不支持 {platform} 平台网页私信同步"
     host = {"douyin": "douyin.com", "xhs": "xiaohongshu.com",
-            "kuaishou": "kuaishou.com"}.get(platform, "douyin.com")
+            "kuaishou": "kuaishou.com"}.get(platform, "")
+    if not host:
+        return [], f"unavailable:暂不支持 {platform} 平台网页私信同步"
     collected: Dict[str, dict] = {}
     hit_urls: list = []
     api_seen: list = []
@@ -815,6 +825,12 @@ async def fetch_dm_history(mgr: BrowserManager, identity, platform: str,
     返回 (parse_messages 结果, error)。debug=True 时额外打印原始响应 b64(标定用)。"""
     if platform == "rednote":
         return {}, "unavailable:海外小红书暂未开放私信协议通道"
+    if platform == "kuaishou":
+        return {}, "unavailable:快手普通账号网页端未开放完整私信收件箱，暂不支持拉取私信历史"
+    if platform == "shipinhao":
+        return {}, "unavailable:视频号网页端暂不支持拉取私信历史"
+    if platform == "tiktok":
+        return {}, "unavailable:TikTok 暂未开放网页私信历史拉取"
     if platform == "youtube":
         return {}, "unavailable:YouTube 平台暂不提供站内私信功能"
     if platform == "twitter":

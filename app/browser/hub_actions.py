@@ -401,8 +401,14 @@ async def send_dm(mgr: BrowserManager, identity, platform: str, target_uid: str 
         )
     if platform == "youtube":
         return False, "unavailable:YouTube 平台暂不提供站内私信功能"
-    url = _DM_ENTRY_URL.get(platform, _DM_ENTRY_URL["douyin"]).format(
-        sec=sec, uid=target_uid or sec)
+    if platform == "shipinhao":
+        return False, "unavailable:视频号暂不支持自动私信发送，请在桌面微信中收发"
+    if platform == "tiktok":
+        return False, "unavailable:TikTok 暂不支持自动私信发送，请点「打开浏览器收发」手动操作"
+    entry_tpl = _DM_ENTRY_URL.get(platform)
+    if not entry_tpl:
+        return False, f"unavailable:暂不支持 {platform} 平台自动私信发送"
+    url = entry_tpl.format(sec=sec, uid=target_uid or sec)
     if platform == "instagram":
         from app.platforms.instagram import InstagramClient
         cookie_s = await _ig_cookie_str(mgr, identity)

@@ -44,17 +44,54 @@ if (typeof document !== "undefined") {
   window.addEventListener("beforeunload", stopDmStream);
 }
 
+const DM_UNSUPPORTED_SYNC_REASON = {
+  kuaishou: "快手普通账号网页端未开放完整私信收件箱，暂不支持自动同步；请点右侧「打开浏览器收发」或使用快手 App。",
+  shipinhao: "视频号网页端暂不支持私信会话同步，请在桌面微信中收发。",
+  tiktok: "TikTok 暂未开放网页私信同步，请点右侧「打开浏览器收发」手动操作。",
+  rednote: "海外小红书暂未开放国内私信协议通道，暂不支持自动同步。",
+  youtube: "YouTube 平台暂不提供站内私信功能。",
+};
+function dmUnsupportedReason(platform = PLATFORM) {
+  return DM_UNSUPPORTED_SYNC_REASON[platform] || "";
+}
+function syncDmPlatformUI() {
+  const hint = $("dm-platform-hint");
+  const syncBtn = $("dm-sync-btn");
+  const unsupported = dmUnsupportedReason(PLATFORM);
+  if (hint) {
+    const text = unsupported
+      ? unsupported
+      : PLATFORM === "douyin"
+        ? "支持同步会话和历史消息，并可在面板内直接回复或发起新私信。"
+        : PLATFORM === "xhs"
+          ? "支持同步会话和历史，复用账号 Chrome 的原生实时推送，并以低频检查补偿漏推；自动回复默认先生成待审核草稿。"
+          : "支持同步当前平台的私信会话与发送回复，也可点右侧「打开浏览器收发」手动处理。";
+    hint.innerHTML = `<span class="ic-text"><svg aria-hidden="true"><use href="#i-msg"/></svg><b>网页私信</b></span>：${esc(text)}`;
+  }
+  if (syncBtn) {
+    syncBtn.disabled = !!unsupported;
+    syncBtn.title = unsupported || "同步当前账号的私信会话";
+  }
+}
+
 async function refreshDmConvs() {
+  syncDmPlatformUI();
   const isCurrent = beginViewRequest("dm-convs", () => String(HUB_ACC));
   const box = $("dm-convs"); if (!box) return;
   if (!HUB_ACC) { box.innerHTML = `<div class="empty" style="padding:24px"><div class="empty-t">请先选择账号</div></div>`; return; }
+  const unsupported = dmUnsupportedReason(PLATFORM);
   try {
     const list = await api("/api/dm/conversations?account_id=" + HUB_ACC);
     if (!isCurrent()) return;
     DM_CONVS = list;
     if ($("hb-dm")) $("hb-dm").textContent = list.length;
+    const emptySub = unsupported
+      ? (PLATFORM === "shipinhao" ? "请在桌面微信中查看或回复私信"
+        : PLATFORM === "youtube" ? "YouTube 暂不提供站内私信"
+        : "请点右上「打开浏览器收发」或使用官方 App")
+      : "点右上「同步私信」";
     box.innerHTML = list.length ? list.map(convRow).join("")
-      : `<div class="empty" style="padding:24px"><div class="empty-ic">${ic("i-send")}</div><div class="empty-t">暂无会话</div><div class="empty-sub">点右上「同步私信」</div></div>`;
+      : `<div class="empty" style="padding:24px"><div class="empty-ic">${ic("i-send")}</div><div class="empty-t">${unsupported ? "暂不支持自动同步" : "暂无会话"}</div><div class="empty-sub">${esc(emptySub)}</div></div>`;
     if (DM_CONV) { const el = box.querySelector(`.dm-conv[data-conv="${cssAttr(DM_CONV)}"]`); if (el) el.classList.add("active"); }
   } catch (e) { if (!isCurrent()) return; box.innerHTML = `<div class="empty" style="padding:24px"><div class="empty-t">加载失败:${esc(e.message)}</div></div>`; }
 }
@@ -68,6 +105,8 @@ function convRow(c) {
 }
 async function syncDm() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
+  const unsupported = dmUnsupportedReason(PLATFORM);
+  if (unsupported) { toast(unsupported, "info", 6000); return; }
   await withBusy(evtBtn(), "同步中", async () => {
     try {
       const r = await api("/api/accounts/" + HUB_ACC + "/dm/sync", { method: "POST" });

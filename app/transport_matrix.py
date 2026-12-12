@@ -105,10 +105,19 @@ TRANSPORT_SPECS: tuple[dict[str, Any], ...] = (
     # than being silently grouped under a global API selector.
     {"platform": "kuaishou", "operation": "account_management", "label": "作品/评论/关注/写入",
      "setting": "", "fixed": "browser", "api": False, "browser": True},
+    {"platform": "kuaishou", "operation": "dm_sync", "label": "私信会话/历史同步",
+     "setting": "", "fixed": "unavailable", "api": False, "browser": False,
+     "note": "快手普通账号网页端未开放完整私信收件箱，暂不支持自动同步；请点「打开浏览器收发」或使用快手 App"},
     {"platform": "shipinhao", "operation": "account_management", "label": "作品/评论/发布",
      "setting": "", "fixed": "browser", "api": False, "browser": True,
      "auth_protocol": "X-WECHAT-UIN + device fingerprint + plugin session",
      "wire_protocol": "JSON / form requests"},
+    {"platform": "shipinhao", "operation": "dm_sync", "label": "私信会话/历史同步",
+     "setting": "", "fixed": "unavailable", "api": False, "browser": False,
+     "note": "视频号网页端暂不支持私信会话同步，请在桌面微信中收发"},
+    {"platform": "tiktok", "operation": "dm_sync", "label": "私信会话/历史同步",
+     "setting": "", "fixed": "unavailable", "api": False, "browser": False,
+     "note": "TikTok 暂未开放网页私信同步，请点「打开浏览器收发」手动操作"},
     {"platform": "shipinhao", "operation": "finder_protocol", "label": "搜索/创作者/全量评论协议采集",
      "setting": "channels_read_mode", "api": True, "browser": True,
      "hybrid_order": "api_first",
@@ -447,6 +456,9 @@ def resolve_transport(cfg: Any, platform: str, operation: str,
     elif configured == "browser" and not spec.get("browser"):
         effective = "unavailable"
         reason = str(spec.get("note") or "该操作不支持浏览器")
+    elif configured == "unavailable":
+        effective = "unavailable"
+        reason = str(spec.get("note") or "")
     elif configured not in {"api", "browser", "manual", "unavailable"}:
         effective = "unavailable"
         reason = "配置值无效"
