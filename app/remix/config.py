@@ -1028,6 +1028,111 @@ def resolve_ass_font_family(preferred_name: str = "Microsoft YaHei") -> str:
     return pref_clean or "Microsoft YaHei"
 
 
+TTS_BUILTIN_VOICE_PRESETS: dict[str, list[dict[str, str]]] = {
+    "siliconflow": [
+        {"value": "FunAudioLLM/CosyVoice2-0.5B:alex", "label": "Alex（沉稳磁性男声 · 干货商业）"},
+        {"value": "FunAudioLLM/CosyVoice2-0.5B:anna", "label": "Anna（自然亲切女声 · 种草口播）"},
+        {"value": "FunAudioLLM/CosyVoice2-0.5B:bella", "label": "Bella（活力轻快女声 · 短视频）"},
+        {"value": "FunAudioLLM/CosyVoice2-0.5B:david", "label": "David（专业深沉男声 · 深度解说）"},
+        {"value": "FunAudioLLM/CosyVoice2-0.5B:claire", "label": "Claire（温柔知性女声 · 故事出海）"},
+    ],
+    "openai_compatible": [
+        {"value": "nova", "label": "Nova（自然清亮女声 · 多语种通用）"},
+        {"value": "alloy", "label": "Alloy（均衡中性音色）"},
+        {"value": "onyx", "label": "Onyx（深沉叙事男声）"},
+        {"value": "shimmer", "label": "Shimmer（柔和种草女声）"},
+        {"value": "echo", "label": "Echo（温和男声）"},
+    ],
+    "minimax": [
+        {"value": "male-qn-qingse", "label": "青涩青年男声 (male-qn-qingse)"},
+        {"value": "presenter_male", "label": "专业播音男声 (presenter_male)"},
+        {"value": "female-shaonv", "label": "清甜活力女声 (female-shaonv)"},
+        {"value": "female-yujie", "label": "成熟知性女声 (female-yujie)"},
+    ],
+    "volcengine": [
+        {"value": "BV700_V2_streaming", "label": "灿灿 2.0（火山超自然女声）"},
+        {"value": "BV001_streaming", "label": "通用女声（清晰口播）"},
+        {"value": "BV002_streaming", "label": "通用男声（新闻解说）"},
+    ],
+    "elevenlabs": [
+        {"value": "21m00Tcm4TlvDq8ikWAM", "label": "Rachel（自然美式女声）"},
+        {"value": "pNInz6obpgDQGcFmaJgB", "label": "Adam（深沉叙事男声）"},
+        {"value": "EXAVITQu4vr4xnSDxMaL", "label": "Bella（温柔故事女声）"},
+    ],
+    "local_sidecar": [
+        {"value": "default", "label": "默认本地音色 (default)"},
+    ],
+}
+
+
+def list_available_voices(cfg: RemixSettings | None = None) -> dict[str, Any]:
+    """统一列出当前可用音色清单（自定义复刻音色置顶 + 当前配音引擎预设音色 + 默认音色解析）。"""
+    cfg = cfg or get_remix_settings()
+    try:
+        tts_rt = resolve_runtime_tts(cfg=cfg)
+    except Exception:
+        tts_rt = {
+            "provider": cfg.tts_provider,
+            "model": cfg.tts_model,
+            "default_voice": cfg.tts_default_voice,
+            "provider_label": cfg.tts_provider,
+        }
+    eff_provider = str(tts_rt.get("provider") or cfg.tts_provider or "siliconflow").strip().lower()
+    eff_model = str(tts_rt.get("model") or cfg.tts_model or "").strip()
+    default_voice = str(tts_rt.get("default_voice") or cfg.tts_default_voice or "").strip()
+    presets = list(TTS_BUILTIN_VOICE_PRESETS.get(eff_provider) or TTS_BUILTIN_VOICE_PRESETS["openai_compatible"])
+
+    custom_items: list[dict[str, Any]] = []
+    unified: list[dict[str, Any]] = []
+    for cv in cfg.custom_voices or []:
+        c_prov = (cv.provider or "siliconflow").strip().lower()
+        compatible = (
+            (c_prov == "local_sidecar" and eff_provider == "local_sidecar")
+            or (c_prov != "local_sidecar" and eff_provider in {"siliconflow", "openai_compatible"})
+        )
+        entry = {
+            "id": cv.id,
+            "name": cv.name,
+            "voice_uri": cv.voice_uri,
+            "provider": c_prov,
+            "kind": "custom",
+            "compatible": compatible,
+            "created_at": cv.created_at,
+        }
+        custom_items.append(entry)
+        unified.append(entry)
+
+    for p in presets:
+        unified.append({
+            "id": p["value"],
+            "name": p["label"],
+            "voice_uri": p["value"],
+            "provider": eff_provider,
+            "kind": "preset",
+            "compatible": True,
+            "created_at": "",
+        })
+
+    default_label = default_voice
+    for it in unified:
+        if it["voice_uri"] == default_voice:
+            default_label = f"★ {it['name']}" if it["kind"] == "custom" else it["name"]
+            break
+
+    return {
+        "provider": eff_provider,
+        "provider_label": str(tts_rt.get("provider_label") or eff_provider),
+        "model": eff_model,
+        "tts_enabled": bool(cfg.tts_enabled),
+        "tts_ready": is_tts_ready(cfg),
+        "default_voice": default_voice,
+        "default_voice_label": default_label,
+        "custom_voices": custom_items,
+        "preset_voices": presets,
+        "items": unified,
+    }
+
+
 # ─────────────────── 运行时路由解析与脱敏公开配置 ───────────────────
 
 def _describe_transcript_tts_reusable() -> dict[str, Any]:
@@ -1327,6 +1432,7 @@ def public_remix_settings(cfg: RemixSettings | None = None) -> dict[str, Any]:
     data["editing_styles"] = EDITING_STYLE_SPECS
     data["ai_channels"] = channels_info
     data["transcript_tts_reusable"] = _describe_transcript_tts_reusable()
+    data["available_voices"] = list_available_voices(cfg)
     data["resolved"] = {
         "tts": {
             "ready": tts_ready,

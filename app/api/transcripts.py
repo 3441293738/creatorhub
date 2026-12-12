@@ -17,7 +17,11 @@ from app.db import get_session
 from app.models import ContentTranscript, TranscriptBatchJob
 from app.progress_hub import run_in_io_pool
 from app.transcript.analyzer import TranscriptAnalyzeError, test_llm_connection
-from app.transcript.asr import TranscriptAsrError, test_asr_connection
+from app.transcript.asr import (
+    TranscriptAsrError,
+    test_asr_connection,
+    test_multimodal_audio_connection,
+)
 from app.transcript.config import (
     TranscriptSettingsUpdate,
     classify_model_id,
@@ -152,6 +156,9 @@ async def test_asr_endpoint(body: AsrTestIn | None = Body(default=None)):
                     "detail": f"当前为免额外语音 Key 模式（原生字幕 + 画面字幕视觉兜底）· {llm_res.get('detail', '')}",
                 }
             return {"ok": False, "error": llm_res.get("error") or "AI 拆解渠道未就绪"}
+        if asr_cfg["mode"] == "multimodal_audio":
+            mm_route = resolve_runtime_llm(draft=draft)
+            return await test_multimodal_audio_connection(mm_route)
         result = await test_asr_connection(asr_cfg)
         return result
     except (TranscriptAsrError, TranscriptAnalyzeError) as exc:
@@ -181,11 +188,13 @@ async def test_setup_endpoint(body: AsrTestIn | None = Body(default=None)):
         }
         asr_warning = "未开启语音转写（ASR），口播视频无法识别完整人声原稿"
     elif asr_cfg["mode"] == "multimodal_audio":
-        asr_part = {
-            "ok": True,
-            "skipped": True,
-            "detail": "多模态音频直出模式（音频直接交由所选多模态模型识别）",
-        }
+        try:
+            mm_route = resolve_runtime_llm(draft=draft)
+            asr_part = await test_multimodal_audio_connection(mm_route)
+        except TranscriptAsrError as exc:
+            asr_part = {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            asr_part = {"ok": False, "error": redact(str(exc) or exc.__class__.__name__)}
     else:
         try:
             asr_part = await test_asr_connection(asr_cfg)

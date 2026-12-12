@@ -4298,6 +4298,93 @@ button.command-result:active { transform:scale(.988); }
   background:var(--surface-quiet-fill);
   border:1.5px dashed color-mix(in srgb,var(--line) 62%,var(--acc) 24%);
 }
+.rx-asr-notice {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:9px 12px;
+  margin-bottom:10px;
+  border-radius:14px;
+  background:var(--surface-quiet-fill);
+  border:1px solid var(--surface-quiet-border);
+  box-shadow:inset 0 1px 0 var(--glass-rim);
+  font-size:12px;
+  line-height:1.45;
+  font-variant-numeric:tabular-nums;
+}
+.rx-asr-notice.is-missing {
+  background:color-mix(in srgb,var(--warn,#e59528) 9%,var(--surface-quiet-fill));
+  border-color:color-mix(in srgb,var(--warn,#e59528) 28%,var(--surface-quiet-border));
+}
+.rx-asr-notice.is-ready {
+  background:color-mix(in srgb,var(--ok,#24a163) 7%,var(--surface-quiet-fill));
+  border-color:color-mix(in srgb,var(--ok,#24a163) 22%,var(--surface-quiet-border));
+}
+.rx-asr-notice-copy {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  flex:1 1 260px;
+  color:var(--ink-2,var(--ink));
+}
+.rx-asr-notice-copy svg {
+  width:15px;
+  height:15px;
+  flex-shrink:0;
+  color:var(--acc);
+}
+.rx-asr-notice.is-missing .rx-asr-notice-copy svg { color:var(--warn,#d97706); }
+.rx-asr-notice.is-ready .rx-asr-notice-copy svg { color:var(--ok,#24a163); }
+.rx-asr-notice-acts {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-shrink:0;
+}
+.rx-voice-strip {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  margin-top:8px;
+  padding-top:8px;
+  border-top:1px solid var(--surface-quiet-border);
+}
+.rx-voice-strip-ctrl {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex:1 1 220px;
+  min-width:0;
+}
+.rx-sb-voice-picker {
+  min-width:152px;
+  max-width:220px;
+}
+.rx-sb-voice-picker button.mx-select-trg {
+  min-height:32px;
+  height:32px;
+  padding:0 8px 0 10px;
+  font-size:12px;
+  border-radius:10px;
+}
+.rx-sb-scene-voice {
+  min-width:176px;
+  max-width:250px;
+}
+.rx-sb-scene-voice button.mx-select-trg {
+  min-height:30px;
+  height:30px;
+  padding:0 7px 0 9px;
+  font-size:12px;
+  border-radius:9px;
+}
+@media (pointer: coarse) {
+  .rx-asr-notice-acts button { min-height:44px; }
+}
 
 @media(prefers-reduced-transparency:reduce) {
   .rx-proj-aspect-tag,

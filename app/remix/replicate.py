@@ -772,7 +772,7 @@ async def create_replicated_project(
                     text=beat.narration_text,
                     bilingual_text=beat.bilingual_text,
                     language=plan.target_language or "zh",
-                    voice=cfg.tts_default_voice if cfg.tts_enabled else "",
+                    voice="",
                     speed=cfg.tts_speed,
                 ),
                 callout=SceneCalloutSpec(

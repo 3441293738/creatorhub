@@ -594,7 +594,7 @@ async def generate_visual_storyboard_narration(
                     text=str(item.get("narration_text") or "").strip()[:800],
                     bilingual_text=str(item.get("bilingual_text") or "").strip()[:800],
                     language=target_language or "zh",
-                    voice=cfg.tts_default_voice if cfg.tts_enabled else "",
+                    voice="",
                     speed=cfg.tts_speed,
                 ),
                 callout=SceneCalloutSpec(enabled=bool(co), text=co, position="top_left"),

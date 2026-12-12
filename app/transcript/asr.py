@@ -12,6 +12,7 @@ import asyncio
 import base64
 import io
 import json
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -361,11 +362,59 @@ def _extract_multimodal_response_text(provider: str, payload: Any) -> tuple[str,
     return str(content or "").strip(), usage
 
 
+_QWEN_AUDIO_MODEL_RE = re.compile(r"qwen[\d.]*[-_.]?(?:omni|audio|asr)", re.IGNORECASE)
+_QWEN_OMNI_STREAM_RE = re.compile(r"qwen[\d.]*[-_.]?omni", re.IGNORECASE)
+_AUDIO_CAPABLE_MODEL_RE = re.compile(
+    r"(?:omni|audio|asr|gemini|voxtral|ultravox|minicpm-o|phi-4-multimodal)",
+    re.IGNORECASE,
+)
+_KNOWN_NON_AUDIO_MODEL_RE = re.compile(
+    r"(?:^|/)(?:deepseek-|claude-|glm-|kimi-|moonshot-|doubao-|"
+    r"qwen(?:[\d.]+)?-(?:plus|max|turbo|long|coder|vl|instruct)|qvq|"
+    r"gpt-4\.1|gpt-4o(?!.*audio)|gpt-3\.5|o1|o3|o4)",
+    re.IGNORECASE,
+)
+
+
+def _is_likely_non_audio_model(model: str) -> bool:
+    mid = (model or "").strip()
+    if not mid:
+        return False
+    return bool(_KNOWN_NON_AUDIO_MODEL_RE.search(mid) and not _AUDIO_CAPABLE_MODEL_RE.search(mid))
+
+
+def _uses_dashscope_audio_protocol(url: str, model: str) -> bool:
+    host = (urlsplit(url or "").hostname or "").lower()
+    return "dashscope" in host or "aliyuncs.com" in host or bool(_QWEN_AUDIO_MODEL_RE.search(model or ""))
+
+
+def _requires_stream_for_audio(model: str) -> bool:
+    return bool(_QWEN_OMNI_STREAM_RE.search(model or ""))
+
+
+def _extract_upstream_error_detail(resp: httpx.Response, secrets: tuple[str, ...]) -> str:
+    detail = ""
+    try:
+        ej = resp.json()
+        if isinstance(ej, dict):
+            err_obj = ej.get("error") or ej.get("detail") or ej.get("message") or ""
+            detail = str(err_obj.get("message") if isinstance(err_obj, dict) else err_obj)
+    except Exception:
+        try:
+            detail = resp.text[:180]
+        except Exception:
+            detail = ""
+    detail = re.sub(r"\s+", " ", detail).strip()
+    return redact(detail[:180], secrets) if detail else ""
+
+
 async def _post_multimodal_llm(
     route: dict[str, Any],
     *,
     system_prompt: str,
     user_content_blocks: list[dict[str, Any]],
+    extra_body: dict[str, Any] | None = None,
+    force_stream: bool = False,
 ) -> tuple[str, dict[str, int]]:
     provider = str(route.get("provider") or "openai_compatible")
     api_key = str(route.get("api_key") or "").strip()
@@ -384,7 +433,7 @@ async def _post_multimodal_llm(
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
-    body: dict[str, Any] = {"model": model, "stream": False}
+    body: dict[str, Any] = {"model": model, "stream": bool(force_stream)}
     if provider == "anthropic":
         headers["anthropic-version"] = "2023-06-01"
         body["system"] = system_prompt
@@ -401,6 +450,8 @@ async def _post_multimodal_llm(
             {"role": "user", "content": user_content_blocks},
         ]
         body[output_param] = max_tokens
+        if extra_body:
+            body.update(extra_body)
 
     p_mode = str(route.get("proxy_mode") or "direct")
     client_kwargs = _http_client_kwargs(
@@ -421,25 +472,34 @@ async def _post_multimodal_llm(
                 ):
                     retry_body["max_completion_tokens"] = retry_body.pop("max_tokens")
                     changed = True
-                if provider == "openai_responses" and ("stream" in err_txt or retry_body.get("stream") is False):
+                if provider == "openai_compatible" and "modalities" in retry_body and "modalities" in err_txt:
+                    retry_body.pop("modalities", None)
+                    changed = True
+                if (
+                    provider in {"openai_responses", "openai_compatible"}
+                    and retry_body.get("stream") is False
+                    and ("stream" in err_txt or provider == "openai_responses")
+                ):
                     retry_body["stream"] = True
                     changed = True
                 if changed:
                     resp = await client.post(url, headers=headers, json=retry_body)
     except httpx.TimeoutException as exc:
-        raise TranscriptAsrError(_format_timeout_hint(p_mode, url, "多模态视觉模型")) from exc
+        raise TranscriptAsrError(_format_timeout_hint(p_mode, url, "多模态模型")) from exc
     except httpx.HTTPError as exc:
         if p_mode == "direct" and (detect_system_proxy_url() or is_fake_ip_target(url)):
-            raise TranscriptAsrError(_format_timeout_hint("direct", url, "多模态视觉模型")) from exc
+            raise TranscriptAsrError(_format_timeout_hint("direct", url, "多模态模型")) from exc
         raise TranscriptAsrError(f"连接多模态模型失败：{exc.__class__.__name__}") from exc
 
     if resp.status_code != 200:
+        err_detail = _extract_upstream_error_detail(resp, secrets)
+        suffix = f"：{err_detail}" if err_detail else ""
         raise TranscriptAsrError(
-            redact(f"多模态模型返回 HTTP {resp.status_code}（模型 {model} 可能不支持图片/音频输入）", secrets)
+            redact(f"多模态模型返回 HTTP {resp.status_code}（模型 {model} 可能不支持图片/音频输入{suffix}）", secrets)
         )
 
     ctype = (resp.headers.get("content-type") or "").lower()
-    if "text/event-stream" in ctype:
+    if "text/event-stream" in ctype or (resp.content and resp.content.lstrip().startswith(b"data:")):
         try:
             decoder, stream = SSEDecoder(), NativeStream(provider)
             for name, data in decoder.feed(resp.content):
@@ -458,9 +518,6 @@ async def _post_multimodal_llm(
     text, usage = _extract_multimodal_response_text(provider, payload)
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
     return redact(text, secrets) if api_key else text, usage
-
-
-import re  # noqa: E402
 
 
 async def extract_visual_text_vlm(
@@ -532,8 +589,20 @@ async def transcribe_audio_multimodal(
     if str(route.get("provider") or "openai_compatible") != "openai_compatible":
         raise TranscriptAsrError("多模态音频直出模式需使用 OpenAI Chat Completions 兼容协议渠道（如 Gemini / Qwen-Omni）")
 
+    model = str(route.get("model") or "").strip()
+    if _is_likely_non_audio_model(model):
+        raise TranscriptAsrError(
+            f"当前模型「{model}」不支持原生音频输入（多模态音频直出需选用 qwen-omni-turbo / qwen3-omni-flash / gemini-2.5-flash / gpt-4o-audio 等音频多模态模型；或改用硅基流动 SenseVoice / 本地 Whisper / Groq 专业语音转写）"
+        )
+
+    conn = make_llm_connection(route)
+    url = inference_url(conn)
+    use_dashscope = _uses_dashscope_audio_protocol(url, model)
+    need_stream = _requires_stream_for_audio(model)
+    extra_body = {"modalities": ["text"]} if need_stream else None
+
     system_prompt = (
-        "你是高精度语音逐字转写助手。请将输入音频逐字转写为准确原文，添加正常标点，不要总结、不要删减、不要添加解释。"
+        "你是高精度语音逐字转写助手。请严格根据输入音频逐字转写说话人原话，添加正常标点，不要总结、不要删减、不要根据标题臆测内容。"
     )
     merged_texts: list[str] = []
     segments: list[dict[str, Any]] = []
@@ -546,25 +615,54 @@ async def transcribe_audio_multimodal(
             raise TranscriptAsrError("任务已取消")
         audio_bytes = await asyncio.to_thread(ch.path.read_bytes)
         b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+        audio_fmt = "wav" if ch.path.suffix.lower() == ".wav" else "mp3"
+        audio_payload = (
+            f"data:;base64,{b64_audio}" if use_dashscope else b64_audio
+        )
         user_blocks = [
+            {
+                "type": "input_audio",
+                "input_audio": {"data": audio_payload, "format": audio_fmt},
+            },
             {
                 "type": "text",
                 "text": (
-                    f"请逐字转写这段音频（作品标题参考：{(title or '')[:200]}）。"
+                    "请逐字转写上面这段音频中的实际人声原话，严禁编造音频里没有的内容。"
                     "若音频中无任何人声，请仅回复「[无人声]」。"
                 ),
             },
-            {
-                "type": "input_audio",
-                "input_audio": {"data": b64_audio, "format": "mp3"},
-            },
         ]
-        txt, usage = await _post_multimodal_llm(
-            route, system_prompt=system_prompt, user_content_blocks=user_blocks
-        )
+        try:
+            txt, usage = await _post_multimodal_llm(
+                route,
+                system_prompt=system_prompt,
+                user_content_blocks=user_blocks,
+                extra_body=extra_body,
+                force_stream=need_stream,
+            )
+        except TranscriptAsrError as first_exc:
+            # 兼容部分第三方代理网关对 data:;base64 前缀与裸 base64 要求不一致的情况
+            if "HTTP 400" in str(first_exc) or "HTTP 422" in str(first_exc):
+                alt_payload = b64_audio if use_dashscope else f"data:;base64,{b64_audio}"
+                alt_blocks = [
+                    {
+                        "type": "input_audio",
+                        "input_audio": {"data": alt_payload, "format": audio_fmt},
+                    },
+                    user_blocks[1],
+                ]
+                txt, usage = await _post_multimodal_llm(
+                    route,
+                    system_prompt=system_prompt,
+                    user_content_blocks=alt_blocks,
+                    extra_body=extra_body,
+                    force_stream=need_stream,
+                )
+            else:
+                raise
         total_in += usage.get("input_tokens", 0)
         total_out += usage.get("output_tokens", 0)
-        clean_txt = "" if txt.strip() == "[无人声]" else txt.strip()
+        clean_txt = "" if txt.strip() in {"[无人声]", "无人声"} else txt.strip()
         if clean_txt:
             merged_texts.append(clean_txt)
             segments.extend(
@@ -585,6 +683,81 @@ async def transcribe_audio_multimodal(
         "segments": segments,
         "language": "",
         "usage": {"input_tokens": total_in, "output_tokens": total_out},
+    }
+
+
+async def test_multimodal_audio_connection(route: dict[str, Any] | None) -> dict[str, Any]:
+    """用 0.5 秒静音 WAV 真实探测所选多模态模型是否支持原生音频输入（兼容百炼 Qwen-Omni / Gemini / GPT-4o-audio）。"""
+    if not route:
+        raise TranscriptAsrError("多模态音频直出需先配置可用的 AI 模型渠道")
+    if str(route.get("provider") or "openai_compatible") != "openai_compatible":
+        raise TranscriptAsrError("多模态音频直出模式仅支持 OpenAI Chat Completions 兼容协议渠道（如阿里云百炼 Qwen-Omni / Gemini）")
+
+    model = str(route.get("model") or "").strip()
+    if not model:
+        raise TranscriptAsrError("请先选择或填写支持音频输入的多模态模型名称（如 qwen-omni-turbo / gemini-2.5-flash）")
+    if _is_likely_non_audio_model(model):
+        raise TranscriptAsrError(
+            f"当前模型「{model}」不支持原生音频输入：阿里云百炼请换用 qwen-omni-turbo / qwen3-omni-flash，"
+            "或改用硅基流动 SenseVoice / 本地 Whisper / Groq 专业语音转写"
+        )
+
+    conn = make_llm_connection(route)
+    url = inference_url(conn)
+    use_dashscope = _uses_dashscope_audio_protocol(url, model)
+    need_stream = _requires_stream_for_audio(model)
+    extra_body = {"modalities": ["text"]} if need_stream else None
+
+    wav_bytes = _make_silent_wav_bytes(0.5)
+    b64_audio = base64.b64encode(wav_bytes).decode("ascii")
+    audio_payload = f"data:;base64,{b64_audio}" if use_dashscope else b64_audio
+    user_blocks = [
+        {
+            "type": "input_audio",
+            "input_audio": {"data": audio_payload, "format": "wav"},
+        },
+        {
+            "type": "text",
+            "text": "这是一段用于连通性测试的静音音频，如已收到音频请仅回复「[无人声]」。",
+        },
+    ]
+
+    t0 = time.monotonic()
+    probe_route = {**route, "timeout": min(35.0, float(route.get("timeout") or 35.0)), "max_output_tokens": 64}
+    try:
+        await _post_multimodal_llm(
+            probe_route,
+            system_prompt="你是语音转写连通性探针，收到静音音频后仅简短回复「[无人声]」。",
+            user_content_blocks=user_blocks,
+            extra_body=extra_body,
+            force_stream=need_stream,
+        )
+    except TranscriptAsrError as first_exc:
+        if "HTTP 400" in str(first_exc) or "HTTP 422" in str(first_exc):
+            alt_payload = b64_audio if use_dashscope else f"data:;base64,{b64_audio}"
+            alt_blocks = [
+                {"type": "input_audio", "input_audio": {"data": alt_payload, "format": "wav"}},
+                user_blocks[1],
+            ]
+            await _post_multimodal_llm(
+                probe_route,
+                system_prompt="你是语音转写连通性探针，收到静音音频后仅简短回复「[无人声]」。",
+                user_content_blocks=alt_blocks,
+                extra_body=extra_body,
+                force_stream=need_stream,
+            )
+        else:
+            raise
+
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    host = urlsplit(url).hostname or ""
+    stream_tag = " · 流式" if need_stream else ""
+    return {
+        "ok": True,
+        "elapsed_ms": elapsed_ms,
+        "model": model,
+        "host": host,
+        "detail": f"多模态音频直出实测通过（{host} · {model}{stream_tag} · {elapsed_ms}ms）",
     }
 
 

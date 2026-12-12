@@ -8,7 +8,9 @@ import functools
 import json
 import logging
 from pathlib import Path
+import re
 import shutil
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -21,7 +23,12 @@ from app.db import get_session
 from app.models import ContentTranscript, RemixJob, RemixProject
 from app.progress_hub import progress_hub, run_in_media_pool
 from app.scheduling import utc_iso
-from app.transcript.media_prep import expand_coarse_segments, resolve_source_context
+from app.transcript.media_prep import (
+    compute_media_sha256,
+    expand_coarse_segments,
+    extract_and_slice_audio,
+    resolve_source_context,
+)
 
 from .compilers import (
     CarouselCompiler,
@@ -37,7 +44,9 @@ from .compilers.base import SynthesizedVoiceClip
 from .config import (
     IMAGE_EXTS,
     VIDEO_EXTS,
+    _group_transcript_segments_into_scenes,
     build_initial_spec,
+    find_recipe,
     get_remix_settings,
     validate_local_media_path,
 )
@@ -106,6 +115,9 @@ def serialize_project(proj: RemixProject, *, include_spec: bool = True) -> dict[
 
     latest_job_dict: dict[str, Any] | None = None
     src_dur = 0.0
+    has_transcript = False
+    transcript_source = ""
+    transcript_segments_count = 0
     with get_session() as session:
         latest_job = session.exec(
             select(RemixJob)
@@ -115,10 +127,51 @@ def serialize_project(proj: RemixProject, *, include_spec: bool = True) -> dict[
         ).first()
         if latest_job:
             latest_job_dict = serialize_job(latest_job)
-        if include_spec and proj.transcript_id:
-            tr_row = session.get(ContentTranscript, proj.transcript_id)
-            if tr_row and tr_row.duration_seconds:
-                src_dur = float(tr_row.duration_seconds)
+        if include_spec:
+            tr_row: ContentTranscript | None = None
+            if proj.transcript_id:
+                tr_row = session.get(ContentTranscript, proj.transcript_id)
+            elif proj.source_id:
+                tr_row = session.exec(
+                    select(ContentTranscript)
+                    .where(
+                        ContentTranscript.source_kind == proj.source_kind,
+                        ContentTranscript.source_id == proj.source_id,
+                        ContentTranscript.status == "done",
+                    )
+                    .order_by(ContentTranscript.id.desc())
+                ).first()
+            if tr_row and tr_row.status == "done":
+                if tr_row.duration_seconds:
+                    src_dur = float(tr_row.duration_seconds)
+                tr_segs = _safe_json_loads(tr_row.segments_json, [])
+                tr_segs_valid = [
+                    s for s in tr_segs
+                    if isinstance(s, dict) and str(s.get("text") or "").strip()
+                ]
+                tr_txt = (tr_row.raw_transcript or tr_row.polished_text or "").strip()
+                transcript_segments_count = len(tr_segs_valid)
+                transcript_source = str(tr_row.extract_source or "")
+                has_transcript = bool(tr_segs_valid or tr_txt)
+
+    title_norms = {
+        re.sub(r"\s+", "", t).lower()
+        for t in (
+            proj.title or "",
+            str(spec_obj.get("project_title") or ""),
+            str((spec_obj.get("header_bar") or {}).get("title") or ""),
+        )
+        if t.strip()
+    }
+    meaningful_scene_texts = [
+        str((s.get("narration") or {}).get("text") or "").strip()
+        for s in scenes_raw
+        if isinstance(s, dict)
+        and s.get("enabled", True) is not False
+        and str((s.get("narration") or {}).get("text") or "").strip()
+        and re.sub(r"\s+", "", str((s.get("narration") or {}).get("text") or "")).lower() not in title_norms
+    ]
+    has_scene_dialogue = len(meaningful_scene_texts) >= 2 or sum(len(t) for t in meaningful_scene_texts) >= 18
 
     if include_spec and src_dur <= 0.1 and scenes_raw:
         # 从分镜最大结束秒或首源视频探测真实原片时长（供前端展示浓缩比与钩子前置位移）
@@ -145,6 +198,10 @@ def serialize_project(proj: RemixProject, *, include_spec: bool = True) -> dict[
         "source_kind": proj.source_kind,
         "source_id": proj.source_id,
         "transcript_id": proj.transcript_id,
+        "has_transcript": has_transcript,
+        "transcript_source": transcript_source,
+        "transcript_segments_count": transcript_segments_count,
+        "has_scene_dialogue": has_scene_dialogue,
         "platform": proj.platform,
         "target_platform": proj.target_platform,
         "recipe_id": proj.recipe_id,
@@ -362,6 +419,28 @@ async def create_project_from_source(
                 if cand and cand.status == "done":
                     tr_rec = cand
 
+    # 若本地上传视频之前已在「文案提取」或其它工程完成过转写，按文件 SHA-256 零成本自动复用逐字稿
+    if tr_rec is None and media_type == "video" and media_files:
+        try:
+            sha_key = await run_in_media_pool(compute_media_sha256, [media_files[0]])
+        except Exception:
+            sha_key = ""
+        if sha_key:
+            with get_session() as session:
+                cached_rows = session.exec(
+                    select(ContentTranscript)
+                    .where(
+                        ContentTranscript.media_sha256 == sha_key,
+                        ContentTranscript.status == "done",
+                    )
+                    .order_by(ContentTranscript.id.desc())
+                    .limit(6)
+                ).all()
+                for cand in cached_rows:
+                    if (cand.raw_transcript or "").strip() or len(_safe_json_loads(cand.segments_json, [])) > 0:
+                        tr_rec = cand
+                        break
+
     segments: list[dict[str, Any]] = []
     structured: dict[str, Any] = {}
     eff_tr_id: int | None = None
@@ -450,6 +529,306 @@ async def create_project_from_source(
         session.commit()
         session.refresh(proj)
         return serialize_project(proj, include_spec=True)
+
+
+async def transcribe_remix_project_audio(
+    project_id: int,
+    *,
+    force: bool = False,
+    language: str = "",
+    spec_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """在视频二创工坊内直接对工程源视频执行语音识别（ASR / 多模态音频直出），回填精确分镜与时间戳。"""
+    from app.transcript.asr import (
+        TranscriptAsrError,
+        transcribe_audio_chunks,
+        transcribe_audio_multimodal,
+    )
+    from app.transcript.config import (
+        get_transcript_settings,
+        resolve_runtime_asr,
+        resolve_runtime_llm,
+    )
+
+    cfg = get_remix_settings()
+    with get_session() as session:
+        proj = session.get(RemixProject, project_id)
+        if not proj:
+            raise ValueError("二创工程不存在")
+        cur_spec = (
+            RemixSpec.model_validate(spec_override)
+            if spec_override is not None
+            else RemixSpec.model_validate_json(proj.spec_json or "{}")
+        )
+        proj_title = (proj.title or cur_spec.project_title or "视频二创")[:100]
+        proj_platform = cur_spec.target_platform or proj.target_platform or "douyin"
+        proj_source_kind = proj.source_kind or "local"
+        proj_source_id = proj.source_id
+
+    # 定位主视频源文件路径
+    primary_raw = ""
+    for sc in cur_spec.scenes:
+        cand = (sc.audio_source_path or sc.visual.source_path or "").strip()
+        if cand and "replicated_seeds" not in cand.replace("\\", "/"):
+            if Path(cand).suffix.lower() in VIDEO_EXTS:
+                primary_raw = cand
+                break
+    if not primary_raw:
+        raise ValueError("当前工程未绑定可识别语音的本地视频文件（图文工程无需语音识别）")
+    src_path = validate_local_media_path(primary_raw, allowed_exts=VIDEO_EXTS, cfg=cfg)
+
+    task_key = f"remix-asr:{project_id}"
+
+    def _emit_asr_prog(pct: float, label: str, *, status: str = "running", error: str = "", immediate: bool = False) -> None:
+        progress_hub.upsert(
+            task_key,
+            immediate=immediate,
+            category="remix",
+            title=proj_title,
+            platform=proj_platform,
+            source_tab="remix-studio",
+            status=status,
+            phase="asr_transcribe" if status == "running" else status,
+            phase_label=label,
+            error=error,
+            determinate=True,
+            percent=round(max(0.0, min(100.0, pct)), 1),
+            extra={"project_id": project_id, "job_kind": "asr_transcribe"},
+        )
+
+    _emit_asr_prog(8.0, "正在校验音频与本地转写缓存…", immediate=True)
+
+    media_sha256 = ""
+    try:
+        media_sha256 = await run_in_media_pool(compute_media_sha256, [src_path])
+    except Exception:
+        media_sha256 = ""
+
+    duration_sec = 0.0
+    try:
+        p_info = await run_in_media_pool(probe_video_info, src_path)
+        duration_sec = float(p_info.get("duration") or 0.0)
+    except Exception:
+        duration_sec = 0.0
+
+    reused_tr: ContentTranscript | None = None
+    if not force and media_sha256:
+        with get_session() as session:
+            cands = session.exec(
+                select(ContentTranscript)
+                .where(
+                    ContentTranscript.media_sha256 == media_sha256,
+                    ContentTranscript.status == "done",
+                )
+                .order_by(ContentTranscript.id.desc())
+                .limit(6)
+            ).all()
+            for cand in cands:
+                segs_c = _safe_json_loads(cand.segments_json, [])
+                if (cand.raw_transcript or "").strip() and segs_c:
+                    reused_tr = cand
+                    break
+
+    raw_transcript = ""
+    segments: list[dict[str, Any]] = []
+    detected_lang = ""
+    extract_source = ""
+    asr_provider = ""
+    asr_model = ""
+    tr_id: int | None = None
+    reused = False
+
+    if reused_tr is not None:
+        reused = True
+        tr_id = reused_tr.id
+        raw_transcript = (reused_tr.raw_transcript or reused_tr.polished_text or "").strip()
+        segments = expand_coarse_segments(
+            _safe_json_loads(reused_tr.segments_json, []),
+            total_duration=duration_sec or float(reused_tr.duration_seconds or 0.0),
+        )
+        detected_lang = reused_tr.language or ""
+        extract_source = reused_tr.extract_source or "asr_api"
+        asr_provider = reused_tr.asr_provider or ""
+        asr_model = reused_tr.asr_model or ""
+        if duration_sec <= 0.5 and reused_tr.duration_seconds:
+            duration_sec = float(reused_tr.duration_seconds)
+        _emit_asr_prog(78.0, "命中本地转写缓存，正在同步精确分镜与字幕时间轴…")
+    else:
+        tr_cfg = get_transcript_settings()
+        asr_cfg = resolve_runtime_asr()
+        if (language or "").strip():
+            asr_cfg = {**asr_cfg, "language": language.strip()}
+        asr_mode = str(asr_cfg.get("mode") or "openai_whisper")
+        asr_has_endpoint = asr_mode == "multimodal_audio" or (
+            asr_mode == "openai_whisper" and bool(asr_cfg.get("base_url"))
+        )
+        if asr_mode == "subtitle_only" or not asr_has_endpoint:
+            msg = (
+                "尚未配置语音转写（ASR）服务，无法识别视频人声。"
+                "请前往【设置 → 文案提取】填写硅基流动 SenseVoice（推荐，国内直连）、本地离线 Whisper 或 Groq 语音接口；"
+                "若只持有阿里云百炼 Key，可将语音模式切为「多模态大模型原生音频直出」并选用 qwen-omni-turbo / qwen3-omni-flash。"
+            )
+            _emit_asr_prog(0.0, "尚未配置语音转写服务", status="failed", error=msg, immediate=True)
+            raise ValueError(msg)
+
+        _emit_asr_prog(18.0, "正在使用 FFmpeg 抽取 16kHz 音频并按停顿切片…")
+        try:
+            with tempfile.TemporaryDirectory(prefix="ch-remix-asr-") as tmp_dir:
+                chunks, probed_dur, has_audio = await run_in_media_pool(
+                    extract_and_slice_audio,
+                    src_path,
+                    work_dir=Path(tmp_dir),
+                )
+                if probed_dur > 0:
+                    duration_sec = probed_dur
+                if not has_audio or not chunks:
+                    raise ValueError("该视频不含有效音轨或全程静音，无法提取语音字幕")
+
+                def _on_chunk(done_c: int, total_c: int) -> None:
+                    pct = 26.0 + (54.0 * done_c / max(1, total_c))
+                    _emit_asr_prog(pct, f"正在语音识别字幕（分片 {done_c}/{total_c}）…")
+
+                _emit_asr_prog(26.0, f"正在调用语音识别模型（共 {len(chunks)} 片）…")
+                if asr_mode == "multimodal_audio":
+                    mm_route = resolve_runtime_llm(cfg=tr_cfg)
+                    if not mm_route:
+                        raise ValueError("多模态音频直出需先在【设置 → 文案提取】选择可用的 AI 模型渠道")
+                    asr_res = await transcribe_audio_multimodal(
+                        chunks,
+                        title=proj_title,
+                        route=mm_route,
+                        on_chunk_progress=_on_chunk,
+                    )
+                    extract_source = "multimodal_llm"
+                    asr_provider = str(mm_route.get("source_label") or "")
+                    asr_model = str(mm_route.get("model") or "")
+                else:
+                    asr_res = await transcribe_audio_chunks(
+                        chunks,
+                        asr_cfg,
+                        on_chunk_progress=_on_chunk,
+                    )
+                    extract_source = "asr_api"
+                    asr_provider = str(asr_cfg.get("provider_label") or "openai_whisper")
+                    asr_model = str(asr_cfg.get("model") or "")
+
+                raw_transcript = str(asr_res.get("text") or "").strip()
+                segments = expand_coarse_segments(
+                    list(asr_res.get("segments") or []),
+                    total_duration=duration_sec,
+                )
+                detected_lang = str(asr_res.get("language") or "")
+        except (TranscriptAsrError, ValueError) as exc:
+            _emit_asr_prog(0.0, "语音识别未完成", status="failed", error=str(exc), immediate=True)
+            raise ValueError(str(exc)) from None
+        except Exception as exc:
+            err_clean = redact(str(exc) or exc.__class__.__name__)
+            _emit_asr_prog(0.0, "语音识别失败", status="failed", error=err_clean, immediate=True)
+            raise ValueError(f"语音识别失败：{err_clean}") from None
+
+        if not raw_transcript and not segments:
+            msg = "未从视频音频中识别到清晰人声，请确认视频包含说话声或改用「入 SRT」导入字幕"
+            _emit_asr_prog(0.0, "未识别到有效人声", status="failed", error=msg, immediate=True)
+            raise ValueError(msg)
+
+        now = datetime.utcnow()
+        with get_session() as session:
+            tr_row = ContentTranscript(
+                source_kind=proj_source_kind,
+                source_id=int(proj_source_id or 0),
+                platform=proj_platform,
+                media_sha256=media_sha256,
+                title=proj_title,
+                local_media_path=str(src_path),
+                media_paths_json=json.dumps([str(src_path)], ensure_ascii=False),
+                media_type="video",
+                duration_seconds=round(duration_sec, 2),
+                language=detected_lang,
+                extract_source=extract_source,
+                asr_provider=asr_provider,
+                asr_model=asr_model,
+                analysis_preset="raw_verbatim",
+                raw_transcript=raw_transcript,
+                segments_json=json.dumps(segments, ensure_ascii=False),
+                polished_text=raw_transcript,
+                status="done",
+                created_at=now,
+                updated_at=now,
+                finished_at=now,
+            )
+            session.add(tr_row)
+            session.commit()
+            session.refresh(tr_row)
+            tr_id = tr_row.id
+
+    _emit_asr_prog(88.0, "正在按语音停顿切分精确分镜并挂载原声字幕时间轴…")
+
+    # 保留用户当前的声音模式、自定义音色、滤镜与画布排版，仅用真实逐字稿与精确 cues 重建分镜
+    eff_recipe = find_recipe(cur_spec.recipe_id, cfg=cfg)
+    existing_audio_mode = cur_spec.scenes[0].audio_mode if cur_spec.scenes else eff_recipe.audio_mode
+    existing_voices = {
+        (s.narration.voice or "").strip()
+        for s in cur_spec.scenes
+        if (s.narration.voice or "").strip()
+    }
+    keep_voice = next(iter(existing_voices)) if len(existing_voices) == 1 else ""
+    existing_color = cur_spec.scenes[0].visual.color_preset if cur_spec.scenes else eff_recipe.color_preset
+    existing_speed = cur_spec.scenes[0].narration.speed if cur_spec.scenes else cfg.tts_speed
+
+    rebuilt_scenes = _group_transcript_segments_into_scenes(
+        segments,
+        source_path=str(src_path),
+        source_kind=proj_source_kind,
+        source_id=proj_source_id,
+        total_duration=max(2.0, duration_sec or 12.0),
+        recipe=eff_recipe,
+    )
+    if not rebuilt_scenes:
+        raise ValueError("未能从转写结果构建有效分镜时间轴")
+
+    for sc in rebuilt_scenes:
+        sc.audio_mode = existing_audio_mode  # type: ignore[assignment]
+        sc.original_volume = 0.0 if existing_audio_mode in {"tts_replace", "mute"} else 1.0
+        sc.visual.color_preset = existing_color  # type: ignore[assignment]
+        sc.narration.voice = keep_voice
+        sc.narration.speed = existing_speed
+        if detected_lang:
+            sc.narration.language = detected_lang[:16]
+
+    cur_spec.scenes = rebuilt_scenes
+    cur_spec.subtitles.enabled = True
+    validated = RemixSpec.model_validate(cur_spec.model_dump(mode="json"))
+
+    with get_session() as session:
+        proj_row = session.get(RemixProject, project_id)
+        if not proj_row:
+            raise ValueError("二创工程不存在")
+        proj_row.transcript_id = tr_id
+        proj_row.spec_json = json.dumps(validated.model_dump(mode="json"), ensure_ascii=False)
+        proj_row.spec_hash = validated.compute_spec_hash()
+        proj_row.updated_at = datetime.utcnow()
+        session.add(proj_row)
+        session.commit()
+        session.refresh(proj_row)
+        proj_out = serialize_project(proj_row, include_spec=True)
+
+    _emit_asr_prog(
+        100.0,
+        f"原声字幕识别完成（共 {len(rebuilt_scenes)} 段分镜 · {len(segments)} 句时间戳）",
+        status="completed",
+        immediate=True,
+    )
+    return {
+        "ok": True,
+        "reused": reused,
+        "transcript_id": tr_id,
+        "segments_count": len(segments),
+        "scenes_count": len(rebuilt_scenes),
+        "chars": len(raw_transcript),
+        "asr_model": asr_model,
+        "extract_source": extract_source,
+        "project": proj_out,
+    }
 
 
 # ─────────────────── 渲染 / 导出 / 变体任务入队与执行 ───────────────────

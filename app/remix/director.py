@@ -585,6 +585,7 @@ def build_smart_local_remix_spec(
     duration_seconds: float = 15.0,
     recipe_id: str = "",
     target_platform: str = "",
+    voice_override: str = "",
     cfg: RemixSettings | None = None,
 ) -> RemixSpec:
     """零 Token 离线高可用智能重剪引擎：免 API 即可完成黄金钩子前置、水词删减、双机位特写与章节卡编排。"""
@@ -685,6 +686,17 @@ def build_smart_local_remix_spec(
 
     tts_ready = is_tts_ready(cfg)
     desired_audio = "tts_replace" if (tts_ready and eff_recipe.audio_mode == "tts_replace") else "original_keep"
+    existing_voices = {
+        (s.narration.voice or "").strip()
+        for s in existing_scenes
+        if (s.narration.voice or "").strip()
+    }
+    custom_uris = {v.voice_uri for v in (cfg.custom_voices or []) if v.voice_uri}
+    inherited_voice = (
+        voice_override.strip()
+        if (voice_override or "").strip()
+        else (next(iter(existing_voices)) if len(existing_voices) == 1 and next(iter(existing_voices)) in custom_uris else "")
+    )
 
     built_scenes: list[RemixScene] = []
     for idx, win in enumerate(selected_windows, 1):
@@ -716,7 +728,7 @@ def build_smart_local_remix_spec(
                     text=str(win.get("text") or "").strip()[:800],
                     bilingual_text=str(win.get("bilingual_text") or "").strip()[:800],
                     language=base_spec.scenes[0].narration.language if base_spec.scenes else "zh",
-                    voice=cfg.tts_default_voice if cfg.tts_enabled else "",
+                    voice=inherited_voice,
                     speed=cfg.tts_speed,
                     cues=sc_cues,
                 ),
@@ -763,6 +775,7 @@ async def generate_spec_with_director(
     extra_instruction: str = "",
     channel_id_override: str = "",
     model_override: str = "",
+    voice_override: str = "",
     duration_seconds: float = 15.0,
     allow_local_fallback: bool = True,
     cfg: RemixSettings | None = None,
@@ -816,6 +829,31 @@ async def generate_spec_with_director(
     primary_source = verified_sources[0]
     primary_kind = existing_scenes[0].visual.kind if existing_scenes else "video_clip"
 
+    # 防盲编守卫：实拍视频在完全没有语音逐字稿与真实台词时，严禁仅凭文件名调用纯文本模型臆测编造字幕
+    has_asr_segments = any(
+        isinstance(s, dict) and str(s.get("text") or "").strip()
+        for s in (segments or [])
+    )
+    has_raw_transcript = bool((raw_transcript or "").strip())
+    title_norms = {
+        re.sub(r"\s+", "", t).lower()
+        for t in (raw_title, base_spec.project_title, base_spec.header_bar.title)
+        if (t or "").strip()
+    }
+    meaningful_scene_texts = [
+        (sc.narration.text or "").strip()
+        for sc in existing_scenes
+        if sc.enabled
+        and (sc.narration.text or "").strip()
+        and re.sub(r"\s+", "", sc.narration.text).lower() not in title_norms
+    ]
+    has_scene_dialogue = len(meaningful_scene_texts) >= 2 or sum(len(t) for t in meaningful_scene_texts) >= 18
+    if primary_kind == "video_clip" and not (has_asr_segments or has_raw_transcript or has_scene_dialogue):
+        raise RemixDirectorError(
+            "当前视频尚未提取语音逐字稿，无法按实际口播内容生成准确字幕（避免 AI 仅凭文件名编造内容）。"
+            "请先点击「识别原声字幕」完成语音转写，或通过「入 SRT」导入外部字幕后再一键编排。"
+        )
+
     # 构建当前分镜与逐字稿上下文摘要
     seg_lines: list[str] = []
     for idx, seg in enumerate((segments or [])[:45], 1):
@@ -853,12 +891,20 @@ async def generate_spec_with_director(
             lang_code,
             (f"{lang_code} (地道母语短视频口语)", "严格匹配每个镜头的秒数语速预算，避免译文过长导致倍速失真"),
         )
+        orig_keep_rule = (
+            "\n5. 原声保留模式严苛保真（最高优先级红线）：当前未开启外语 AI 配音，将播放原视频真实人声并烧录双语字幕，"
+            "因此每个 `video_clip` 分镜的 `bilingual_text` 必须严格忠实于原片该 `[start_sec, end_sec]` 时间段内说话人的实际原话，"
+            "`narration_text` 必须是该段原话的地道译文（严禁脱离原话另写旁白），且尽量将单段分镜控制在 4~10 秒以内以保证字幕紧密贴合口播节奏。"
+            if not tts_ready
+            else ""
+        )
         mode_instruction = (
             f"【任务模式：多语种出海等长口播译制 -> {lang_name}】\n"
             f"1. 将原片分镜地道译制为适合 {pf_label} 海外受众的母语短视频口语（杜绝生硬机翻腔）；\n"
             f"2. 等长对轨硬性约束：{pace_rule}！必须根据每个镜头的 `(end_sec - start_sec)` 秒数精炼译文长度，确保自然语速即可读完；\n"
             "3. 每个分镜同时提供 `narration_text`（目标外语配音与主字幕）与 `bilingual_text`（精炼中文对照副字幕）；\n"
             f"4. `header_title`（建议 6~10 词内）、`header_subtitle`、`footer_text` 与 `highlight_keywords` 均使用地道 {lang_name}。"
+            f"{orig_keep_rule}"
         )
     elif not will_use_tts:
         mode_instruction = (
@@ -1050,6 +1096,18 @@ async def generate_spec_with_director(
             desired_audio_mode = "original_keep"
             next_spec.timing_strategy = "original_keep"
 
+    existing_voices = {
+        (s.narration.voice or "").strip()
+        for s in existing_scenes
+        if (s.narration.voice or "").strip()
+    }
+    custom_uris = {v.voice_uri for v in (cfg.custom_voices or []) if v.voice_uri}
+    resolved_scene_voice = (
+        voice_override.strip()
+        if (voice_override or "").strip()
+        else (next(iter(existing_voices)) if len(existing_voices) == 1 and next(iter(existing_voices)) in custom_uris else "")
+    )
+
     raw_scenes = parsed.get("scenes")
     rebuilt_scenes: list[RemixScene] = []
     if isinstance(raw_scenes, list) and raw_scenes:
@@ -1100,7 +1158,7 @@ async def generate_spec_with_director(
                         text=str(item.get("narration_text") or "").strip()[:800],
                         bilingual_text=str(item.get("bilingual_text") or "").strip()[:800],
                         language=lang_code or "zh",
-                        voice=cfg.tts_default_voice if cfg.tts_enabled else "",
+                        voice=resolved_scene_voice,
                         speed=cfg.tts_speed,
                         cues=sc_cues,
                     ),

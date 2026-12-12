@@ -15,6 +15,7 @@ import {
   RemixMediaPickerModal,
   RemixBrandKitModal,
   RemixRecipeModal,
+  buildRemixVoiceOptions,
 } from "./remix-setup-modal";
 
 const ASPECT_DIMS = {
@@ -84,6 +85,7 @@ export function VideoRemixStudio({ ctx }) {
 
   // AI Director & Conversational Patch state
   const [directBusy, setDirectBusy] = useState(false);
+  const [asrBusy, setAsrBusy] = useState(false);
   const [directLang, setDirectLang] = useState("zh");
   const [directInstruction, setDirectInstruction] = useState("");
   const [patchInput, setPatchInput] = useState("");
@@ -290,7 +292,7 @@ export function VideoRemixStudio({ ctx }) {
       const task = e.detail?.task;
       if (!task || task.category !== "remix" || Number(task.extra?.project_id) !== Number(project?.id)) return;
       const jk = task.extra?.job_kind || "";
-      if (jk === "ai_direct" || jk === "ai_patch") {
+      if (jk === "ai_direct" || jk === "ai_patch" || jk === "asr_transcribe") {
         if (task.status === "running" || task.status === "queued") {
           // 仅在前端确有进行中的 AI 请求时更新进度，防止接口已返回后迟到的 SSE 93% 帧把进度条重新拉起并永久卡死
           if (!aiAbortRef.current) return;
@@ -353,13 +355,17 @@ export function VideoRemixStudio({ ctx }) {
         // 若上游中转站缓冲了流式块，平滑推进进度避免进度条静止不动
         const minExpected = Math.min(86, 10 + sec * 2.8);
         if (prev.pct < minExpected) {
-          const fallbackLabel = prev.kind === "ai_direct"
+          const fallbackLabel = prev.kind === "asr_transcribe"
             ? (sec < 5
-              ? "正在读取逐字稿并请求 AI 导演模型…"
-              : sec < 14
-                ? "AI 导演正在构思黄金钩子、双语字幕与分镜时间轴…"
-                : "正在生成完整多分镜脚本（长视频内容较多，请稍候）…")
-            : prev.label;
+              ? "正在抽取视频音频并按停顿切片…"
+              : "正在识别视频原声并生成句级时间戳字幕（请稍候）…")
+            : prev.kind === "ai_direct"
+              ? (sec < 5
+                ? "正在读取逐字稿并请求 AI 导演模型…"
+                : sec < 14
+                  ? "AI 导演正在构思黄金钩子、双语字幕与分镜时间轴…"
+                  : "正在生成完整多分镜脚本（长视频内容较多，请稍候）…")
+              : prev.label;
           return {
             ...prev,
             pct: Math.round(minExpected),
@@ -810,13 +816,15 @@ export function VideoRemixStudio({ ctx }) {
 
   const cancelActiveJob = async () => {
     if (aiLiveStatus) {
+      const wasAsr = aiLiveStatus.kind === "asr_transcribe";
       if (aiAbortRef.current) {
         aiAbortRef.current.abort();
         aiAbortRef.current = null;
-        matrixToast("已取消当前 AI 编排请求", "info");
+        matrixToast(wasAsr ? "已取消当前语音识别请求" : "已取消当前 AI 编排请求", "info");
       }
       setAiLiveStatus(null);
       setDirectBusy(false);
+      setAsrBusy(false);
       setPatchBusy(false);
       setVlmBusy("");
       return;
@@ -828,6 +836,118 @@ export function VideoRemixStudio({ ctx }) {
       matrixToast("已中止当前二创任务并回收临时文件", "info");
     } catch (e) {
       matrixToast("取消失败：" + e.message, "err");
+    }
+  };
+
+  const voiceCatalog = useMemo(() => buildRemixVoiceOptions(settings), [settings]);
+
+  const isVideoProject = useMemo(() => {
+    const scs = spec?.scenes || [];
+    return scs.some(
+      s => (s.visual?.kind || "video_clip") === "video_clip"
+        && s.visual?.source_path
+        && !String(s.visual.source_path).replace(/\\/g, "/").includes("replicated_seeds")
+    );
+  }, [spec?.scenes]);
+
+  const projectHasSpeech = useMemo(() => {
+    if (project?.has_transcript) return true;
+    const scs = spec?.scenes || [];
+    const titleNorms = new Set(
+      [project?.title, spec?.project_title, spec?.header_bar?.title]
+        .filter(Boolean)
+        .map(t => String(t).replace(/\s+/g, "").toLowerCase())
+    );
+    const meaningful = scs
+      .filter(s => s.enabled !== false)
+      .map(s => String(s.narration?.text || "").trim())
+      .filter(t => t && !titleNorms.has(t.replace(/\s+/g, "").toLowerCase()));
+    return meaningful.length >= 2 || meaningful.reduce((sum, t) => sum + t.length, 0) >= 18;
+  }, [project?.has_transcript, project?.title, spec?.project_title, spec?.header_bar?.title, spec?.scenes]);
+
+  const projectUniformVoice = useMemo(() => {
+    const scs = spec?.scenes || [];
+    if (!scs.length) return "";
+    const first = String(scs[0]?.narration?.voice || "").trim();
+    return scs.every(s => String(s?.narration?.voice || "").trim() === first) ? first : "__mixed__";
+  }, [spec?.scenes]);
+
+  const triggerProjectTranscribe = async ({ force = false } = {}) => {
+    if (!project?.id) return;
+    const ctrl = new AbortController();
+    aiAbortRef.current = ctrl;
+    setAsrBusy(true);
+    setNowTick(Date.now());
+    setAiLiveStatus({
+      kind: "asr_transcribe",
+      pct: 10,
+      label: force ? "正在重新抽取视频音频并识别原声字幕…" : "正在抽取视频音频并识别原声字幕…",
+      startedAt: Date.now(),
+    });
+    try {
+      const res = await matrixApi(`/api/remix/projects/${project.id}/transcribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          force: Boolean(force),
+          spec: dirty && spec ? spec : null,
+        }),
+      });
+      if (res.project) {
+        setProject(res.project);
+        if (res.project.spec) setSpec(res.project.spec);
+        setDirty(false);
+        const segCnt = res.segments_count || 0;
+        const scCnt = res.scenes_count || res.project.spec?.scenes?.length || 0;
+        matrixToast(
+          res.reused
+            ? `已自动复用本地转写缓存（${segCnt} 句时间戳 · ${scCnt} 段分镜），现在可直接渲染或一键改稿/译制！`
+            : `原声字幕识别完成（${segCnt} 句时间戳 · ${scCnt} 段分镜），现在可直接渲染或一键改稿/译制！`,
+          "ok",
+          4800
+        );
+      }
+    } catch (e) {
+      if (e?.name !== "AbortError") {
+        matrixToast("语音识别失败：" + e.message, "err", 6500);
+      }
+    } finally {
+      aiAbortRef.current = null;
+      setAsrBusy(false);
+      setAiLiveStatus(null);
+    }
+  };
+
+  const applyProjectVoice = async (nextVoice, { enableTts = false } = {}) => {
+    if (!project?.id || !spec) return;
+    const targetVoice = String(nextVoice || "").trim();
+    try {
+      const res = await matrixApi(`/api/remix/projects/${project.id}/voice`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          voice: targetVoice,
+          enable_tts: Boolean(enableTts),
+          spec,
+        }),
+      });
+      if (res.project) {
+        setProject(res.project);
+        if (res.project.spec) setSpec(res.project.spec);
+        setDirty(false);
+      }
+      const anyTtsNow = enableTts || (spec.scenes || []).some(s => s.audio_mode === "tts_replace");
+      const vLbl = voiceCatalog.labelOf(targetVoice);
+      matrixToast(
+        anyTtsNow
+          ? `已将全片 AI 配音音色切换为「${vLbl}」`
+          : `已预设全片音色为「${vLbl}」（切至「AI配音」后即可试听与合成）`,
+        "ok",
+        3000
+      );
+    } catch (e) {
+      matrixToast("切换工程音色失败：" + e.message, "err", 4500);
     }
   };
 
@@ -1585,7 +1705,7 @@ export function VideoRemixStudio({ ctx }) {
             </div>
             {(aiLiveStatus || liveJob?.id > 0) && (
               <button type="button" className="ghost sm danger" onClick={cancelActiveJob}>
-                {aiLiveStatus ? "取消编排" : "取消渲染"}
+                {aiLiveStatus ? (aiLiveStatus.kind === "asr_transcribe" ? "取消识别" : "取消编排") : "取消渲染"}
               </button>
             )}
           </div>
@@ -1965,6 +2085,60 @@ export function VideoRemixStudio({ ctx }) {
 
                     {/* Dedicated AI Director + Editing Depth Strategy Action Bar */}
                     <div className="rx-director-strip">
+                      {isVideoProject && (
+                        <div className={`rx-asr-notice ${projectHasSpeech ? "is-ready" : "is-missing"}`}>
+                          <div className="rx-asr-notice-copy">
+                            <Icon name={projectHasSpeech ? "check" : "captions"} />
+                            <span>
+                              {projectHasSpeech ? (
+                                <>
+                                  <b>已关联真实口播逐字稿</b>
+                                  {project?.transcript_segments_count > 0
+                                    ? `（${project.transcript_segments_count} 句精确时间戳，字幕将严格对齐原话）`
+                                    : "（可直接一键改稿、出海译制或渲染成片）"}
+                                </>
+                              ) : (
+                                <>
+                                  <b>尚未识别该视频人声逐字稿</b> — 先识别原声字幕再改稿/译制，避免 AI 凭文件名臆测内容
+                                </>
+                              )}
+                            </span>
+                          </div>
+                          <div className="rx-asr-notice-acts">
+                            {!projectHasSpeech && (
+                              <button
+                                type="button"
+                                className="ghost sm rx-compact-btn"
+                                onClick={() => {
+                                  window.CreatorHubBridge?.navigate?.("settings", true);
+                                  requestAnimationFrame(() => {
+                                    window.CreatorHubWorkbench?.showSection?.("settings", "transcript");
+                                  });
+                                }}
+                                title="前往【设置 → 文案提取】配置硅基流动 SenseVoice / 本地 Whisper / 百炼 Qwen-Omni"
+                              >
+                                <Icon name="settings" />
+                                <span>配置 ASR</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={`${projectHasSpeech ? "ghost" : ""} sm rx-compact-btn`}
+                              disabled={asrBusy || directBusy || isJobRunning}
+                              onClick={() => triggerProjectTranscribe({ force: projectHasSpeech })}
+                              title="调用语音转写接口识别当前视频人声，自动按停顿切分精确字幕分镜"
+                            >
+                              <Icon name={projectHasSpeech ? "refresh" : "captions"} />
+                              <span>
+                                {asrBusy
+                                  ? `识别中 (${Math.round(aiLiveStatus?.pct || 10)}%)…`
+                                  : (projectHasSpeech ? "重新识别" : "识别原声字幕")}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <div className="rx-director-copy">
                         <span className="rx-director-ic"><Icon name="sparkles" /></span>
                         <div>
@@ -2010,7 +2184,7 @@ export function VideoRemixStudio({ ctx }) {
                         <button
                           type="button"
                           className="ghost sm rx-compact-btn"
-                          disabled={directBusy || isJobRunning}
+                          disabled={directBusy || asrBusy || isJobRunning}
                           onClick={() => triggerAiDirector({ localFast: true })}
                           title="不改写文案、无需等待大模型，0 秒直接完成画面钩子前置与远近景混剪"
                         >
@@ -2021,7 +2195,7 @@ export function VideoRemixStudio({ ctx }) {
                         <button
                           type="button"
                           className="sm"
-                          disabled={directBusy || isJobRunning}
+                          disabled={directBusy || asrBusy || isJobRunning}
                           onClick={() => triggerAiDirector({ localFast: false })}
                           title="自动完成分镜重剪 + 口播改写/多语种翻译（未配模型时也会自动完成智能重剪）"
                         >
@@ -2029,6 +2203,41 @@ export function VideoRemixStudio({ ctx }) {
                           <span>{directBusy ? `正在编排 (${Math.round(aiLiveStatus?.pct || 8)}%)…` : "一键智能剪辑改稿"}</span>
                         </button>
                       </div>
+
+                      {(voiceCatalog.customCount > 0 || usesAiVoice || settings?.tts_enabled) && (
+                        <div className="rx-voice-strip">
+                          <span className="rx-vis-lbl">全片配音音色</span>
+                          <div className="rx-voice-strip-ctrl">
+                            <SelectBox
+                              full
+                              value={projectUniformVoice}
+                              onChange={val => {
+                                if (val === "__mixed__") return;
+                                applyProjectVoice(val, { enableTts: false });
+                              }}
+                              ariaLabel="选择当前工程配音音色"
+                              options={
+                                projectUniformVoice === "__mixed__"
+                                  ? [{ value: "__mixed__", label: "当前为多音色混排（点选统一全片）" }, ...voiceCatalog.options]
+                                  : voiceCatalog.options
+                              }
+                            />
+                            {!usesAiVoice && (
+                              <button
+                                type="button"
+                                className="ghost sm rx-compact-btn"
+                                onClick={() => applyProjectVoice(
+                                  projectUniformVoice === "__mixed__" ? "" : projectUniformVoice,
+                                  { enableTts: true }
+                                )}
+                                title="将全部分镜切换为使用所选 AI 音色替换原声"
+                              >
+                                <span>全片启用 AI 配音</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       <div className="rx-director-custom-row">
                         <input
@@ -2040,7 +2249,7 @@ export function VideoRemixStudio({ ctx }) {
                       </div>
                     </div>
 
-                    {directBusy && aiLiveStatus && (
+                    {(directBusy || asrBusy) && aiLiveStatus && (
                       <div className="rx-ai-live-banner" style={{ marginTop: "10px", marginBottom: 0 }} role="status">
                         <div className="rx-ai-live-head">
                           <span className="dot live" />
@@ -2670,9 +2879,12 @@ export function VideoRemixStudio({ ctx }) {
                   bilingual={Boolean(spec.subtitles?.bilingual)}
                   activeSceneId={activeSceneId}
                   settings={settings}
+                  asrBusy={asrBusy}
                   onSelectScene={setActiveSceneId}
                   onSeekTo={seekStageVideo}
                   onUpdateScenes={nextScenes => updateSpec(d => { d.scenes = nextScenes; return d; })}
+                  onApplyProjectVoice={applyProjectVoice}
+                  onTranscribeAudio={triggerProjectTranscribe}
                   onProjectSynced={syncProjectState}
                   onOpenHubPicker={target => {
                     setPickerTargetScene(target || "__all__");

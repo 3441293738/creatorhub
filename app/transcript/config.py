@@ -584,14 +584,24 @@ def _describe_asr_route(
         }
     if cfg.asr_mode == "multimodal_audio":
         llm_desc = _describe_llm_route(cfg, channels_info)
+        model_id = str(llm_desc.get("model") or "").strip()
+        from .asr import _is_likely_non_audio_model
+
+        bad_audio_model = bool(model_id and _is_likely_non_audio_model(model_id))
+        reason = llm_desc["reason"]
+        if not reason and bad_audio_model:
+            reason = (
+                f"当前模型（{model_id}）不支持原生音频输入：阿里云百炼请切换为 qwen-omni-turbo / qwen3-omni-flash，"
+                "或改用硅基流动 SenseVoice / 本地 Whisper 专业语音转写"
+            )
         return {
-            "ready": llm_desc["ready"],
+            "ready": bool(llm_desc["ready"] and not bad_audio_model),
             "mode": "multimodal_audio",
             "auto_reused": False,
             "fallback_vision": False,
             "label": f"多模态音频直出 · {llm_desc['label']}",
-            "model": llm_desc["model"],
-            "reason": llm_desc["reason"],
+            "model": model_id,
+            "reason": reason,
         }
     channels = channels_info.get("channels") or []
     active_id = channels_info.get("active_channel_id") or "default"

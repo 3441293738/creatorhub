@@ -323,12 +323,10 @@ def _norm_compare_text(text: str) -> str:
     return re.sub(r"[\s，,。\.！？!\?、；;：:\"'“”‘’（）\(\)\[\]\-—…·]", "", (text or "").lower())
 
 
-def _extract_exact_cue_spans(item: TimedSubtitleInput, *, max_chars: int) -> list[tuple[float, float, str]] | None:
-    """当分镜携带真实 ASR 逐句时间戳且文案与原台词高度一致时，优先沿用真实语速停顿时间点，消除字幕漂移。"""
+def _clean_relative_cues(item: TimedSubtitleInput) -> list[tuple[float, float, str]]:
     raw_cues = item.cues or []
     if not raw_cues:
-        return None
-
+        return []
     cleaned: list[tuple[float, float, str]] = []
     scene_dur = max(0.2, item.end_sec - item.start_sec)
     for c in raw_cues:
@@ -346,7 +344,12 @@ def _extract_exact_cue_spans(item: TimedSubtitleInput, *, max_chars: int) -> lis
             continue
         r_ed = min(scene_dur, max(r_st + 0.16, r_ed))
         cleaned.append((r_st, r_ed, txt))
+    return cleaned
 
+
+def _extract_exact_cue_spans(item: TimedSubtitleInput, *, max_chars: int) -> list[tuple[float, float, str]] | None:
+    """当分镜携带真实 ASR 逐句时间戳且文案与原台词高度一致时，优先沿用真实语速停顿时间点，消除字幕漂移。"""
+    cleaned = _clean_relative_cues(item)
     if not cleaned:
         return None
 
@@ -383,6 +386,75 @@ def _extract_exact_cue_spans(item: TimedSubtitleInput, *, max_chars: int) -> lis
     return spans or None
 
 
+def _extract_bilingual_aligned_spans(
+    item: TimedSubtitleInput,
+    *,
+    max_chars: int,
+) -> list[tuple[float, float, str, str]] | None:
+    """外语译制 + 原声保留场景：当双语副字幕（原文）与 ASR cues 匹配时，把外语主字幕锚定到真实人声区间与停顿节点。"""
+    bi_raw = (item.bilingual_text or "").strip()
+    main_raw = (item.text or "").strip()
+    if not bi_raw or not main_raw:
+        return None
+    cleaned = _clean_relative_cues(item)
+    if not cleaned:
+        return None
+
+    norm_bi = _norm_compare_text(bi_raw)
+    norm_cues = _norm_compare_text("".join(t for _, _, t in cleaned))
+    if norm_bi and norm_cues:
+        c1, c2 = Counter(norm_bi), Counter(norm_cues)
+        overlap = sum((c1 & c2).values()) / float(max(len(norm_bi), len(norm_cues)))
+        if overlap < 0.42:
+            return None
+
+    lines = split_text_for_subtitle_lines(main_raw, max_chars=max_chars)
+    if not lines:
+        return None
+
+    # 将 ASR 有效人声片段拼接为分段线性时间映射，跳过片头片尾静音并贴合真实停顿
+    intervals: list[tuple[float, float, float, str]] = []
+    prev_ed = item.start_sec
+    cum_active = 0.0
+    for r_st, r_ed, cue_txt in cleaned:
+        a_st = max(prev_ed, min(item.end_sec - 0.12, item.start_sec + r_st))
+        a_ed = min(item.end_sec, max(a_st + 0.16, item.start_sec + r_ed))
+        dur_c = max(0.16, a_ed - a_st)
+        intervals.append((cum_active, a_st, a_ed, cue_txt))
+        cum_active += dur_c
+        prev_ed = a_ed
+
+    if not intervals or cum_active <= 0.12:
+        return None
+
+    def _active_to_abs(u: float) -> tuple[float, str]:
+        u_clamped = max(0.0, min(cum_active, u))
+        for offset, a_st, a_ed, cue_txt in intervals:
+            seg_d = max(0.16, a_ed - a_st)
+            if u_clamped <= offset + seg_d + 1e-6:
+                ratio = max(0.0, min(1.0, (u_clamped - offset) / seg_d))
+                return a_st + ratio * (a_ed - a_st), cue_txt
+        _, _, last_ed, last_txt = intervals[-1]
+        return last_ed, last_txt
+
+    weights = [_speech_weight(ln) for ln in lines]
+    total_w = sum(weights) or 1.0
+    u_cur = 0.0
+    out: list[tuple[float, float, str, str]] = []
+    prev_out_ed = intervals[0][1]
+    for idx, (ln, w) in enumerate(zip(lines, weights)):
+        u_next = cum_active if idx == len(lines) - 1 else min(cum_active, u_cur + cum_active * (w / total_w))
+        st_abs, _ = _active_to_abs(u_cur)
+        ed_abs, _ = _active_to_abs(u_next)
+        _, mid_bi = _active_to_abs((u_cur + u_next) * 0.5)
+        st_abs = max(prev_out_ed, st_abs)
+        ed_abs = min(item.end_sec, max(st_abs + 0.2, ed_abs))
+        out.append((st_abs, ed_abs, ln, mid_bi))
+        prev_out_ed = ed_abs
+        u_cur = u_next
+    return out or None
+
+
 def resolve_subtitle_style(sub: SubtitlesSpec) -> dict[str, Any]:
     """解析当前字幕预设与用户颜色的统一视觉参数（供 ASS 与 Pillow 2x 兜底渲染共用）。"""
     return _resolve_preset_style_params(sub)
@@ -412,6 +484,26 @@ def build_subtitle_cue_items(
             )
 
         exact_spans = _extract_exact_cue_spans(item, max_chars=sub.max_chars_per_line)
+        bilingual_aligned = (
+            _extract_bilingual_aligned_spans(item, max_chars=sub.max_chars_per_line)
+            if (not exact_spans and sub.bilingual and (item.bilingual_text or "").strip())
+            else None
+        )
+        if bilingual_aligned:
+            for st_t, ed_t, ln, cue_bi in bilingual_aligned:
+                st_clamped = max(last_end, float(st_t))
+                ed_clamped = max(st_clamped + 0.12, float(ed_t))
+                cand_bi = cue_bi.strip()
+                bi_txt = cand_bi if (cand_bi and cand_bi.lower() != ln.strip().lower()) else ""
+                cues_out.append({
+                    "start": round(st_clamped, 3),
+                    "end": round(ed_clamped, 3),
+                    "text": ln.strip(),
+                    "bilingual_text": bi_txt,
+                })
+                last_end = ed_clamped
+            continue
+
         if exact_spans:
             cue_spans = exact_spans
         else:

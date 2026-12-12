@@ -30,10 +30,82 @@ export const TTS_VOICE_PRESETS = {
     { value: "BV001_streaming", label: "通用女声（清晰口播）" },
     { value: "BV002_streaming", label: "通用男声（新闻解说）" },
   ],
+  elevenlabs: [
+    { value: "21m00Tcm4TlvDq8ikWAM", label: "Rachel（自然美式女声）" },
+    { value: "pNInz6obpgDQGcFmaJgB", label: "Adam（深沉叙事男声）" },
+    { value: "EXAVITQu4vr4xnSDxMaL", label: "Bella（温柔故事女声）" },
+  ],
   local_sidecar: [
     { value: "default", label: "默认本地音色 (default)" },
   ],
 };
+
+export function buildRemixVoiceOptions(settings, extraVoice = "") {
+  const avail = settings?.available_voices || null;
+  const effProvider = String(avail?.provider || settings?.tts_provider || "siliconflow").trim().toLowerCase();
+  const customList = Array.isArray(avail?.custom_voices)
+    ? avail.custom_voices
+    : (Array.isArray(settings?.custom_voices) ? settings.custom_voices : []);
+  const presetList = Array.isArray(avail?.preset_voices)
+    ? avail.preset_voices
+    : (TTS_VOICE_PRESETS[effProvider] || TTS_VOICE_PRESETS.openai_compatible);
+  const defaultVoice = String(avail?.default_voice || settings?.tts_default_voice || "").trim();
+
+  const labelMap = new Map();
+  const customOptions = [];
+  for (const cv of customList) {
+    const uri = String(cv?.voice_uri || "").trim();
+    if (!uri) continue;
+    const baseName = String(cv?.name || uri).trim();
+    const compatSuffix = cv?.compatible === false ? "（其他引擎）" : "";
+    const fullLbl = `★ ${baseName}${compatSuffix}`;
+    labelMap.set(uri, `★ ${baseName}`);
+    customOptions.push({ value: uri, label: fullLbl });
+  }
+
+  const presetOptions = [];
+  for (const p of presetList) {
+    const val = String(p?.value || "").trim();
+    if (!val || labelMap.has(val)) continue;
+    const lbl = String(p?.label || val).trim();
+    const shortLbl = lbl.split("（")[0].trim() || lbl;
+    labelMap.set(val, shortLbl);
+    presetOptions.push({ value: val, label: lbl });
+  }
+
+  const defaultShort = defaultVoice
+    ? (labelMap.get(defaultVoice) || (defaultVoice.includes(":") ? defaultVoice.split(":").pop() : defaultVoice).slice(0, 18))
+    : "";
+  const defaultOptLabel = defaultShort ? `跟随默认（${defaultShort}）` : "跟随全局默认音色";
+
+  const options = [
+    { value: "", label: defaultOptLabel },
+    ...customOptions,
+    ...presetOptions,
+  ];
+
+  const extraTrim = String(extraVoice || "").trim();
+  if (extraTrim && !options.some(o => o.value === extraTrim)) {
+    const shortExtra = extraTrim.length > 26 ? `${extraTrim.slice(0, 24)}…` : extraTrim;
+    options.push({ value: extraTrim, label: `当前音色：${shortExtra}` });
+    labelMap.set(extraTrim, shortExtra);
+  }
+
+  const labelOf = val => {
+    const v = String(val || "").trim();
+    if (!v) return defaultOptLabel;
+    if (labelMap.has(v)) return labelMap.get(v);
+    return v.includes(":") ? v.split(":").pop().slice(0, 18) : v.slice(0, 18);
+  };
+
+  return {
+    options,
+    labelOf,
+    defaultVoice,
+    defaultShort,
+    customCount: customOptions.length,
+  };
+}
 
 function inferRemixScene(settings) {
   if (!settings || !settings.tts_enabled) return "no_tts";
