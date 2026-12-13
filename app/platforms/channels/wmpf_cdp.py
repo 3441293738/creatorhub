@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import socket
+import subprocess
 import sys
 import zlib
 from dataclasses import dataclass, field
@@ -441,6 +442,40 @@ def is_pid_running(pid: int) -> bool:
 
 def discover_wechat_processes() -> list[dict[str, Any]]:
     """Enumerate running desktop WeChat / WMPF process PIDs without process injection."""
+    if sys.platform == "darwin":
+        try:
+            res = subprocess.run(
+                ["/bin/ps", "-axo", "pid=,comm="],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+            if res.returncode != 0:
+                return []
+        except Exception:
+            return []
+        found_mac: list[dict[str, Any]] = []
+        for raw_line in (res.stdout or "").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split(None, 1)
+            if len(parts) < 2 or not parts[0].isdigit():
+                continue
+            pid = int(parts[0])
+            comm = parts[1].strip()
+            low = comm.lower()
+            if low.endswith("/wechat.app/contents/macos/wechat"):
+                found_mac.append({"pid": pid, "name": "WeChat", "path": comm})
+            elif low.endswith("/weixin.app/contents/macos/weixin"):
+                found_mac.append({"pid": pid, "name": "Weixin", "path": comm})
+            elif (
+                ("/wechat.app/contents/macos/wechatappex.app/" in low or "/weixin.app/contents/macos/wechatappex.app/" in low)
+                and low.endswith(("wechatappex", "wechatappex helper", "wechatappex helper (renderer)"))
+            ):
+                found_mac.append({"pid": pid, "name": "WeChatAppEx", "path": comm})
+        found_mac.sort(key=lambda item: (item["name"].lower(), item["pid"]))
+        return found_mac
     if sys.platform != "win32":
         return []
     import ctypes

@@ -1457,7 +1457,7 @@
             <div class="channels-proto-probe" id="ch-proto-probe-box" hidden></div>
             <label class="switch-row" for="ch-proxy-manage-sysproxy">
               <input id="ch-proxy-manage-sysproxy" type="checkbox" checked>
-              <span class="switch-copy"><b>自动托管 Windows 系统代理（推荐）</b><span>启动时备份原设置并指向本地代理，退出软件时自动恢复；若使用外部代理规则手动将 <code>channels.weixin.qq.com</code> 分流至 <code>127.0.0.1:2023</code>，可取消勾选。</span></span>
+              <span class="switch-copy"><b>自动托管系统代理（推荐，支持 Windows / macOS）</b><span>启动时备份原设置（自动链式复用原本地代理）并指向本地代理，退出软件时自动恢复；若使用外部代理规则手动将 <code>channels.weixin.qq.com</code> 分流至 <code>127.0.0.1:2023</code>，可取消勾选。</span></span>
             </label>
           </div>
       <form id="channels-protocol-form" class="stack" novalidate onsubmit="event.preventDefault();CreatorHubChannelsProtocol.save()">
@@ -1538,7 +1538,7 @@
           </div>
           <div class="form-field">
             <label for="ch-bridge-pids">允许接入的微信 PID（留空自动识别）</label>
-            <input id="ch-bridge-pids" autocomplete="off" placeholder="留空自动绑定上方检测到的 Weixin.exe / WeChat.exe / WeChatAppEx.exe PID；多个用逗号分隔">
+            <input id="ch-bridge-pids" autocomplete="off" placeholder="留空自动绑定上方检测到的 WeChat / Weixin.exe / WeChatAppEx PID；多个用逗号分隔">
           </div>
           <div class="form-actions channels-bridge-actions">
             <button type="button" id="ch-bridge-start-btn" onclick="CreatorHubChannelsProtocol.startBridge()"><svg aria-hidden="true"><use href="#i-play"/></svg>启动桥接并应用</button>

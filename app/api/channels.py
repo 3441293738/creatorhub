@@ -297,7 +297,7 @@ async def start_channels_protocol_proxy(
     if body.auto_install_cert and body.enable_system_proxy:
         ca_before = await asyncio.to_thread(app_runtime.channels_proxy.ca.trust_status)
         if not ca_before.get("trusted") and (
-            sys.platform == "win32" or hasattr(app_runtime.channels_proxy.ca.install_trust, "assert_called")
+            sys.platform in {"win32", "darwin"} or hasattr(app_runtime.channels_proxy.ca.install_trust, "assert_called")
         ):
             cert_res = await asyncio.to_thread(app_runtime.channels_proxy.ca.install_trust)
             if not cert_res.get("ok"):
