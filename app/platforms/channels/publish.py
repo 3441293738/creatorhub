@@ -253,7 +253,52 @@ async def _find_channels_link_form_item(page):
     return None, None
 
 
-async def _find_visible_component_dialog(page):
+_DRAMA_FIELDS = (
+    'input:not([type]), input[type="text"], input[type="search"], textarea, '
+    '[contenteditable="true"], [contenteditable="plaintext-only"]'
+)
+_DRAMA_EXCLUDED_ATTRS = (
+    ':not([role="combobox"]):not([aria-haspopup="listbox"])'
+    ':not([class*="ant-select" i]):not([inputmode="numeric"])'
+)
+_DRAMA_SEARCH_PRIMARY = (
+    f':is({_DRAMA_FIELDS}){_DRAMA_EXCLUDED_ATTRS}:is('
+    '[role="searchbox"], [placeholder*="搜索"], [placeholder*="剧"], '
+    '[placeholder*="名称"], [placeholder*="关键"], '
+    '[aria-label*="搜索"], [aria-label*="剧"], '
+    '[data-placeholder*="搜索"], [data-placeholder*="剧"]), '
+    f'.search-wrap :is({_DRAMA_FIELDS}){_DRAMA_EXCLUDED_ATTRS}'
+)
+_DRAMA_SEARCH = (
+    f'{_DRAMA_SEARCH_PRIMARY}, '
+    f':is({_DRAMA_FIELDS}){_DRAMA_EXCLUDED_ATTRS}:is([type="search"], [class*="search" i]), '
+    f'[class*="search" i] :is({_DRAMA_FIELDS}){_DRAMA_EXCLUDED_ATTRS}'
+)
+_DRAMA_SEARCH_UNLABELED = (
+    f'input:is([type="text"], :not([type])){_DRAMA_EXCLUDED_ATTRS}'
+    ':is([placeholder=""], :not([placeholder]))'
+)
+_DRAMA_ROWS = (
+    '.drama-table-wrap tbody tr, .drama-row, .drama-row--disabled, '
+    '.drama-list .item, .drama-list-item, .drama-item, .dialog-body .list .item'
+)
+_DRAMA_MARKERS = (
+    '.drama-table-wrap, .drama-list, .drama-title, [placeholder*="剧"], [aria-label*="剧"], '
+    '[data-placeholder*="剧"], .weui-desktop-dialog__title:has-text("剧"), '
+    '.dialog-title:has-text("剧"), .ant-modal-title:has-text("剧"), [role="heading"]:has-text("剧"), '
+    ':text("视频号剧集"), :text("小程序短剧")'
+)
+_DRAMA_DIALOG_HINTS = (
+    f'{_DRAMA_MARKERS}, {_DRAMA_ROWS}, .component-dialog-tip, .dialog-body .list, '
+    '.search-wrap input, input[placeholder*="搜索内容"]'
+)
+_COMPONENT_NEXT = (
+    '.dialog-footer .weui-desktop-pagination__nav .weui-desktop-btn_mini:last-child, '
+    '.dialog-footer button:has-text("下一页"), .ant-pagination-next'
+)
+
+
+async def _find_visible_component_dialog(page, *, drama: bool = False):
     """查找视频号当前真正打开的组件/短剧/小程序选择弹窗（跳过隐藏克隆 .weui-desktop-dialog__wrp）。"""
     dialog_sels = (
         '.add-commodity-dialog .weui-desktop-dialog__wrp:not([style*="display: none"]) .weui-desktop-dialog',
@@ -261,10 +306,13 @@ async def _find_visible_component_dialog(page):
         '.add-commodity-dialog',
         'div.weui-desktop-dialog',
     )
+    if drama:
+        dialog_sels = ('.weui-desktop-dialog, .add-commodity-dialog, [role="dialog"], .ant-modal-content',)
+    fallback = (None, None)
     for frame in page.frames:
         for sel in dialog_sels:
             try:
-                loc = frame.locator(sel)
+                loc = frame.locator(sel).filter(visible=True)
                 cnt = min(await loc.count(), 10)
             except Exception:
                 continue
@@ -273,6 +321,28 @@ async def _find_visible_component_dialog(page):
                 if not await _is_box_visible(cand):
                     continue
                 try:
+                    if drama:
+                        # 弹窗内容可能嵌在子 iframe 里，若已命中剧集控件直接返回。
+                        if await _drama_content(cand) is not cand:
+                            return cand, frame
+                        in_commodity = bool(
+                            await cand.evaluate("(el) => !!el.closest('.add-commodity-dialog')")
+                        )
+                        # 其它弹窗也可能有「名称」或「搜索」框，先确认属于挂载组件。
+                        has_hint = bool(
+                            await cand.locator(_DRAMA_DIALOG_HINTS).filter(visible=True).count()
+                        )
+                        if not has_hint and not (
+                            in_commodity
+                            and await cand.locator(f'iframe, {_DRAMA_FIELDS}').filter(visible=True).count()
+                        ):
+                            continue
+                        # 外层提示可能先出现，优先取真正承载剧集控件的弹窗（也可能在另一个 frame）。
+                        if await cand.locator(f'{_DRAMA_ROWS}, {_DRAMA_SEARCH}').filter(visible=True).count():
+                            return cand, frame
+                        if fallback[0] is None:
+                            fallback = cand, frame
+                        continue
                     has_marker = (
                         await cand.locator(
                             '.drama-table-wrap, .mini-app-path-config, .component-dialog-tip, '
@@ -284,11 +354,11 @@ async def _find_visible_component_dialog(page):
                         return cand, frame
                 except Exception:
                     continue
-    return None, None
+    return fallback
 
 
-async def _close_active_component_dialog(page) -> None:
-    dlg, _ = await _find_visible_component_dialog(page)
+async def _close_active_component_dialog(page, *, drama: bool = False) -> None:
+    dlg, _ = await _find_visible_component_dialog(page, drama=drama)
     if dlg is None:
         return
     for sel in (
@@ -297,7 +367,7 @@ async def _close_active_component_dialog(page) -> None:
         'button:has-text("关闭")',
     ):
         try:
-            btn = dlg.locator(sel).first
+            btn = dlg.locator(sel).filter(visible=True).first
             if await btn.count() and await _is_box_visible(btn):
                 await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=page, timeout=2000)
                 await human_wait(page, 350)
@@ -426,124 +496,362 @@ async def _apply_channels_collection(page, collection_name: str, on_stage=None) 
     return ""
 
 
-async def _select_drama_in_dialog(page, dialog, link_target: str, menu_text: str) -> str:
-    """在 DramaOnSale 弹窗（视频号剧集 / 小程序短剧）中搜索并精准点击可用剧目。"""
-    target = str(link_target or "").strip()
-    target_norm = _norm_label(target)
-
-    # 定位搜索框并输入剧名
-    search_inp = None
-    for sel in (
-        '.search-wrap input',
-        'input[placeholder*="搜索内容"]',
-        'input[placeholder*="短剧名称"]',
-        'input[placeholder*="搜索"]',
-    ):
-        cand = dialog.locator(sel).first
-        if await cand.count() and await _is_box_visible(cand):
-            search_inp = cand
-            break
-    if search_inp is None:
-        return f"已打开「{menu_text}」选择弹窗，但未找到搜索输入框"
-
-    await DEFAULT_HUMAN_ENGINE.type_text(search_inp, target, page=page, clear=True, timeout=4000)
-    await human_wait(page, 1100)  # 等待防抖请求发出
-
-    # 等待加载动画结束（最多 ~12s）
-    for _ in range(24):
-        loading = dialog.locator('.primary-loading, .ant-spin-spinning').first
-        if not (await loading.count() and await _is_box_visible(loading)):
-            break
-        await human_wait(page, 500)
-    await human_wait(page, 400)
-
-    # 检查空结果提示
-    empty_el = dialog.locator('.non-text').first
-    if await empty_el.count() and await _is_box_visible(empty_el):
-        empty_msg = (await empty_el.inner_text() or "").strip()
-        return f"在「{menu_text}」中未搜到「{target}」（{empty_msg or '无匹配结果'}）"
-
-    # 收集真正可见的表格行（过滤 AntD 固定列隐藏克隆行）
-    rows = dialog.locator('.drama-table-wrap tr.drama-row, .drama-table-wrap tr.drama-row--disabled, .drama-table-wrap tbody tr')
-    cnt = min(await rows.count(), 60)
-    exact_usable = []
-    exact_disabled_reasons: list[str] = []
-    partial_usable: list[tuple[str, Any]] = []
-    seen_titles: set[str] = set()
-
+async def _drama_content(dialog):
+    """有些弹窗只有外壳在主页面；仅进入弹窗内部可见且包含剧集控件的 iframe。"""
+    try:
+        frames = dialog.locator('iframe').filter(visible=True)
+        cnt = min(await frames.count(), 6)
+    except Exception:
+        return dialog
     for idx in range(cnt):
-        row = rows.nth(idx)
+        try:
+            scope = frames.nth(idx).content_frame
+            if await scope.locator(
+                f'{_DRAMA_ROWS}, {_DRAMA_SEARCH}, {_DRAMA_MARKERS}, .drama-table-wrap, '
+                '.primary-loading, .ant-spin-spinning, .loading, '
+                '.non-text, .ant-empty-description, .empty-text'
+            ).filter(visible=True).count():
+                return scope
+        except Exception:
+            continue
+    return dialog
+
+
+async def _is_excluded_drama_field(cand) -> bool:
+    """排除 AntD 下拉筛选框、翻页跳转框与只读/数字输入，避免干扰剧集搜索框定位。"""
+    try:
+        return bool(
+            await cand.evaluate(
+                """(el) => {
+                    const role = (el.getAttribute('role') || '').toLowerCase();
+                    if (role === 'combobox') return true;
+                    if ((el.getAttribute('aria-haspopup') || '').toLowerCase() === 'listbox') return true;
+                    if ((el.getAttribute('inputmode') || '').toLowerCase() === 'numeric') return true;
+                    if (el.readOnly || el.hasAttribute('readonly')) return true;
+                    let cur = el;
+                    while (cur && cur.nodeType === 1) {
+                        const cls = String(cur.className || '').toLowerCase();
+                        if (cls.includes('ant-select') || cls.includes('pagination')) return true;
+                        cur = cur.parentElement;
+                    }
+                    return false;
+                }"""
+            )
+        )
+    except Exception:
+        return True
+
+
+async def _pick_unique_drama_field(scope, selector: str):
+    """在指定层级选择器中选取唯一可见可编辑的剧集搜索框；返回 (locator, should_abort)。"""
+    try:
+        fields = scope.locator(selector).filter(visible=True)
+        cnt = min(await fields.count(), 12)
+    except Exception:
+        return None, True
+    chosen = None
+    for idx in range(cnt):
+        cand = fields.nth(idx)
+        try:
+            if not await _is_box_visible(cand) or not await cand.is_editable(timeout=500):
+                continue
+        except Exception:
+            # 弹窗重绘，等下一轮重新定位，避免向已换位的候选框输入。
+            return None, True
+        if await _is_excluded_drama_field(cand):
+            continue
+        if chosen is not None:
+            return None, True
+        chosen = cand
+    return chosen, False
+
+
+async def _summarize_drama_fields(scope) -> str:
+    """超时诊断时输出可见输入框的脱敏元信息（不含输入值），便于排查新版 DOM。"""
+    try:
+        fields = scope.locator(_DRAMA_FIELDS).filter(visible=True)
+        cnt = min(await fields.count(), 6)
+    except Exception:
+        return ""
+    items: list[str] = []
+    for idx in range(cnt):
+        try:
+            meta = await fields.nth(idx).evaluate(
+                """(el) => {
+                    const tag = (el.tagName || '').toLowerCase();
+                    const type = el.getAttribute('type') || '';
+                    const role = el.getAttribute('role') || '';
+                    const ph = (el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || '').slice(0, 24);
+                    const cls = String(el.className || '').trim().replace(/\\s+/g, '.').slice(0, 40);
+                    return `${tag}[type=${type},role=${role},ph=${ph},cls=${cls}]`;
+                }"""
+            )
+            if meta:
+                items.append(str(meta))
+        except Exception:
+            continue
+    return "; ".join(items)
+
+
+async def _search_drama(page, scope, target: str) -> bool:
+    """按优先级定位剧集弹窗搜索框并输入剧名，排除 AntD 下拉筛选、隐藏副本与翻页输入框。"""
+    tiers = [_DRAMA_SEARCH_PRIMARY, _DRAMA_SEARCH]
+    if await scope.locator(_DRAMA_MARKERS).filter(visible=True).count():
+        tiers.append(_DRAMA_SEARCH_UNLABELED)
+
+    field = None
+    for sel in tiers:
+        cand, abort = await _pick_unique_drama_field(scope, sel)
+        if cand is not None:
+            field = cand
+            break
+        if abort:
+            return False
+    if field is None:
+        return False
+
+    await DEFAULT_HUMAN_ENGINE.type_text(field, target, page=page, clear=True, timeout=4000)
+    search_btn = scope.get_by_role("button", name="搜索", exact=True).filter(visible=True).first
+    if not await search_btn.count():
+        search_btn = scope.locator(
+            '.search-wrap .search-icon, .weui-desktop-search__submit-btn, '
+            '.ant-input-search-button, .weui-desktop-form__input-append-in .weui-desktop-icon-search'
+        ).filter(visible=True).first
+    if await _is_box_visible(search_btn) and not await _component_disabled(search_btn):
+        await DEFAULT_HUMAN_ENGINE.click_locator(search_btn, page=page, timeout=2500)
+    await human_wait(page, 1100)  # 输入防抖
+    return True
+
+
+async def _component_disabled(item) -> bool:
+    classes = str(await item.get_attribute("class") or "").lower()
+    return (
+        "disabled" in classes or "disable-cursor" in classes
+        or await item.get_attribute("aria-disabled") == "true"
+        or await item.get_attribute("disabled") is not None
+        or not await item.is_enabled()
+    )
+
+
+async def _next_component_page(dialog):
+    nxt = dialog.locator(_COMPONENT_NEXT).filter(visible=True).first
+    if await _is_box_visible(nxt) and not await _component_disabled(nxt):
+        return nxt
+    return None
+
+
+async def _match_drama_row(rows, target: str, menu_text: str):
+    """同时支持短剧表格和无搜索框的剧集列表。按逻辑行去重固定列克隆，只认完整剧名。"""
+    target_norm = _norm_label(target)
+    has_text_q = re.sub(r"\s+", " ", target.replace("\u3000", " ")).strip()
+    matching = rows.filter(has_text=has_text_q)
+    logical_rows: dict[str, dict[str, Any]] = {}
+    band_entries: list[tuple[float, float, bool, str]] = []
+
+    for idx in range(await matching.count()):
+        row = matching.nth(idx)
         if not await _is_box_visible(row):
             continue
-        title_el = row.locator('.drama-title').first
-        if not (await title_el.count() and await _is_box_visible(title_el)):
-            continue
-        raw_title = str(await title_el.inner_text() or "").strip()
-        if not raw_title:
-            continue
-        norm_title = _norm_label(raw_title)
-        row_cls = str(await row.get_attribute("class") or "")
-        is_disabled = "drama-row--disabled" in row_cls
-        reason_el = row.locator('.drama-unusable_reason').first
-        unusable_reason = ""
-        if await reason_el.count() and await _is_box_visible(reason_el):
-            unusable_reason = str(await reason_el.inner_text() or "").strip()
-            is_disabled = True
 
-        click_target = row.locator('.drama-info-cell').first
-        if not (await click_target.count() and await _is_box_visible(click_target)):
-            click_target = title_el
-
-        dedup_key = f"{norm_title}|{'dis' if is_disabled else 'ok'}"
-        if dedup_key in seen_titles:
+        title = row.locator('.drama-title, .drama-name').filter(visible=True).first
+        if not await title.count():
+            title = row.locator('.title, .name').filter(visible=True).first
+        if not await title.count():
+            alt = row.locator('[class*="title" i], [class*="name" i]').filter(visible=True)
+            matched_alt = None
+            for a_idx in range(min(await alt.count(), 8)):
+                cand_t = alt.nth(a_idx)
+                try:
+                    if _norm_label(await cand_t.inner_text(timeout=600)) == target_norm:
+                        matched_alt = cand_t
+                        break
+                except Exception:
+                    continue
+            title = matched_alt if matched_alt is not None else row
+        try:
+            if _norm_label(await title.inner_text(timeout=1000)) != target_norm:
+                continue
+        except Exception:
             continue
-        seen_titles.add(dedup_key)
 
-        if norm_title == target_norm:
-            if is_disabled:
-                exact_disabled_reasons.append(unusable_reason or "当前状态不可挂载")
+        # AntD 固定列表格会把同一条记录渲染在主表与固定列两个 <tr> 中：
+        # 优先按 data-row-key/data-id 归并；缺失时仅对处于固定列叠加的 <tr> 按同一垂直坐标带归并，
+        # 避免把固定列克隆行误判为同名剧目，同时不误合并横向网格卡片。
+        try:
+            row_meta = await row.evaluate(
+                """(el) => ({
+                    key: String(el.getAttribute('data-row-key') || el.getAttribute('data-id') || '').trim(),
+                    isTr: (el.tagName || '').toUpperCase() === 'TR',
+                    inFixed: !!el.closest('.ant-table-fixed-left, .ant-table-fixed-right, [class*="table-fixed" i]'),
+                })"""
+            )
+        except Exception:
+            row_meta = {"key": "", "isTr": False, "inFixed": False}
+        row_key = str(row_meta.get("key") or "").strip()
+        is_tr = bool(row_meta.get("isTr"))
+        in_fixed = bool(row_meta.get("inFixed"))
+        if row_key:
+            logical_key = f"key:{row_key}"
+        else:
+            box = await row.bounding_box()
+            logical_key = ""
+            if box and is_tr:
+                ry, rh = float(box.get("y", 0.0)), float(box.get("height", 0.0))
+                for py, ph, pfixed, pkey in band_entries:
+                    if (in_fixed or pfixed) and abs(py - ry) <= 6.0 and abs(ph - rh) <= 6.0:
+                        logical_key = pkey
+                        break
+                if not logical_key:
+                    logical_key = f"row:{idx}"
+                    band_entries.append((ry, rh, in_fixed, logical_key))
             else:
-                exact_usable.append((raw_title, click_target))
-        elif not is_disabled and (
-            target_norm in norm_title
-            or (len(norm_title) >= 4 and norm_title in target_norm)
-        ):
-            partial_usable.append((raw_title, click_target))
+                logical_key = f"row:{idx}"
 
-    chosen_title = ""
-    chosen_el = None
-    if exact_usable:
-        chosen_title, chosen_el = exact_usable[0]
-    elif exact_disabled_reasons:
-        return f"在「{menu_text}」找到「{target}」，但当前不可挂载：{exact_disabled_reasons[0]}"
-    elif len(partial_usable) == 1:
-        chosen_title, chosen_el = partial_usable[0]
-    elif len(partial_usable) > 1:
-        names = "、".join(t for t, _ in partial_usable[:5])
-        return f"「{target}」匹配到多部{menu_text}（{names}），为防止挂错限流已中止，请填写精确全名"
-    else:
-        return f"在「{menu_text}」中未找到可用剧目「{target}」（请核对剧名或确认该账号已有挂载授权）"
+        entry = logical_rows.setdefault(
+            logical_key,
+            {"target": None, "prefer": False, "disabled": False, "disabled_reason": ""},
+        )
+        reason = row.locator('.drama-unusable_reason').filter(visible=True).first
+        if await reason.count():
+            entry["disabled"] = True
+            reason_txt = (await reason.inner_text()).strip()
+            if reason_txt:
+                entry["disabled_reason"] = reason_txt
+            elif not entry["disabled_reason"]:
+                entry["disabled_reason"] = "当前状态不可挂载"
+            continue
+        if await _component_disabled(row):
+            entry["disabled"] = True
+            entry["disabled_reason"] = entry["disabled_reason"] or "当前状态不可挂载"
+            continue
 
-    try:
-        await chosen_el.scroll_into_view_if_needed(timeout=2000)
-    except Exception:
-        pass
-    await DEFAULT_HUMAN_ENGINE.click_locator(chosen_el, page=page, timeout=4000)
-    await human_wait(page, 900)
+        cell = row.locator('.drama-info-cell').filter(visible=True).first
+        click_el = cell if await cell.count() else title
+        is_preferred = (await cell.count() > 0) and not in_fixed
+        if entry["target"] is None or (is_preferred and not entry["prefer"]):
+            entry["target"] = click_el
+            entry["prefer"] = is_preferred
 
-    # 兼容需要显式点底部「添加」按钮的弹窗形态
-    still_open, _ = await _find_visible_component_dialog(page)
-    if still_open is not None:
-        add_btn = still_open.locator('.dialog-footer button:has-text("添加"), .dialog-footer button:has-text("确定")').first
-        if await add_btn.count() and await _is_box_visible(add_btn):
-            try:
-                if await add_btn.is_enabled():
-                    await DEFAULT_HUMAN_ENGINE.click_locator(add_btn, page=page, timeout=3500)
-                    await human_wait(page, 700)
-            except Exception:
-                pass
-    log.info("[channels_publish] 已在「%s」弹窗点击剧目: %s", menu_text, chosen_title)
-    return ""
+    usable = [
+        e["target"]
+        for e in logical_rows.values()
+        if not e["disabled"] and e["target"] is not None
+    ]
+    if len(usable) > 1:
+        return None, f"「{menu_text}」中有多个同名剧目「{target}」，请手动核对"
+    if len(usable) == 1:
+        return usable[0], ""
+    disabled_reasons = [
+        e["disabled_reason"]
+        for e in logical_rows.values()
+        if e["disabled"] and e["disabled_reason"]
+    ]
+    if disabled_reasons:
+        return None, f"在「{menu_text}」找到「{target}」，但当前不可挂载：{disabled_reasons[0]}"
+    return None, ""
+
+
+async def _select_drama_in_dialog(page, dialog, link_target: str, menu_text: str) -> str:
+    """等待弹窗内容就绪，支持搜索式表格和直接选择式分页列表。"""
+    target = link_target.strip()
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+    deadline = started_at + 10
+    searched = False
+    searched_at = 0.0
+    pre_search_rows = None
+    page_num = 1
+    previous_rows = None
+    while True:
+        if dialog is not None:
+            scope = await _drama_content(dialog)
+            loading = scope.locator('.primary-loading, .ant-spin-spinning, .loading').filter(visible=True)
+            rows = scope.locator(_DRAMA_ROWS).filter(visible=True)
+            if not searched:
+                pre_snapshot = None
+                try:
+                    if await rows.count():
+                        pre_snapshot = await rows.all_inner_texts()
+                except Exception:
+                    pre_snapshot = None
+                if await _search_drama(page, scope, target):
+                    searched = True
+                    searched_at = loop.time()
+                    pre_search_rows = pre_snapshot
+                    page_num, previous_rows = 1, None
+                    deadline = loop.time() + 12
+
+            if not await loading.count() and await rows.count():
+                chosen, err = await _match_drama_row(rows, target, menu_text)
+                if err:
+                    return err
+                if chosen is not None:
+                    await DEFAULT_HUMAN_ENGINE.click_locator(chosen, page=page, timeout=4000)
+                    await human_wait(page, 500)
+                    return ""
+
+                nxt = await _next_component_page(scope) if page_num < 5 else None
+                if nxt is not None:
+                    try:
+                        current = await rows.all_inner_texts()
+                    except Exception:
+                        current = []
+                    # 搜索后若仍展示搜索前旧行（慢请求尚未刷新且无 loading 遮罩），暂不误点下一页；
+                    # 首次加载尚未发现搜索框时，也短暂等待避免抢先翻页。
+                    wait_search_settle = (
+                        searched
+                        and pre_search_rows is not None
+                        and current == pre_search_rows
+                        and (loop.time() - searched_at) < 3.5
+                    )
+                    wait_search_mount = (
+                        not searched
+                        and page_num == 1
+                        and (loop.time() - started_at) < 1.5
+                    )
+                    # 翻页后旧列表可能暂留，内容变化前不要重复点下一页。
+                    if not wait_search_settle and not wait_search_mount and current and current != previous_rows:
+                        previous_rows = current
+                        await DEFAULT_HUMAN_ENGINE.click_locator(nxt, page=page, timeout=3000)
+                        page_num += 1
+                        await human_wait(page, 700)
+                        deadline = loop.time() + 8
+
+        if loop.time() >= deadline:
+            if dialog is None:
+                return f"「{menu_text}」选择弹窗已消失，请重新确认挂载状态"
+            if await loading.count():
+                return f"「{menu_text}」剧目列表加载超时"
+            if await scope.locator('.non-text, .ant-empty-description, .empty-text').filter(visible=True).count():
+                return f"「{menu_text}」列表为空，未找到「{target}」"
+            if await rows.count():
+                return f"未在「{menu_text}」中找到可挂载的同名剧目「{target}」，请核对完整剧名及账号授权"
+            field_count = await scope.locator(_DRAMA_FIELDS).filter(visible=True).count()
+            field_diag = await _summarize_drama_fields(scope)
+            log.warning(
+                "[channels_publish/drama-dialog] frames=%d visible_fields=%d searched=%s page=%d rows=0 fields=[%s]",
+                len(page.frames), field_count, searched, page_num, field_diag,
+            )
+            if searched:
+                return f"「{menu_text}」搜索后未显示剧目列表，请检查弹窗加载状态"
+            return f"已打开「{menu_text}」选择弹窗，但未找到可用的搜索框或剧目列表"
+        await human_wait(page, 350)
+        # Wujie 在弹窗打开后可能重新挂载组件，每轮重新定位，避免始终停留在外层提示。
+        dialog, _ = await _find_visible_component_dialog(page, drama=True)
+
+
+async def _confirm_drama_selection(page, dialog) -> bool:
+    """部分弹窗点剧目即关闭，另一些需要等底部按钮可用后再确认。"""
+    inner = await _drama_content(dialog)
+    scopes = (inner, dialog) if inner is not dialog else (dialog,)
+    for scope in scopes:
+        btn = scope.locator(
+            ':is(.dialog-footer, .weui-desktop-dialog__ft, .ant-modal-footer) button'
+        ).filter(visible=True, has_text=re.compile(r"^\s*(添加|确定|确认)\s*$")).first
+        if await _is_box_visible(btn) and not await _component_disabled(btn):
+            await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=page, timeout=3500)
+            return True
+    return False
 
 
 async def _select_paid_list_in_dialog(page, dialog, link_target: str, menu_text: str) -> str:
@@ -585,15 +893,11 @@ async def _select_paid_list_in_dialog(page, dialog, link_target: str, menu_text:
             names = "、".join(t for t, _ in partial[:5])
             return f"「{target}」匹配到多个{menu_text}（{names}），请填写更精确名称"
 
-        next_btn = dialog.locator('.dialog-footer .weui-desktop-pagination__nav .weui-desktop-btn_mini:last-child, .dialog-footer button:has-text("下一页")').first
-        if page_idx < 4 and await next_btn.count() and await _is_box_visible(next_btn):
-            cls = str(await next_btn.get_attribute("class") or "").lower()
-            dis = await next_btn.get_attribute("disabled")
-            if dis is None and "disabled" not in cls:
-                await DEFAULT_HUMAN_ENGINE.click_locator(next_btn, page=page, timeout=3000)
-                await human_wait(page, 700)
-                continue
-        break
+        next_btn = await _next_component_page(dialog) if page_idx < 4 else None
+        if next_btn is None:
+            break
+        await DEFAULT_HUMAN_ENGINE.click_locator(next_btn, page=page, timeout=3000)
+        await human_wait(page, 700)
 
     return f"未在「{menu_text}」列表中找到「{target}」（仅可选择已上架的付费合集）"
 
@@ -834,26 +1138,24 @@ async def _apply_channels_link(
         return ""
 
     # 组件弹窗类型（视频号剧集 / 小程序短剧 / 小程序 / 付费合集）
-    dialog, _ = await _find_visible_component_dialog(page)
+    drama = kind == "drama"
+    choose_btn = link_item.locator('.post-component-choose-wrap').filter(visible=True).first
+    clicked_choose = False
+    for _ in range(20):
+        dialog, _ = await _find_visible_component_dialog(page, drama=drama)
+        if dialog is not None:
+            break
+        if not clicked_choose and await _is_box_visible(choose_btn):
+            await DEFAULT_HUMAN_ENGINE.click_locator(choose_btn, page=page, timeout=4000)
+            clicked_choose = True
+        await human_wait(page, 400)
     if dialog is None:
-        choose_btn = link_item.locator('.post-component-choose-wrap').first
-        for _ in range(10):
-            if await choose_btn.count() and await _is_box_visible(choose_btn):
-                break
-            await human_wait(page, 300)
-        if not (await choose_btn.count() and await _is_box_visible(choose_btn)):
+        if not clicked_choose:
             return f"已选择「{menu_text}」，但未出现组件选择入口"
-        await DEFAULT_HUMAN_ENGINE.click_locator(choose_btn, page=page, timeout=4000)
-        for _ in range(20):
-            await human_wait(page, 400)
-            dialog, _ = await _find_visible_component_dialog(page)
-            if dialog is not None:
-                break
-    if dialog is None:
         return f"已点击「{menu_text}」选择入口，但未打开关联弹窗"
 
     try:
-        if kind == "drama":
+        if drama:
             sel_err = await _select_drama_in_dialog(page, dialog, target, menu_text)
         elif kind == "paid_list":
             sel_err = await _select_paid_list_in_dialog(page, dialog, target, menu_text)
@@ -864,31 +1166,35 @@ async def _apply_channels_link(
         else:
             sel_err = f"未实现的链接组件类型: {kind}"
         if sel_err:
-            await _close_active_component_dialog(page)
+            await _close_active_component_dialog(page, drama=drama)
             return sel_err
+
+        # 弹窗关闭和链接栏回显可能异步发生，合集名称或旧链接不代表剧集挂载成功。
+        echo_el = choose_btn.locator('.choose-content .name').filter(visible=True).first
+        echo_txt = ""
+        confirmed = False
+        still_open = None
+        for _ in range(16):
+            still_open, _ = await _find_visible_component_dialog(page, drama=drama)
+            if still_open is not None:
+                if drama and not confirmed:
+                    confirmed = await _confirm_drama_selection(page, still_open)
+            elif await _is_box_visible(echo_el):
+                echo_txt = str(await echo_el.inner_text(timeout=1000) or "").strip()
+                if echo_txt and (not drama or _norm_label(echo_txt) == _norm_label(target)):
+                    log.info("[channels_publish] 已挂载视频号「%s」: %s", menu_text, echo_txt)
+                    return ""
+            await human_wait(page, 350)
     except Exception as exc:
-        await _close_active_component_dialog(page)
+        await _close_active_component_dialog(page, drama=drama)
         return f"选择视频号「{menu_text}」异常: {exc!r}"
 
-    # 等待弹窗关闭并校验主表单回显
-    for _ in range(12):
-        still_open, _ = await _find_visible_component_dialog(page)
-        if still_open is None:
-            break
-        await human_wait(page, 350)
-    still_open, _ = await _find_visible_component_dialog(page)
     if still_open is not None:
-        await _close_active_component_dialog(page)
+        await _close_active_component_dialog(page, drama=drama)
         return f"已点击「{menu_text}」目标项，但弹窗未关闭，请检查是否挂载成功"
-
-    echo_el = link_item.locator('.post-component-choose-wrap .choose-content .name').first
-    echo_txt = ""
-    if await echo_el.count() and await _is_box_visible(echo_el):
-        echo_txt = str(await echo_el.inner_text() or "").strip()
-    if not echo_txt:
-        return f"已选择「{menu_text}」，但表单未回显已关联名称，无法确认挂载成功"
-    log.info("[channels_publish] 已挂载视频号「%s」: %s", menu_text, echo_txt)
-    return ""
+    if echo_txt:
+        return f"「{menu_text}」回显剧名「{echo_txt}」与目标「{target}」不一致"
+    return f"已选择「{menu_text}」，但表单未回显已关联名称，无法确认挂载成功"
 
 
 async def _apply_channels_activity(page, activity_name: str, on_stage=None) -> str:
@@ -1889,7 +2195,7 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
     ok, result_url, error = False, "", ""
     submitted = {"clicked": False}
     submit_mode = {"save_as_draft": bool(save_as_draft)}
-    mount_fallback_err = ""
+    draft_fallback_note = ""
     channels_state = {
         "accepted": False,
         "export_id": "",
@@ -2059,13 +2365,13 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             if ch_opts.get("mount_strict", True):
                 if ch_opts.get("fallback_draft_on_mount_fail") and not submit_mode["save_as_draft"]:
                     log.warning(
-                        "[channels_publish] 挂载失败将自动降级为保存草稿: %s", joined_err
+                        "[channels_publish] 挂载失败，将尝试保存草稿: %s", joined_err
                     )
-                    mount_fallback_err = joined_err
+                    draft_fallback_note = f"视频号挂载失败（{joined_err}），未点击发表。"
                     submit_mode["save_as_draft"] = True
                     await _notify_stage(
                         on_stage,
-                        f"挂载失败（{joined_err}），将自动改为保存到平台草稿箱…",
+                        f"挂载失败（{joined_err}），将尝试保存到平台草稿箱…",
                     )
                 else:
                     diag = await _collect_diag(page, "mount-failed")
@@ -2116,7 +2422,10 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             await DEFAULT_HUMAN_ENGINE.click_locator(pub, page=page, timeout=5000)
             await _notify_stage(on_stage, f"已点击「{action_label}」，等待视频号确认…")
         except Exception as e:
-            return False, "", f"write_uncertain:点{action_label}后连接或点击状态异常({e!r})，请先到视频号助手核对，系统不会自动重发"
+            return False, "", (
+                f"write_uncertain:{draft_fallback_note}点{action_label}后连接或点击状态异常({e!r})，"
+                "请先到视频号助手核对，系统不会自动重发"
+            )
 
         # 等成功:监听接口回执、跳到管理/草稿页或出现 toast；同时识别扫码/过脸/滑块验证
         poll_deadline = asyncio.get_running_loop().time() + max(1, int(timeout_seconds))
@@ -2127,7 +2436,11 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
                 ok = True
                 break
             url_l = str(page.url or "").lower()
-            if "postlist" in url_l or "/post/list" in url_l or (eff_draft and "/post/draft" in url_l):
+            at_result = (
+                "/post/draft" in urlparse(url_l).path if eff_draft
+                else "postlist" in url_l or "/post/list" in url_l
+            )
+            if at_result:
                 ok = True
                 break
             if await _any_text_in_frames(page, ok_texts):
@@ -2162,12 +2475,6 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
                 result_url = current if "/post/draft" in current.lower() else DRAFT_URL
             else:
                 result_url = current if ("postlist" in current.lower() or "/post/list" in current.lower()) else MANAGE_URL
-            if mount_fallback_err:
-                ok = False
-                error = (
-                    f"视频号挂载失败（{mount_fallback_err}），已自动降级保存到视频号草稿箱，"
-                    f"请进草稿箱补挂后再手动发表"
-                )
         elif not error:
             diag = await _collect_diag(page, "no-success")
             hint = channels_state["verify_hint"] or "可能要求封面/实名/扫码或过脸验证"
@@ -2187,4 +2494,11 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
             await ctx.close()
         except Exception:
             pass
+    if draft_fallback_note and submitted["clicked"]:
+        # 原任务是发表，回退的页面跳转或提示并不证明这条作品已经落入草稿箱。
+        # 显式标注待核对，避免引擎按通用提交标记补上“发布已提交”。
+        detail = error.removeprefix("write_uncertain:") or (
+            "已尝试保存草稿，请先到视频号助手草稿箱核对，确认存在后再补挂并手动发表。系统不会自动重发"
+        )
+        return False, result_url, f"write_uncertain:{draft_fallback_note}{detail}"
     return ok, result_url, error
