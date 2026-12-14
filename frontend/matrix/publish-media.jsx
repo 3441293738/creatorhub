@@ -6,7 +6,7 @@ import { matrixApi } from "./constants";
 export function fileName(path) { return String(path || "").split(/[\\/]/).pop(); }
 
 export function PublishMedia({ files, cover, onFiles, onCover, mediaType, platform, accountId, ai,
-  videoOnly, disabled, onUploading, onReset, allowCarousel = false }) {
+  videoOnly, disabled, onUploading, onReset, onLocalVideoFile, allowCarousel = false }) {
   const [picker, setPicker] = useState(null);
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState("");
@@ -64,6 +64,7 @@ export function PublishMedia({ files, cover, onFiles, onCover, mediaType, platfo
       if (res.files?.length !== selected.length || res.files.some(f => !f.ref)) throw new Error("上传不完整或格式不受支持，请重选文件");
       choose(res.files.map((f, i) => ({ ...f, media_type: asImage(selected[i]) ? "images" : "video" })),
         isCover ? "cover" : append ? "add" : "use");
+      if (!isCover && type === "video" && selected[0]) onLocalVideoFile?.(selected[0]);
     } catch (e) {
       setError(abort.current.signal.aborted ? "已取消上传" : e.message);
     } finally {

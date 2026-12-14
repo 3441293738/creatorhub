@@ -10,6 +10,7 @@ import {
   matrixApi,
   matrixToast,
 } from "./constants";
+import { VideoCoverFramePicker } from "./video-cover-picker";
 
 export function MatrixBatchPublisher({ ctx }) {
   const [accounts, setAccounts] = useState([]);
@@ -17,7 +18,8 @@ export function MatrixBatchPublisher({ ctx }) {
   const [selectedAccIds, setSelectedAccIds] = useState(() => new Set(window.__chPublishPresetAccounts || []));
   const [mediaType, setMediaType] = useState("video");
   const [uploadedFiles, setUploadedFiles] = useState([]);
-  const [coverFile, setCoverFile] = useState(null);
+  const [localVideoFile, setLocalVideoFile] = useState(null); // Browser File for instant 0ms scrubbing
+  const [coverFile, setCoverFile] = useState(null); // { path, name, ref, url, previewUrl, source, sec }
   const [publishAction, setPublishAction] = useState("publish");
   const [saveAsDraft, setSaveAsDraft] = useState(false);
   const [visibilityOptions, setVisibilityOptions] = useState({});
@@ -90,11 +92,24 @@ export function MatrixBatchPublisher({ ctx }) {
         setScheduledAt("");
         if (!preset.cover_path) clearCover();
         setMediaType(preset.media_type === "images" ? "images" : "video");
+        setLocalVideoFile(null);
         setUploadedFiles(preset.media_paths.map((path, i) => ({ path, name: fileName(path), url: preset.media_urls?.[i] })));
         setReviewed(null);
       }
       if (preset.cover_path) {
-        setCoverFile({ path: preset.cover_path, name: fileName(preset.cover_path), url: preset.cover_preview_url || "" });
+        setCoverFile(prev => {
+          if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
+            try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+          }
+          const previewUrl = preset.cover_preview_url || "";
+          return {
+            path: preset.cover_path,
+            name: fileName(preset.cover_path) || "cover.jpg",
+            url: previewUrl,
+            previewUrl,
+            source: "upload",
+          };
+        });
       }
       if (preset.auto_variants !== undefined) {
         setAutoVariants(Boolean(preset.auto_variants));
@@ -209,10 +224,50 @@ export function MatrixBatchPublisher({ ctx }) {
     setSelectedAccIds(new Set(ids));
   };
 
-  const clearCover = () => setCoverFile(null);
+  const clearCover = useCallback(() => {
+    setCoverFile(prev => {
+      if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+      }
+      return null;
+    });
+    setReviewed(null);
+  }, []);
+
+  const clearFrameCoverOnly = useCallback(() => {
+    setCoverFile(prev => {
+      if (prev?.source !== "video-frame") return prev;
+      if (prev.previewUrl && prev.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+      }
+      return null;
+    });
+  }, []);
+
+  const updateCover = useCallback(next => {
+    setCoverFile(prev => {
+      if (prev?.previewUrl && prev.previewUrl !== next?.previewUrl && prev.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+      }
+      if (!next) return null;
+      const previewUrl = next.previewUrl || next.url || "";
+      return {
+        ...next,
+        url: next.url || previewUrl,
+        previewUrl,
+        source: next.source || "upload",
+      };
+    });
+    setReviewed(null);
+  }, []);
+
   const changeMedia = (files, type) => {
     setMediaType(type);
     setUploadedFiles(files);
+    setLocalVideoFile(null);
+    if (type !== "video" || !files.length || files[0]?.path !== uploadedFiles[0]?.path) {
+      clearFrameCoverOnly();
+    }
     setReviewed(null);
     const first = files[0];
     const oneSource = first && files.every(f => f.kind === first.kind && f.id === first.id);
@@ -221,6 +276,58 @@ export function MatrixBatchPublisher({ ctx }) {
       source_content_id: oneSource && first.kind === "monitor" ? Number(first.id) : null,
     });
   };
+
+  const applyExtractedFrameFile = useCallback(async (file, meta) => {
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("files", file);
+      const res = await matrixApi("/api/publish/upload", { method: "POST", body: fd });
+      const saved = Array.isArray(res.files) ? res.files[0] : null;
+      if (!saved?.path) throw new Error("封面帧保存返回为空");
+      setCoverFile(prev => {
+        if (prev?.previewUrl && prev.previewUrl !== meta.previewUrl && prev.previewUrl.startsWith("blob:")) {
+          try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+        }
+        return {
+          path: saved.path,
+          name: meta.name || saved.name || file.name,
+          ref: saved.ref || "",
+          url: saved.url || meta.previewUrl,
+          previewUrl: meta.previewUrl || saved.url || "",
+          source: "video-frame",
+          sec: meta.sec,
+        };
+      });
+      setReviewed(null);
+    } catch (err) {
+      if (meta?.previewUrl && meta.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(meta.previewUrl); } catch (_) {}
+      }
+      throw err;
+    } finally {
+      setUploading(false);
+    }
+  }, []);
+
+  const applyServerExtractedFrame = useCallback(async (saved) => {
+    setCoverFile(prev => {
+      if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
+      }
+      const previewUrl = saved.previewUrl || saved.url || "";
+      return {
+        path: saved.path,
+        name: saved.name || "cover.jpg",
+        ref: saved.ref || "",
+        url: saved.url || previewUrl,
+        previewUrl,
+        source: "video-frame",
+        sec: saved.sec,
+      };
+    });
+    setReviewed(null);
+  }, []);
 
   useEffect(() => {
     const receive = event => {
@@ -346,6 +453,7 @@ export function MatrixBatchPublisher({ ctx }) {
       setOverrides({});
       setScheduledAt("");
       setUploadedFiles([]);
+      setLocalVideoFile(null);
       clearCover();
       setSourceMeta({ source_platform: "", source_content_id: null });
       if (typeof window.refreshPublish === "function") window.refreshPublish();
@@ -441,10 +549,10 @@ export function MatrixBatchPublisher({ ctx }) {
               <SelectBox
                 full
                 value={mediaType}
-                  disabled={locked}
-                  onChange={val => {
-                    if (val !== mediaType && (!uploadedFiles.length || window.confirm("切换素材类型将清空当前选择，原文件会保留。"))) changeMedia([], val);
-                  }}
+                disabled={locked}
+                onChange={val => {
+                  if (val !== mediaType && (!uploadedFiles.length || window.confirm("切换素材类型将清空当前选择，原文件会保留。"))) changeMedia([], val);
+                }}
                 ariaLabel="素材载体类型"
                 options={videoOnlyPlatform ? [
                   { value: "video", label: `视频（${pfName} 仅支持视频）`, icon: "film" },
@@ -459,10 +567,22 @@ export function MatrixBatchPublisher({ ctx }) {
             </div>
           </div>
 
-          <PublishMedia files={uploadedFiles} cover={coverFile} onFiles={changeMedia} onCover={setCoverFile}
+          <PublishMedia files={uploadedFiles} cover={coverFile} onFiles={changeMedia} onCover={updateCover}
             mediaType={mediaType} platform={ctx.globalMode ? "" : ctx.platform} videoOnly={videoOnlyPlatform}
             allowCarousel={ctx.globalMode ? selectedPlatforms.length === 1 && selectedPlatforms[0] === "instagram" : ctx.platform === "instagram"}
-            disabled={locked} onUploading={setUploading} />
+            disabled={locked} onUploading={setUploading} onLocalVideoFile={setLocalVideoFile} />
+
+          {mediaType === "video" && (localVideoFile || uploadedFiles[0]?.path) && (
+            <VideoCoverFramePicker
+              videoFile={localVideoFile}
+              videoPath={uploadedFiles[0]?.path || ""}
+              videoName={uploadedFiles[0]?.name || localVideoFile?.name || ""}
+              coverState={coverFile}
+              onApplyFrameFile={applyExtractedFrameFile}
+              onApplyServerFrame={applyServerExtractedFrame}
+              onClearCover={clearCover}
+            />
+          )}
 
           <PublishFields step={batch} onEdit={changeFields} disabled={locked} idPrefix="mx-pub" />
           <PublishDelivery step={batch} onEdit={changeFields} disabled={locked} idPrefix="mx-pub" />
