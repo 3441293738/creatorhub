@@ -724,6 +724,7 @@ export function MediaHubGallery({ ctx }) {
     const preset = {
       media_type: detail?.media_type === "images" ? "images" : "video",
       media_paths: detail?.local_file_paths || [],
+      media_urls: (detail?.local_medias || []).map(f => f.url),
       title: pubTitle,
       desc: pubDesc,
       topics: pubTopics,
@@ -1191,6 +1192,7 @@ export function MediaHubGallery({ ctx }) {
 
       {/* Filter & View Bar */}
       <div className="mx-acc-toolbar">
+        <button type="button" className="ghost sm" onClick={() => window.openMediaLibrary()}><Icon name="library" />历史素材库</button>
         <label className="mx-search-box">
           <Icon name="search" />
           <input

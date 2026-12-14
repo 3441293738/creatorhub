@@ -48,8 +48,15 @@ def history_context(rows, *, more: bool, secrets=()) -> dict:
     for row in reversed(rows):
         question = redact(row.prompt, secrets)
         answer = redact(row.answer, secrets) if row.status == "completed" else ""
+        try:
+            att_rows = json.loads(getattr(row, "attachments_json", "[]") or "[]")
+            att_paths = [str(item.get("path") or "") for item in att_rows if isinstance(item, dict) and item.get("path")]
+        except Exception:
+            att_paths = []
         record = {"run_id": row.id, "question": question[:2000], "answer": answer[:6000],
                   "status": row.status, "error": redact(row.error, secrets)[:500]}
+        if att_paths:
+            record["attachments"] = att_paths[:9]
         cost = len(json.dumps(record, ensure_ascii=False))
         if size + cost > HISTORY_CHARS:
             truncated = True

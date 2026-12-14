@@ -240,22 +240,37 @@ document.addEventListener("pointerdown", _tipHide, true);
 document.addEventListener("click", _tipHide);
 document.addEventListener("keydown", e => { if (e.key === "Escape") _tipHide(); });
 
-// ─── 自定义日期时间选择器:渐进增强 <input type=datetime-local> ───
+// ─── 自定义日期与日期时间选择器:渐进增强 <input type=datetime-local> 与 <input type=date> ───
 const _pad2 = n => String(n).padStart(2, "0");
 let _openDateClose = null;
-function _dtFmt(d) { return `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}T${_pad2(d.getHours())}:${_pad2(d.getMinutes())}`; }
-function _dtDisp(d) { return `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())} ${_pad2(d.getHours())}:${_pad2(d.getMinutes())}`; }
-function _dtParse(v) { const m = (v || "").match(/(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/); return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null; }
+function _dtFmt(d, dateOnly = false) {
+  const head = `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}`;
+  return dateOnly ? head : `${head}T${_pad2(d.getHours())}:${_pad2(d.getMinutes())}`;
+}
+function _dtDisp(d, dateOnly = false) {
+  const head = `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}`;
+  return dateOnly ? head : `${head} ${_pad2(d.getHours())}:${_pad2(d.getMinutes())}`;
+}
+function _dtParse(v, dateOnly = false) {
+  if (dateOnly) {
+    const m = (v || "").match(/(\d{4})-(\d{2})-(\d{2})/);
+    return m ? new Date(+m[1], +m[2] - 1, +m[3], 0, 0) : null;
+  }
+  const m = (v || "").match(/(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null;
+}
 function enhanceDateTime(inp) {
-  if (inp.dataset.dt || inp.closest(".agent-workspace,.wb-react-island")) return; inp.dataset.dt = "1";
+  if (inp.dataset.dt || inp.closest(".agent-workspace,.wb-react-island")) return;
+  const dateOnly = inp.type === "date";
+  inp.dataset.dt = "1";
   const wrap = document.createElement("div");
-  wrap.className = "dt" + (inp.className ? " " + inp.className : "");
+  wrap.className = "dt" + (dateOnly ? " dt-date-only" : "") + (inp.className ? " " + inp.className : "");
   const st = inp.getAttribute("style"); if (st) wrap.setAttribute("style", st);
   inp.parentNode.insertBefore(wrap, inp); wrap.appendChild(inp);
   inp.className = "dt-native"; inp.removeAttribute("style");
   inp.tabIndex = -1; inp.setAttribute("aria-hidden", "true");
   const labelEl = inp.id ? document.querySelector(`label[for="${inp.id}"]`) : null;
-  const ph = inp.getAttribute("aria-label") || (labelEl || {}).textContent || "选择日期时间";
+  const ph = inp.getAttribute("placeholder") || inp.getAttribute("aria-label") || (labelEl || {}).textContent || (dateOnly ? "选择日期" : "选择日期时间");
   const trg = document.createElement("button");
   trg.type = "button"; trg.className = "dt-trg";
   trg.innerHTML = `<span class="dt-lbl"></span>` +
@@ -268,7 +283,7 @@ function enhanceDateTime(inp) {
   } else trg.setAttribute("aria-label", ph.trim());
   wrap.appendChild(trg);
   let panel = null, anchor = null;
-  function sync() { const d = _dtParse(inp.value); trg.querySelector(".dt-lbl").textContent = d ? _dtDisp(d) : ph; trg.classList.toggle("ph", !d); trg.disabled = !!inp.disabled; }
+  function sync() { const d = _dtParse(inp.value, dateOnly); trg.querySelector(".dt-lbl").textContent = d ? _dtDisp(d, dateOnly) : ph; trg.classList.toggle("ph", !d); trg.disabled = !!inp.disabled; }
   function close() { if (panel) { panel.remove(); panel = null; } if (_openDateClose === close) _openDateClose = null; wrap.classList.remove("open"); trg.setAttribute("aria-expanded", "false"); trg.removeAttribute("aria-controls"); window.removeEventListener("scroll", onScroll, true); window.removeEventListener("resize", close); document.removeEventListener("mousedown", onDoc, true); }
   function onDoc(e) { if (!wrap.contains(e.target) && (!panel || !panel.contains(e.target))) close(); }
   function onScroll(e) {
@@ -295,15 +310,16 @@ function enhanceDateTime(inp) {
     if (inp.disabled) return;
     if (_openSelectClose) _openSelectClose();
     if (_openDateClose && _openDateClose !== close) _openDateClose();
-    const init = _dtParse(inp.value) || new Date();
+    const init = _dtParse(inp.value, dateOnly) || new Date();
     let view = new Date(init.getFullYear(), init.getMonth(), 1);
-    let chosen = _dtParse(inp.value);
+    let chosen = _dtParse(inp.value, dateOnly);
     let h = init.getHours(), mi = init.getMinutes();
     panel = document.createElement("div"); panel.className = "dt-panel";
     panel.id = `dt-panel-${inp.id || Math.random().toString(36).slice(2)}`;
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-label", ph.trim());
-    const getH = () => { const v = parseInt(panel.querySelector(".dt-h").value, 10); return isNaN(v) ? 0 : Math.max(0, Math.min(23, v)); };
-    const getM = () => { const v = parseInt(panel.querySelector(".dt-m").value, 10); return isNaN(v) ? 0 : Math.max(0, Math.min(59, v)); };
+    const getH = () => { const el = panel.querySelector(".dt-h"); const v = el ? parseInt(el.value, 10) : 0; return isNaN(v) ? 0 : Math.max(0, Math.min(23, v)); };
+    const getM = () => { const el = panel.querySelector(".dt-m"); const v = el ? parseInt(el.value, 10) : 0; return isNaN(v) ? 0 : Math.max(0, Math.min(59, v)); };
+    function commit(d) { inp.value = d ? _dtFmt(d, dateOnly) : ""; inp.dispatchEvent(new Event("change", { bubbles: true })); sync(); close(); trg.focus({ preventScroll: true }); }
     function render() {
       const y = view.getFullYear(), m = view.getMonth();
       const lead = (new Date(y, m, 1).getDay() + 6) % 7;   // 周一为首列
@@ -323,16 +339,21 @@ function enhanceDateTime(inp) {
         `<button type="button" class="dt-nav" data-nav="1" aria-label="下个月">${ic("i-next")}</button></div>` +
         `<div class="dt-wk"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>` +
         `<div class="dt-grid">${cells}</div>` +
-        `<div class="dt-time"><span>时间</span><input type="number" class="dt-h" min="0" max="23" value="${_pad2(h)}" aria-label="小时"><b>:</b><input type="number" class="dt-m" min="0" max="59" value="${_pad2(mi)}" aria-label="分钟"></div>` +
-        `<div class="dt-foot"><button type="button" class="ghost sm" data-act="clear">清除</button><button type="button" class="ghost sm" data-act="now">现在</button><button type="button" class="sm" data-act="ok">确定</button></div>`;
-      panel.querySelectorAll(".dt-nav").forEach(b => b.onclick = () => { h = getH(); mi = getM(); view.setMonth(view.getMonth() + (+b.dataset.nav)); render(); });
-      panel.querySelectorAll(".dt-day[data-d]").forEach(c => c.onclick = () => { h = getH(); mi = getM(); chosen = new Date(view.getFullYear(), view.getMonth(), +c.dataset.d, h, mi); render(); });
+        (dateOnly ? "" : `<div class="dt-time"><span>时间</span><input type="number" class="dt-h" min="0" max="23" value="${_pad2(h)}" aria-label="小时"><b>:</b><input type="number" class="dt-m" min="0" max="59" value="${_pad2(mi)}" aria-label="分钟"></div>`) +
+        `<div class="dt-foot"><button type="button" class="ghost sm" data-act="clear">清除</button><button type="button" class="ghost sm" data-act="now">${dateOnly ? "今天" : "现在"}</button>${dateOnly ? "" : `<button type="button" class="sm" data-act="ok">确定</button>`}</div>`;
+      panel.querySelectorAll(".dt-nav").forEach(b => b.onclick = () => { if (!dateOnly) { h = getH(); mi = getM(); } view.setMonth(view.getMonth() + (+b.dataset.nav)); render(); });
+      panel.querySelectorAll(".dt-day[data-d]").forEach(c => c.onclick = () => {
+        if (dateOnly) {
+          commit(new Date(view.getFullYear(), view.getMonth(), +c.dataset.d, 0, 0));
+        } else {
+          h = getH(); mi = getM(); chosen = new Date(view.getFullYear(), view.getMonth(), +c.dataset.d, h, mi); render();
+        }
+      });
       if (panel.isConnected) requestAnimationFrame(() => {
         const day = panel && (panel.querySelector(".dt-day.sel") || panel.querySelector(".dt-day[data-d]"));
         if (day) focusPopupItem(day, panel);
       });
     }
-    function commit(d) { inp.value = d ? _dtFmt(d) : ""; inp.dispatchEvent(new Event("change", { bubbles: true })); sync(); close(); trg.focus({ preventScroll: true }); }
     render();
     panel.addEventListener("click", e => {
       const a = e.target.closest("[data-act]"); if (!a) return;
@@ -376,10 +397,11 @@ function enhanceDateTime(inp) {
 }
 function enhanceAllDateTime(root) {
   const scope = root || document;
-  if (scope.matches && scope.matches("input[type=datetime-local]:not([data-dt])")) enhanceDateTime(scope);
-  if (scope.querySelectorAll) scope.querySelectorAll("input[type=datetime-local]:not([data-dt])").forEach(enhanceDateTime);
+  const sel = "input[type=datetime-local]:not([data-dt]),input[type=date]:not([data-dt])";
+  if (scope.matches && scope.matches(sel)) enhanceDateTime(scope);
+  if (scope.querySelectorAll) scope.querySelectorAll(sel).forEach(enhanceDateTime);
 }
-function dtSyncAll() { document.querySelectorAll("input[type=datetime-local][data-dt]").forEach(i => i._dtSync && i._dtSync()); }
+function dtSyncAll() { document.querySelectorAll("input[data-dt]").forEach(i => i._dtSync && i._dtSync()); }
 
 // ─── 总览迷你图表(近 7 天采集,纯 SVG 分组柱状)───
 async function refreshOverviewChart() {

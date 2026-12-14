@@ -30,11 +30,9 @@ const usageFor = run => run.usage || {
 
 function Reasoning({ run }) {
   const records = run.reasoning || [], visible = records.some(item => item.text);
-  if (!records.length) return <p className="agent-reasoning-empty">{pending(run)
-    ? "流式连接中，等待上游返回推理内容或答复"
-    : "上游未返回可展示的推理内容；可检查模型能力与高级推理设置。"}</p>;
+  if (!records.length) return null;
   return <details className="agent-reasoning" open={pending(run)}><summary><span>思考 / 推理内容</span><small>{visible ? pending(run) ? "正在接收" : "上游返回" : "仅受保护内容"}</small></summary>
-    <p className="field-help">仅展示模型接口返回的摘要或推理文本，不等同于完整内部思考；与下方工具执行记录分别显示。</p>
+    <p className="field-help">仅展示模型接口返回的摘要或推理文本，不等同于完整内部思考；与执行记录分别显示。</p>
     <div className="agent-reasoning-body">{records.map((item, index) => <section key={index}>
       <h4>第 {item.round} 次模型调用 · {item.kind === "summary" ? "推理摘要" : "上游推理文本"}</h4>
       {item.text ? <p>{item.text}</p> : <p>此轮仅返回受保护内容，没有可展示的文本。</p>}
@@ -60,11 +58,47 @@ function TokenUsage({ run }) {
   </div>;
 }
 
+function TurnFooter({ run, busy, platformText, onRetry }) {
+  const [drawer, setDrawer] = useState("");
+  const usage = usageFor(run);
+  const evidenceCount = run.evidence?.length || 0;
+  const hasEvidence = !!(evidenceCount || run.steps?.length || run.model_calls?.length);
+  const secs = ((run.duration_ms || 0) / 1000).toFixed(1);
+  const tokenLabel = usage.total_tokens != null
+    ? `${number(usage.total_tokens)} tokens · ${secs}s`
+    : pending(run) ? "统计中…" : `用量 · ${secs}s`;
+  const toggle = key => setDrawer(prev => prev === key ? "" : key);
+  const showRetry = ["failed", "canceled", "interrupted"].includes(run.status);
+
+  return <div className="agent-turn-footer">
+    <div className="agent-msg-footer">
+      <div className="agent-msg-footer-actions">
+        {run.answer && <CopyText text={run.answer} label="复制" />}
+        {showRetry && <button type="button" className="ghost agent-meta-pill" disabled={busy} onClick={() => onRetry(run.prompt)}><Icon name="edit" /><span>编辑重试</span></button>}
+        {!pending(run) && <button type="button" className="ghost agent-meta-pill" aria-expanded={drawer === "usage"} onClick={() => toggle("usage")}>
+          <span>{tokenLabel}</span><Icon name="chevron" className="agent-meta-chev" />
+        </button>}
+        {hasEvidence && <button type="button" className="ghost agent-meta-pill" aria-expanded={drawer === "evidence"} onClick={() => toggle("evidence")}>
+          <span>执行证据 ({evidenceCount || run.steps?.length || 0})</span><Icon name="chevron" className="agent-meta-chev" />
+        </button>}
+      </div>
+      <span className="agent-msg-scope">{platformText[run.platform] || "全平台"}{run.account_id ? ` · #${run.account_id}` : ""}{run.channel_name ? ` · ${run.channel_name}` : ""}</span>
+    </div>
+    {drawer === "usage" && <TokenUsage run={run} />}
+    {drawer === "evidence" && <div className="agent-evidence-drawer">
+      <p className="field-help">证据编号仅对应本轮消息。输入包含系统说明、上下文与工具结果；输出包含上游计入的推理 token。</p>
+      {!!run.model_calls?.length && <ul className="agent-call-usage">{run.model_calls.map(call => <li key={call.round}>模型调用 {call.round} · 输入 {number(call.usage?.input_tokens)} / 输出 {number(call.usage?.output_tokens)} / 合计 {number(call.usage?.total_tokens)} token · {call.status === "completed" ? "已返回" : call.status === "running" ? "等待返回" : "未完成"}</li>)}</ul>}
+      {!!run.steps?.length && <ol>{run.steps.map((step, n) => <li key={n}>{step.tool} · {step.status}{step.evidence_id && ` · ${step.evidence_id}`}{step.error && ` · ${step.error}`}</li>)}</ol>}
+      {(run.evidence || []).map(item => <details key={item.id}><summary>{item.id} · {item.tool}</summary><pre>{JSON.stringify(item.data, null, 2)}</pre></details>)}
+    </div>}
+  </div>;
+}
+
 export function ConversationUsage({ turns }) {
   if (!turns.length) return null;
   const usages = turns.map(usageFor), totals = usages.filter(item => item.total_tokens != null);
-  return <p className="agent-conversation-usage">当前显示 {turns.length} 轮 · 已知消耗合计 {totals.length ? number(totals.reduce((sum, item) => sum + item.total_tokens, 0)) : "—"} token
-    {usages.some(item => item.status !== "reported") ? "（含用量缺失 / 不完整记录）" : "（含工具往返的模型调用）"}</p>;
+  return <p className="agent-conversation-usage">{turns.length} 轮对话 · 累计消耗 {totals.length ? number(totals.reduce((sum, item) => sum + item.total_tokens, 0)) : "—"} tokens
+    {usages.some(item => item.status !== "reported") ? "（含部分缺失记录）" : ""}</p>;
 }
 
 // A deliberately small Markdown subset. Every upstream byte stays React text:
@@ -97,7 +131,19 @@ export const MessageBody = memo(function MessageBody({ text }) {
 export function ChatMessages({ turns, busy, statusText, platformText, onRetry, renderWorkflow }) {
   return <div className="agent-transcript" role="log" aria-label="对话消息" aria-live="polite" aria-relevant="additions text">
     {turns.map((run, index) => <section className="agent-result agent-turn" key={run.id} data-run-id={run.id} data-status={run.status} aria-label={`第 ${index + 1} 轮对话`}>
-      <div className="agent-user-message"><span>你</span><p className="agent-result-question">{run.prompt}</p></div>
+      <div className="agent-user-message"><span>你</span>
+        {!!run.attachments?.length && <div className="agent-msg-attachments" aria-label="附带的本地素材">
+          {run.attachments.map(item => item.kind === "video" || !item.preview_url
+            ? <div key={item.index} className="agent-msg-thumb agent-msg-video" title={`${item.path}${item.source === "prompt_path" ? " · 路径自动识别" : ""}`}>
+                <Icon name="film" /><span>{item.name}</span>
+              </div>
+            : <a key={item.index} className="agent-msg-thumb" href={item.preview_url} target="_blank" rel="noopener noreferrer"
+                title={`${item.name}${item.width && item.height ? ` (${item.width}×${item.height})` : ""}${item.source === "prompt_path" ? " · 路径自动识别" : ""}`}>
+                <img src={item.preview_url} alt={item.name || "本地图片"} loading="lazy" />
+                <span>{item.name}</span>
+              </a>)}
+        </div>}
+        <p className="agent-result-question">{run.prompt}</p></div>
       <div className="agent-assistant-message">
         <div className="agent-message-top">
           <div className="agent-message-heading"><span className="agent-message-avatar"><Icon name="sparkles" /></span><strong>AI 助手</strong><span className="agent-model-chip">{run.model_name}</span></div>
@@ -108,17 +154,8 @@ export function ChatMessages({ turns, busy, statusText, platformText, onRetry, r
         <Reasoning run={run} />
         {run.answer && <MessageBody text={run.answer} />}
         {!run.answer && run.partial_answer && <div className="agent-stream-preview"><p className="agent-partial-label">{pending(run) ? "生成中 · 内容尚未完成" : "已接收的部分内容 · 本次未完成"}</p><MessageBody text={run.partial_answer} /></div>}
-        {(run.workflows || []).map(workflow => <details className="agent-chat-plan" open key={workflow.id}><summary>工作流卡片 · {statusText[workflow.status] || workflow.status}</summary>{renderWorkflow(workflow, run.id)}</details>)}
-        <div className="agent-message-meta">本次范围：{platformText[run.platform] || "全平台"}{run.account_id ? ` · 账号 #${run.account_id}` : ""}{run.channel_name ? ` · ${run.channel_name}` : ""}</div>
-        <TokenUsage run={run} />
-        <details className="agent-details agent-message-evidence"><summary>执行记录与证据（{run.evidence?.length || 0}）</summary>
-          <p className="field-help">证据编号仅对应本轮消息。输入包含系统说明、上下文与工具结果；输出包含上游计入的推理 token，不按回复字数估算。</p>
-          {!!run.model_calls?.length && <ul className="agent-call-usage">{run.model_calls.map(call => <li key={call.round}>模型调用 {call.round} · 输入 {number(call.usage?.input_tokens)} / 输出 {number(call.usage?.output_tokens)} / 合计 {number(call.usage?.total_tokens)} token · {call.status === "completed" ? "已返回" : call.status === "running" ? "等待返回" : "未完成"}</li>)}</ul>}
-          <ol>{(run.steps || []).map((step, n) => <li key={n}>{step.tool} · {step.status}{step.evidence_id && ` · ${step.evidence_id}`}{step.error && ` · ${step.error}`}</li>)}</ol>
-          {(run.evidence || []).map(item => <details key={item.id}><summary>{item.id} · {item.tool}</summary><pre>{JSON.stringify(item.data, null, 2)}</pre></details>)}
-        </details>
-        <div className="agent-message-actions">{run.answer && <CopyText text={run.answer} />}
-          {["failed", "canceled", "interrupted"].includes(run.status) && <button type="button" className="ghost" disabled={busy} onClick={() => onRetry(run.prompt)}><Icon name="edit" />编辑后重试</button>}</div>
+        {(run.workflows || []).map(workflow => <details className="agent-chat-plan" open key={workflow.id}><summary>工作流确认卡 · {statusText[workflow.status] || workflow.status}</summary>{renderWorkflow(workflow, run)}</details>)}
+        <TurnFooter run={run} busy={busy} platformText={platformText} onRetry={onRetry} />
       </div>
     </section>)}
   </div>;

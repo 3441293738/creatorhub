@@ -23,6 +23,7 @@ from app.engine.monitor_helpers import (
 )
 from app.models import ContentRecord, DouyinAccount, PublishTask
 from app.notifier import broadcast_notification
+from app.services.task_rules import has_publish_session
 from app.services.login_sessions import (
     close_open_browser_for_account,
     has_active_open_browser,
@@ -515,7 +516,7 @@ class PublishJobMixin:
                 t.error = "账号角色设为「仅采集号 (crawler)」，已拦截作品发布"
                 s.add(t); s.commit()
                 return {"ok": False, "error": "role_forbidden_crawler"}
-            if acc.status == "invalid":
+            if acc.status != "active" or not has_publish_session(acc):
                 self._defer_row(t, "账号登录态已失效，等待重新登录", fallback_seconds=900)
                 s.add(t); s.commit()
                 return {"ok": False, "error": "account_invalid"}
@@ -917,6 +918,7 @@ class PublishJobMixin:
                             "twitter",
                             sync_ident,
                             sync_state,
+                            expected_revision=acc_sync.login_revision,
                             expected_creator_state=sync_creator_state,
                             scope="read",
                             sync_cookie_str=True,

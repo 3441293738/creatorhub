@@ -24,6 +24,7 @@
     <div class="card-head">
       <span class="card-ic"><svg><use href="#i-film"/></svg></span>
       <h2 id="content-title">作品记录</h2>
+      <button type="button" class="ghost sm" onclick="openMediaLibrary('monitor')"><svg><use href="#i-library"/></svg>监控素材</button>
       <div class="right wb-inline-toggle" role="group" aria-label="作品展示模式">
         <button type="button" class="ghost sm" id="content-view-cards" onclick="setContentViewMode('cards')"><svg><use href="#i-image"/></svg>封面画廊</button>
         <button type="button" class="ghost sm" id="content-view-table" onclick="setContentViewMode('table')"><svg><use href="#i-list"/></svg>紧凑表格</button>
@@ -77,6 +78,7 @@
         <span id="content-selbar" style="display:none;align-items:center;gap:8px">
           <span class="mut" id="content-selcount">已选 0</span>
           <button class="ghost sm" onclick="contentSelClear()">取消</button>
+          <button class="ghost sm" type="button" id="content-reuse" onclick="openMediaLibrary('monitor', [...selContent])" hidden><svg><use href="#i-library"/></svg>复用所选</button>
           <button class="ghost sm" type="button" onclick="batchExtractFromModule('monitor', selContent)"><svg><use href="#i-captions"/></svg>批量提文案</button>
           <button class="sm" id="content-batch-dl-btn" onclick="contentBatchDownload()"><svg><use href="#i-download"/></svg>批量下载</button>
           <button class="sm danger" onclick="contentBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button>

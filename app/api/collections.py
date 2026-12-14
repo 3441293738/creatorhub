@@ -8,12 +8,12 @@ import json
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field as PydanticField
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, update
 from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.db import get_session
-from app.models import DouyinAccount, KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
+from app.models import KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
 from app.operations import record_account_operation
 from app.progress_hub import progress_hub
 from app.services import collections as collections_service
@@ -22,39 +22,10 @@ from app.services import login_sessions as login_sessions_service
 from app.services import metadata as metadata_service
 from app.services import share_downloads as share_downloads_service
 from app.services import thumb_cache
+from app.services.task_rules import resolve_collection_account_id
 from app.submissions import submit_once
 
 router = APIRouter()
-
-
-def _collection_requires_account(platform: str, source_type: str = "keyword") -> bool:
-    """视频号关键词采集走本机微信通道，无需网页创作者助手登录态。"""
-    return platform != "shipinhao"
-
-
-def _resolve_collection_account_id(
-    session, *, platform: str, source_type: str = "keyword", requested_id: int | None
-) -> int:
-    acc_id = int(requested_id or 0)
-    account = session.get(DouyinAccount, acc_id) if acc_id else None
-    if (
-        account is not None
-        and str(account.account_role or "hybrid").strip().lower() == "publish"
-    ):
-        raise HTTPException(
-            400,
-            "该账号角色设为「发布主号 (publish)」，已物理禁止执行外部关键词采集以免连坐主号；请改用「仅采集号 (crawler)」或「混合号 (hybrid)」",
-        )
-    if _collection_requires_account(platform, source_type):
-        if (not account or account.platform != platform
-                or account.status != "active" or not account.storage_state):
-            raise HTTPException(400, "所选账号不存在、登录态失效或与平台不匹配")
-        return account.id
-    if account is not None and account.platform != platform:
-        raise HTTPException(400, "所选账号与当前采集平台不匹配")
-    if account is not None and account.status == "active" and account.storage_state:
-        return account.id
-    return 0
 
 
 @router.post("/api/collections")
@@ -62,7 +33,7 @@ async def create_keyword_collection(body: collections_service.KeywordCollectionI
     with get_session() as session:
         def create():
             platform, keywords, quality, download_dir, options = collections_service._validated_collection_input(body)
-            account_id = _resolve_collection_account_id(
+            account_id = resolve_collection_account_id(
                 session,
                 platform=platform,
                 source_type=options["source_type"],
@@ -90,6 +61,15 @@ async def create_keyword_collection(body: collections_service.KeywordCollectionI
     return payload
 
 
+def _reset_comment_progress(session, job_id: int) -> None:
+    # 仅清除本轮采集断点。保留历史评论，由写入端按评论 ID 去重。
+    session.execute(
+        update(KeywordCollectionContent)
+        .where(KeywordCollectionContent.job_id == job_id, KeywordCollectionContent.comments_complete.is_(True))
+        .values(comments_complete=False)
+    )
+
+
 @router.put("/api/collections/{job_id}")
 async def update_keyword_collection(job_id: int, body: collections_service.KeywordCollectionIn):
     """修改已结束任务的配置；历史作品/评论保留，续跑时按任务去重。"""
@@ -104,13 +84,16 @@ async def update_keyword_collection(job_id: int, body: collections_service.Keywo
             raise HTTPException(400, "采集任务创建后不能变更平台")
         if job.status in {"pending", "running"}:
             raise HTTPException(409, "等待或执行中的任务请先取消，再编辑配置")
-        account_id = _resolve_collection_account_id(
+        account_id = resolve_collection_account_id(
             session,
             platform=platform,
             source_type=options["source_type"],
             requested_id=body.account_id,
         )
 
+        if (job.max_comments_per_content != body.max_comments_per_content
+                or job.include_replies != body.include_replies):
+            _reset_comment_progress(session, job_id)
         job.account_id = account_id
         job.keywords = json.dumps(keywords, ensure_ascii=False)
         job.max_contents_per_keyword = body.max_contents_per_keyword
@@ -168,7 +151,11 @@ async def list_keyword_collection_contents(job_id: int, keyword: str = "",
             raise HTTPException(404, "采集任务不存在")
         filters = [KeywordCollectionContent.job_id == job_id]
         if keyword:
-            filters.append(KeywordCollectionContent.keyword == keyword)
+            filters.append(or_(
+                KeywordCollectionContent.keyword == keyword,
+                KeywordCollectionContent.matched_keywords.contains(
+                    json.dumps(keyword, ensure_ascii=False), autoescape=True),
+            ))
         if download_status:
             filters.append(KeywordCollectionContent.download_status == download_status)
         terms = contents_service._content_search_terms(q)
@@ -180,6 +167,7 @@ async def list_keyword_collection_contents(job_id: int, keyword: str = "",
                 clauses.append(func.lower(KeywordCollectionContent.aweme_id).contains(lowered, autoescape=True))
                 clauses.append(func.lower(KeywordCollectionContent.author_name).contains(lowered, autoescape=True))
                 clauses.append(func.lower(KeywordCollectionContent.keyword).contains(lowered, autoescape=True))
+                clauses.append(func.lower(KeywordCollectionContent.matched_keywords).contains(lowered, autoescape=True))
             filters.append(or_(*clauses))
         count_stmt = select(func.count(KeywordCollectionContent.id)).where(*filters)
         total = int(session.exec(count_stmt).one() or 0)
@@ -411,7 +399,7 @@ async def list_keyword_collection_comments(job_id: int, content_id: int | None =
                     "id": content_row.id,
                     "aweme_id": content_row.aweme_id,
                     "platform": content_row.platform,
-                    "keyword": content_row.keyword or "",
+                    "keyword": "、".join(content_row.source_keywords),
                     "desc": content_row.desc or "",
                     "author_name": content_row.author_name or "",
                     "like_count": content_row.like_count,
@@ -490,8 +478,13 @@ async def cancel_keyword_collection(job_id: int):
     return payload
 
 
+class CollectionRetryIn(BaseModel):
+    original_account_id: int
+    account_id: int = PydanticField(ge=0)
+
+
 @router.post("/api/collections/{job_id}/retry")
-async def retry_keyword_collection(job_id: int):
+async def retry_keyword_collection(job_id: int, body: CollectionRetryIn | None = None):
     with get_session() as session:
         job = session.get(KeywordCollectionJob, job_id)
         if not job:
@@ -500,19 +493,14 @@ async def retry_keyword_collection(job_id: int):
             raise HTTPException(400, "历史非关键词采集任务已下线，无法续跑；请新建关键词采集任务或前往「主页作品监控」")
         if job.status in {"pending", "running"}:
             raise HTTPException(409, "任务仍在等待或执行中")
-        account_id = int(job.account_id or 0)
-        if _collection_requires_account(job.platform, job.source_type or "keyword") or account_id:
-            acc = session.get(DouyinAccount, account_id) if account_id else None
-            if (
-                not acc
-                or acc.platform != job.platform
-                or acc.status != "active"
-                or (_collection_requires_account(job.platform, job.source_type or "keyword") and not acc.storage_state)
-            ):
-                raise HTTPException(400, "绑定账号不存在或登录态已失效，无法继续采集；请先重新登录或在「编辑」中更换有效账号")
+        original_id = int(job.account_id or 0)
+        if body and (job.status not in {"failed", "partial"} or body.original_account_id != original_id):
+            raise HTTPException(409, "任务或绑定账号已变化，请刷新队列后重试")
+        account_id = resolve_collection_account_id(
+            session, platform=job.platform, requested_id=body.account_id if body else original_id)
 
     browser_synced = False
-    if account_id and await login_sessions_service.has_active_open_browser(account_id):
+    if account_id and account_id == original_id and await login_sessions_service.has_active_open_browser(account_id):
         browser_synced = await login_sessions_service.close_open_browser_for_account(
             account_id, nudge=False)
 
@@ -522,6 +510,9 @@ async def retry_keyword_collection(job_id: int):
             raise HTTPException(404, "采集任务不存在")
         if job.status in {"pending", "running"}:
             raise HTTPException(409, "任务仍在等待或执行中")
+        if int(job.account_id or 0) != original_id or (body and job.status not in {"failed", "partial"}):
+            raise HTTPException(409, "任务状态已变化，请刷新后重试")
+        job.account_id = resolve_collection_account_id(session, platform=job.platform, requested_id=account_id)
         try:
             total_keywords = len(json.loads(job.keywords or "[]"))
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -531,6 +522,8 @@ async def retry_keyword_collection(job_id: int):
             job.status in {"partial", "failed", "canceled"}
             and 0 < saved_done < total_keywords
         )
+        if job.status == "done":
+            _reset_comment_progress(session, job_id)
         job.status = "pending"
         job.current_keyword = ""
         job.current_step = "等待继续"

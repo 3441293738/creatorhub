@@ -1269,6 +1269,7 @@ export function VideoRemixStudio({ ctx }) {
     const preset = {
       media_type: isCarousel ? "images" : "video",
       media_paths: finJob.output_paths,
+      media_urls: finJob.output_paths.map((_, i) => "/api/matrix/media-hub/local-file?source_kind=remix&id=" + finJob.id + "&index=" + i),
       cover_path: finJob.cover_path || "",
       cover_preview_url: finJob.cover_url || "",
       title: (spec?.header_bar?.title || spec?.cover?.headline || spec?.project_title || "").slice(0, 40),

@@ -462,6 +462,7 @@ async def login_cookie(body: CookieIn):
             acc.cookie = final_cookie_str
             acc.storage_state = final_state
             acc.creator_storage_state = final_state
+            acc.login_revision += 1
             if resolved_uid:
                 acc.uid = resolved_uid
             if resolved_handle:
@@ -581,6 +582,7 @@ async def login_cookie(body: CookieIn):
             acc.cookie = final_cookie_str
             acc.storage_state = final_state
             acc.creator_storage_state = final_state
+            acc.login_revision += 1
             if resolved_uid:
                 acc.uid = resolved_uid
             if resolved_handle:
@@ -739,6 +741,7 @@ async def login_cookie(body: CookieIn):
             acc.cookie = final_cookie_str
             acc.storage_state = final_state
             acc.creator_storage_state = final_state
+            acc.login_revision += 1
             if resolved_uid:
                 acc.uid = resolved_uid
             if resolved_sn:

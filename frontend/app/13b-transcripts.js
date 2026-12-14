@@ -34,6 +34,15 @@ function openTranscriptSettingsSection() {
 }
 window.openTranscriptSettingsSection = openTranscriptSettingsSection;
 
+// Only record IDs cross the legacy UI boundary. The library resolves local files.
+window.openMediaLibrary = (kind = "", id = null, parent = null) => {
+  const platform = GLOBAL_MODE ? "" : PLATFORM;
+  const ids = Array.isArray(id) ? [...new Set(id.map(Number).filter(i => Number.isSafeInteger(i) && i > 0))] : null;
+  if (ids && (!ids.length || ids.length > 100)) return toast("每次请选择 1–100 条作品", "info");
+  const detail = { kind, id: ids ? null : id, ids, parent, platform };
+  window.dispatchEvent(new CustomEvent("creatorhub:media-library", { detail }));
+};
+
 function openMediaInHubForTranscript(sourceKind, sourceId, { autoExtract = true, presetId = "" } = {}) {
   const sid = Number(sourceId || 0);
   if (!sourceKind || !sid) return;

@@ -365,51 +365,56 @@ function accOptions(list, ph, opts = {}) {
   return `<option value="">${ph}</option>` +
     ordered.map(a => `<option value="${a.id}">${esc(a.nickname)}${a.has_creator ? " · 创作号" : ""}${_accountRoleTag(a, !!opts.preferCrawler)}${a.status === "invalid" ? "（登录失效）" : ""}</option>`).join("");
 }
+// 首次进入平台才默认选第一个账号。后台同步时保留选择；原账号失效则留空，避免悄悄换号。
+function syncAccountOptions(sel, list, placeholder, { preferCrawler = false, defaultId = "", localOnly = false } = {}) {
+  const current = sel.value;
+  const firstLoad = sel.dataset.accountPlatform !== PLATFORM;
+  const options = accOptions(list, placeholder, { preferCrawler });
+  if (!firstLoad && sel._accountOptions === options && sel._localOnly === localOnly) return;
+  sel._accountOptions = options;
+  sel._localOnly = localOnly;
+  sel.innerHTML = options;
+  sel.value = localOnly ? "" : list.some(a => String(a.id) === current) ? current
+    : firstLoad ? String(defaultId || "") : "";
+  if (list.length || localOnly) sel.dataset.accountPlatform = PLATFORM;
+  sel._csSync?.();
+}
+function monitorAccounts(platform) {
+  return _preferCrawlAccounts(ACCOUNTS.filter(a => a.platform === platform && a.status === "active"
+    && (a.has_monitor_session ?? (!MONITOR_ACCOUNT_REQUIRED.includes(platform) || platform === "douyin" || a.has_storage || a.has_creator))));
+}
+function collectionAccounts(platform, accounts = ACCOUNTS) {
+  return _preferCrawlAccounts(accounts.filter(a => a.platform === platform && a.status === "active"
+    && a.has_storage && a.account_role !== "publish"));
+}
 function populateAccountSelect() {
   const sel = $("t-acc"); if (!sel) return;
-  const current = sel.value;
   const required = MONITOR_ACCOUNT_REQUIRED.includes(PLATFORM);
   const channels = PLATFORM === "shipinhao";
   const platformName = PF_NAME[PLATFORM] || "当前平台";
-  const list = required
-    ? _preferCrawlAccounts(ACCOUNTS.filter(a => a.status === "active" && (a.has_storage || a.has_creator)))
-    : _preferCrawlAccounts(ACCOUNTS);
-  sel.innerHTML = accOptions(
-    list,
+  const list = monitorAccounts(PLATFORM);
+  syncAccountOptions(sel, list,
     required ? (list.length ? `请选择${platformName}账号(必选)` : `暂无可用${platformName}账号`) : channels ? "默认走本机微信客户端（无需账号）" : "不指定账号（匿名抓取）",
-    { preferCrawler: true },
+    { preferCrawler: true, localOnly: channels, defaultId: required && list.find(a => a.account_role !== "publish")?.id },
   );
-  // 需登录平台默认优先选中非 publish 角色的活跃账号
-  if (channels) sel.value = "";
-  else if (list.some(a => String(a.id) === current)) sel.value = current;
-  else if (required && list.length) sel.value = String(list[0].id);
-  else sel.value = "";
   if ($("t-acc-wrap")) $("t-acc-wrap").style.display = channels ? "none" : "";
-  if (sel._csSync) sel._csSync();
 }
 function collectionRequiresAccount(platform = PLATFORM) {
   return platform !== "shipinhao";
 }
 function populateCollectionAccount() {
   const sel = $("col-account"); if (!sel) return;
-  const current = sel.value;
   const platformName = PF_NAME[PLATFORM] || "平台";
   const requiresAccount = collectionRequiresAccount(PLATFORM);
   const channels = PLATFORM === "shipinhao";
-  const list = _preferCrawlAccounts(ACCOUNTS.filter(a => a.platform === PLATFORM && a.status !== "invalid" && a.has_storage));
+  const list = collectionAccounts(PLATFORM);
   const placeholder = requiresAccount
-    ? (list.length ? `请选择${platformName}账号` : `暂无可用${platformName}账号`)
+    ? (list.length ? `请选择${platformName}账号` : "请先登录采集号或混合号")
     : "使用本机微信通道（无需网页账号）";
-  sel.innerHTML = accOptions(list, placeholder, { preferCrawler: true });
+  syncAccountOptions(sel, list, placeholder, { preferCrawler: true, localOnly: !requiresAccount, defaultId: list[0]?.id });
   sel.required = requiresAccount;
   if ($("col-account-wrap")) $("col-account-wrap").style.display = (channels && !requiresAccount) ? "none" : "";
-  if (!requiresAccount) {
-    setFieldError(sel, "");
-    sel.value = "";
-  } else if (list.some(a => String(a.id) === current)) sel.value = current;
-  else if (list.length) sel.value = String(list[0].id);
-  else sel.value = "";
-  if (sel._csSync) sel._csSync();
+  if (!requiresAccount) setFieldError(sel, "");
 }
 function onWatchKindChange() {
   applyWatchForm(true);
@@ -440,40 +445,26 @@ function applyWatchForm(resetFeedback = false) {
 }
 function populateWatchAccount() {
   const sel = $("w-acc"); if (!sel) return;
-  const current = sel.value;
   const channels = PLATFORM === "shipinhao";
   const required = WATCH_ACCOUNT_REQUIRED.includes(PLATFORM);
   const creatorOnly = PLATFORM === "douyin" && $("w-mode") && $("w-mode").value === "creator";
-  const baseList = required
-    ? ACCOUNTS.filter(a => a.status === "active" && (a.has_storage || a.has_creator))
-    : creatorOnly ? ACCOUNTS.filter(a => a.has_creator) : ACCOUNTS;
+  const baseList = ACCOUNTS.filter(a => a.status === "active" && (creatorOnly ? a.has_creator
+    : !required || a.has_storage || a.has_creator));
   const list = creatorOnly ? baseList : _preferCrawlAccounts(baseList);
   const ph = required
     ? (list.length ? `请选择${PF_NAME[PLATFORM] || "当前平台"}账号(必选)` : `暂无可用${PF_NAME[PLATFORM] || "当前平台"}账号`)
     : (creatorOnly ? (list.length ? "请选择创作者账号(必选)" : "无创作者账号,请先创作者登录") : channels ? "默认走本机微信客户端（无需账号）" : "不指定账号");
-  sel.innerHTML = accOptions(list, ph, { preferCrawler: !creatorOnly });
-  if (channels) sel.value = "";
-  else if (list.some(a => String(a.id) === current)) sel.value = current;
-  else if ((required || creatorOnly) && list.length) sel.value = String(list[0].id);
-  else sel.value = "";
+  syncAccountOptions(sel, list, ph, { preferCrawler: !creatorOnly, localOnly: channels, defaultId: (required || creatorOnly) && list[0]?.id });
   if ($("w-acc-wrap")) $("w-acc-wrap").style.display = channels ? "none" : "";
-  if (sel._csSync) sel._csSync();
 }
 function populateDanmakuAccount() {
   const sel = $("d-w-acc"); if (!sel) return;
-  const current = sel.value;
   const pf = PLATFORM === "bilibili" ? "bilibili" : "douyin";
   const creatorOnly = pf === "douyin" && $("d-w-mode") && $("d-w-mode").value === "creator";
-  const baseList = creatorOnly
-    ? ACCOUNTS.filter(a => a.platform === "douyin" && a.has_creator)
-    : ACCOUNTS.filter(a => a.platform === pf);
+  const baseList = ACCOUNTS.filter(a => a.platform === pf && a.status === "active" && (!creatorOnly || a.has_creator));
   const list = creatorOnly ? baseList : _preferCrawlAccounts(baseList);
   const ph = creatorOnly ? (list.length ? "请选择创作者账号(必选)" : "无创作者账号,请先创作者登录") : "不指定账号";
-  sel.innerHTML = accOptions(list, ph, { preferCrawler: !creatorOnly });
-  if (list.some(a => String(a.id) === current)) sel.value = current;
-  else if (creatorOnly && list.length) sel.value = String(list[0].id);
-  else sel.value = "";
-  if (sel._csSync) sel._csSync();
+  syncAccountOptions(sel, list, ph, { preferCrawler: !creatorOnly, defaultId: creatorOnly && list[0]?.id });
 }
 function applyDanmakuForm(resetFeedback = false) {
   const isBili = PLATFORM === "bilibili";

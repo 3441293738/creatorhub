@@ -483,6 +483,14 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 if acc.identity_mode == "native" and identity.ua:
                     acc.ua = identity.ua
                 acc.status = "active"
+                if platform == "xhs":
+                    if creator:
+                        acc.xhs_creator_expired = False
+                    else:
+                        acc.xhs_read_expired = False
+                acc.login_revision += 1
+                login_revision = acc.login_revision
+                acc.keepalive_note = "已更新登录信息"
                 s.add(acc); s.commit()
 
             if fresh_account and acc_id is not None:
@@ -541,7 +549,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     else "deferred")
             else:
                 profile_status = await account_profiles_service._enrich_account_profile(
-                    acc_id, state_json)   # best-effort
+                    acc_id, state_json, expected_revision=login_revision)   # best-effort
             # 全平台同号去重收敛:若用户在顶栏新建扫码了已存在的同一平台账号(如补创作者态或重复扫码)，
             # 自动将最新登录态收敛至原稳定账号 ID，避免同一平台账号产生两个并发轮询环境。
             with get_session() as s:

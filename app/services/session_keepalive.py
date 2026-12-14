@@ -925,6 +925,7 @@ def persist_refreshed_session(
     platform: str,
     new_state: dict[str, Any] | str,
     *,
+    expected_revision: int | None = None,
     expected_state: str = "",
     expected_creator_state: str = "",
     scope: str = "read",
@@ -948,6 +949,8 @@ def persist_refreshed_session(
     with get_session() as session:
         account = session.get(DouyinAccount, account_id)
         if account is None or str(account.platform or "").lower() != pf:
+            return False
+        if expected_revision is not None and account.login_revision != expected_revision:
             return False
 
         if scope == "creator" and pf in {"xhs", "rednote", "kuaishou"}:

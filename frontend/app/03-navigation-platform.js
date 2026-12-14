@@ -183,10 +183,14 @@ async function exportModuleReport(module, full = false, explicitBtn = null) {
 let PLATFORM = "douyin";
 let GLOBAL_MODE = true;
 const PF_NAME = { douyin: "抖音", xhs: "小红书", rednote: "海外小红书", kuaishou: "快手", shipinhao: "视频号", tiktok: "TikTok", bilibili: "哔哩哔哩", instagram: "Instagram", twitter: "Twitter", facebook: "Facebook", youtube: "YouTube" };
+const PF_BRAND_COLOR = { douyin: "#fe2c55", xhs: "#ff2442", rednote: "#e11d48", kuaishou: "#ff7902", shipinhao: "#07c160", tiktok: "#00b8b2", bilibili: "#00aeec", instagram: "#e1306c", twitter: "#1d9bf0", facebook: "#1877f2", youtube: "#ef4444" };
 let CURRENT_TAB = "overview";
 const PAGE_META = {
   overview: {
     title: "指挥概览", desc: "跨平台查看账号健康态势、高赞内容快览与今日发布排期。"
+  },
+  agent: {
+    title: "AI 助手", desc: "多模态看图/看视频创作、11 平台发布与矩阵群发确认卡片、采集监控规划及故障诊断工作台。"
   },
   "media-hub": {
     title: "汇总预览库", desc: "跨平台统一画廊预览主页作品监控、关键词采集、自有作品与本地下载素材，支持右侧分栏快览。"
@@ -261,6 +265,8 @@ function updatePageContext(name = CURRENT_TAB) {
   } else {
     if (name === "overview") {
       effectiveDesc = `查看 ${pfName} 账号健康态势、高赞内容快览与今日发布排期。`;
+    } else if (name === "agent") {
+      effectiveDesc = `聚焦 ${pfName} 或自由切换范围：拖图/贴路径写文案发布、规划采集监控与诊断任务。`;
     } else if (name === "media-hub") {
       effectiveDesc = `统一画廊预览 ${pfName} 主页作品监控、关键词采集、自有作品与本地下载素材，支持右侧分栏快览。`;
     } else if (name === "remix-studio") {
@@ -309,6 +315,7 @@ function switchPlatform(pf) {
     WATCH_RECORD_STATE[kind].cache.clear();
     [kind + "-captured-from", kind + "-captured-to"].forEach(id => { if ($(id)) $(id).value = ""; });
   }
+  if (typeof dtSyncAll === "function") dtSyncAll();
   COMMENT_SRC = COMMENT_GROUP = COMMENT_TAG = "";
   DANMAKU_SRC = "";
   DANMAKU_PAGE = 1;
@@ -452,6 +459,15 @@ function applyPlatformUI() {
     $("pub-title").placeholder = fb ? "帖子首行标题（可选，正文与话题会自动合并，可纯文本发布）" : tw ? "推文首行（可选，直接填正文也可；URL 固定计 23 权重）" : yt ? "填写 YouTube 视频标题（最多 100 字符，Shorts 形态会自动追加 #Shorts）" : ig ? "Caption 首行标题（可选，正文与话题自动合并）" : bili ? "填写视频稿件标题（图文动态可选）" : tk ? "视频说明的首行标题" : (ks || dy || sph) ? "给作品起个标题" : "给笔记起个标题";
   }
   if ($("pub-dy-opts")) $("pub-dy-opts").classList.toggle("hidden", !["douyin", "xhs", "rednote", "kuaishou"].includes(PLATFORM));
+  const friendsOption = $("pub-visibility")?.querySelector('option[value="friends"]');
+  if (friendsOption) {
+    friendsOption.disabled = rn || PLATFORM === "xhs";
+    if (friendsOption.disabled && friendsOption.selected) {
+      // Switching to a platform without this audience must never widen it to public.
+      $("pub-visibility").value = "private";
+      $("pub-visibility")._csSync?.();
+    }
+  }
   if (bili) { onBiliCopyrightChange(); if ($("pub-acc")?.value) loadBiliPartitions($("pub-acc").value); }
   const pubHintText = dy
     ? "发布通过自动化抖音创作平台完成。首次登录或触发验证时，请在弹出窗口中完成短信验证或扫码；视频上传后还需等待转码。注意：定时发布可能因本人验证而暂停，建议发布时在场。"
@@ -841,7 +857,7 @@ function resetMonitorTargetState() {
     ? "支持 TikTok 创作者主页链接、@username，或单条视频分享链接（自动提取作者）"
     : PLATFORM === "bilibili"
     ? "请粘贴 UP 主空间主页链接（space.bilibili.com/<mid>）、b23.tv 空间短链或纯数字 UID"
-    : "请粘贴创作者主页完整分享文案、主页长链、平台短链或用户 ID（单条作品请前往「链接下载」）");
+    : "只下载单条作品？请使用「链接下载」。");
 }
 
 async function normalizeMonitorTarget(button = null, { quiet = false, toastErrors = false } = {}) {
@@ -923,6 +939,7 @@ function handleDanmakuTargetKeydown(event) {
 let _LAST_MONITOR_PLATFORM = "";
 
 function applyMonitorDownloadLinkage() {
+  updateTaskSummary();
   const dlMode = $("t-download")?.value || "all";
   const recMedia = $("t-record-media")?.value || "all";
   const isNone = dlMode === "none";
@@ -989,13 +1006,9 @@ function applyMonitorForm(resetFeedback = true) {
     ? "YouTube 频道链接 / @handle / UC... 频道 ID"
     : isSph
     ? "创作者主页 / v2_...@finder / 单条视频分享链接"
-    : isKs
-    ? "创作者主页 / 完整分享文案 / user_id"
     : isBili
     ? "UP 主空间主页 / mid"
-    : (isXhs || isRn)
-    ? "创作者主页 / 完整分享文案 / user_id"
-    : "创作者主页 / 完整分享文案 / sec_uid";
+    : "创作者主页链接或用户 ID";
   $("t-url").placeholder = isTikTok
     ? "粘贴 TikTok 主页或作品分享文案，将自动提取 @username"
     : isIg
@@ -1024,10 +1037,6 @@ function applyMonitorForm(resetFeedback = true) {
 
 // ─── 标签页切换 ───
 function switchTab(name, pushHistory = false) {
-  if (name === "agent") {
-    window.dispatchEvent(new Event("creatorhub:assistant:open"));
-    return;
-  }
   if (!PAGE_META[name]) name = "overview";
   // 若从全平台入口主动跳转到某个单平台功能（如去添加作品监控），自动退出全平台模式聚焦当前底层平台
   if (GLOBAL_MODE && SINGLE_PF_ONLY_TABS.includes(name)) {
@@ -1039,6 +1048,7 @@ function switchTab(name, pushHistory = false) {
   globalThis.CreatorHubWorkbench?.beforeNavigate?.();
   const changed = CURRENT_TAB !== name;
   CURRENT_TAB = name;
+  document.body.dataset.tab = name;
   if (_openSelectClose) _openSelectClose();
   if (_openDateClose) _openDateClose();
   if (OPEN_META_COMBO) OPEN_META_COMBO.close();
@@ -1094,7 +1104,7 @@ function switchTab(name, pushHistory = false) {
   if (name === "queue") refreshTaskQueue();
   if (name === "risk-control") refreshRiskCenter();
   if (name === "notifications") { refreshChannels(); refreshNotificationHistory(true); refreshWebhooks(); }
-  if (changed && !["hub", "share-download", "collections", "queue", "risk-control", "notifications", "settings"].includes(name)) loop();
+  if (changed && !["agent", "hub", "share-download", "collections", "queue", "risk-control", "notifications", "settings"].includes(name)) loop();
 }
 
 

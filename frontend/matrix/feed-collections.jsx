@@ -767,6 +767,8 @@ export function FeedCollectionsCenter({ ctx }) {
     return out;
   }, [accounts, insights]);
 
+  const selectedHere = (worksData.items || []).filter(w => selectedIds.has(w.id));
+  const canReuseSelected = selectedHere.length < selectedIds.size || selectedHere.some(w => w.has_local_media);
   const hasActiveFilters = Boolean(
     filterQuery.trim()
     || (globalMode && filterPf)
@@ -1103,6 +1105,9 @@ export function FeedCollectionsCenter({ ctx }) {
                   <span className="mut">批量下载将按账号串行错峰执行，命中风控自动止损</span>
                 </div>
                 <div className="fc-bulk-actions">
+                  {canReuseSelected && <button type="button" className="ghost sm" onClick={() => window.openMediaLibrary("feed", [...selectedIds])}>
+                    <Icon name="library" />复用所选
+                  </button>}
                   <button type="button" className="sm" onClick={handleBatchDownload}>
                     <Icon name="download" />批量下载所选
                   </button>
@@ -1230,6 +1235,8 @@ export function FeedCollectionsCenter({ ctx }) {
                         )}
 
                         <div className="fc-card-foot">
+                          {w.has_local_media && <button type="button" className="mx-gcard-foot-act"
+                            onClick={() => window.openMediaLibrary("feed", w.id)}><Icon name="library" />复用素材</button>}
                           {w.has_local_media ? (
                             <button type="button" className="mx-gcard-foot-act" onClick={() => handleRevealLocal(w)}>
                               <Icon name="folder" />定位文件

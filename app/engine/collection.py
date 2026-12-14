@@ -288,12 +288,12 @@ class KeywordCollector(
             session.commit()
 
     @staticmethod
-    def _mark_account_invalid(account_id: int) -> None:
+    def _mark_account_invalid(account_id: int, login_revision: int) -> None:
         """搜索页明确出现登录墙时同步账号状态，避免继续把旧 Cookie 当作可用。"""
         from app.models import DouyinAccount
         with get_session() as session:
             account = session.get(DouyinAccount, account_id)
-            if account and account.status != "invalid":
+            if account and account.login_revision == login_revision and account.status != "invalid":
                 account.status = "invalid"
                 session.add(account)
                 session.commit()
@@ -326,6 +326,9 @@ class KeywordCollector(
         keywords = _loads_keywords(job.keywords)
         if not keywords:
             raise RuntimeError("采集任务没有可执行关键词")
+        if job.processed_keyword_count == len(keywords):
+            # 最后一个关键词已提交，服务在更新任务终态前中断。只补齐统计。
+            return self._result(job_id)
 
         if account is not None:
             identity = self.browser.identity_for(account)
@@ -605,22 +608,25 @@ class KeywordCollector(
                     self._emit_hub_progress(snap)
 
         async def _drain_downloads(*, cancel: bool = False, keyword_label: str = "") -> None:
-            alive = [t for t in pending_downloads if not t.done()]
+            batch = list(pending_downloads)
             pending_downloads.clear()
-            if not alive:
+            if not batch:
                 return
             if cancel:
-                for t in alive:
+                for t in batch:
                     t.cancel()
-                await asyncio.gather(*alive, return_exceptions=True)
-                return
-            self._progress(
-                job_id,
-                keyword=keyword_label or None,
-                step=f"等待后台媒体下载完成 ({rt['dl_done']}/{rt['dl_total']})",
-            )
-            await asyncio.gather(*alive, return_exceptions=True)
+            elif any(not t.done() for t in batch):
+                self._progress(
+                    job_id,
+                    keyword=keyword_label or None,
+                    step=f"等待后台媒体下载完成 ({rt['dl_done']}/{rt['dl_total']})",
+                )
+            # 已结束的协程同样需要回收异常，否则会漏报失败并遗留未读取的 Task。
+            for outcome in await asyncio.gather(*batch, return_exceptions=True):
+                if not cancel and isinstance(outcome, Exception):
+                    self._record_error(job_id, f"{keyword_label}: 媒体下载中断：{outcome}")
 
+        processed_works: set[str] = set()
         resume_index = 0
         if job.source_type == "keyword":
             saved_done = max(0, int(getattr(job, "processed_keyword_count", 0) or 0))
@@ -700,7 +706,7 @@ class KeywordCollector(
             if search_error:
                 self._record_error(job_id, f"{keyword}: {search_error}")
                 if "登录态已失效" in search_error and account is not None:
-                    self._mark_account_invalid(account.id)
+                    self._mark_account_invalid(account.id, account.login_revision)
                 category, _ = classify_platform_error(search_error)
                 if category in {
                         RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
@@ -718,10 +724,12 @@ class KeywordCollector(
             if job.platform == "kuaishou":
                 raw_items = _sort_ks_search_items(raw_items, job.search_sort)
 
-            candidates = (raw_items[:job.max_contents_per_keyword]
-                          if job.platform == "douyin" else raw_items)
+            candidates = raw_items
+            keyword_works: set[str] = set()
             accepted = 0
             for index, raw in enumerate(candidates, 1):
+                if accepted >= job.max_contents_per_keyword:
+                    break
                 if self._cancel_requested(job_id):
                     return {"canceled": True, "errors": self._job(job_id).error_count}
                 self._progress(
@@ -913,29 +921,37 @@ class KeywordCollector(
                             job_id, f"{keyword}/{note_id}: {detail_error}")
                         await _drain_downloads(cancel=False, keyword_label=keyword)
                         return self._result(job_id, stopped=True)
-                if aweme is None:
+                if aweme is None or not str(aweme.aweme_id or "").strip():
                     self._record_error(job_id, f"{keyword}: 无法解析一条搜索结果")
+                    continue
+                aweme.aweme_id = str(aweme.aweme_id).strip()
+                if aweme.aweme_id in keyword_works:
                     continue
                 if job.platform in {"xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"} and not \
                         _collection_content_matches(aweme, job):
                     continue
 
                 current = self._job(job_id)
+                if not current or current.cancel_requested or current.status != "running":
+                    return {"canceled": True}
+                keyword_works.add(aweme.aweme_id)
+                repeated = aweme.aweme_id in processed_works
                 author_id = _author_id(detail_raw, job.platform)
                 if job.platform in {"xhs", "rednote"} and not author_id:
                     author_id = brief.get("author_id") or ""
                 content = self._upsert_content(
                     current, keyword, aweme, author_id,
-                    token, source, detail_error)
+                    token, source, detail_error, source_only=repeated)
                 accepted += 1
+                if repeated:
+                    continue
+                processed_works.add(aweme.aweme_id)
                 if detail_error:
                     self._record_error(
                         job_id, f"{keyword}/{aweme.aweme_id}: {detail_error}")
-                self._refresh_counts(job_id)
-
                 if self._cancel_requested(job_id):
                     return {"canceled": True, "errors": self._job(job_id).error_count}
-                if _collection_should_download(aweme, current) and aweme.medias and content.download_status != "done":
+                if content.download_status == "pending" and aweme.medias:
                     rt["dl_total"] = int(rt.get("dl_total", 0)) + 1
                     pending_downloads.append(asyncio.create_task(
                         _bg_download(current, content, aweme, proxy, account, identity)
@@ -950,6 +966,7 @@ class KeywordCollector(
                     return {"canceled": True, "errors": self._job(job_id).error_count}
                 should_collect_comments = (
                     job.max_comments_per_content > 0
+                    and not content.comments_complete
                     and (
                         job.platform != "shipinhao"
                         or aweme.comment_count > 0
@@ -1038,7 +1055,8 @@ class KeywordCollector(
                             xhs_client, aweme.aweme_id, token, source,
                             job.max_comments_per_content, job.include_replies)
                     self._persist_comments(
-                        job_id, content.id, job.platform, aweme.aweme_id, comments)
+                        job_id, content.id, job.platform, aweme.aweme_id, comments,
+                        complete=not comment_error)
                     if job.platform == "shipinhao":
                         audit_counts = self.__dict__.get("_last_channels_counts", {}).pop(
                             aweme.aweme_id, {})
@@ -1053,8 +1071,7 @@ class KeywordCollector(
                     if comment_error:
                         self._record_error(
                             job_id, f"{keyword}/{aweme.aweme_id}: {comment_error}")
-                        if job.platform in {"xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"} and classify_platform_error(
-                                comment_error)[0] in {
+                        if classify_platform_error(comment_error)[0] in {
                                 RiskCategory.RISK, RiskCategory.AUTH,
                                 RiskCategory.NETWORK}:
                             await _drain_downloads(cancel=False, keyword_label=keyword)

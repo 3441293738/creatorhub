@@ -391,14 +391,18 @@
     </div>
 
     <!-- 发布任务列表 -->
-    <div class="card" data-section="records">
+    <div class="card pub-records-card" data-section="records">
       <div class="card-head">
         <span class="card-ic"><svg><use href="#i-list"/></svg></span>
         <h2>发布记录 <span class="sub">本地草稿、排队中与历史发布任务</span></h2>
+        <div class="pub-status-chips" id="pub-status-summary" role="group" aria-label="按状态快速筛选"></div>
       </div>
-      <div class="wb-list-tools">
-        <label class="wb-search-field"><svg aria-hidden="true"><use href="#i-logo"/></svg><input type="search" id="pub-task-search" placeholder="搜索发布标题、账号或状态" aria-label="搜索发布记录" oninput="renderPublishRows()"></label>
-        <select id="pub-status-filter" aria-label="按状态筛选发布记录" onchange="renderPublishRows()">
+      <div class="wb-list-tools pub-list-tools">
+        <label class="wb-search-field"><svg aria-hidden="true"><use href="#i-logo"/></svg><input type="search" id="pub-task-search" placeholder="搜索发布标题、账号、平台或错误…" aria-label="搜索发布记录" oninput="renderPublishRows(true)"></label>
+        <select id="pub-platform-filter" aria-label="按平台筛选发布记录" onchange="renderPublishRows(true)">
+          <option value="">全部平台</option>
+        </select>
+        <select id="pub-status-filter" aria-label="按状态筛选发布记录" onchange="renderPublishRows(true)">
           <option value="">全部状态</option>
           <option value="draft">本地草稿</option>
           <option value="pending">排队中</option>
@@ -409,17 +413,30 @@
           <option value="uncertain">结果待确认</option>
         </select>
         <span class="filter-count" id="pub-task-count" role="status" aria-live="polite"></span>
-        <button type="button" class="ghost wb-toolbar-clear" id="pub-clear-btn" onclick="openPubClearModal()"><svg><use href="#i-trash"/></svg>一键清理</button>
+        <button type="button" class="ghost sm wb-toolbar-clear" id="pub-clear-btn" aria-label="一键清理发布记录" onclick="openPubClearModal()"><svg><use href="#i-trash"/></svg>一键清理</button>
       </div>
-      <div id="pub-sel-bar" class="ac-sel-bar" hidden>
+      <div id="pub-sel-bar" class="ac-sel-bar pub-sel-bar" hidden>
         <span id="pub-sel-info" style="flex:1;font-size:12.5px">已选 0 条</span>
+        <button type="button" class="sm" id="pub-sel-enqueue-btn" onclick="batchEnqueueSelectedPubTasks()" hidden><svg><use href="#i-send"/></svg>批量入队</button>
         <button type="button" class="sm danger" id="pub-sel-delete-btn" onclick="batchDeleteSelectedPubTasks()"><svg><use href="#i-trash"/></svg>批量删除</button>
         <button type="button" class="ghost sm" onclick="clearPubSelection()">清空选择</button>
       </div>
-      <div class="table-wrap"><table aria-label="发布任务列表"><thead><tr>
-        <th class="task-check-col"><input type="checkbox" id="pub-check-all" aria-label="全选当前列表发布记录" onchange="toggleSelectAllPubTasks(this.checked)"></th>
-        <th>标题</th><th>发布账号</th><th>类型 / 素材</th><th>来源</th><th>计划时间</th><th>状态</th><th style="text-align:right">操作</th>
-      </tr></thead><tbody id="pub-table"></tbody></table></div>
+      <div class="table-wrap pub-table-wrap"><table class="pub-record-table" aria-label="发布任务列表">
+        <colgroup>
+          <col class="pub-col-check">
+          <col class="pub-col-title">
+          <col class="pub-col-account">
+          <col class="pub-col-media">
+          <col class="pub-col-source">
+          <col class="pub-col-time">
+          <col class="pub-col-status">
+          <col class="pub-col-actions">
+        </colgroup>
+        <thead><tr>
+          <th class="task-check-col"><input type="checkbox" id="pub-check-all" aria-label="全选当前页发布记录" onchange="toggleSelectAllPubTasks(this.checked)"></th>
+          <th>标题与标签</th><th>发布账号</th><th>类型 / 素材</th><th>来源</th><th>计划时间</th><th>状态</th><th style="text-align:right">操作</th>
+        </tr></thead><tbody id="pub-table"></tbody></table></div>
+      <div id="pub-pager" class="rich-pager rich-pager-surface" hidden></div>
     </div>
 
     <!-- 已发布作品(创作平台)· 仅小红书 -->

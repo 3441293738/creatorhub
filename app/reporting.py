@@ -911,9 +911,9 @@ def _collection_lead_rows(comments: Sequence[Any], content_by_id: Mapping[Any, A
             entry["likes"] += int(_value(row, "like_count", 0) or 0)
         except (TypeError, ValueError):
             pass
-        keyword = str(_value(content, "keyword") or "").strip()
-        if keyword and keyword not in entry["keywords"]:
-            entry["keywords"].append(keyword)
+        for keyword in _value(content, "source_keywords") or [_value(content, "keyword")]:
+            if keyword and keyword not in entry["keywords"]:
+                entry["keywords"].append(keyword)
         try:
             timestamp = int(_value(row, "create_time", 0) or 0)
         except (TypeError, ValueError):
@@ -1029,7 +1029,7 @@ def build_keyword_collection_report(job: Any, contents: Sequence[Any],
         else:
             url = f"https://www.douyin.com/video/{aweme_id}"
         content_rows.append((
-            _value(row, "id"), _text(_value(row, "keyword")), platform,
+            _value(row, "id"), _text("、".join(_value(row, "source_keywords")) or _value(row, "keyword")), platform,
             aweme_id, _text(_value(row, "desc")),
             _text(_value(row, "author_name")), _text(_value(row, "media_type")),
             _timestamp(_value(row, "create_time")), _value(row, "like_count", 0),
@@ -1054,7 +1054,7 @@ def build_keyword_collection_report(job: Any, contents: Sequence[Any],
     for row in comments:
         content = content_by_id.get(_value(row, "content_id"))
         comment_rows.append((
-            _value(row, "id"), _text(_value(content, "keyword")),
+            _value(row, "id"), _text("、".join(_value(content, "source_keywords")) or _value(content, "keyword")),
             _text(_value(row, "platform")), _text(_value(row, "aweme_id")),
             _text(_value(row, "comment_id")), _text(_value(row, "text")),
             _text(_value(row, "user_nickname")),

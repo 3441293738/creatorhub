@@ -69,14 +69,17 @@ class AgentSettings(ConnectionSettings):
     models: list[CatalogModel] = Field(default_factory=list, max_length=1000)
     enabled: bool = False
     mcp_enabled: bool = False
+    mcp_visual_enabled: bool = False
+    mcp_write_enabled: bool = False
+    local_media_dirs: list[str] = Field(default_factory=list, max_length=10)
     model: str = Field(default="", max_length=160)
     tool_calling: bool = True
     output_token_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
-    timeout_seconds: int = Field(default=45, ge=5, le=90)
-    max_rounds: int = Field(default=4, ge=1, le=6)
-    max_output_tokens: int = Field(default=2048, ge=256, le=8192)
+    timeout_seconds: int = Field(default=60, ge=5, le=180)
+    max_rounds: int = Field(default=6, ge=1, le=8)
+    max_output_tokens: int = Field(default=4096, ge=256, le=16384)
     reasoning_mode: Literal["default", "summary", "adaptive", "enabled"] = "default"
-    thinking_budget: int = Field(default=1024, ge=1024, le=7168)
+    thinking_budget: int = Field(default=1024, ge=1024, le=12288)
 
     @model_validator(mode="after")
     def validate_reasoning(self):
@@ -103,6 +106,25 @@ class AgentSettings(ConnectionSettings):
             raise ValueError("模型目录中的 ID 不应重复")
         return value
 
+    @field_validator("local_media_dirs")
+    @classmethod
+    def clean_local_media_dirs(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            if not isinstance(raw, str):
+                raise ValueError("本地素材目录须为路径文本")
+            item = raw.strip().strip('"').strip("'").strip()
+            if not item:
+                continue
+            if len(item) > 500 or any(ord(ch) < 32 or ord(ch) == 127 for ch in item):
+                raise ValueError("本地素材目录路径过长或包含非法控制字符")
+            key = item.lower()
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(item)
+        return cleaned
+
     @field_validator("model")
     @classmethod
     def clean_model(cls, value: str) -> str:
@@ -112,6 +134,7 @@ class AgentSettings(ConnectionSettings):
 class SettingsUpdate(AgentSettings):
     # Omitted/empty keeps the stored key; clearing is always explicit.
     clear_api_key: bool = False
+    activate_on_save: bool = False
 
 
 class ModelCatalogRequest(ConnectionSettings):
@@ -210,7 +233,7 @@ def save_channel(body: SettingsUpdate, channel_id: str | None = None, *, create:
         else:
             old = _channel(store, channel_id)
             chosen = old.id
-        values = body.model_dump(exclude={"clear_api_key"})
+        values = body.model_dump(exclude={"clear_api_key", "activate_on_save"})
         values["api_key"] = resolve_api_key(body, old)
         settings = SavedChannel(id=chosen, **values)
         if settings.enabled and not (settings.base_url and settings.model):
@@ -219,6 +242,8 @@ def save_channel(body: SettingsUpdate, channel_id: str | None = None, *, create:
             store.channels.append(settings)
         else:
             store.channels = [settings if item.id == chosen else item for item in store.channels]
+        if body.activate_on_save and settings.base_url and settings.model:
+            store.active_channel_id = chosen
         _persist_channels(session, store)
         return _public_channels(store, chosen)
 

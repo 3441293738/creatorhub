@@ -36,35 +36,51 @@ class CollectionCommentsMixin:
     @staticmethod
     def _upsert_content(job: KeywordCollectionJob, keyword: str, aweme: Aweme,
                         author_id: str, xsec_token: str, xsec_source: str,
-                        detail_error: str) \
+                        detail_error: str, *, source_only: bool = False) \
             -> KeywordCollectionContent:
         with get_session() as session:
+            # SQLite 先取得写锁，再查重；不在持锁期间等待网络或文件下载。
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             row = session.exec(
                 select(KeywordCollectionContent)
                 .where(KeywordCollectionContent.job_id == job.id)
-                .where(KeywordCollectionContent.keyword == keyword)
+                .where(KeywordCollectionContent.platform == job.platform)
                 .where(KeywordCollectionContent.aweme_id == aweme.aweme_id)
+                .order_by((KeywordCollectionContent.download_status == "done").desc(),
+                          KeywordCollectionContent.id)
             ).first()
             if row is None:
                 row = KeywordCollectionContent(
                     job_id=job.id, platform=job.platform, keyword=keyword,
                     aweme_id=aweme.aweme_id,
                 )
-            row.desc = aweme.desc
-            row.author_name = aweme.author_name
-            row.author_id = author_id
-            row.source_url = aweme.source_url
+            elif keyword and keyword not in row.source_keywords:
+                row.matched_keywords = json.dumps([*row.source_keywords[1:], keyword], ensure_ascii=False)
+            if source_only or row.download_status == "downloading":
+                session.add(row)
+                session.commit()
+                session.refresh(row)
+                return row
+            row.desc = aweme.desc or row.desc
+            row.author_name = aweme.author_name or row.author_name
+            row.author_id = author_id or row.author_id
+            row.source_url = aweme.source_url or row.source_url
             row.media_type = aweme.media_type
-            row.create_time = aweme.create_time
-            row.cover_url = aweme.cover or ""
+            row.create_time = aweme.create_time or row.create_time
+            row.cover_url = aweme.cover or row.cover_url
             row.like_count = aweme.like_count
             row.comment_count = aweme.comment_count
-            row.media_json = _media_json(aweme)
-            row.xsec_token = xsec_token
-            row.xsec_source = xsec_source
+            if aweme.medias:
+                row.media_json = _media_json(aweme)
+            if xsec_token:
+                row.xsec_token = xsec_token
+                row.xsec_source = xsec_source
             row.error = detail_error
             wants_download = _collection_should_download(aweme, job)
-            if wants_download and aweme.medias and row.download_status != "done":
+            if row.download_status == "done":
+                # 续跑返回的精简卡片可能没有媒体地址，不得降级已下载的作品。
+                pass
+            elif wants_download and aweme.medias:
                 row.download_status = "pending"
             elif (wants_download and not aweme.medias
                   and job.platform == "shipinhao"):
@@ -77,7 +93,7 @@ class CollectionCommentsMixin:
             elif wants_download and not aweme.medias:
                 row.download_status = "failed"
                 row.error = detail_error or "未取得媒体地址"
-            elif not wants_download and row.download_status != "done":
+            elif not wants_download:
                 row.download_status = "skipped"
             session.add(row)
             session.commit()
@@ -165,7 +181,10 @@ class CollectionCommentsMixin:
         task_map: dict[int, asyncio.Task] = self.__dict__.setdefault("_collection_download_tasks", {})
         cur_task = asyncio.current_task()
         registered_self = False
-        if cur_task is not None and content.id is not None and content.id not in task_map:
+        owner = task_map.get(content.id)
+        if owner is not None and owner is not cur_task and not owner.done():
+            return False, "该作品正在下载，请勿重复提交"
+        if cur_task is not None and content.id is not None and (owner is None or owner.done()):
             task_map[content.id] = cur_task
             registered_self = True
         if content.id is not None:
@@ -823,8 +842,12 @@ class CollectionCommentsMixin:
 
     @staticmethod
     def _persist_comments(job_id: int, content_id: int, platform: str,
-                          aweme_id: str, comments: list[dict]) -> int:
+                          aweme_id: str, comments: list[dict], *, complete: bool) -> int:
         with get_session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            content = session.get(KeywordCollectionContent, content_id)
+            if not content or (content.job_id, content.platform, content.aweme_id) != (job_id, platform, aweme_id):
+                return 0
             known = set(session.exec(
                 select(KeywordCollectionComment.comment_id)
                 .where(KeywordCollectionComment.job_id == job_id)
@@ -832,7 +855,7 @@ class CollectionCommentsMixin:
             ).all())
             added = 0
             for item in comments:
-                cid = str(item.get("comment_id") or "")
+                cid = str(item.get("comment_id") or "").strip()
                 if not cid or cid in known:
                     continue
                 known.add(cid)
@@ -848,9 +871,8 @@ class CollectionCommentsMixin:
                     reply_to=item.get("reply_to") or "",
                 ))
                 added += 1
-            content = session.get(KeywordCollectionContent, content_id)
-            if content:
-                content.collected_comment_count = len(known)
-                session.add(content)
+            content.collected_comment_count = len(known)
+            content.comments_complete = complete
+            session.add(content)
             session.commit()
         return added

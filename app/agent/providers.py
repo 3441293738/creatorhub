@@ -56,13 +56,43 @@ def _arguments(value) -> dict:
 
 
 class ModelSession:
-    def __init__(self, settings: AgentSettings, system: str, prompt: str):
+    def __init__(self, settings: AgentSettings, system: str, prompt: str, *, image_data_uris: list[str] | None = None):
         self.settings, self.system = settings, system
         self.on_progress = None
         self._last_telemetry = None
-        self.history = [{"role": "user", "content": prompt}]
+        self.has_images = bool(image_data_uris)
+        user_content = self._initial_user_content(settings.provider, prompt, image_data_uris or [])
+        self.history = [{"role": "user", "content": user_content}]
         if settings.provider == "openai_compatible":
             self.history.insert(0, {"role": "system", "content": system})
+
+    @staticmethod
+    def _initial_user_content(provider: str, prompt: str, image_data_uris: list[str]):
+        if not image_data_uris:
+            return prompt
+        if provider == "anthropic":
+            blocks: list[dict] = [{"type": "text", "text": prompt}]
+            for uri in image_data_uris:
+                header, _, b64_data = uri.partition(",")
+                media_mime = "image/jpeg"
+                if "image/png" in header:
+                    media_mime = "image/png"
+                elif "image/webp" in header:
+                    media_mime = "image/webp"
+                blocks.append({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": media_mime, "data": b64_data},
+                })
+            return blocks
+        if provider == "openai_responses":
+            blocks = [{"type": "input_text", "text": prompt}]
+            for uri in image_data_uris:
+                blocks.append({"type": "input_image", "image_url": uri})
+            return blocks
+        blocks = [{"type": "text", "text": prompt}]
+        for uri in image_data_uris:
+            blocks.append({"type": "image_url", "image_url": {"url": uri}})
+        return blocks
 
     def request(self, tools: list[dict]) -> tuple[str, dict, dict]:
         cfg = self.settings
@@ -134,6 +164,10 @@ class ModelSession:
                             raise ModelError("模型服务返回 HTTP 429：请求频率或额度受限；请检查上游额度，未自动重试")
                         if response.status_code in {404, 405}:
                             raise ModelError(f"模型服务返回 HTTP {response.status_code}：推理接口路径不存在；请检查 /v1 前缀、路径模式和所选协议")
+                        if response.status_code in {400, 422} and self.has_images:
+                            raise ModelError(
+                                f"模型服务返回 HTTP {response.status_code}：当前所选模型（{self.settings.model}）可能不支持图片多模态输入，请切换支持视觉的模型（如 GPT-4o / Claude / Gemini / Qwen-VL）后重试"
+                            )
                         raise ModelError(f"模型服务返回 HTTP {response.status_code}；请检查地址、协议、模型与额度")
                     content_type = response.headers.get("content-type", "").lower()
                     if "text/html" in content_type:

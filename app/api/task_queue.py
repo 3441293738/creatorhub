@@ -26,7 +26,10 @@ from app.models import (
 )
 from app.operations import record_account_operation
 from app.progress_hub import progress_hub
+from app.risk import RiskCategory, classify_platform_error
 from app.services import metadata as metadata_service
+from app.services.task_liveness import is_task_live
+from app.services.task_rules import collection_requires_account, login_attention
 
 router = APIRouter()
 
@@ -61,6 +64,62 @@ def _queue_state(status: str, *, blocked_reason: str = "",
     return "pending"
 
 
+def _failure_help(item: dict, account: DouyinAccount | None) -> dict:
+    """One suggested next step. Never replay a write or override a live restriction."""
+    queue = item["queue_type"]
+    if item["status"] == "uncertain":
+        return {"reason": "平台结果未确认，先查原记录，避免重复执行。"}
+    if item["orphan_target"]:
+        return {"reason": "原监控或采集任务已删除，无法直接重试。"}
+    if queue == "collections" and item["source_type"] != "keyword":
+        return {"reason": "历史采集方式已下线，仍可查看已有结果。"}
+    signal = item["blocked_signal"]
+    raw = item["blocked_reason"] or item["error"]
+    category, _ = classify_platform_error(raw)
+    if signal in {"verification_required", "checkpoint_required", "challenge_required"} or category == RiskCategory.RISK:
+        return {"reason": "平台要求验证或限制操作，请先检查账号状态。", "action": "risk"}
+    if item["next_allowed_at"] and item["next_allowed_at"] > metadata_service._queue_iso(datetime.utcnow()):
+        return {"reason": "仍在等待允许执行的时间，请稍后处理。"}
+
+    collection = queue == "collections"
+    publish = queue == "publishes"
+    download = queue in {"collection_downloads", "monitor_downloads"}
+    # 视频号关键词采集使用本机微信，与历史绑定的网页账号无关。
+    local_collection = collection and not collection_requires_account(item["platform"])
+    if local_collection:
+        account = None
+    action = ""
+    if item["state"] == "failed":
+        action = "resume" if collection else "edit" if publish else "download" if download else ""
+    if not local_collection and item["account_id"] and (not account or account.platform != item["platform"]):
+        if download:
+            source = "采集任务" if queue == "collection_downloads" else "主页监控"
+            return {"reason": f"原账号已删除或平台不匹配，请检查{source}的账号绑定。"}
+        return {"reason": "原账号已删除或平台不匹配，请更换绑定账号。", "action": action}
+    if account:
+        role = (account.account_role or "hybrid").lower()
+        if (collection and role == "publish") or (publish and role == "crawler"):
+            return {"reason": "账号角色与任务不符，请更换账号。", "action": action}
+        purpose = "read" if collection or queue == "collection_downloads" else "publish" if publish else "monitor" if download else "other"
+        issue = login_attention(account, purpose=purpose)
+        if issue:
+            return {"reason": issue["label"] + "，请先补登再处理任务。", "action": "login", "login": issue,
+                    "can_change": action in {"edit", "resume"}}
+    if item["state"] == "blocked":
+        return {"reason": "任务暂未执行，请检查限制原因。", "action": "risk" if signal else ""}
+    if category == RiskCategory.NETWORK:
+        reason = "连接失败，请检查网络后重试。"
+    elif category == RiskCategory.AUTH or signal in {"auth_invalid", "auth_expired"}:
+        reason = "上次执行时登录异常，请核对账号后再试。"
+    elif item["status"] == "partial":
+        reason = "部分关键词未完成，续跑会保留已有结果。"
+    elif any(word in raw for word in ("文件不存在", "素材不存在", "路径不存在", "No such file")):
+        reason = "本地文件缺失，请重新选择素材。" if publish else "请检查本地文件和下载目录。"
+    else:
+        reason = "" if raw else "未返回具体原因，请查看原任务。"
+    return {"reason": reason, "action": action}
+
+
 def _queue_keywords(value: str) -> str:
     try:
         values = json.loads(value or "[]")
@@ -86,42 +145,7 @@ def _clear_block_fields(row: Any) -> None:
 
 
 def _is_task_live(queue_type: str, row: Any) -> bool:
-    """判断数据库里处于执行/下载中状态的记录在当前进程内存中是否确有在途协程。"""
-    engine = app_runtime.engine
-    if engine is None or row is None:
-        return False
-    row_id = getattr(row, "id", None)
-    if queue_type == "collections":
-        task = getattr(engine, "_collection_tasks", {}).get(row_id)
-        return bool(task is not None and not task.done())
-    if queue_type == "publishes":
-        return row_id in getattr(engine, "_publishing", set())
-    if queue_type == "comments":
-        return row_id in getattr(engine, "_commenting", set())
-    if queue_type == "actions":
-        return row_id in getattr(engine, "_actioning", set())
-    if queue_type == "monitor_downloads":
-        task = getattr(engine, "_content_download_tasks", {}).get(row_id)
-        if task is not None and not task.done():
-            return True
-        if row_id in getattr(engine, "_manual_dl_inflight", set()):
-            return True
-        target_id = getattr(row, "target_id", None)
-        if target_id in getattr(engine, "_inflight", set()):
-            return True
-        return False
-    if queue_type == "collection_downloads":
-        kc = getattr(engine, "keyword_collector", None)
-        if kc is not None:
-            task = getattr(kc, "_collection_download_tasks", {}).get(row_id)
-            if task is not None and not task.done():
-                return True
-            if row_id in getattr(kc, "_manual_col_dl_inflight", set()):
-                return True
-        job_id = getattr(row, "job_id", None)
-        col_task = getattr(engine, "_collection_tasks", {}).get(job_id)
-        return bool(col_task is not None and not col_task.done())
-    return False
+    return is_task_live(app_runtime.engine, queue_type, row)
 
 
 def _item_capabilities(
@@ -252,12 +276,12 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
         def add(*, queue: str, queue_label: str, row_id: int | None,
                 row_platform: str, account_id: int | None, title: str, detail: str,
                 status: str, created_at: datetime | None,
-                source_tab: str, scheduled_at: datetime | None = None,
+                source_tab: str, source_type: str = "", scheduled_at: datetime | None = None,
                 schedule_is_utc: bool = True,
                 blocked_reason: str = "", blocked_signal: str = "",
                 next_allowed_at: datetime | None = None, error: str = "",
                 progress: dict[str, Any] | None = None,
-                is_live: bool = False, orphan_target: bool = False) -> None:
+                is_live: bool = False, orphan_target: bool = False, parent_id: int | None = None) -> None:
             queue_state = _queue_state(
                 status, blocked_reason=blocked_reason,
                 next_allowed_at=next_allowed_at)
@@ -285,11 +309,13 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 "blocked_signal": str(blocked_signal or "")[:120],
                 "error": str(error or "")[:1000],
                 "source_tab": source_tab,
+                "source_type": source_type,
                 "progress": progress,
                 "stuck": stuck,
                 "can_stop": can_stop,
                 "can_delete": can_delete,
                 "orphan_target": orphan_target,
+                "parent_id": parent_id,
             })
 
         task_specs = (
@@ -370,7 +396,7 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 detail=(f"{col_progress['phase_label'] or '等待执行'} · 已采集 {row.content_count} 个作品 / "
                         f"{row.comment_count} 条评论"),
                 status=row.status, created_at=row.created_at,
-                scheduled_at=row.started_at, source_tab="collections",
+                scheduled_at=row.started_at, source_tab="collections", source_type=row.source_type,
                 blocked_reason=row.blocked_reason, blocked_signal=row.blocked_signal,
                 next_allowed_at=row.next_allowed_at, error=row.error,
                 progress=col_progress,
@@ -466,7 +492,7 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 row_platform=row.platform, account_id=account_id,
                 title=row.desc or f"作品 {row.aweme_id}", detail=target_name,
                 status=row.download_status, created_at=row.created_at,
-                source_tab="monitors", error=row.error,
+                source_tab="monitors", error=row.error, parent_id=row.target_id,
                 progress=dl_progress,
                 is_live=_is_task_live("monitor_downloads", row),
                 orphan_target=target is None)
@@ -494,7 +520,7 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
                 detail=(f"关键词：{row.keyword}" if row.keyword else "关键词采集媒体")
                 if job is not None else "采集任务已删除",
                 status=row.download_status, created_at=row.created_at,
-                source_tab="collections", error=row.error,
+                source_tab="collections", error=row.error, parent_id=row.job_id,
                 progress=cdl_progress,
                 is_live=_is_task_live("collection_downloads", row),
                 orphan_target=job is None)
@@ -547,8 +573,12 @@ async def list_task_queue(platform: str | None = None, queue_type: str = "",
     pages = max(1, (total + page_size - 1) // page_size)
     page = min(page, pages)
     start = (page - 1) * page_size
+    visible = filtered[start:start + page_size]
+    for item in visible:
+        if item["state"] in {"failed", "blocked"}:
+            item["help"] = _failure_help(item, accounts.get(item["account_id"]))
     return {
-        "items": filtered[start:start + page_size],
+        "items": visible,
         "total": total,
         "page": page,
         "page_size": page_size,

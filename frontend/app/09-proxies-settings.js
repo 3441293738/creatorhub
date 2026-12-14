@@ -691,6 +691,7 @@ function pollReloginTask(tid) {
         }
         refreshAccounts();
         window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        if (CURRENT_TAB === "queue") refreshTaskQueue();
         return;
       } else if (r.status === "expired") {
         clearTimeout(t); toast("超时未登录,请重试", "err"); return;

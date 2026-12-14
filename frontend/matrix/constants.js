@@ -2,10 +2,10 @@
 export const PLATFORMS = [
   { id: "douyin", name: "抖音", short: "抖音", color: "#fe2c55", hasCreatorLogin: true, hasCookie: true, titleCap: 30 },
   { id: "xhs", name: "小红书", short: "小红书", color: "#ff2442", hasCreatorLogin: true, hasCookie: true, titleCap: 20 },
-  { id: "rednote", name: "海外小红书", short: "Rednote", color: "#e11d48", hasCreatorLogin: true, hasCookie: true, titleCap: 40 },
+  { id: "rednote", name: "海外小红书", short: "Rednote", color: "#e11d48", hasCreatorLogin: true, hasCookie: true, titleCap: 20 },
   { id: "kuaishou", name: "快手", short: "快手", color: "#ff7902", hasCreatorLogin: true, hasCookie: true, titleCap: 20 },
   { id: "shipinhao", name: "视频号", short: "视频号", color: "#07c160", hasCreatorLogin: false, hasCookie: false, titleCap: 16 },
-  { id: "tiktok", name: "TikTok", short: "TikTok", color: "#00b8b2", hasCreatorLogin: false, hasCookie: false, titleCap: 80 },
+  { id: "tiktok", name: "TikTok", short: "TikTok", color: "#00b8b2", hasCreatorLogin: false, hasCookie: false, titleCap: 20 },
   { id: "bilibili", name: "哔哩哔哩", short: "B站", color: "#00aeec", hasCreatorLogin: false, hasCookie: true, titleCap: 80 },
   { id: "instagram", name: "Instagram", short: "IG", color: "#e1306c", hasCreatorLogin: false, hasCookie: true, titleCap: 2200 },
   { id: "twitter", name: "Twitter", short: "X", color: "#1d9bf0", hasCreatorLogin: false, hasCookie: true, titleCap: 280 },
@@ -14,6 +14,17 @@ export const PLATFORMS = [
 ];
 
 export const PF_MAP = Object.fromEntries(PLATFORMS.map(p => [p.id, p]));
+
+// Match queue title truncation, including Rednote's half-width character budget.
+export function publishTitleUsage(platform, text, longPost = false) {
+  const cap = platform === "twitter" && longPost ? 4000 : PF_MAP[platform]?.titleCap ?? 2200;
+  let used = 0, preview = "";
+  for (const ch of (text || "").trim()) {
+    used += platform === "rednote" && ch.codePointAt(0) <= 255 ? 0.5 : 1;
+    if (used <= cap) preview += ch;
+  }
+  return { used, cap, preview, over: used > cap };
+}
 
 export const ROLE_META = {
   publish: { label: "创作主号", icon: "film", hint: "核心发布与私信运营账号，避免用于高频爬虫", tone: "publish" },

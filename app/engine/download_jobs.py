@@ -10,6 +10,7 @@ from sqlmodel import select
 
 from app.browser import fetch_facebook_post_detail, fetch_rednote_note_detail, fetch_twitter_tweet_detail, fetch_xhs_note_detail, fetch_youtube_video_detail
 from app.db import get_session
+from app.services.task_liveness import is_task_live
 from app.engine.monitor_helpers import MAX_AUTO_RETRY, _loads, _loads_list, _tiktok_download_session, log
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.notifier import broadcast_notification
@@ -264,7 +265,10 @@ class MediaDownloadMixin:
         task_map: dict[int, asyncio.Task] = self.__dict__.setdefault("_content_download_tasks", {})
         cur_task = asyncio.current_task()
         registered_self = False
-        if cur_task is not None and record_id not in task_map:
+        owner = task_map.get(record_id)
+        if owner is not None and owner is not cur_task and not owner.done():
+            return False
+        if cur_task is not None and (owner is None or owner.done()):
             task_map[record_id] = cur_task
             registered_self = True
         progress_hub.register_cancel(
@@ -530,13 +534,25 @@ class MediaDownloadMixin:
             ))
         return aw
 
-    async def retry_download(self, record_id: int) -> dict:
+    async def retry_download(self, record_id: int, *, automatic: bool = False) -> dict:
         """重新下载某条作品(用入库时存下的媒体直链;直链可能过期则需重抓目标)。
         小红书:若当初连详情都没拿到(无媒体快照),这里会用 xsec_token 重新拉一次详情。"""
         task_map: dict[int, asyncio.Task] = self.__dict__.setdefault("_content_download_tasks", {})
         cur_task = asyncio.current_task()
         registered_self = False
-        if cur_task is not None and record_id not in task_map:
+        owner = task_map.get(record_id)
+        if owner is not None and owner is not cur_task and not owner.done():
+            return {"ok": False, "error": "该作品正在下载，请勿重复提交"}
+        if automatic:
+            with get_session() as s:
+                row = s.get(ContentRecord, record_id)
+                target = s.get(MonitorTarget, row.target_id) if row else None
+                if (not row or not target or not target.enabled or not target.download_enabled
+                        or target.platform != row.platform or row.download_status != "failed"
+                        or row.retry_count >= MAX_AUTO_RETRY or is_task_live(self, "monitor_downloads", row)
+                        or (row.next_retry_at and row.next_retry_at > datetime.utcnow())):
+                    return {"ok": False, "skipped": True}
+        if cur_task is not None and (owner is None or owner.done()):
             task_map[record_id] = cur_task
             registered_self = True
         progress_hub.register_cancel(
@@ -1273,19 +1289,19 @@ class MediaDownloadMixin:
         """自动重试可安全复用媒体快照的失败作品(带指数退避与单轮并发限流)。"""
         now = datetime.utcnow()
         with get_session() as s:
-            rows = list(s.exec(
-                select(ContentRecord.id)
-                .where(ContentRecord.download_status == "failed")
-                .where(ContentRecord.retry_count < MAX_AUTO_RETRY)).all())
-            existing_targets = set(s.exec(select(MonitorTarget.id)).all())
+            rows = s.exec(
+                select(ContentRecord.id, ContentRecord.platform, ContentRecord.media_json, ContentRecord.target_id)
+                .join(MonitorTarget, ContentRecord.target_id == MonitorTarget.id)
+                .where(ContentRecord.download_status == "failed",
+                       ContentRecord.retry_count < MAX_AUTO_RETRY,
+                       (ContentRecord.next_retry_at.is_(None)) | (ContentRecord.next_retry_at <= now),
+                       MonitorTarget.enabled.is_(True), MonitorTarget.download_enabled.is_(True),
+                       MonitorTarget.platform == ContentRecord.platform)
+                .order_by(ContentRecord.next_retry_at, ContentRecord.id)
+                .execution_options(yield_per=64))
             ids = []
-            for rid in rows:
-                record = s.get(ContentRecord, rid)
-                if record is None:
-                    continue
-                if record.target_id not in existing_targets:
-                    continue
-                if record.next_retry_at and record.next_retry_at > now:
+            for record in rows:
+                if is_task_live(self, "monitor_downloads", record):
                     continue
                 if record.platform in {"xhs", "rednote"}:
                     media = _loads(record.media_json)
@@ -1293,8 +1309,11 @@ class MediaDownloadMixin:
                             isinstance(item, dict) and isinstance(item.get("url"), str)
                             and item["url"].strip() for item in media):
                         continue
-                ids.append(rid)
+                ids.append(record.id)
                 if len(ids) >= 3:
                     break
         for rid in ids:
-            await self.retry_download(rid)
+            # 单条下载取消只终止它自己的协程，不能将主轮询协程登记为下载任务。
+            result, = await asyncio.gather(self.retry_download(rid, automatic=True), return_exceptions=True)
+            if isinstance(result, Exception):
+                log.warning("自动重试下载 #%s 失败: %s", rid, result)

@@ -25,6 +25,8 @@ from app.operations import record_account_operation
 from app.platforms.xhs import XhsApiError
 from app.profiles import account_requires_dedicated_proxy, pick_ephemeral_proxy, resolve_pool_proxy_row
 from app.progress_hub import progress_hub
+from app.services.task_liveness import is_task_live
+from app.services.task_rules import has_collection_session
 from app.risk import OperationKind, RiskCategory, RiskController, classify_platform_error
 from app.engine.action_jobs import ActionJobMixin
 from app.engine.comment_rules_runner import CommentRuleRunnerMixin
@@ -189,24 +191,37 @@ class MonitorEngine(
             signal=signal or "browser_read_error")
 
     def start(self):
-        if self._task is None:
+        if self._task is None or self._task.done():
             self._running = True
             self._task = asyncio.create_task(self._loop())
             log.info("监控引擎已启动")
 
     def recover_interrupted_tasks(self, *, now: datetime | None = None,
                                   delay_seconds: int = 300) -> int:
-        """Never replay a write whose outcome was lost during a restart."""
-        # Keep delay_seconds for older callers; interrupted writes no longer
-        # have an automatic retry deadline.
-        recovered = 0
+        """启动时立即回收；运行中仅回收连续两次巡检都没有协程认领的任务。"""
+        previous = getattr(self, "_missing_owners", set())
+        missing = set()
+        recovered = []
+
+        def abandoned(queue, row, status):
+            if is_task_live(self, queue, row):
+                return False
+            created = row.first_seen_at if queue == "feed_downloads" else row.created_at
+            key = (queue, row.id, status, created)
+            if self._running and key not in previous:
+                missing.add(key)
+                return False
+            return True
+
         with get_session() as s:
-            for model, transient in (
-                    (CommentTask, "doing"),
-                    (AccountActionTask, "doing"),
-                    (PublishTask, "publishing")):
+            for model, transient, queue, prefix in (
+                    (CommentTask, "doing", "comments", "comment"),
+                    (AccountActionTask, "doing", "actions", "action"),
+                    (PublishTask, "publishing", "publishes", "publish")):
                 rows = s.exec(select(model).where(model.status == transient)).all()
                 for row in rows:
+                    if not abandoned(queue, row, transient):
+                        continue
                     # Not every platform adapter can durably signal the exact
                     # submit boundary. A missing marker is not proof of no
                     # submission, including for legacy API-mode writes.
@@ -219,54 +234,50 @@ class MonitorEngine(
                         "服务重启/中断时任务正在执行，结果需到平台核对；"
                         "任务不会自动重试")
                     s.add(row)
-                    recovered += 1
+                    recovered.append(f"{prefix}:{row.id}")
             for job in s.exec(
                     select(KeywordCollectionJob)
                     .where(KeywordCollectionJob.status == "running")).all():
+                if is_task_live(self, "collections", job):
+                    continue
                 if job.cancel_requested:
                     job.status = "canceled"
                     job.current_step = "已取消"
                     job.finished_at = now or datetime.utcnow()
                 else:
                     job.status = "pending"
-                    job.current_step = "服务重启后等待继续"
+                    job.current_step = "任务中断，等待继续"
                     job.started_at = None
                     job.finished_at = None
                 s.add(job)
-                recovered += 1
-            # 启动时内存中无任何在跑下载协程；上次中断/崩溃遗留的 pending/downloading 下载记录
-            # 不会再有原扫描协程推进，统一回落为 skipped(仅记录)，避免任务队列永久卡死且保留作品元数据供手动重试。
-            for rec in s.exec(
-                    select(ContentRecord).where(
-                        ContentRecord.download_status.in_(("pending", "downloading"))
-                    )).all():
-                rec.download_status = "skipped"
-                rec.next_retry_at = None
-                if not str(rec.error or "").strip():
-                    rec.error = "服务重启时下载已中断，可在作品库手动重新下载"
-                s.add(rec)
-                recovered += 1
-            for col_rec in s.exec(
-                    select(KeywordCollectionContent).where(
-                        KeywordCollectionContent.download_status.in_(("pending", "downloading"))
-                    )).all():
-                col_rec.download_status = "skipped"
-                if not str(col_rec.error or "").strip():
-                    col_rec.error = "服务重启时下载已中断，可在采集结果中重新下载"
-                s.add(col_rec)
-                recovered += 1
-            for fw in s.exec(
-                    select(FeedWork).where(
-                        FeedWork.download_status.in_(("pending", "downloading"))
-                    )).all():
-                fw.download_status = "skipped"
-                if not str(fw.download_error or "").strip():
-                    fw.download_error = "服务重启时下载已中断，可在推荐流结果中重新下载"
-                s.add(fw)
-                recovered += 1
+                recovered.append(f"collection:{job.id}")
+            # 缺少原下载上下文时只保留记录，不把未知状态的下载重新送进自动重试。
+            for model, queue, prefix in (
+                    (ContentRecord, "monitor_downloads", "content"),
+                    (KeywordCollectionContent, "collection_downloads", "collection"),
+                    (FeedWork, "feed_downloads", "feed")):
+                rows = s.exec(select(model).where(
+                    model.download_status.in_(("pending", "downloading")))).all()
+                for row in rows:
+                    if not abandoned(queue, row, row.download_status):
+                        continue
+                    if model is ContentRecord:
+                        row.download_status = "skipped"
+                        row.next_retry_at = None
+                        row.error = row.error or "下载已中断，可在作品记录中重新下载"
+                    elif model is KeywordCollectionContent:
+                        row.download_status = "failed"
+                        row.error = row.error or "下载已中断，可重新下载"
+                    else:
+                        row.download_status = "failed"
+                        row.download_error = row.download_error or "下载已中断，可重新下载"
+                    recovered.append(f"download:{prefix}:{row.id}")
             if recovered:
                 s.commit()
-        return recovered
+        self._missing_owners = missing
+        for key in recovered:
+            progress_hub.remove(key)
+        return len(recovered)
 
     @staticmethod
     def _mark_write_submit(model, task_id: int, *, channel: str = "browser") -> None:
@@ -467,7 +478,7 @@ class MonitorEngine(
                 if not decision.allowed:
                     return empty_result, f"risk_deferred:{decision.reason}"
                 payload, error = await operation()
-                if account_id:
+                if account_id and not str(error or "").startswith("risk_deferred:"):
                     if not error or error == "empty":
                         self.risk.record_success(account_id, kind)
                     else:
@@ -718,39 +729,54 @@ class MonitorEngine(
         return 15
 
     async def _loop(self):
+        # 一个采集源或维护步骤报错，不应让同一轮后面的平台和队列一直饿死。
+        scans = (self._scan_once, self._scan_comment_watches, self._scan_danmaku_watches,
+                 self._scan_growth_watches, self._scan_feed_tasks)
+        maintenance = (
+            self._retry_failed, self._process_risk_recovery, self._check_accounts,
+            self._check_work_health, self._process_xhs_dm_automation, self._process_publish,
+            self._process_comment_rules, self._process_comment_tasks,
+            self._process_action_tasks, self._process_collection_jobs,
+        )
         next_maintenance_at = 0.0
+        next_recovery_at = time.monotonic() + 60
         while self._running:
             poll_seconds = 15
             self._last_loop_tick_at = datetime.utcnow()
             self._loop_tick_count += 1
-            try:
-                maintenance_due = time.monotonic() >= next_maintenance_at
-                if maintenance_due:
-                    # 秒级读取不连带加速重试、保活或写操作队列；异常也保留等待。
-                    next_maintenance_at = time.monotonic() + 15
-                    self._prune_risk_events_if_due(datetime.utcnow())
-                    self._prune_growth_data_if_due(datetime.utcnow())
+            tick = time.monotonic()
+            maintenance_due = tick >= next_maintenance_at
+            if tick >= next_recovery_at:
+                next_recovery_at = tick + 60
+                try:
+                    count = self.recover_interrupted_tasks()
+                    if count:
+                        log.warning("运行中回收 %d 条中断任务", count)
+                except Exception:
+                    log.exception("中断任务巡检失败")
+            if maintenance_due:
+                for prune in (self._prune_risk_events_if_due, self._prune_growth_data_if_due):
+                    try:
+                        prune(datetime.utcnow())
+                    except Exception:
+                        log.exception("维护步骤 %s 失败", prune.__name__)
+                try:
                     await self._collect_idle_browser_sessions(time.time())
-                await self._scan_once()
-                await self._scan_comment_watches()
-                await self._scan_danmaku_watches()
-                await self._scan_growth_watches()
-                await self._scan_feed_tasks()
-                if maintenance_due:
-                    await self._retry_failed()
-                    await self._process_risk_recovery()
-                    await self._check_accounts()
-                    await self._check_work_health()
-                    await self._process_xhs_dm_automation()
-                    await self._process_publish()
-                    await self._process_comment_rules()
-                    await self._process_comment_tasks()
-                    await self._process_action_tasks()
-                    await self._process_collection_jobs()
-                    next_maintenance_at = time.monotonic() + 15
+                except Exception:
+                    log.exception("清理闲置浏览器失败")
+            for step in (scans + maintenance if maintenance_due else scans):
+                if not self._running:
+                    return
+                try:
+                    await step()
+                except Exception:
+                    log.exception("调度步骤 %s 失败", step.__name__)
+            if maintenance_due:
+                next_maintenance_at = time.monotonic() + 15
+            try:
                 poll_seconds = self._monitor_poll_seconds()
-            except Exception as e:
-                log.exception("scan loop error: %s", e)
+            except Exception:
+                log.exception("读取轮询间隔失败")
             await asyncio.sleep(poll_seconds)
 
     async def poll_xhs_dm_now(self, account_id: int, *, trigger: str = "manual") -> dict:
@@ -978,11 +1004,14 @@ class MonitorEngine(
         self._collection_tasks[job_id] = task
 
         def done(completed: asyncio.Task, jid: int = job_id):
-            self._collection_tasks.pop(jid, None)
             try:
                 completed.exception()
             except (asyncio.CancelledError, Exception):
                 pass
+            if self._collection_tasks.get(jid) is not completed:
+                return
+            self._collection_tasks.pop(jid, None)
+            progress_hub.unregister_cancel(f"collection:{jid}")
             if self._running and len(self._collection_tasks) < self._collection_concurrency():
                 try:
                     asyncio.create_task(self._process_collection_jobs())
@@ -996,11 +1025,21 @@ class MonitorEngine(
         """立即中断执行中的采集协程（或清理孤立 running 记录），落库为已取消并释放队列槽位。"""
         task = self._collection_tasks.get(job_id)
         if task is not None and not task.done():
+            # 从进度中心停止时也先提交取消意图，防止协程退出时按服务中断重新入队。
+            with get_session() as s:
+                job = s.get(KeywordCollectionJob, job_id)
+                if job and job.status in {"pending", "running"}:
+                    job.cancel_requested = True
+                    s.commit()
             task.cancel()
             try:
                 await asyncio.wait({task}, timeout=max(0.1, float(timeout)))
             except Exception:
                 pass
+        if task and not task.done():
+            return False
+        if job_id in self._collection_tasks and self._collection_tasks[job_id] is not task:
+            return False
         self._collection_tasks.pop(job_id, None)
         progress_hub.unregister_cancel(f"collection:{job_id}")
         canceled_now = False
@@ -1157,7 +1196,7 @@ class MonitorEngine(
                 return {"ok": False, "error": job.error}
             if requires_account and (
                 not account or account.platform != job.platform
-                or account.status != "active" or not account.storage_state
+                or account.status != "active" or not has_collection_session(account)
             ):
                 job.status = "failed"
                 job.current_step = "执行失败"
@@ -1237,16 +1276,28 @@ class MonitorEngine(
                     job = s.get(KeywordCollectionJob, job_id)
                     if not job:
                         return {"ok": False, "error": "任务不存在"}
-                    if job.status != "pending" or job.cancel_requested:
+                    if (job.status != "pending" or job.cancel_requested
+                            or (requires_account and int(job.account_id or 0) != account_id)):
                         return {"ok": False, "error": "任务状态已变化，停止执行"}
                     if job.next_allowed_at and job.next_allowed_at > datetime.utcnow():
                         return {"ok": True, "deferred": True,
                                 "reason": job.blocked_reason or "等待执行间隔"}
+                    account = s.get(DouyinAccount, account_id) if account_id else None
+                    if requires_account and (
+                            not account or account.platform != job.platform or account.status != "active"
+                            or account.account_role == "publish" or not has_collection_session(account)):
+                        job.status = "failed"
+                        job.current_step = "账号状态已变化"
+                        job.error = "请核对采集账号的登录和角色后续跑"
+                        job.finished_at = datetime.utcnow()
+                        s.commit()
+                        return {"ok": False, "error": job.error}
                     job.status = "running"
                     job.current_step = "准备搜索"
                     self._clear_row_block(job)
-                    job.error = ""
-                    job.error_count = 0
+                    if not job.processed_keyword_count:
+                        job.error = ""
+                        job.error_count = 0
                     job.started_at = job.started_at or datetime.utcnow()
                     job.finished_at = None
                     s.add(job); s.commit()
@@ -1259,6 +1310,8 @@ class MonitorEngine(
                 job = s.get(KeywordCollectionJob, job_id)
                 if not job:
                     return {"ok": False, "error": "任务不存在"}
+                if job.status != "running":
+                    return {"ok": False, "status": job.status, "error": "任务状态已变化"}
                 if result.get("canceled") or job.cancel_requested:
                     job.status = "canceled"
                     job.current_step = "已取消"
@@ -1277,7 +1330,9 @@ class MonitorEngine(
                 job_error = job.error or ""
                 log_job = job
             category, signal = classify_platform_error(job_error)
-            if job_error and category in {
+            if category == RiskCategory.AUTH and self._collection_login_changed(account):
+                log.info("采集 #%s 使用的是旧登录信息，忽略过期的账号失效信号", job_id)
+            elif job_error and category in {
                     RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
                 # 即使已经采到部分结果，验证码/登录态/网络异常也属于本次读取失败；
                 # 不能再记 success，否则会立即放行下一次重读并覆盖风险信号。
@@ -1357,10 +1412,11 @@ class MonitorEngine(
             progress_hub.unregister_cancel(f"collection:{job_id}")
             raise
         except Exception as exc:
-            self.risk.record_failure(account_id, OperationKind.READ_HEAVY, exc)
+            if classify_platform_error(exc)[0] != RiskCategory.AUTH or not self._collection_login_changed(account):
+                self.risk.record_failure(account_id, OperationKind.READ_HEAVY, exc)
             with get_session() as s:
                 job = s.get(KeywordCollectionJob, job_id)
-                if job:
+                if job and job.status == "running" and not job.cancel_requested:
                     job.error_count += 1
                     job.error = (job.error + "\n" if job.error else "") + str(exc)[:500]
                     job.status = "partial" if job.content_count else "failed"
@@ -1373,6 +1429,14 @@ class MonitorEngine(
                     self._sync_collection_hub(job, status=job.status, step="异常中止", error=str(exc), immediate=True)
             progress_hub.unregister_cancel(f"collection:{job_id}")
             return {"ok": False, "error": str(exc)}
+
+    @staticmethod
+    def _collection_login_changed(account):
+        if not account:
+            return False
+        with get_session() as session:
+            return session.exec(select(DouyinAccount.login_revision).where(
+                DouyinAccount.id == account.id)).first() != account.login_revision
 
     @staticmethod
     def _log_collection_operation(job: KeywordCollectionJob, action: str,

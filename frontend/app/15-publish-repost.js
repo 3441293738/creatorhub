@@ -159,21 +159,12 @@ async function loadBiliPartitions(accountId) {
 }
 function populatePubAcc() {
   const sel = $("pub-acc"); if (!sel) return;
-  // 小红书发布需创作者号;其余平台有登录态即可(走浏览器自动化)
-  const list = PLATFORM === "xhs" ? ACCOUNTS.filter(a => a.has_creator) : ACCOUNTS;
-  const ph = list.length ? "选择发布账号"
-    : (PLATFORM === "kuaishou" ? "请先完成「快手扫码登录」"
-      : PLATFORM === "douyin" ? "请先完成「抖音扫码/创作者登录」"
-      : PLATFORM === "tiktok" ? "请先完成「TikTok 登录」"
-      : PLATFORM === "bilibili" ? "请先完成「哔哩哔哩扫码登录」"
-      : PLATFORM === "instagram" ? "请先完成「Instagram 登录」"
-      : PLATFORM === "twitter" ? "请先完成「Twitter 登录」"
-      : PLATFORM === "facebook" ? "请先完成「Facebook 登录」"
-      : PLATFORM === "youtube" ? "请先完成「YouTube 登录」"
-      : PLATFORM === "rednote" ? "请先完成「海外小红书创作者登录」"
-      : "请先完成「小红书创作者登录」");
-  sel.innerHTML = accOptions(list, ph);
-  if (list.length) sel.value = String(list[0].id);
+  const list = ACCOUNTS.filter(a => a.status === "active" && a.account_role !== "crawler" && a.has_publish_session);
+  const ph = list.length ? "选择发布账号" : ACCOUNTS.length && ACCOUNTS.every(a => a.account_role === "crawler")
+    ? "当前只有采集号，请添加发布号或混合号"
+    : "请先完成" + (PF_NAME[PLATFORM] || "当前平台") + "发布登录或授权";
+  const previous = sel.value;
+  syncAccountOptions(sel, list, ph, { defaultId: list[0]?.id });
   if (!sel._biliBound) {
     sel._biliBound = true;
     sel.addEventListener("change", () => {
@@ -181,6 +172,7 @@ function populatePubAcc() {
       if (PLATFORM === "shipinhao" && sel.value) loadChannelsPublishMeta(sel.value);
     });
   }
+  if (sel.value === previous) return;
   if (PLATFORM === "bilibili" && sel.value) loadBiliPartitions(sel.value);
   if (PLATFORM === "shipinhao" && sel.value) loadChannelsPublishMeta(sel.value);
 }
@@ -391,10 +383,13 @@ function renderPubUploadProgress(info) {
 function cancelPubUpload() {
   if (PUB_UPLOAD_ABORT) { try { PUB_UPLOAD_ABORT.abort(); } catch (_) {} }
 }
+function instagramMediaType(files) {
+  return files.length === 1 && /\.(mp4|mov|m4v|webm)$/i.test(files[0].name) ? "video" : "images";
+}
 function publishFormPayload(opts = {}) {
   const saveAsDraft = Boolean(opts && opts.saveAsDraft);
   const tiktok = PLATFORM === "tiktok", bili = PLATFORM === "bilibili", ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook", yt = PLATFORM === "youtube", sh = PLATFORM === "shipinhao";
-  const mediaType = $("pub-type").value;
+  const mediaType = ig && $("pub-files").files.length ? instagramMediaType($("pub-files").files) : $("pub-type").value;
   const publishAction = $("pub-action")?.value === "draft" ? "draft" : "publish";
   let biliOptions, igOptions, twOptions, fbOptions, ytOptions, channelsOptions;
   if (bili) {
@@ -426,8 +421,9 @@ function publishFormPayload(opts = {}) {
   }
   if (fb) {
     const targetType = $("pub-fb-target")?.value || "profile";
-    const groupUrl = ($("pub-fb-group-url")?.value || "").trim();
-    const pageId = ($("pub-fb-page-id")?.value || "").trim();
+    const groupUrl = targetType === "group" ? ($("pub-fb-group-url")?.value || "").trim() : "";
+    const pageId = targetType !== "profile" ? ($("pub-fb-page-id")?.value || "").trim() : "";
+    const privacy = targetType === "profile" ? $("pub-fb-privacy")?.value : "public";
     if (!saveAsDraft && targetType === "group" && !groupUrl) {
       throw new Error("发布到 Facebook 群组时请填写目标群组链接或群组 ID");
     }
@@ -435,7 +431,7 @@ function publishFormPayload(opts = {}) {
       target_type: targetType,
       page_id: pageId,
       group_url: groupUrl,
-      privacy: $("pub-fb-privacy")?.value || "public",
+      privacy: privacy === "only_me" ? "private" : privacy || "public",
       first_comment: ($("pub-fb-first-comment")?.value || "").trim(),
     };
   }
@@ -496,7 +492,8 @@ function publishFormPayload(opts = {}) {
     title: $("pub-title").value.trim(), desc: $("pub-desc").value,
     topics: $("pub-topics").value.trim(), scheduled_at: scheduleToApi($("pub-when").value || null),
     location: $("pub-location") ? $("pub-location").value.trim() : "",
-    visibility: yt ? ($("pub-yt-visibility")?.value || "public") : fb ? (($("pub-fb-privacy")?.value || "public") === "only_me" ? "private" : ($("pub-fb-privacy")?.value || "public")) : bili ? ($("pub-bili-visibility")?.value || "public") : (tiktok ? $("pub-tk-visibility").value : $("pub-visibility") ? $("pub-visibility").value : "public"),
+    visibility: yt ? ytOptions.visibility : fb ? fbOptions.privacy : bili ? ($("pub-bili-visibility")?.value || "public")
+      : tiktok ? $("pub-tk-visibility").value : ig || tw || sh ? "public" : $("pub-visibility")?.value || "public",
     allow_save: $("pub-allowsave") ? $("pub-allowsave").value !== "0" : true,
     allow_comment: bili ? ($("pub-bili-close-reply")?.value !== "1") : ig ? ($("pub-ig-comment")?.value !== "0") : tw ? (($("pub-tw-reply-perm")?.value || "everyone") !== "mentioned") : (tiktok ? $("pub-tk-comment").value !== "0" : true),
     allow_duet: tiktok ? $("pub-tk-duet").value !== "0" : true,
@@ -515,7 +512,7 @@ async function addPublish(opts = {}) {
   if (!acc) { toast("请选择" + (PF_NAME[PLATFORM] || "发布") + "账号", "err"); return; }
   const files = Array.from($("pub-files").files);
   const coverSnap = pubCoverFile;
-  const hasText = Boolean($("pub-title").value.trim() || $("pub-desc").value.trim() || $("pub-topics").value.trim());
+  const hasText = Boolean($("pub-title").value.trim() || $("pub-desc").value.trim());
   const ytThumbText = PLATFORM === "youtube" ? ($("pub-yt-thumbnail")?.value || "").trim() : "";
   if (saveAsDraft) {
     if (!files.length && !coverSnap && !ytThumbText && !hasText) {
@@ -561,10 +558,30 @@ async function addPublish(opts = {}) {
         coverPath = await uploadSingleCoverFile(coverSnap);
       }
       const paths = PUB_UPLOAD_CACHE.paths;
-      await api("/api/publish", {
+      if (paths.length !== files.length) throw new Error("上传文件数量不完整，请重新选择素材");
+      const submission = {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, media_paths: paths, cover_path: coverPath, save_as_draft: saveAsDraft }),
-      });
+      };
+      $("pub-msg").textContent = "正在预检…";
+      const preview = await api("/api/publish/preflight", submission);
+      const row = preview.rows[0];
+      const notes = row.issues.map(it => it.area + "：" + it.message).join("；");
+      if (!preview.ok) throw new Error(notes || "预检未通过");
+      if (!saveAsDraft || notes) {
+        const when = saveAsDraft ? "仅存本地，不执行" : row.scheduled_at
+          ? new Date(row.scheduled_at).toLocaleString("zh-CN", { timeZone: row.timezone }) + " · " + row.timezone
+          : "尽快执行";
+        const vis = row.platform_default_visibility ? "沿用平台设置"
+          : ({ public: "公开", private: "仅自己", friends: "仅好友", unlisted: "不公开列出" })[row.visibility];
+        const accepted = await uiConfirm({
+          title: "发布前预检 · " + (PF_NAME[row.platform] || row.platform),
+          message: [row.name + " #" + row.account_id, row.media_count + " 个素材", vis, when, row.title, notes].filter(Boolean).join(" · "),
+          okText: saveAsDraft ? "确认存草稿" : body.publish_action === "draft" ? "确认推送平台草稿" : "确认入队发布",
+        });
+        if (!accepted) { $("pub-msg").textContent = "已取消，保留表单内容"; return; }
+      }
+      await api("/api/publish", submission);
       // A late response must not erase edits made during a slow upload.
       let unchanged = false;
       try { unchanged = JSON.stringify(publishFormPayload({ saveAsDraft })) === JSON.stringify(body) &&
@@ -608,40 +625,112 @@ async function addPublish(opts = {}) {
 const PUB_ST = { draft: "本地草稿", pending: "排队中", publishing: "发布中", uncertain: "结果待确认", done: "已发布", failed: "失败", canceled: "已取消" };
 const PUB_PILL = { draft: "draft", pending: "pending", publishing: "downloading", uncertain: "downloading", done: "done", failed: "failed", canceled: "invalid" };
 const PUB_SELECTED_TASKS = new Set();
+let PUB_PAGE = 1, PUB_PAGE_SIZE = 10, PUB_CURRENT_PAGE_IDS = [];
 function pubIsRemovableTask(t) {
   return Boolean(t && !["publishing", "uncertain"].includes(t.status));
 }
+function pubSyncPlatformFilterOptions() {
+  const sel = $("pub-platform-filter");
+  if (!sel) return;
+  const wrap = sel.closest(".cs") || sel;
+  wrap.style.display = GLOBAL_MODE ? "" : "none";
+  if (!GLOBAL_MODE) {
+    if (sel.value) { sel.value = ""; sel._csSync?.(); }
+    return;
+  }
+  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const counts = {};
+  for (const t of allRows) {
+    if (t.platform) counts[t.platform] = (counts[t.platform] || 0) + 1;
+  }
+  const cur = sel.value || "";
+  const pfs = Object.keys(PF_NAME).filter(k => counts[k] > 0 || k === cur);
+  const nextHtml = `<option value="">全部平台（${allRows.length}）</option>` + pfs.map(k => `<option value="${esc(k)}">${esc(PF_NAME[k] || k)}（${counts[k] || 0}）</option>`).join("");
+  if (sel.dataset.optsKey !== nextHtml) {
+    sel.dataset.optsKey = nextHtml;
+    sel.innerHTML = nextHtml;
+    sel.value = cur;
+    sel._csSync?.();
+  }
+}
+function pubSetStatusFilter(st) {
+  const sel = $("pub-status-filter");
+  if (!sel) return;
+  sel.value = st || "";
+  sel._csSync?.();
+  renderPublishRows(true);
+}
+function renderPubStatusSummary() {
+  const box = $("pub-status-summary");
+  if (!box) return;
+  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  if (!allRows.length) { box.innerHTML = ""; return; }
+  const cur = $("pub-status-filter")?.value || "";
+  const counts = { "": allRows.length, draft: 0, pending: 0, publishing: 0, done: 0, failed: 0, uncertain: 0 };
+  for (const t of allRows) {
+    if (t.status in counts) counts[t.status]++;
+  }
+  const items = [
+    { v: "", label: "全部", n: counts[""] },
+    { v: "draft", label: "草稿", n: counts.draft, tone: "draft" },
+    { v: "pending", label: "排队", n: counts.pending, tone: "warn" },
+    { v: "publishing", label: "执行中", n: counts.publishing, tone: "info" },
+    { v: "done", label: "已发布", n: counts.done, tone: "ok" },
+    { v: "failed", label: "失败", n: counts.failed, tone: "err" },
+    { v: "uncertain", label: "待核对", n: counts.uncertain, tone: "warn" },
+  ].filter(it => it.v === "" || it.n > 0 || it.v === cur);
+  box.innerHTML = items.map(it =>
+    `<button type="button" class="pub-stat-chip${it.v === cur ? " is-active" : ""}${it.tone ? ` tone-${it.tone}` : ""}" onclick="pubSetStatusFilter(${jsArg(it.v)})"><span>${it.label}</span><b class="num">${it.n}</b></button>`
+  ).join("");
+}
+function pubHasFilters() {
+  return Boolean($("pub-status-filter")?.value || (GLOBAL_MODE && $("pub-platform-filter")?.value)
+    || $("pub-task-search")?.value.trim());
+}
 function pubFilteredRows() {
   const filter = $("pub-status-filter")?.value || "";
+  const pfFilter = GLOBAL_MODE ? ($("pub-platform-filter")?.value || "") : "";
   const query = ($("pub-task-search")?.value || "").trim().toLocaleLowerCase();
   const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const exactIds = /^#\d+(?:,\d+)*$/.test(query) ? new Set(query.slice(1).split(",").map(Number)) : null;
   return allRows.filter(t => {
+    if (pfFilter && t.platform !== pfFilter) return false;
     if (filter && t.status !== filter) return false;
     if (!query) return true;
+    if (exactIds) return exactIds.has(t.id);
     const accObj = (typeof findAnyAccount === "function" && findAnyAccount(t.account_id)) || ACCOUNTS.find(a => a.id === t.account_id);
     const accName = accObj ? (accObj.alias || accObj.nickname || "") : "";
     const pfName = PF_NAME[t.platform] || t.platform || "";
     const stName = pubStatusLabel(t);
-    return [t.title, t.desc, t.topics, accName, pfName, stName, t.error].filter(Boolean).join(" ").toLocaleLowerCase().includes(query);
+    return [t.title, t.desc, t.topics, accName, pfName, stName, t.error, t.blocked_reason].filter(Boolean).join(" ").toLocaleLowerCase().includes(query);
   });
 }
 function syncPubSelectionBar() {
-  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const allRows = pubFilteredRows();
   const validIds = new Set(allRows.filter(pubIsRemovableTask).map(t => t.id));
   for (const id of [...PUB_SELECTED_TASKS]) { if (!validIds.has(id)) PUB_SELECTED_TASKS.delete(id); }
-  const bar = $("pub-sel-bar"), info = $("pub-sel-info"), delBtn = $("pub-sel-delete-btn");
+  const bar = $("pub-sel-bar"), info = $("pub-sel-info"), delBtn = $("pub-sel-delete-btn"), enqBtn = $("pub-sel-enqueue-btn");
   if (bar) bar.hidden = PUB_SELECTED_TASKS.size === 0;
-  if (info) info.textContent = `已选择 ${PUB_SELECTED_TASKS.size} 条发布记录`;
+  const draftSelected = allRows.filter(t => PUB_SELECTED_TASKS.has(t.id) && t.status === "draft" && !t.schedule_needs_confirmation);
+  if (info) info.textContent = `已选择 ${PUB_SELECTED_TASKS.size} 条发布记录${draftSelected.length ? `（含 ${draftSelected.length} 条本地草稿）` : ""}`;
+  if (enqBtn) {
+    enqBtn.hidden = draftSelected.length === 0;
+    enqBtn.innerHTML = `${ic("i-send")}批量入队（${draftSelected.length}）`;
+  }
   if (delBtn) delBtn.innerHTML = `${ic("i-trash")}批量删除${PUB_SELECTED_TASKS.size ? `（${PUB_SELECTED_TASKS.size}）` : ""}`;
   const clearBtn = $("pub-clear-btn");
-  if (clearBtn) clearBtn.disabled = validIds.size === 0;
+  if (clearBtn) {
+    const filtered = pubHasFilters();
+    clearBtn.disabled = filtered || validIds.size === 0;
+    clearBtn.title = filtered ? "筛选中请勾选需要清理的记录，再使用批量删除" : "按状态清理当前平台范围的记录";
+  }
   const allChk = $("pub-check-all");
   if (allChk) {
-    const visibleRemovable = pubFilteredRows().filter(pubIsRemovableTask);
-    const chosen = visibleRemovable.filter(t => PUB_SELECTED_TASKS.has(t.id)).length;
-    allChk.disabled = visibleRemovable.length === 0;
-    allChk.checked = visibleRemovable.length > 0 && chosen === visibleRemovable.length;
-    allChk.indeterminate = chosen > 0 && chosen < visibleRemovable.length;
+    const pageRemovable = PUB_CURRENT_PAGE_IDS.filter(id => validIds.has(id));
+    const chosen = pageRemovable.filter(id => PUB_SELECTED_TASKS.has(id)).length;
+    allChk.disabled = pageRemovable.length === 0;
+    allChk.checked = pageRemovable.length > 0 && chosen === pageRemovable.length;
+    allChk.indeterminate = chosen > 0 && chosen < pageRemovable.length;
   }
 }
 function onPubTaskSelect(id, checked) {
@@ -652,14 +741,45 @@ function onPubTaskSelect(id, checked) {
   syncPubSelectionBar();
 }
 function toggleSelectAllPubTasks(checked) {
-  pubFilteredRows().filter(pubIsRemovableTask).forEach(t => {
-    if (checked) PUB_SELECTED_TASKS.add(t.id); else PUB_SELECTED_TASKS.delete(t.id);
+  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const validIds = new Set(allRows.filter(pubIsRemovableTask).map(t => t.id));
+  PUB_CURRENT_PAGE_IDS.filter(id => validIds.has(id)).forEach(id => {
+    if (checked) PUB_SELECTED_TASKS.add(id); else PUB_SELECTED_TASKS.delete(id);
   });
   renderPublishRows();
 }
 function clearPubSelection() {
   PUB_SELECTED_TASKS.clear();
   renderPublishRows();
+}
+async function batchEnqueueSelectedPubTasks() {
+  const allRows = pubFilteredRows();
+  const drafts = allRows.filter(t => PUB_SELECTED_TASKS.has(t.id) && t.status === "draft" && !t.schedule_needs_confirmation);
+  if (!drafts.length) { toast("所选记录中没有可入队的本地草稿", "info"); return; }
+  const toPlatform = drafts.filter(t => t.publish_action === "draft").length;
+  const destinations = [drafts.length > toPlatform && `正式发布 ${drafts.length - toPlatform} 条`,
+    toPlatform > 0 && `存入平台草稿箱 ${toPlatform} 条`].filter(Boolean).join("，");
+  if (!await uiConfirm({
+    title: `批量入队 ${drafts.length} 条本地草稿`,
+    message: `${destinations}。任务将按预约时间与账号风控间隔自动执行，确认入队吗？`,
+    okText: "确认入队",
+  })) return;
+  const btn = $("pub-sel-enqueue-btn");
+  let okCnt = 0, failCnt = 0;
+  await withBusy(btn, "入队中", async () => {
+    for (const d of drafts) {
+      try {
+        await api("/api/publish/" + d.id + "/enqueue", { method: "POST" });
+        PUB_SELECTED_TASKS.delete(d.id);
+        okCnt++;
+      } catch (_) {
+        failCnt++;
+      }
+    }
+  });
+  toast(failCnt ? `已入队 ${okCnt} 条，${failCnt} 条未成功` : `已批量入队 ${okCnt} 条草稿 ✓`, failCnt ? "info" : "ok");
+  await refreshPublish();
+  refreshTaskQueueBadge();
 }
 function pubStatusLabel(t) {
   if (!t) return "";
@@ -692,11 +812,14 @@ async function enqueuePublish(id) {
   });
   refreshPublish();
 }
-async function editPublish(id) {
-  const task = PUBLISH_TASKS.find(x => x.id === id); if (!task) return;
-  const accounts = (ALL_ACCOUNTS.length ? ALL_ACCOUNTS : ACCOUNTS).filter(a => a.platform === task.platform);
-  const accountOptions = accounts.map(a =>
-    `<option value="${a.id}">${esc(a.nickname)}${a.has_creator ? " · 创作号" : ""}</option>`
+async function editPublish(id, fromQueue = null) {
+  const task = fromQueue?.task || PUBLISH_TASKS.find(x => x.id === id); if (!task) return;
+  const pool = fromQueue?.accounts || (ALL_ACCOUNTS.length ? ALL_ACCOUNTS : ACCOUNTS);
+  const accounts = pool.filter(a => a.platform === task.platform && a.account_role !== "crawler" && a.status === "active"
+    && a.has_publish_session);
+  if (fromQueue && !accounts.length) return suggestQueueLogin(task.platform, "发布");
+  const accountOptions = '<option value="" disabled>请选择发布账号</option>' + accounts.map(a =>
+    `<option value="${a.id}">${esc(a.alias || a.nickname || "账号")} #${a.id}${a.has_creator ? " · 创作号" : ""}</option>`
   ).join("");
   const isLocalDraft = task.status === "draft" && !task.schedule_needs_confirmation;
   let epCoverRemoved = false;
@@ -705,6 +828,15 @@ async function editPublish(id) {
     _uiResolve = res; _uiCancelVal = null;
     const curBili = task.bili_options || {};
     const curSh = task.channels_options || {};
+    const fb = task.fb_options || {};
+    const yt = task.yt_options || {};
+    const fbProfile = task.platform === "facebook" && (fb.target_type || "profile") === "profile" && !fb.page_id && !fb.group_url;
+    const visChoices = task.visibility_options || (["douyin", "kuaishou"].includes(task.platform)
+      ? ["public", "friends", "private"] : ["xhs", "rednote"].includes(task.platform) ? ["public", "private"] : []);
+    const visLabels = { public: "公开", friends: "好友可见", unlisted: "不公开（凭链接查看）", private: "仅自己可见" };
+    const nestedVis = task.platform === "youtube" ? (yt.publish_as_private ? "private" : yt.visibility)
+      : fbProfile ? (["only_me", "self"].includes(fb.privacy) ? "private" : fb.privacy)
+        : task.platform === "bilibili" && curBili.is_only_self ? "private" : null;
     const curShPolicy = curSh.mount_strict === false ? "lenient" : (curSh.fallback_draft_on_mount_fail ? "fallback_draft" : "strict");
     _uiGetVal = () => ({
       account_id: +$("ep-account").value,
@@ -714,12 +846,12 @@ async function editPublish(id) {
       scheduled_at: $("ep-when").value || null,
       publish_action: $("ep-action") ? $("ep-action").value : (task.publish_action || "publish"),
       keep_draft: $("ep-save-mode") ? $("ep-save-mode").value === "draft" : false,
-      location: $("ep-location") ? $("ep-location").value.trim() : "",
-      visibility: $("ep-visibility") ? $("ep-visibility").value : "public",
-      allow_save: $("ep-allowsave") ? $("ep-allowsave").value !== "0" : true,
-      allow_comment: $("ep-tk-comment") ? $("ep-tk-comment").value !== "0" : true,
-      allow_duet: $("ep-tk-duet") ? $("ep-tk-duet").value !== "0" : true,
-      allow_stitch: $("ep-tk-stitch") ? $("ep-tk-stitch").value !== "0" : true,
+      ...($("ep-location") && { location: $("ep-location").value.trim() }),
+      ...($("ep-visibility") && { visibility: $("ep-visibility").value }),
+      ...($("ep-allowsave") && { allow_save: $("ep-allowsave").value !== "0" }),
+      ...($("ep-tk-comment") && { allow_comment: $("ep-tk-comment").value !== "0" }),
+      ...($("ep-tk-duet") && { allow_duet: $("ep-tk-duet").value !== "0" }),
+      ...($("ep-tk-stitch") && { allow_stitch: $("ep-tk-stitch").value !== "0" }),
       ...(task.platform === "bilibili" ? {
         bili_options: {
           ...curBili,
@@ -744,7 +876,8 @@ async function editPublish(id) {
       } : {}),
     });
     const editCap = task.platform === "facebook" ? 5000 : task.platform === "twitter" ? (task.tw_options?.long_text ? 4000 : 280) : task.platform === "instagram" ? 2200 : task.platform === "youtube" ? 100 : task.platform === "bilibili" ? 80 : task.platform === "rednote" ? 40 : task.platform === "douyin" ? 30 : task.platform === "shipinhao" ? 16 : 20;
-    const showVisOpts = ["douyin", "xhs", "rednote", "kuaishou"].includes(task.platform);
+    const showVisOpts = visChoices.length > 1 && !["tiktok", "bilibili"].includes(task.platform)
+      && (task.platform !== "facebook" || fbProfile);
     const mediaAccept = task.media_type === "video"
       ? (task.platform === "instagram" ? "video/*,image/*" : "video/*")
       : (task.platform === "instagram" ? "image/*,video/*" : "image/*");
@@ -776,20 +909,29 @@ async function editPublish(id) {
       </div>
       <div>
         <label class="field" for="ep-cover-file">自定义封面（JPG / PNG / WEBP，可选）</label>
-        <div class="ep-cover-row">
-          ${task.has_cover ? `<img id="ep-cover-img" class="ep-cover-preview" src="${esc(task.cover_url || (`/api/publish/${task.id}/cover`))}?t=${Date.now()}" alt="当前封面" title="点击预览" onclick="openPubCoverPreview(${task.id}, ${jsArg(task.title || '自定义封面')})">` : `<img id="ep-cover-img" class="ep-cover-preview" style="display:none" alt="封面预览">`}
+        <div class="ep-cover-row" id="ep-cover-drop">
+          <div class="ep-cover-thumb-wrap">
+            ${task.has_cover ? `<img id="ep-cover-img" class="ep-cover-preview" src="${esc(task.cover_url || (`/api/publish/${task.id}/cover`))}?t=${Date.now()}" alt="当前封面" title="点击预览" onclick="openPubCoverPreview(${task.id}, ${jsArg(task.title || '自定义封面')})" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='grid'">` : `<img id="ep-cover-img" class="ep-cover-preview" style="display:none" alt="封面预览">`}
+            <span class="ep-cover-ph" id="ep-cover-ph" style="${task.has_cover ? "display:none" : ""}">${ic("i-image")}</span>
+          </div>
           <div class="ep-cover-meta">
             <b id="ep-cover-name">${task.has_cover ? esc(task.cover_name || "已设置自定义封面") : "未设置自定义封面（使用平台默认）"}</b>
-            <div class="row" style="gap:8px;flex-wrap:wrap">
-              <input type="file" id="ep-cover-file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" style="max-width:220px;font-size:12px">
-              <button type="button" class="ghost sm danger" id="ep-cover-clear" style="${task.has_cover ? "" : "display:none"}">移除封面</button>
-            </div>
+            <small class="mut">支持点击选择或拖拽 JPG / PNG / WEBP 图片到此</small>
+          </div>
+          <div class="ep-cover-acts">
+            <input type="file" id="ep-cover-file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" hidden>
+            <button type="button" class="ghost sm" id="ep-cover-pick">${ic("i-image")}<span>${task.has_cover ? "更换封面" : "选择封面"}</span></button>
+            <button type="button" class="ghost sm danger" id="ep-cover-clear" style="${task.has_cover ? "" : "display:none"}">移除</button>
           </div>
         </div>
       </div>
       <div>
         <label class="field" for="ep-media-files">${task.media_count ? `替换媒体附件（当前已附 ${task.media_count} 个；留空则保持不变）` : "补充媒体附件（当前无附件，入队发布前请先上传）"}</label>
-        <input type="file" id="ep-media-files" accept="${mediaAccept}" ${mediaMulti ? "multiple" : ""}>
+        <div class="filepick ep-media-drop" id="ep-media-drop">
+          <input type="file" id="ep-media-files" class="filepick-input" accept="${mediaAccept}" ${mediaMulti ? "multiple" : ""} aria-label="选择替换媒体附件">
+          <div class="filepick-cta">${ic("i-download")}<span><b>点击选择</b> 或拖拽${task.media_type === "video" ? "视频" : "图片/素材"}文件到此${task.media_count ? "替换原附件" : ""}</span></div>
+          <div class="filepick-list" id="ep-media-list"></div>
+        </div>
       </div>
       ${task.platform === "shipinhao" ? `<fieldset class="publish-permissions">
         <legend>视频号合集、链接挂载与发布设置</legend>
@@ -835,7 +977,7 @@ async function editPublish(id) {
       ${showVisOpts ? `<fieldset class="publish-permissions">
         <legend>互动与权限</legend>
         <div class="publish-permission"><label class="field" for="ep-visibility">谁可以看</label>
-          <select id="ep-visibility"><option value="public">公开</option><option value="friends">好友可见</option><option value="private">仅自己可见</option></select></div>
+          <select id="ep-visibility">${visChoices.map(v => `<option value="${esc(v)}">${esc(visLabels[v] || v)}</option>`).join("")}</select></div>
         ${task.platform === "douyin" ? `<div class="publish-permission"><label class="field" for="ep-allowsave">保存权限</label>
           <select id="ep-allowsave"><option value="1">允许他人保存</option><option value="0">不允许</option></select></div>` : ""}
       </fieldset>` : ""}
@@ -861,11 +1003,20 @@ async function editPublish(id) {
         <div class="publish-permission"><label class="field" for="ep-visibility">可见范围</label>
           <select id="ep-visibility"><option value="public">公开可见</option><option value="private">仅自己可见</option></select></div>
       </fieldset>` : ""}`;
-    $("ep-account").value = task.account_id ? String(task.account_id) : "";
+    $("ep-account").value = accounts.some(a => a.id === task.account_id) ? String(task.account_id) : "";
     $("ep-when").value = localDateTimeValue(task.scheduled_at);
     if ($("ep-action")) $("ep-action").value = task.publish_action === "draft" ? "draft" : "publish";
-    if ($("ep-save-mode")) $("ep-save-mode").value = isLocalDraft ? "draft" : "enqueue";
-    if ($("ep-visibility")) $("ep-visibility").value = task.visibility || "public";
+    if ($("ep-save-mode")) $("ep-save-mode").value = isLocalDraft || fromQueue ? "draft" : "enqueue";
+    const visSelect = $("ep-visibility");
+    if (visSelect) {
+      const conflict = nestedVis && task.visibility && nestedVis !== task.visibility;
+      visSelect.value = conflict ? "" : nestedVis || task.visibility || "";
+      if (!visSelect.value) {
+        const pending = new Option("请重新确认可见范围", "", true, true);
+        pending.disabled = true;
+        visSelect.prepend(pending);
+      }
+    }
     if ($("ep-allowsave")) $("ep-allowsave").value = task.allow_save === false ? "0" : "1";
     if ($("ep-tk-comment")) $("ep-tk-comment").value = task.allow_comment === false ? "0" : "1";
     if ($("ep-tk-duet")) $("ep-tk-duet").value = task.allow_duet === false ? "0" : "1";
@@ -886,44 +1037,116 @@ async function editPublish(id) {
     if ($("ep-sh-mount-policy")) $("ep-sh-mount-policy").value = curShPolicy;
     const epCoverInput = $("ep-cover-file");
     const epCoverImg = $("ep-cover-img");
+    const epCoverPh = $("ep-cover-ph");
     const epCoverName = $("ep-cover-name");
     const epCoverClear = $("ep-cover-clear");
+    const epCoverPick = $("ep-cover-pick");
+    const epCoverDrop = $("ep-cover-drop");
+    let epPickedCoverFile = null;
+    const applyEpCoverFile = f => {
+      if (!f) return;
+      epPickedCoverFile = f;
+      epCoverRemoved = false;
+      if (epPreviewBlobUrl) URL.revokeObjectURL(epPreviewBlobUrl);
+      epPreviewBlobUrl = URL.createObjectURL(f);
+      if (epCoverImg) { epCoverImg.src = epPreviewBlobUrl; epCoverImg.style.display = ""; epCoverImg.onclick = null; }
+      if (epCoverPh) epCoverPh.style.display = "none";
+      if (epCoverName) epCoverName.textContent = `新封面：${f.name}`;
+      if (epCoverPick) { const sp = epCoverPick.querySelector("span"); if (sp) sp.textContent = "更换封面"; }
+      if (epCoverClear) epCoverClear.style.display = "";
+    };
+    if (epCoverPick && epCoverInput) epCoverPick.addEventListener("click", () => epCoverInput.click());
     if (epCoverInput) {
-      epCoverInput.addEventListener("change", () => {
-        const f = epCoverInput.files && epCoverInput.files[0];
-        if (!f) return;
-        epCoverRemoved = false;
-        if (epPreviewBlobUrl) URL.revokeObjectURL(epPreviewBlobUrl);
-        epPreviewBlobUrl = URL.createObjectURL(f);
-        if (epCoverImg) { epCoverImg.src = epPreviewBlobUrl; epCoverImg.style.display = ""; epCoverImg.onclick = null; }
-        if (epCoverName) epCoverName.textContent = `新封面：${f.name}`;
-        if (epCoverClear) epCoverClear.style.display = "";
+      epCoverInput.addEventListener("change", () => applyEpCoverFile(epCoverInput.files && epCoverInput.files[0]));
+    }
+    if (epCoverDrop) {
+      epCoverDrop.addEventListener("dragover", e => { e.preventDefault(); epCoverDrop.classList.add("drag"); });
+      epCoverDrop.addEventListener("dragleave", e => { if (!epCoverDrop.contains(e.relatedTarget)) epCoverDrop.classList.remove("drag"); });
+      epCoverDrop.addEventListener("drop", e => {
+        e.preventDefault(); epCoverDrop.classList.remove("drag");
+        const f = [...(e.dataTransfer?.files || [])].find(x => /^image\/(jpeg|png|webp)$/i.test(x.type) || /\.(jpe?g|png|webp)$/i.test(x.name));
+        if (f) applyEpCoverFile(f);
       });
     }
     if (epCoverClear) {
       epCoverClear.addEventListener("click", () => {
         epCoverRemoved = true;
+        epPickedCoverFile = null;
         if (epCoverInput) epCoverInput.value = "";
         if (epCoverImg) epCoverImg.style.display = "none";
+        if (epCoverPh) epCoverPh.style.display = "";
         if (epCoverName) epCoverName.textContent = "已移除自定义封面（保存后生效）";
+        if (epCoverPick) { const sp = epCoverPick.querySelector("span"); if (sp) sp.textContent = "选择封面"; }
         epCoverClear.style.display = "none";
+      });
+    }
+    const epMediaInput = $("ep-media-files");
+    const epMediaDrop = $("ep-media-drop");
+    const epMediaList = $("ep-media-list");
+    let epPickedMediaFiles = [];
+    const epMediaBlobUrls = [];
+    const renderEpMediaList = () => {
+      while (epMediaBlobUrls.length) URL.revokeObjectURL(epMediaBlobUrls.pop());
+      if (!epMediaList) return;
+      if (!epPickedMediaFiles.length) { epMediaList.innerHTML = ""; return; }
+      epMediaList.innerHTML = epPickedMediaFiles.map((f, idx) => {
+        let thumb = `<span class="fp-ph">${ic(f.type?.startsWith("video/") ? "i-film" : "i-image")}</span>`;
+        if (f.type?.startsWith("image/")) {
+          const u = URL.createObjectURL(f);
+          epMediaBlobUrls.push(u);
+          thumb = `<img src="${u}" alt="">`;
+        }
+        return `<span class="fp-chip">${thumb}<span title="${esc(f.name)}">${esc(f.name)}</span><button type="button" data-ep-rm="${idx}" aria-label="移除 ${esc(f.name)}">${ic("i-x")}</button></span>`;
+      }).join("");
+      epMediaList.querySelectorAll("[data-ep-rm]").forEach(btn => {
+        btn.addEventListener("click", e => {
+          e.preventDefault(); e.stopPropagation();
+          const i = Number(btn.dataset.epRm);
+          epPickedMediaFiles.splice(i, 1);
+          if (!epPickedMediaFiles.length && epMediaInput) epMediaInput.value = "";
+          renderEpMediaList();
+        });
+      });
+    };
+    if (epMediaInput) {
+      epMediaInput.addEventListener("change", () => {
+        const picked = Array.from(epMediaInput.files || []);
+        if (picked.length) { epPickedMediaFiles = mediaMulti ? picked : picked.slice(0, 1); renderEpMediaList(); }
+      });
+    }
+    if (epMediaDrop) {
+      epMediaDrop.addEventListener("dragover", e => { e.preventDefault(); epMediaDrop.classList.add("drag"); });
+      epMediaDrop.addEventListener("dragleave", e => { if (!epMediaDrop.contains(e.relatedTarget)) epMediaDrop.classList.remove("drag"); });
+      epMediaDrop.addEventListener("drop", e => {
+        e.preventDefault(); epMediaDrop.classList.remove("drag");
+        const dropped = Array.from(e.dataTransfer?.files || []);
+        if (dropped.length) { epPickedMediaFiles = mediaMulti ? dropped : dropped.slice(0, 1); renderEpMediaList(); }
       });
     }
     ["ep-account", "ep-action", "ep-save-mode", "ep-visibility", "ep-allowsave", "ep-tk-comment", "ep-tk-duet", "ep-tk-stitch", "ep-bili-copyright", "ep-sh-link-type", "ep-sh-mark-tag", "ep-sh-original", "ep-sh-mount-policy"].forEach(key => { const el = $(key); if (el) enhanceSelect(el); });
     enhanceDateTime($("ep-when"));
-    _uiOpen(isLocalDraft ? "编辑本地草稿" : "编辑发布任务", `当前已附 ${task.media_count || 0} 个媒体文件。可调整文案、自定义封面、草稿/发布模式与附件。`, {
+    _uiOpen(fromQueue ? "修正发布任务 #" + id : isLocalDraft ? "编辑本地草稿" : "编辑发布任务",
+      fromQueue ? "默认仅保存到本地。请先核对平台是否已发布，确定需要重试后再选择「保存并加入执行队列」。"
+        : `当前已附 ${task.media_count || 0} 个媒体文件。可调整文案、自定义封面、草稿/发布模式与附件。`, {
       okText: "保存修改", wide: true, icon: "i-send",
       submit: async value => {
         if (!value.account_id) uiEditorError("请选择发布账号", "ep-account");
+        if ($("ep-visibility") && !value.visibility) uiEditorError("请重新选择可见范围", "ep-visibility");
         const payload = { ...value, scheduled_at: scheduleToApi(value.scheduled_at) };
-        const newCoverFile = epCoverInput && epCoverInput.files && epCoverInput.files[0];
+        if (value.visibility && nestedVis && value.visibility !== nestedVis) {
+          if (task.platform === "youtube") payload.yt_options = { ...yt, visibility: value.visibility, publish_as_private: false };
+          if (fbProfile) payload.fb_options = { ...fb, privacy: value.visibility };
+        }
+        if (fromQueue) payload.retry_failed = true;
+        const newCoverFile = epPickedCoverFile || (epCoverInput && epCoverInput.files && epCoverInput.files[0]);
         if (newCoverFile) {
           payload.cover_path = await uploadSingleCoverFile(newCoverFile);
         } else if (epCoverRemoved) {
           payload.cover_path = "";
         }
-        const newMediaFiles = Array.from(($("ep-media-files") && $("ep-media-files").files) || []);
+        const newMediaFiles = epPickedMediaFiles.length ? epPickedMediaFiles : Array.from((epMediaInput && epMediaInput.files) || []);
         if (newMediaFiles.length) {
+          if (task.platform === "instagram") payload.media_type = instagramMediaType(newMediaFiles);
           const fd = new FormData();
           for (const f of newMediaFiles) fd.append("files", f);
           const up = await api("/api/publish/upload", { method: "POST", body: fd });
@@ -937,7 +1160,8 @@ async function editPublish(id) {
   });
   if (epPreviewBlobUrl) { URL.revokeObjectURL(epPreviewBlobUrl); epPreviewBlobUrl = ""; }
   if (value === null) return;
-  toast(value.keep_draft ? "本地草稿已保存" : "发布任务已更新", "ok"); refreshPublish();
+  toast(value.keep_draft ? "本地草稿已保存" : "发布任务已更新", "ok");
+  if (!fromQueue) refreshPublish();
 }
 function renderPublishStepsHtml(steps = []) {
   if (!Array.isArray(steps) || !steps.length) return "";
@@ -987,25 +1211,38 @@ if (typeof window !== "undefined") {
   });
 }
 
-function renderPublishRows() {
+function renderPublishRows(resetPage = false) {
   const tbody = $("pub-table");
   if (!tbody) return;
+  if (resetPage) {
+    PUB_PAGE = 1;
+    PUB_SELECTED_TASKS.clear();
+  }
+  pubSyncPlatformFilterOptions();
+  renderPubStatusSummary();
   const filter = $("pub-status-filter")?.value || "";
+  const pfFilter = GLOBAL_MODE ? ($("pub-platform-filter")?.value || "") : "";
   const query = ($("pub-task-search")?.value || "").trim();
   const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
   const rows = pubFilteredRows();
+  const pages = Math.max(1, Math.ceil(rows.length / PUB_PAGE_SIZE));
+  if (PUB_PAGE > pages) PUB_PAGE = pages;
+  const start = (PUB_PAGE - 1) * PUB_PAGE_SIZE;
+  const pageRows = rows.slice(start, start + PUB_PAGE_SIZE);
+  PUB_CURRENT_PAGE_IDS = pageRows.map(t => t.id);
   if ($("tb-pub")) $("tb-pub").textContent = allRows.length;
   if ($("pub-task-count")) {
     $("pub-task-count").textContent = !allRows.length
       ? ""
-      : (query || filter)
-        ? `显示 ${fmtNum(rows.length)} / ${fmtNum(allRows.length)} 条`
+      : (query || filter || pfFilter)
+        ? `筛选 ${fmtNum(rows.length)} / ${fmtNum(allRows.length)} 条`
         : `共 ${fmtNum(allRows.length)} 条`;
   }
-  tbody.innerHTML = rows.map(t => {
+  tbody.innerHTML = pageRows.map(t => {
     const accObj = (typeof findAnyAccount === "function" && findAnyAccount(t.account_id)) || ACCOUNTS.find(a => a.id === t.account_id);
     const pubAcc = accObj ? (accObj.alias || accObj.nickname || `账号 #${t.account_id}`) : (t.account_id ? `账号 #${t.account_id}` : "—");
-    const pfBadge = GLOBAL_MODE ? `<span class="mx-mini-pf inline" style="margin-right:6px">${esc(PF_NAME[t.platform] || t.platform)}</span>` : "";
+    const pfColor = (typeof PF_BRAND_COLOR !== "undefined" && PF_BRAND_COLOR[t.platform]) || "#64748b";
+    const pfBadge = GLOBAL_MODE ? `<span class="mx-mini-pf inline pub-pf-pill" style="--pf-c:${pfColor}">${esc(PF_NAME[t.platform] || t.platform)}</span>` : "";
     const liveTask = window.CreatorHubProgress?.getTask?.(`publish:${t.id}`);
     const stageText = String(liveTask?.phase_label || t.live_stage || "执行中，请等待结果");
     const stepsHtml = t.status === "publishing"
@@ -1019,8 +1256,7 @@ function renderPublishRows() {
     }
     if (t.has_cover) {
       const coverSrc = esc(t.cover_url || `/api/publish/${t.id}/cover`);
-      metaBadges.push(`<img class="pub-cover-thumb" src="${coverSrc}" alt="自定义封面" title="点击预览自定义封面" onclick="openPubCoverPreview(${t.id}, ${jsArg(t.title || '自定义封面')})">`);
-      metaBadges.push(`<span class="pub-badge-mini cover" title="${esc(t.cover_name || '已设置自定义封面')}">自定义封面</span>`);
+      metaBadges.push(`<button type="button" class="pub-cover-chip" title="点击预览自定义封面：${esc(t.cover_name || '')}" onclick="openPubCoverPreview(${t.id}, ${jsArg(t.title || '自定义封面')})"><img class="pub-cover-thumb" src="${coverSrc}" alt="" loading="lazy" onerror="this.style.display='none'"><span>自定义封面</span></button>`);
     }
     if (t.platform === "shipinhao" && t.channels_options) {
       const ch = t.channels_options;
@@ -1040,10 +1276,10 @@ function renderPublishRows() {
       }
     }
     const mediaCell = isLocalDraft && !(t.media_count || 0) && t.platform !== "twitter" && t.platform !== "facebook"
-      ? `<span class="mut">未选素材（草稿）</span>`
+      ? `<span class="pub-media-tag is-empty">未选素材</span>`
       : ((t.platform === "twitter" || t.platform === "facebook") && !(t.media_count || 0)
-        ? "纯文本"
-        : `${t.media_type === "video" ? "视频" : "图文"} · <span class="mut num">${t.media_count || 0}</span>`);
+        ? `<span class="pub-media-tag">纯文本</span>`
+        : `<span class="pub-media-tag">${t.media_type === "video" ? "视频" : "图文"} <b class="num">${t.media_count || 0}</b></span>`);
     const openInCreatorBrowser = Boolean(
       isPlatformDraft
       || ["kuaishou", "shipinhao", "tiktok"].includes(t.platform)
@@ -1051,28 +1287,39 @@ function renderPublishRows() {
     );
     const resultLink = t.result_url
       ? (openInCreatorBrowser
-        ? ` <a href="javascript:void(0)" onclick="openPubInBrowser(${Number(t.account_id)}, ${jsArg(t.result_url)}, ${jsArg(t.platform)}, ${jsArg(t.publish_action || 'publish')})">${isPlatformDraft ? "打开草稿箱" : "查看"}</a>`
-        : ` <a href="${esc(safeHttpUrl(t.result_url))}" target="_blank" rel="noopener noreferrer">查看</a>`)
+        ? `<a class="pub-ext-link" href="javascript:void(0)" onclick="openPubInBrowser(${Number(t.account_id)}, ${jsArg(t.result_url)}, ${jsArg(t.platform)}, ${jsArg(t.publish_action || 'publish')})">${isPlatformDraft ? "打开草稿箱" : "查看"}</a>`
+        : `<a class="pub-ext-link" href="${esc(safeHttpUrl(t.result_url))}" target="_blank" rel="noopener noreferrer">查看</a>`)
       : "";
+    const cleanErr = cleanLogText(t.error || "");
+    const cleanBlocked = cleanLogText(t.blocked_reason || "");
+    const statusNoteHtml = t.status === "publishing"
+      ? `<div class="pub-row-note is-info" id="pub-stage-${t.id}">${esc(stageText)}</div>${stepsHtml}`
+      : (t.status === "pending" && cleanBlocked
+        ? `<div class="pub-row-note is-warn" title="${esc(cleanBlocked)}（点击展开/收起）" onclick="this.classList.toggle('is-expanded')">${esc(cleanBlocked)}</div>`
+        : (t.status === "failed" && cleanErr
+          ? `<div class="pub-row-note is-err" title="${esc(cleanErr)}（点击展开/收起）" onclick="this.classList.toggle('is-expanded')">${esc(cleanErr)}</div>`
+          : ""));
     const runLabel = isPlatformDraft ? "立即存草稿" : "立即发布";
     const selectable = pubIsRemovableTask(t);
     const checked = PUB_SELECTED_TASKS.has(t.id);
-    return `<tr data-pub-id="${t.id}"${checked ? ' class="is-selected"' : ""}>
+    const titleStr = t.title || "(无标题)";
+    return `<tr data-pub-id="${t.id}"${query.startsWith("#") ? ' data-located="true" tabindex="-1"' : ""}${checked ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><input type="checkbox" ${selectable ? "" : "disabled"} ${checked ? "checked" : ""} onchange="onPubTaskSelect(${t.id}, this.checked)" aria-label="选择发布任务 #${t.id}"></td>
-    <td class="wrap" style="max-width:250px"><b>${esc(t.title || "(无标题)")}</b>${metaBadges.length ? `<div class="pub-meta-badges">${metaBadges.join("")}</div>` : ""}</td>
-    <td>${pfBadge}${esc(pubAcc)}</td>
+    <td class="pub-title-cell"><div class="pub-title-main" title="${esc(titleStr)}">${esc(titleStr)}</div>${metaBadges.length ? `<div class="pub-meta-badges">${metaBadges.join("")}</div>` : ""}</td>
+    <td class="pub-acc-cell"><div class="pub-acc-wrap">${pfBadge}<span class="pub-acc-name" title="${esc(pubAcc)}">${esc(pubAcc)}</span></div></td>
     <td>${mediaCell}</td>
-    <td>${t.source_platform ? esc(PF_NAME[t.source_platform] || t.source_platform) + " 转发" : "手动"}</td>
-    <td class="mut num">${t.scheduled_at ? new Date(t.scheduled_at).toLocaleString() : "尽快"}${t.next_allowed_at ? `<div class="mut" title="预约保持不变，同时等待风控间隔结束">风控最早 ${esc(riskTime(t.next_allowed_at))}</div>` : ""}</td>
-    <td><span class="pill ${pubStatusPill(t)}">${pubStatusLabel(t)}</span>${t.error ? ` <span class="warn-ic" title="${esc(t.error)}">${ic("i-info")}</span>` : ""}${resultLink}${t.status === "publishing" ? `<div class="mut" id="pub-stage-${t.id}" style="margin-top:4px;white-space:normal;max-width:240px">${esc(stageText)}</div>${stepsHtml}` : (t.status === "pending" && t.blocked_reason ? `<div class="mut" style="margin-top:4px;white-space:normal;max-width:220px;color:var(--warn)">${esc(t.blocked_reason)}</div>` : "")}</td>
-    <td class="acttd">
-      ${isLocalDraft ? `<button class="ghost sm" onclick="enqueuePublish(${t.id})">${isPlatformDraft ? "加入草稿队列" : "入队发布"}</button>` : ""}
-      ${(isLocalDraft || ["pending", "failed"].includes(t.status)) ? `<button class="ghost sm" onclick="runPublish(${t.id})">${runLabel}</button>` : ""}
-      ${["draft", "pending", "failed", "canceled"].includes(t.status) ? `<button class="ghost sm" onclick="editPublish(${t.id})">${t.schedule_needs_confirmation ? "确认预约时间" : "编辑"}</button>` : ""}
-      ${t.status === "uncertain" ? `<button class="ghost sm" onclick="resolveTaskResult('publishes',${t.id})">核对结果</button>` : t.status === "publishing" ? "" : `<button class="ghost sm danger" onclick="delPublish(${t.id})">${ic("i-trash")}删除</button>`}
-    </td></tr>`;
-  }).join("") || empty(8, (query || filter) ? "没有匹配的发布任务" : "暂无发布任务", "i-send",
-      (query || filter) ? "可调整搜索关键词或切换状态筛选"
+    <td><span class="pub-src-text">${t.source_platform ? esc(PF_NAME[t.source_platform] || t.source_platform) + " 转发" : "手动"}</span></td>
+    <td class="pub-time-cell mut num"><div>${t.scheduled_at ? new Date(t.scheduled_at).toLocaleString(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "尽快"}</div>${t.next_allowed_at ? `<div class="pub-risk-eta" title="预约保持不变，同时等待风控间隔结束 · ${esc(riskTime(t.next_allowed_at))}">风控 ${esc(riskTime(t.next_allowed_at))}</div>` : ""}</td>
+    <td class="pub-status-cell"><div class="pub-status-row"><span class="pill ${pubStatusPill(t)}">${pubStatusLabel(t)}</span>${cleanErr && t.status !== "failed" ? `<span class="warn-ic" title="${esc(cleanErr)}">${ic("i-info")}</span>` : ""}${resultLink}</div>${statusNoteHtml}</td>
+    <td class="acttd"><div class="pub-row-actions">
+      ${t.media_count ? `<button type="button" class="ghost sm" onclick="openMediaLibrary('publish',${t.id})">复用素材</button>` : ""}
+      ${isLocalDraft ? `<button type="button" class="ghost sm pub-act-primary" onclick="enqueuePublish(${t.id})">${isPlatformDraft ? "入草稿队列" : "入队发布"}</button>` : ""}
+      ${(isLocalDraft || ["pending", "failed"].includes(t.status)) ? `<button type="button" class="ghost sm" onclick="runPublish(${t.id})">${runLabel}</button>` : ""}
+      ${["draft", "pending", "failed", "canceled"].includes(t.status) ? `<button type="button" class="ghost sm" onclick="editPublish(${t.id})">${t.schedule_needs_confirmation ? "确认预约" : "编辑"}</button>` : ""}
+      ${t.status === "uncertain" ? `<button type="button" class="ghost sm pub-act-primary" onclick="resolveTaskResult('publishes',${t.id})">核对结果</button>` : t.status === "publishing" ? "" : `<button type="button" class="ghost sm pub-icon-del" onclick="delPublish(${t.id})" title="删除发布任务" aria-label="删除发布任务 #${t.id}">${ic("i-trash")}</button>`}
+    </div></td></tr>`;
+  }).join("") || empty(8, (query || filter || pfFilter) ? "没有匹配的发布任务" : "暂无发布任务", "i-send",
+      (query || filter || pfFilter) ? "可调整搜索关键词、平台或状态筛选"
       : PLATFORM === "kuaishou" ? "上传图集/视频加入队列或存为本地草稿(发布到快手创作平台)"
       : PLATFORM === "douyin" ? "上传图集/视频加入队列或存为本地草稿(发布到抖音创作平台)"
       : PLATFORM === "tiktok" ? "上传单个视频加入队列或存为本地草稿(发布到 TikTok Studio)"
@@ -1082,7 +1329,42 @@ function renderPublishRows() {
       : PLATFORM === "facebook" ? "编写纯文本帖子，或上传最多 20 图 / 单个视频加入队列(发布到 Facebook 主页/公共主页/群组/Story)"
       : PLATFORM === "youtube" ? "上传视频或 Shorts 加入队列(通过 YouTube Studio 自动完成填写与发布)"
       : "上传图集/视频加入队列、存为本地草稿，或在作品列表一键跨平台转发");
+  if (typeof renderRichPager === "function") {
+    renderRichPager($("pub-pager"), {
+      page: PUB_PAGE,
+      pages,
+      total: rows.length,
+      pageSize: PUB_PAGE_SIZE,
+      pageSizes: [10, 20, 50],
+      unitLabel: "条",
+      ariaLabel: "发布记录分页导航",
+      onPage: p => { PUB_PAGE = p; renderPublishRows(); },
+      onPageSize: sz => { PUB_PAGE_SIZE = sz; PUB_PAGE = 1; renderPublishRows(); },
+    });
+  }
   syncPubSelectionBar();
+}
+
+function openPublishRecords(ids, platform = "") {
+  const target = String(ids || "");
+  if (!GLOBAL_MODE && platform && platform !== PLATFORM) switchPlatform(platform);
+  switchTab("publish", true);
+  for (const name of ["pub-platform-filter", "pub-status-filter"]) {
+    const control = $(name);
+    if (control) { control.value = ""; control._csSync?.(); }
+  }
+  $("pub-task-search").value = /^\d+(?:,\d+)*$/.test(target) ? "#" + target : "";
+  renderPublishRows(true);
+  requestAnimationFrame(() => {
+    if (CURRENT_TAB !== "publish") return;
+    window.CreatorHubWorkbench?.showSection?.("publish", "records");
+    refreshPublish().then(() => {
+      if (CURRENT_TAB !== "publish") return;
+      const row = $("pub-table")?.querySelector("tr[data-located]");
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "center" });
+    }).catch(e => toast("发布记录加载失败：" + e.message, "err"));
+  });
 }
 
 async function refreshPublish() {
@@ -1158,7 +1440,7 @@ async function delPublish(id) {
   } catch (e) { toast("删除失败:" + e.message, "err"); }
 }
 async function batchDeleteSelectedPubTasks() {
-  const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
+  const allRows = pubFilteredRows();
   const selected = allRows.filter(t => PUB_SELECTED_TASKS.has(t.id) && pubIsRemovableTask(t));
   if (!selected.length) { toast("请先勾选要清理的发布记录", "info"); return; }
   const ids = selected.map(t => t.id);
@@ -1182,6 +1464,10 @@ async function batchDeleteSelectedPubTasks() {
   } catch (e) { toast("批量删除失败:" + e.message, "err"); }
 }
 async function openPubClearModal() {
+  if (pubHasFilters()) {
+    toast("请先清空搜索与筛选，或勾选需要清理的记录使用批量删除", "info");
+    return;
+  }
   const allRows = Array.isArray(PUBLISH_TASKS) ? PUBLISH_TASKS : [];
   const removable = allRows.filter(pubIsRemovableTask);
   if (!removable.length) {
@@ -1421,9 +1707,7 @@ async function openRepost(id, target) {
   const rec = CONTENTS.find(r => r.id === id);
   // 拉取目标平台可发布账号:小红书需创作号;其余平台需任一登录态
   const all = await api("/api/accounts?platform=" + target);
-  const accs = target === "xhs"
-    ? all.filter(a => a.has_creator)
-    : all.filter(a => a.has_storage || a.has_creator);
+  const accs = all.filter(a => a.account_role !== "crawler" && a.has_publish_session);
   if (!accs.length) {
     const loginHint = target === "xhs"
       ? "请先在小红书账号页完成「创作者登录」(发布用)"
@@ -1608,8 +1892,8 @@ async function submitRepost(opts = {}) {
     desc: $("rp-desc").value,
     topics: $("rp-topics").value.trim(),
     scheduled_at: $("rp-when").value,
-    visibility: $("rp-visibility") ? $("rp-visibility").value : "public",
-    allow_save: $("rp-allowsave") ? $("rp-allowsave").value !== "0" : true,
+    visibility: REPOST_TARGET === "douyin" ? $("rp-visibility")?.value || "public" : "public",
+    allow_save: REPOST_TARGET !== "douyin" || $("rp-allowsave")?.value !== "0",
     media_order: rpMediaOrder(),
     cover_path: "",
     publish_action: publishAction,

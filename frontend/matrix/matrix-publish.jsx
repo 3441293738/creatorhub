@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Icon, SelectBox } from "../ui/primitives";
+import { PublishDelivery, PublishFields, PlatformCopy } from "./publish-editor";
+import { PublishMedia, fileName } from "./publish-media";
+import { PublishPreflight, usePublishPreflight } from "./publish-preflight";
 import {
   PLATFORMS,
   PF_MAP,
@@ -13,14 +16,16 @@ export function MatrixBatchPublisher({ ctx }) {
   const [groups, setGroups] = useState([]);
   const [selectedAccIds, setSelectedAccIds] = useState(() => new Set(window.__chPublishPresetAccounts || []));
   const [mediaType, setMediaType] = useState("video");
-  const [uploadedFiles, setUploadedFiles] = useState([]); // [{ path, name }]
-  const [coverFile, setCoverFile] = useState(null); // { path, name, previewUrl }
-  const [uploadingCover, setUploadingCover] = useState(false);
-  const [publishAction, setPublishAction] = useState("publish"); // publish | draft
+  const [uploadedFiles, setUploadedFiles] = useState([]);
+  const [coverFile, setCoverFile] = useState(null);
+  const [publishAction, setPublishAction] = useState("publish");
+  const [saveAsDraft, setSaveAsDraft] = useState(false);
+  const [visibilityOptions, setVisibilityOptions] = useState({});
+  const [reviewed, setReviewed] = useState(null);
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(null); // { percent, loaded, total, speedBps, etaSeconds }
-  const uploadAbortRef = useRef(null);
   const [submitting, setSubmitting] = useState(false);
+  const submitLock = useRef(false);
+  const pendingBatch = useRef(null);
 
   const [title, setTitle] = useState("");
   const [desc, setDesc] = useState("");
@@ -59,12 +64,18 @@ export function MatrixBatchPublisher({ ctx }) {
   const [varAutoAspect, setVarAutoAspect] = useState(true);
   const [variantBusyMsg, setVariantBusyMsg] = useState("");
 
+  const accountRequest = useRef(0);
   const loadAccounts = useCallback(async () => {
+    const serial = ++accountRequest.current;
     try {
       const res = await matrixApi("/api/matrix/accounts");
+      if (accountRequest.current !== serial) return;
       setAccounts(Array.isArray(res.items) ? res.items : []);
       setGroups(Array.isArray(res.groups) ? res.groups : []);
-    } catch (_) {}
+      setVisibilityOptions(res.visibility_options || {});
+    } catch (err) {
+      if (accountRequest.current === serial) matrixToast("加载发布账号失败：" + err.message, "err");
+    }
   }, []);
 
   useEffect(() => {
@@ -75,20 +86,15 @@ export function MatrixBatchPublisher({ ctx }) {
         setSelectedAccIds(new Set(preset.accountIds));
       }
       if (preset.media_paths?.length) {
+        setOverrides({});
+        setScheduledAt("");
+        if (!preset.cover_path) clearCover();
         setMediaType(preset.media_type === "images" ? "images" : "video");
-        setUploadedFiles(preset.media_paths.map(p => ({ path: p, name: String(p).split(/[\\/]/).pop() || p })));
+        setUploadedFiles(preset.media_paths.map((path, i) => ({ path, name: fileName(path), url: preset.media_urls?.[i] })));
+        setReviewed(null);
       }
       if (preset.cover_path) {
-        setCoverFile(prev => {
-          if (prev?.previewUrl && prev.previewUrl.startsWith("blob:")) {
-            try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
-          }
-          return {
-            path: preset.cover_path,
-            name: String(preset.cover_path).split(/[\\/]/).pop() || "cover.jpg",
-            previewUrl: preset.cover_preview_url || "",
-          };
-        });
+        setCoverFile({ path: preset.cover_path, name: fileName(preset.cover_path), url: preset.cover_preview_url || "" });
       }
       if (preset.auto_variants !== undefined) {
         setAutoVariants(Boolean(preset.auto_variants));
@@ -111,13 +117,19 @@ export function MatrixBatchPublisher({ ctx }) {
       applyPreset(window.__chPublishMediaPreset);
       window.__chPublishMediaPreset = null;
     }
-    const onPreset = e => applyPreset(e.detail);
+    const onPreset = e => {
+      applyPreset(e.detail);
+      if (window.__chPublishMediaPreset === e.detail) window.__chPublishMediaPreset = null;
+    };
     const onRefresh = () => {
       if (ctx.tab === "publish") loadAccounts();
     };
     window.addEventListener("creatorhub:publish-preset", onPreset);
     window.addEventListener("creatorhub:matrix:refresh", onRefresh);
+    window.addEventListener("creatorhub:accounts-changed", onRefresh);
     return () => {
+      accountRequest.current++;
+      window.removeEventListener("creatorhub:accounts-changed", onRefresh);
       window.removeEventListener("creatorhub:publish-preset", onPreset);
       window.removeEventListener("creatorhub:matrix:refresh", onRefresh);
     };
@@ -168,8 +180,12 @@ export function MatrixBatchPublisher({ ctx }) {
     });
   };
 
+  const selectable = a => a.status === "active" && a.account_role !== "crawler"
+    && a.has_creator
+    && !(mediaType === "images" && ["tiktok", "youtube"].includes(a.platform));
+
   const selectByGroup = groupName => {
-    const matching = scopedAccounts.filter(a => a.group_name === groupName && a.status !== "invalid").map(a => a.id);
+    const matching = scopedAccounts.filter(a => a.group_name === groupName && selectable(a)).map(a => a.id);
     if (!matching.length) {
       matrixToast("该分组下暂无可用的在线账号", "info");
       return;
@@ -183,78 +199,52 @@ export function MatrixBatchPublisher({ ctx }) {
   };
 
   const selectAllPublishRoles = () => {
-    const ids = scopedAccounts.filter(a => a.status !== "invalid" && a.account_role === "publish").map(a => a.id);
+    const ids = scopedAccounts.filter(a => selectable(a) && a.account_role === "publish").map(a => a.id);
     if (!ids.length) {
-      const fallback = scopedAccounts.filter(a => a.status !== "invalid" && a.account_role !== "crawler").map(a => a.id);
+      const fallback = scopedAccounts.filter(a => selectable(a)).map(a => a.id);
+      if (fallback.length) matrixToast("没有设置创作主号，已勾选可用的混合账号，请核对", "info");
       setSelectedAccIds(new Set(fallback));
       return;
     }
     setSelectedAccIds(new Set(ids));
   };
 
-  const handleFileChange = async e => {
-    const rawFiles = Array.from(e.target.files || []);
-    if (!rawFiles.length) return;
-    setUploading(true);
-    const totalBytes = rawFiles.reduce((s, f) => s + (f.size || 0), 0);
-    setUploadProgress({ loaded: 0, total: totalBytes, percent: 0, speedBps: 0, etaSeconds: null });
-    const controller = new AbortController();
-    uploadAbortRef.current = controller;
-    try {
-      const fd = new FormData();
-      rawFiles.forEach(f => fd.append("files", f));
-      const res = typeof window.apiUploadWithProgress === "function"
-        ? await window.apiUploadWithProgress("/api/publish/upload", fd, {
-            signal: controller.signal,
-            onProgress: prog => setUploadProgress(prog),
-          })
-        : await matrixApi("/api/publish/upload", { method: "POST", body: fd });
-      const saved = Array.isArray(res.files) ? res.files : [];
-      setUploadedFiles(prev => (mediaType === "video" ? saved.slice(0, 1) : [...prev, ...saved].slice(0, 18)));
-      matrixToast(`已上传准备 ${saved.length} 个素材文件`, "ok");
-    } catch (err) {
-      matrixToast("素材上传失败：" + err.message, "err");
-    } finally {
-      uploadAbortRef.current = null;
-      setUploading(false);
-      setUploadProgress(null);
-      e.target.value = "";
-    }
-  };
-
-  const handleCoverChange = async e => {
-    const file = (e.target.files || [])[0];
-    if (!file) return;
-    setUploadingCover(true);
-    try {
-      const fd = new FormData();
-      fd.append("files", file);
-      const res = await matrixApi("/api/publish/upload", { method: "POST", body: fd });
-      const saved = Array.isArray(res.files) ? res.files[0] : null;
-      if (!saved?.path) throw new Error("封面上传返回为空");
-      setCoverFile(prev => {
-        if (prev?.previewUrl) {
-          try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
-        }
-        return { path: saved.path, name: saved.name || file.name, previewUrl: URL.createObjectURL(file) };
-      });
-      matrixToast(`已上传自定义封面：${file.name}`, "ok");
-    } catch (err) {
-      matrixToast("自定义封面上传失败：" + err.message, "err");
-    } finally {
-      setUploadingCover(false);
-      e.target.value = "";
-    }
-  };
-
-  const clearCover = () => {
-    setCoverFile(prev => {
-      if (prev?.previewUrl) {
-        try { URL.revokeObjectURL(prev.previewUrl); } catch (_) {}
-      }
-      return null;
+  const clearCover = () => setCoverFile(null);
+  const changeMedia = (files, type) => {
+    setMediaType(type);
+    setUploadedFiles(files);
+    setReviewed(null);
+    const first = files[0];
+    const oneSource = first && files.every(f => f.kind === first.kind && f.id === first.id);
+    setSourceMeta({
+      source_platform: oneSource ? first.platform || "" : "",
+      source_content_id: oneSource && first.kind === "monitor" ? Number(first.id) : null,
     });
   };
+
+  useEffect(() => {
+    const receive = event => {
+      const files = event.detail;
+      if (uploading || submitting) {
+        matrixToast("当前正在上传或提交，完成后再选择素材。", "info");
+        event.preventDefault(); return;
+      }
+      if (videoOnlyPlatform && files[0].media_type !== "video") {
+        matrixToast("当前发布平台只支持视频，请切换平台或全平台视角。", "info");
+        event.preventDefault(); return;
+      }
+      if ((uploadedFiles.length || coverFile) && !window.confirm("用所选素材替换当前矩阵素材并清除旧封面？文案和账号会保留。")) {
+        event.preventDefault(); return;
+      }
+      changeMedia(files, files[0].media_type);
+      clearCover();
+      setSaveAsDraft(true);
+      window.CreatorHubBridge?.navigate?.("publish", true);
+      window.CreatorHubWorkbench?.showSection?.("publish", "matrix");
+    };
+    window.addEventListener("creatorhub:use-media", receive);
+    return () => window.removeEventListener("creatorhub:use-media", receive);
+  }, [uploadedFiles, coverFile, videoOnlyPlatform, uploading, submitting]);
 
   const selectedAccounts = useMemo(
     () => scopedAccounts.filter(a => selectedAccIds.has(a.id)),
@@ -266,34 +256,43 @@ export function MatrixBatchPublisher({ ctx }) {
     [selectedAccounts]
   );
 
-  const crawlerSelectedCount = selectedAccounts.filter(a => a.account_role === "crawler").length;
+  const targets = Object.fromEntries(selectedAccounts.map(acc => [acc.id, { platform: acc.platform, name: acc.display_name }]));
+  const batch = {
+    account_ids: selectedAccounts.map(a => a.id),
+    media_type: mediaType, media_paths: uploadedFiles.map(f => f.path), cover_path: coverFile?.path || "",
+    media_refs: uploadedFiles.some(f => f.ref) ? uploadedFiles.map(f => f.ref || "") : [], cover_ref: coverFile?.ref || "",
+    title, desc, topics, publish_action: publishAction, save_as_draft: saveAsDraft,
+    scheduled_at: scheduledAt || null, stagger_minutes: Number(staggerMinutes), ...sourceMeta,
+    platform_overrides: Object.fromEntries(selectedPlatforms.filter(pf => overrides[pf]).map(pf => [pf, overrides[pf]])),
+    require_all: true,
+  };
+  const changeFields = patch => {
+    if ("title" in patch) setTitle(patch.title);
+    if ("desc" in patch) setDesc(patch.desc);
+    if ("topics" in patch) setTopics(patch.topics);
+    if ("save_as_draft" in patch) setSaveAsDraft(patch.save_as_draft);
+    if ("publish_action" in patch) setPublishAction(patch.publish_action);
+    if ("scheduled_at" in patch) setScheduledAt(patch.scheduled_at || "");
+    if ("stagger_minutes" in patch) setStaggerMinutes(patch.stagger_minutes);
+  };
+  const check = usePublishPreflight("/api/matrix/publish-preflight",
+    ctx.tab === "publish" && selectedAccounts.length && !uploading ? batch : null);
+  useEffect(() => { setReviewed(null); }, [autoVariants, varSpeedJitter, varColorJitter, varAutoAspect]);
+  const locked = submitting || uploading;
+  const canSubmit = !locked && check.ready && (saveAsDraft || reviewed === check.data);
+  const actionLabel = saveAsDraft ? "存为本地草稿" : publishAction === "draft" ? "推送平台草稿" : "确认入队发布";
 
-  const submitBatch = async (e, { saveAsDraft = false } = {}) => {
-    if (e?.preventDefault) e.preventDefault();
-    if (!selectedAccounts.length) {
-      matrixToast("请至少勾选 1 个目标发布账号", "err");
-      return;
-    }
-    const requiresMedia = selectedAccounts.some(a => a.platform !== "twitter" && a.platform !== "facebook");
-    if (!saveAsDraft && requiresMedia && uploadedFiles.length === 0) {
-      matrixToast("所选平台需要上传至少 1 个视频或图片素材", "err");
-      return;
-    }
-    if (uploadedFiles.length === 0 && !(title.trim() || desc.trim() || coverFile?.path)) {
-      matrixToast(saveAsDraft ? "暂存本地草稿请填写标题/正文，或上传媒体/封面" : "纯文本发布请填写标题或正文内容，或上传图片/视频素材", "err");
-      return;
-    }
+  const submitBatch = async e => {
+    e.preventDefault();
+    if (submitLock.current || !canSubmit) return;
+    submitLock.current = true;
     setSubmitting(true);
     try {
-      let isoWhen = null;
-      if (scheduledAt) {
-        const dt = new Date(scheduledAt);
-        if (Number.isNaN(dt.getTime())) throw new Error("预约时间格式无效");
-        isoWhen = dt.toISOString();
-      }
-      let accountMediaOverrides = {};
-      let accountCoverOverrides = {};
-      if (autoVariants && !saveAsDraft && mediaType === "video" && uploadedFiles.length > 0 && selectedAccounts.length >= 1) {
+      const useVariants = autoVariants && !saveAsDraft && mediaType === "video" && uploadedFiles.length > 0;
+      // An unconfirmed retry must reuse both the submission key and the exact generated files.
+      const signature = JSON.stringify([batch, useVariants ? [varSpeedJitter, varColorJitter, varAutoAspect] : null]);
+      const retry = pendingBatch.current?.signature === signature;
+      if (!retry && useVariants) {
         setVariantBusyMsg(`正在为 ${selectedAccounts.length} 个账号派生专属防重变体视频（可在右上角活动中心查看实时进度）…`);
         const varRes = await matrixApi("/api/remix/variants/generate", {
           method: "POST",
@@ -312,62 +311,57 @@ export function MatrixBatchPublisher({ ctx }) {
             wait: true,
           }),
         });
-        accountMediaOverrides = varRes.account_media_map || {};
-        accountCoverOverrides = varRes.account_cover_map || {};
+        batch.account_media_overrides = varRes.account_media_map || {};
+        batch.account_cover_overrides = varRes.account_cover_map || {};
         setVariantBusyMsg("");
       }
 
+      if (!retry) {
+        const key = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, "0")).join("");
+        pendingBatch.current = { signature, key, body: JSON.stringify(batch) };
+      }
       const res = await matrixApi("/api/matrix/publish-batch", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_ids: selectedAccounts.map(a => a.id),
-          media_type: mediaType,
-          media_paths: uploadedFiles.map(f => f.path),
-          cover_path: coverFile?.path || "",
-          publish_action: publishAction,
-          save_as_draft: Boolean(saveAsDraft),
-          title,
-          desc,
-          topics,
-          scheduled_at: isoWhen,
-          stagger_minutes: Number(staggerMinutes || 0),
-          source_platform: sourceMeta.source_platform,
-          source_content_id: sourceMeta.source_content_id,
-          platform_overrides: overrides,
-          account_media_overrides: accountMediaOverrides,
-          account_cover_overrides: accountCoverOverrides,
-        }),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": pendingBatch.current.key },
+        body: pendingBatch.current.body,
       });
+      pendingBatch.current = null;
       const kindLabel = saveAsDraft
         ? "本地草稿"
         : (publishAction === "draft" ? "平台草稿推送任务" : "跨账号发布任务");
       matrixToast(
-        `已成功创建 ${res.created_count} 条${kindLabel}${res.skipped_count ? `（跳过 ${res.skipped_count} 个不满足条件的账号）` : ""}`,
+        `${res.replayed ? "已复用原提交：" : "已成功创建 "}${res.created_count} 条${kindLabel}${res.skipped_count ? `（跳过 ${res.skipped_count} 个不满足条件的账号）` : ""}`,
         "ok",
         6000
       );
+      if (res.skipped?.length) {
+        matrixToast(res.skipped.slice(0, 3).map(item => `#${item.account_id} 跳过：${item.reason}`).join("；"), "err", 9000);
+      }
       if (Array.isArray(res.warnings) && res.warnings.length > 0) {
         matrixToast(`风控提示：${res.warnings.join("；")}`, "err", 9000);
       }
       setTitle("");
       setDesc("");
       setTopics("");
+      setOverrides({});
+      setScheduledAt("");
       setUploadedFiles([]);
       clearCover();
       setSourceMeta({ source_platform: "", source_content_id: null });
       if (typeof window.refreshPublish === "function") window.refreshPublish();
       window.CreatorHubWorkbench?.showSection?.("publish", "records");
     } catch (err) {
-      matrixToast("矩阵群发提交失败：" + err.message, "err");
+      if ([400, 404, 410, 413, 422].includes(err.status)) pendingBatch.current = null;
+      matrixToast((pendingBatch.current ? "提交结果待确认，请核对发布记录或原样重试：" : "矩阵群发提交失败：") + err.message, "err");
     } finally {
+      submitLock.current = false;
       setVariantBusyMsg("");
       setSubmitting(false);
     }
   };
 
   return (
-    <form className="mx-pub-wrap" onSubmit={submitBatch}>
+    <form className="mx-pub-wrap" onSubmit={submitBatch} aria-busy={submitting} inert={submitting || undefined}>
       <div className="mx-sec-head">
         <div>
           <h3><Icon name="send" />{ctx.globalMode ? "跨平台 / 多账号矩阵错峰群发" : `${pfName} · 同平台多账号错峰群发`}</h3>
@@ -400,12 +394,7 @@ export function MatrixBatchPublisher({ ctx }) {
           </div>
         </div>
 
-        {crawlerSelectedCount > 0 && (
-          <div className="mx-inline-warn">
-            <Icon name="alert" />
-            <span>注意：当前勾选了 {crawlerSelectedCount} 个标记为「采集小号」的账号，确认是否也要用于公开发布。</span>
-          </div>
-        )}
+
 
         <div className="mx-pub-acc-grid">
           {scopedAccounts.length === 0 ? (
@@ -418,19 +407,18 @@ export function MatrixBatchPublisher({ ctx }) {
             scopedAccounts.map(acc => {
               const pf = PF_MAP[acc.platform] || { short: acc.platform, color: "#64748b" };
               const checked = selectedAccIds.has(acc.id);
-              const disabled = acc.status === "invalid"
-                || (acc.platform === "xhs" && !acc.has_creator)
-                || (mediaType === "images" && (acc.platform === "tiktok" || acc.platform === "youtube"));
+              // A selected account must remain removable after a media or login change.
+              const disabled = !checked && !selectable(acc);
               return (
                 <label
                   key={acc.id}
                   className={`mx-pub-acc-item ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}`}
-                  title={disabled ? "登录失效、缺创作者授权或该平台仅支持视频" : acc.display_name}
+                  title={disabled ? "仅采集账号、登录失效、缺少授权或不支持该素材类型" : acc.display_name}
                 >
                   <input
                     type="checkbox"
                     disabled={disabled}
-                    checked={checked && !disabled}
+                    checked={checked}
                     onChange={() => toggleAcc(acc.id)}
                   />
                   <span className="mx-mini-pf inline" style={{ "--pf-c": pf.color }}>{pf.short}</span>
@@ -453,7 +441,10 @@ export function MatrixBatchPublisher({ ctx }) {
               <SelectBox
                 full
                 value={mediaType}
-                onChange={val => { setMediaType(val); setUploadedFiles([]); }}
+                  disabled={locked}
+                  onChange={val => {
+                    if (val !== mediaType && (!uploadedFiles.length || window.confirm("切换素材类型将清空当前选择，原文件会保留。"))) changeMedia([], val);
+                  }}
                 ariaLabel="素材载体类型"
                 options={videoOnlyPlatform ? [
                   { value: "video", label: `视频（${pfName} 仅支持视频）`, icon: "film" },
@@ -464,150 +455,17 @@ export function MatrixBatchPublisher({ ctx }) {
               />
             </div>
             <div className="form-field">
-              <label>上传本地文件 {uploading ? "（上传中…）" : ""}</label>
-              <label className="mx-file-drop">
-                <input
-                  type="file"
-                  accept={mediaType === "video" ? "video/*" : "image/*"}
-                  multiple={mediaType === "images"}
-                  onChange={handleFileChange}
-                />
-                <Icon name="download" />
-                <span>{uploading ? `正在上传素材${uploadProgress?.percent != null ? ` ${uploadProgress.percent}%` : ""}…` : (mediaType === "video" ? "点击选择本地视频文件" : "点击选择图片（支持多选）")}</span>
-              </label>
-              {uploading && uploadProgress && (() => {
-                const P = window.CreatorHubProgress;
-                const pct = uploadProgress.percent != null ? Math.round(uploadProgress.percent) : null;
-                const meta = [
-                  uploadProgress.total > 0 && P ? `${P.fmtBytes(uploadProgress.loaded)} / ${P.fmtBytes(uploadProgress.total)}` : "",
-                  uploadProgress.speedBps > 0 && P ? P.fmtSpeed(uploadProgress.speedBps) : "",
-                  uploadProgress.etaSeconds > 0 && P ? P.fmtEta(uploadProgress.etaSeconds) : "",
-                ].filter(Boolean).join(" · ");
-                return (
-                  <div className="pub-upload-progress">
-                    <div className="pub-upload-progress-head">
-                      <span className="mut progress-num">{meta || "正在写入本地素材…"}</span>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                        <b className="progress-num">{pct != null ? `${pct}%` : "上传中"}</b>
-                        <button type="button" className="ghost sm danger" style={{ minHeight: "22px", padding: "1px 7px" }} onClick={() => uploadAbortRef.current?.abort()}>取消</button>
-                      </span>
-                    </div>
-                    <div className={`progress-track is-compact ${pct == null ? "is-indeterminate" : ""}`}>
-                      <div className="progress-fill" style={pct != null ? { width: `${pct}%` } : undefined} />
-                    </div>
-                  </div>
-                );
-              })()}
+              <small className="mut">可直接复用已下载素材。所选文件仅用于本次编辑，替换不会修改原件。</small>
             </div>
           </div>
 
-          {uploadedFiles.length > 0 && (
-            <div className="mx-uploaded-pills">
-              {uploadedFiles.map((f, i) => (
-                <span key={`${f.path}-${i}`} className="mx-file-pill">
-                  <Icon name={mediaType === "video" ? "film" : "image"} />
-                  <span>{f.name}</span>
-                  <button type="button" onClick={() => setUploadedFiles(prev => prev.filter((_, idx) => idx !== i))} aria-label="移除"><Icon name="x" /></button>
-                </span>
-              ))}
-            </div>
-          )}
+          <PublishMedia files={uploadedFiles} cover={coverFile} onFiles={changeMedia} onCover={setCoverFile}
+            mediaType={mediaType} platform={ctx.globalMode ? "" : ctx.platform} videoOnly={videoOnlyPlatform}
+            allowCarousel={ctx.globalMode ? selectedPlatforms.length === 1 && selectedPlatforms[0] === "instagram" : ctx.platform === "instagram"}
+            disabled={locked} onUploading={setUploading} />
 
-          <div className="form-grid">
-            <div className="form-field">
-              <label>自定义封面（可选，JPG / PNG / WEBP）{uploadingCover ? "（上传中…）" : ""}</label>
-              <label className="mx-file-drop">
-                <input
-                  type="file"
-                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                  onChange={handleCoverChange}
-                />
-                <Icon name="image" />
-                <span>{uploadingCover ? "正在上传封面图…" : (coverFile ? `更换封面（已选：${coverFile.name}）` : "点击选择自定义封面图（留空用默认/首帧）")}</span>
-              </label>
-              {coverFile && (
-                <div className="mx-uploaded-pills" style={{ marginTop: "6px" }}>
-                  <span className="mx-file-pill mx-cover-pill">
-                    {coverFile.previewUrl && <img src={coverFile.previewUrl} alt="" />}
-                    <span>{coverFile.name}</span>
-                    <button type="button" onClick={clearCover} aria-label="移除封面"><Icon name="x" /></button>
-                  </span>
-                </div>
-              )}
-            </div>
-            <div className="form-field">
-              <label>各平台执行动作</label>
-              <SelectBox
-                full
-                value={publishAction}
-                onChange={setPublishAction}
-                ariaLabel="各平台执行动作"
-                options={[
-                  { value: "publish", label: "直接发布作品", icon: "send" },
-                  { value: "draft", label: "暂存到各平台草稿箱（不直接公开）", icon: "edit" },
-                ]}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="field">通用主标题（各平台超出上限将自动安全截断，也可在右侧单独定制）</label>
-            <input
-              value={title}
-              onChange={e => setTitle(e.target.value)}
-              placeholder="输入作品主标题…"
-              maxLength={120}
-            />
-          </div>
-
-          <div>
-            <label className="field">通用正文描述</label>
-            <textarea
-              rows={4}
-              value={desc}
-              onChange={e => setDesc(e.target.value)}
-              placeholder="输入各平台共用的正文描述…"
-            />
-          </div>
-
-          <div className="form-grid">
-            <div className="form-field">
-              <label>话题标签（逗号分隔，免带 #）</label>
-              <input value={topics} onChange={e => setTopics(e.target.value)} placeholder="例如：好物推荐, 户外露营" />
-            </div>
-            <div className="form-field">
-              <label>矩阵自动错峰间隔（防同时间批量风控）</label>
-              <SelectBox
-                full
-                value={staggerMinutes}
-                onChange={setStaggerMinutes}
-                ariaLabel="矩阵自动错峰间隔"
-                options={[
-                  { value: "0", label: "不错峰（同时进入队列）" },
-                  { value: "5", label: "每账号顺延错开 5 分钟" },
-                  { value: "10", label: "每账号顺延错开 10 分钟（推荐）" },
-                  { value: "20", label: "每账号顺延错开 20 分钟" },
-                  { value: "30", label: "每账号顺延错开 30 分钟" },
-                ]}
-              />
-            </div>
-          </div>
-
-          {selectedAccounts.filter(a => a.platform === "twitter").length >= 2 && (
-            <p className="mut" style={{ margin: "4px 0 10px", fontSize: "12.5px", color: "var(--warn, #d97706)" }}>
-              X (Twitter) 多号风控提示：已勾选多个 X 账号，X 对多号同文案/短时间协同发帖较敏感，建议错峰间隔选 20–30 分钟、确保一号一独享代理，并尽量避免多号发完全相同的文案。
-            </p>
-          )}
-
-          <div className="form-field">
-            <div className="mx-label-row">
-              <label htmlFor="mx-pub-when">基准起始发布时间（留空则第 1 个号立即发，后续号按错峰顺延）</label>
-              {scheduledAt && (
-                <button type="button" className="ghost sm" onClick={() => setScheduledAt("")}>设为立即发布</button>
-              )}
-            </div>
-            <input id="mx-pub-when" type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} />
-          </div>
+          <PublishFields step={batch} onEdit={changeFields} disabled={locked} idPrefix="mx-pub" />
+          <PublishDelivery step={batch} onEdit={changeFields} disabled={locked} idPrefix="mx-pub" />
 
           {mediaType === "video" && (
             <div className={`rx-variant-card ${autoVariants ? "is-on" : ""}`}>
@@ -650,191 +508,156 @@ export function MatrixBatchPublisher({ ctx }) {
           )}
         </div>
 
-        {/* Right Preview & Per-Platform Title Cap / Override Inspector */}
         <aside className="mx-pub-side">
-          <h4>{ctx.globalMode ? "各平台适配检查与微调" : `${pfName} 标题字数校验与微调`}</h4>
-          {selectedPlatforms.length === 0 ? (
-            <p className="mut" style={{ fontSize: "12.5px" }}>
-              {ctx.globalMode
-                ? "先在上方勾选账号，这里会实时显示各目标平台的字数校验与单独改写框。"
-                : `先在上方勾选 ${pfName} 账号，这里会实时显示标题字数上限校验。`}
-            </p>
-          ) : (
-            <div className="mx-pf-overrides">
-              {selectedPlatforms.map(pfId => {
-                const meta = PF_MAP[pfId] || PLATFORMS[0];
-                const ov = overrides[pfId] || {};
-                const effTitle = ov.title !== undefined ? ov.title : title;
-                const overCap = effTitle.length > meta.titleCap;
-                const ch = ov.channels_options || {};
-                const chLinkType = ch.link_type || "none";
-                const chPolicy = ch.mount_strict === false ? "lenient" : (ch.fallback_draft_on_mount_fail ? "fallback_draft" : "strict");
-                return (
-                  <div key={pfId} className="mx-pf-ov-box">
-                    <div className="mx-pf-ov-head">
-                      <span className="mx-mini-pf inline" style={{ "--pf-c": meta.color }}>{meta.name}</span>
-                      <span className={`mx-cap-cnt ${overCap ? "warn" : ""}`}>
-                        标题 {effTitle.length} / {meta.titleCap}
-                      </span>
-                    </div>
-                    <input
-                      value={ov.title ?? ""}
-                      onChange={e => setOverrides(prev => ({
-                        ...prev,
-                        [pfId]: { ...prev[pfId], title: e.target.value || undefined },
-                      }))}
-                      placeholder={`可选：单独覆盖${meta.name}标题（留空沿用主标题）`}
-                    />
-                    {pfId === "shipinhao" && (
-                      <div className="mx-sh-opts">
-                        <div className="mx-sh-opts-grid">
-                          <div>
-                            <label>添加到合集（按名匹配）</label>
-                            <input
-                              value={ch.collection_name || ""}
-                              maxLength={60}
-                              onChange={e => updateChannelsOpt({ collection_name: e.target.value })}
-                              placeholder="各号同名合集（可选）"
-                            />
-                          </div>
-                          <div>
-                            <label>链接挂载（互斥）</label>
-                            <select
-                              value={chLinkType}
-                              onChange={e => updateChannelsOpt({
-                                link_type: e.target.value,
-                                ...(e.target.value === "none" ? { link_target: "", link_miniapp_name: "" } : {}),
-                              })}
-                            >
-                              <option value="none">不挂载链接</option>
-                              <option value="native_drama">视频号剧集</option>
-                              <option value="mini_drama">小程序短剧</option>
-                              <option value="miniapp">小程序</option>
-                              <option value="finder_drama">付费合集·剧集</option>
-                              <option value="course">付费合集·课程</option>
-                              <option value="mp_article">公众号文章</option>
-                              <option value="red_envelope">红包封面</option>
-                            </select>
-                          </div>
-                        </div>
-                        {chLinkType !== "none" && (
-                          <div>
-                            <label>
-                              {chLinkType === "mp_article"
-                                ? "公众号文章链接"
-                                : chLinkType === "red_envelope"
-                                  ? "红包封面链接"
-                                  : chLinkType === "miniapp"
-                                    ? "小程序服务名称 / 路径 / 备注"
-                                    : "剧集 / 短剧 / 合集精确名称"}
-                            </label>
-                            <input
-                              value={ch.link_target || ""}
-                              maxLength={500}
-                              onChange={e => updateChannelsOpt({ link_target: e.target.value })}
-                              placeholder={chLinkType === "mp_article"
-                                ? "https://mp.weixin.qq.com/s/..."
-                                : chLinkType === "miniapp"
-                                  ? "输入小程序服务名、路径或备注"
-                                  : "输入精确全名，避免同名误挂"}
-                            />
-                          </div>
-                        )}
-                        {chLinkType === "miniapp" && (
-                          <div>
-                            <label>绑定小程序名称（可选）</label>
-                            <input
-                              value={ch.link_miniapp_name || ""}
-                              maxLength={80}
-                              onChange={e => updateChannelsOpt({ link_miniapp_name: e.target.value })}
-                              placeholder="多小程序时辅助精准定位"
-                            />
-                          </div>
-                        )}
-                        <div className="mx-sh-opts-grid">
-                          <div>
-                            <label>参与活动（可选）</label>
-                            <input
-                              value={ch.activity_name || ""}
-                              maxLength={80}
-                              onChange={e => updateChannelsOpt({ activity_name: e.target.value })}
-                              placeholder="留空不参与"
-                            />
-                          </div>
-                          <div>
-                            <label>挂载失败策略</label>
-                            <select
-                              value={chPolicy}
-                              onChange={e => updateChannelsOpt({
-                                mount_strict: e.target.value !== "lenient",
-                                fallback_draft_on_mount_fail: e.target.value === "fallback_draft",
-                              })}
-                            >
-                              <option value="strict">严格拦截（推荐）</option>
-                              <option value="fallback_draft">失败转存草稿</option>
-                              <option value="lenient">宽松继续发表</option>
-                            </select>
-                          </div>
-                        </div>
-                        {mediaType === "video" && (
-                          <div className="mx-sh-opts-grid">
-                            <div>
-                              <label>视频标注</label>
-                              <select
-                                value={ch.mark_tag || ""}
-                                onChange={e => updateChannelsOpt({ mark_tag: e.target.value })}
-                              >
-                                <option value="">默认不设置</option>
-                                <option value="无需标注">无需标注</option>
-                                <option value="含AI生成内容">含AI生成内容</option>
-                                <option value="内容为虚构剧情，仅供娱乐">虚构剧情</option>
-                                <option value="个人观点，仅供参考">个人观点</option>
-                                <option value="内容包含营销广告">营销广告</option>
-                              </select>
-                            </div>
-                            <div>
-                              <label>声明原创</label>
-                              <select
-                                value={ch.declare_original ? "1" : "0"}
-                                onChange={e => updateChannelsOpt({ declare_original: e.target.value === "1" })}
-                              >
-                                <option value="0">不声明</option>
-                                <option value="1">勾选原创</option>
-                              </select>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="mx-pub-submit-box">
-            <button type="submit" disabled={submitting || uploading || uploadingCover || selectedAccounts.length === 0}>
-              <Icon name="send" />
-              <span>
-                {submitting
-                  ? "正在拆分入队…"
-                  : (publishAction === "draft"
-                    ? `一键推送平台草稿 (${selectedAccounts.length} 个账号)`
-                    : `一键入队分发 (${selectedAccounts.length} 个账号)`)}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="ghost"
-              disabled={submitting || uploading || uploadingCover || selectedAccounts.length === 0}
-              onClick={ev => submitBatch(ev, { saveAsDraft: true })}
-            >
-              <Icon name="edit" />
-              <span>存为本地草稿 ({selectedAccounts.length} 个账号)</span>
-            </button>
-          </div>
+          {!selectedPlatforms.length ? <>
+            <h4>各平台实际文案</h4>
+            <small className="mut">先在上方勾选账号，再按平台调整标题、正文、话题与可见范围。</small>
+          </> : <PlatformCopy step={batch} targets={targets} choices={visibilityOptions} edited={overrides}
+            onEdit={setOverrides} disabled={locked}
+            renderExtra={(pf, ov) => pf === "shipinhao" && <ChannelOptions ch={ov.channels_options || {}}
+              updateChannelsOpt={updateChannelsOpt} mediaType={mediaType} />} />}
         </aside>
       </div>
+      <PublishPreflight check={check} disabled={locked}>
+        {autoVariants && mediaType === "video" && !saveAsDraft && <small>预检使用原视频，生成后的文件将在入队前再次校验。</small>}
+        <div className="pub-check-actions">
+          {!saveAsDraft && <label>
+            <input type="checkbox" disabled={!check.ready || locked} checked={!!check.data && reviewed === check.data}
+              onChange={e => setReviewed(e.target.checked ? check.data : null)} />
+            我已核对账号、文案、可见范围与排期
+          </label>}
+          <button type="submit" disabled={!canSubmit}>
+            <Icon name={saveAsDraft ? "edit" : "send"} />
+            {submitting ? "正在提交…" : actionLabel + " (" + selectedAccounts.length + " 个账号)"}
+          </button>
+        </div>
+      </PublishPreflight>
     </form>
+  );
+}
+
+function ChannelOptions({ ch, updateChannelsOpt, mediaType }) {
+  const chLinkType = ch.link_type || "none";
+  const chPolicy = ch.mount_strict === false ? "lenient" : (ch.fallback_draft_on_mount_fail ? "fallback_draft" : "strict");
+  return (
+    <div className="mx-sh-opts">
+      <div className="mx-sh-opts-grid">
+        <div>
+          <label>添加到合集（按名匹配）</label>
+          <input
+            value={ch.collection_name || ""}
+            maxLength={60}
+            onChange={e => updateChannelsOpt({ collection_name: e.target.value })}
+            placeholder="各号同名合集（可选）"
+          />
+        </div>
+        <div>
+          <label>链接挂载（互斥）</label>
+          <select
+            value={chLinkType}
+            onChange={e => updateChannelsOpt({
+              link_type: e.target.value,
+              ...(e.target.value === "none" ? { link_target: "", link_miniapp_name: "" } : {}),
+            })}
+          >
+            <option value="none">不挂载链接</option>
+            <option value="native_drama">视频号剧集</option>
+            <option value="mini_drama">小程序短剧</option>
+            <option value="miniapp">小程序</option>
+            <option value="finder_drama">付费合集·剧集</option>
+            <option value="course">付费合集·课程</option>
+            <option value="mp_article">公众号文章</option>
+            <option value="red_envelope">红包封面</option>
+          </select>
+        </div>
+      </div>
+      {chLinkType !== "none" && (
+        <div>
+          <label>
+            {chLinkType === "mp_article"
+              ? "公众号文章链接"
+              : chLinkType === "red_envelope"
+                ? "红包封面链接"
+                : chLinkType === "miniapp"
+                  ? "小程序服务名称 / 路径 / 备注"
+                  : "剧集 / 短剧 / 合集精确名称"}
+          </label>
+          <input
+            value={ch.link_target || ""}
+            maxLength={500}
+            onChange={e => updateChannelsOpt({ link_target: e.target.value })}
+            placeholder={chLinkType === "mp_article"
+              ? "https://mp.weixin.qq.com/s/..."
+              : chLinkType === "miniapp"
+                ? "输入小程序服务名、路径或备注"
+                : "输入精确全名，避免同名误挂"}
+          />
+        </div>
+      )}
+      {chLinkType === "miniapp" && (
+        <div>
+          <label>绑定小程序名称（可选）</label>
+          <input
+            value={ch.link_miniapp_name || ""}
+            maxLength={80}
+            onChange={e => updateChannelsOpt({ link_miniapp_name: e.target.value })}
+            placeholder="多小程序时辅助精准定位"
+          />
+        </div>
+      )}
+      <div className="mx-sh-opts-grid">
+        <div>
+          <label>参与活动（可选）</label>
+          <input
+            value={ch.activity_name || ""}
+            maxLength={80}
+            onChange={e => updateChannelsOpt({ activity_name: e.target.value })}
+            placeholder="留空不参与"
+          />
+        </div>
+        <div>
+          <label>挂载失败策略</label>
+          <select
+            value={chPolicy}
+            onChange={e => updateChannelsOpt({
+              mount_strict: e.target.value !== "lenient",
+              fallback_draft_on_mount_fail: e.target.value === "fallback_draft",
+            })}
+          >
+            <option value="strict">严格拦截（推荐）</option>
+            <option value="fallback_draft">失败转存草稿</option>
+            <option value="lenient">宽松继续发表</option>
+          </select>
+        </div>
+      </div>
+      {mediaType === "video" && (
+        <div className="mx-sh-opts-grid">
+          <div>
+            <label>视频标注</label>
+            <select
+              value={ch.mark_tag || ""}
+              onChange={e => updateChannelsOpt({ mark_tag: e.target.value })}
+            >
+              <option value="">默认不设置</option>
+              <option value="无需标注">无需标注</option>
+              <option value="含AI生成内容">含AI生成内容</option>
+              <option value="内容为虚构剧情，仅供娱乐">虚构剧情</option>
+              <option value="个人观点，仅供参考">个人观点</option>
+              <option value="内容包含营销广告">营销广告</option>
+            </select>
+          </div>
+          <div>
+            <label>声明原创</label>
+            <select
+              value={ch.declare_original ? "1" : "0"}
+              onChange={e => updateChannelsOpt({ declare_original: e.target.value === "1" })}
+            >
+              <option value="0">不声明</option>
+              <option value="1">勾选原创</option>
+            </select>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

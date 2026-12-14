@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from typing import Optional
 
 from sqlalchemy import Index
@@ -24,6 +25,7 @@ class AgentRun(SQLModel, table=True):
     account_id: Optional[int] = None
     mode: str = "chat"
     prompt: str = ""
+    attachments_json: str = "[]"
     provider: str = ""
     model_name: str = ""
     status: str = Field(default="queued", index=True)
@@ -85,6 +87,10 @@ class DouyinAccount(SQLModel, table=True):
     storage_state: str = ""        # Patchright storage_state JSON(浏览器登录态)
     creator_storage_state: str = ""  # 创作中心登录态(用于自有账号评论模式)
     status: str = "active"         # active | invalid
+    login_revision: int = 0        # 人工重登、替换或合并账号时递增，后台保活不更改
+    # 小红书两端可能独立过期。保留原快照供重新校验，未知/网络错误不算失效。
+    xhs_read_expired: bool = False
+    xhs_creator_expired: bool = False
     # ── 设备/网络画像(防多账号关联风控:登录时生成一次,之后永久固定)──
     profile_dir: str = ""          # 独立持久化用户目录(Chromium user-data-dir)
     proxy_id: Optional[int] = Field(default=None, index=True)  # 关联 ProxyPool.id(支持停用/改址同步)
@@ -337,6 +343,9 @@ class NotificationDeliveryLog(SQLModel, table=True):
 
 class ContentRecord(SQLModel, table=True):
     """抓到的一条作品/笔记。"""
+    __table_args__ = (
+        Index("ix_content_retry_due", "download_status", "next_retry_at", "retry_count"),
+    )
     id: Optional[int] = Field(default=None, primary_key=True)
     platform: str = Field(default="douyin", index=True)  # douyin | xhs
     target_id: int = Field(index=True)
@@ -503,10 +512,16 @@ class KeywordCollectionJob(SQLModel, table=True):
 
 class KeywordCollectionContent(SQLModel, table=True):
     """关键词任务发现的一条作品/笔记。"""
+    __table_args__ = (
+        Index("ix_collection_job_work", "job_id", "platform", "aweme_id"),
+    )
     id: Optional[int] = Field(default=None, primary_key=True)
     job_id: int = Field(index=True)
     platform: str = Field(default="douyin", index=True)
     keyword: str = Field(default="", index=True)
+    # 首个关键词仍用于原文件夹和旧记录；其余命中仅保留来源，不复制作品。
+    matched_keywords: str = "[]"
+    comments_complete: bool = False
     aweme_id: str = Field(index=True)       # 抖音 aweme_id / 小红书 note_id / 快手 photo_id / 视频号 object_id
     desc: str = ""
     author_name: str = ""
@@ -521,14 +536,26 @@ class KeywordCollectionContent(SQLModel, table=True):
     media_json: str = "[]"
     xsec_token: str = ""
     xsec_source: str = ""               # 与搜索结果令牌配套的来源
-    download_status: str = "skipped"       # skipped | pending | downloading | done | failed
+    download_status: str = Field(default="skipped", index=True)
     local_path: str = ""
     error: str = ""
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
 
+    @property
+    def source_keywords(self) -> list[str]:
+        try:
+            extra = json.loads(self.matched_keywords or "[]")
+        except (TypeError, ValueError):
+            extra = []
+        values = [self.keyword, *(extra if isinstance(extra, list) else [])]
+        return list(dict.fromkeys(k for k in values if isinstance(k, str) and k))
+
 
 class KeywordCollectionComment(SQLModel, table=True):
     """关键词任务抓到的评论；按任务与作品单独保存，便于删除和导出。"""
+    __table_args__ = (
+        Index("ix_collection_work_comment", "job_id", "content_id", "comment_id"),
+    )
     id: Optional[int] = Field(default=None, primary_key=True)
     job_id: int = Field(index=True)
     content_id: int = Field(index=True)

@@ -17,7 +17,8 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.db import get_session
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
-from app.platforms.xhs import has_creator_cookies
+from app.services.task_rules import has_publish_session
+from app.services.publish_rules import check_visibility
 from app.services import contents as contents_service
 from app.services import metadata as metadata_service
 from app.services import share_downloads as share_downloads_service
@@ -443,14 +444,12 @@ async def _repost_content(cid: int, body: RepostIn, target_platform: str, reques
                 raise HTTPException(400, "请选择与目标平台匹配的已登录账号")
             if not body.save_as_draft and acc.status != "active":
                 raise HTTPException(400, "所选账号登录态已失效，请先重新登录或更换账号（可先暂存本地草稿）")
-            if target_platform == "rednote":
-                if not (acc.creator_storage_state or acc.storage_state):
-                    raise HTTPException(400, "请先在账号页完成登录")
-            elif target_platform in ("douyin", "shipinhao", "kuaishou", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
-                if not (acc.creator_storage_state or acc.storage_state or acc.cookie):
-                    raise HTTPException(400, "请先在账号页完成登录")
-            elif not (acc.creator_storage_state or has_creator_cookies(acc.storage_state)):
-                raise HTTPException(400, "请先完成小红书扫码登录或创作者登录")
+            if (acc.account_role or "").strip().lower() == "crawler" or not has_publish_session(acc):
+                raise HTTPException(400, "请选择具备发布权限且已完成发布授权的账号")
+            try:
+                check_visibility(target_platform, body.visibility, None)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             cover_path = _validate_cover_path(body.cover_path)
             publish_action = _norm_publish_action(body.publish_action)
             channels_opts: dict[str, Any] = {}
@@ -472,7 +471,7 @@ async def _repost_content(cid: int, body: RepostIn, target_platform: str, reques
                     cover_path=cover_path,
                     publish_action=publish_action,
                     save_as_draft=bool(body.save_as_draft),
-                    visibility=body.visibility if body.visibility in ("public", "friends", "private") else "public",
+                    visibility=body.visibility,
                     allow_save=bool(body.allow_save), media_order=body.media_order,
                     scheduled_at=metadata_service._parse_when(body.scheduled_at, acc.timezone_id), session=s)
             except ValueError as exc:

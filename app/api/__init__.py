@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 
 from ..agent.api import create_router as create_agent_router
+from ..services.collections import KeywordCollectionIn
 from . import login
 from . import contents
 from . import workbench
@@ -45,7 +46,7 @@ from . import pages
 
 async def _agent_create_collection(payload: dict, request: Request):
     return await collections.create_keyword_collection(
-        collections.KeywordCollectionIn(**payload), request=request
+        KeywordCollectionIn(**payload), request=request
     )
 
 
@@ -53,6 +54,63 @@ async def _agent_create_monitor(payload: dict, request: Request):
     return await monitors.add_monitor(
         monitors.TargetIn(**payload), request=request
     )
+
+
+async def _agent_create_comment_watch(payload: dict, _request: Request):
+    return await comments.add_watch(comments.WatchIn(**payload))
+
+
+async def _agent_create_danmaku_watch(payload: dict, _request: Request):
+    return await danmaku.add_danmaku_watch(danmaku.DanmakuWatchIn(**payload))
+
+
+async def _agent_create_feed_task(payload: dict, _request: Request):
+    return await feed_collections.create_feed_task(feed_collections.FeedTaskCreateIn(**payload))
+
+
+async def _agent_create_growth_watch(payload: dict, _request: Request):
+    result = await growth_watches.create_growth_watch(growth_watches.GrowthWatchCreate(**payload))
+    return {**result, "id": result["item"]["id"]}
+
+
+async def _agent_create_share_download(payload: dict, _request: Request):
+    result = await share_downloads.create_share_download_job(share_downloads.ShareDownloadIn(**payload))
+    return {**result, "id": result["job_id"]}
+
+
+async def _agent_create_transcript(payload: dict, _request: Request):
+    res = await transcripts.extract_transcript_endpoint(transcripts.ExtractRequestIn(**payload))
+    tr = res.get("transcript") if isinstance(res, dict) else None
+    if isinstance(tr, dict):
+        return {
+            **res,
+            "id": tr.get("id"),
+            "platform": tr.get("platform", ""),
+            "status": tr.get("status", "queued"),
+        }
+    return res
+
+
+async def _agent_create_publish(payload: dict, request: Request):
+    return await publishing.add_publish(publishing.PublishIn(**payload), request=request)
+
+
+async def _agent_create_matrix_publish(payload: dict, request: Request):
+    res = await matrix.create_matrix_batch_publish(matrix.MatrixBatchPublishIn(**payload, require_all=True), request=request)
+    tasks = res.get("tasks") or []
+    ids = [str(item.get("id")) for item in tasks if isinstance(item, dict) and item.get("id") is not None]
+    return {
+        **res,
+        "id": ",".join(ids) if ids else "batch",
+        "platform": tasks[0].get("platform", "") if len(tasks) == 1 else "",
+        "status": tasks[0].get("status", "created") if len(tasks) == 1 else "created",
+    }
+
+
+def _agent_publish_check(step):
+    if step.kind == "create_publish":
+        return publishing.preflight_single(publishing.PublishIn(**step.payload()))
+    return matrix.preflight_matrix(matrix.MatrixBatchPublishIn(**step.payload()))
 
 
 def register_routes(app: FastAPI) -> None:
@@ -99,6 +157,15 @@ def register_routes(app: FastAPI) -> None:
             {
                 "create_collection": _agent_create_collection,
                 "create_monitor": _agent_create_monitor,
-            }
+                "create_comment_watch": _agent_create_comment_watch,
+                "create_danmaku_watch": _agent_create_danmaku_watch,
+                "create_feed_task": _agent_create_feed_task,
+                "create_growth_watch": _agent_create_growth_watch,
+                "create_share_download": _agent_create_share_download,
+                "create_transcript": _agent_create_transcript,
+                "create_publish": _agent_create_publish,
+                "create_matrix_publish": _agent_create_matrix_publish,
+            },
+            publish_check=_agent_publish_check,
         )
     )

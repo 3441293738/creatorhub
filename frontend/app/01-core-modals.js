@@ -1,5 +1,8 @@
 // 01-core-modals.js — 核心网络请求封装、全局忙碌指示器、表单辅助与通用对话框模态。
 const $ = (id) => document.getElementById(id);
+function cleanLogText(s) {
+  return String(s || "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "");
+}
 // 有用户发起的慢操作(开浏览器抓评论/发评论/解析链接等)在进行时,暂停 8 秒轮询刷新,
 // 否则定时重渲染会把按钮的「…中」加载态冲掉。
 let INFLIGHT = 0;
@@ -548,7 +551,7 @@ function uiConfirm({ title = "确认", message = "", okText = "确定", danger =
   });
 }
 // 下拉选择。options:[{value,label,disabled}]。返回选中 value 或 null(取消)
-function uiSelect({ title, hint, options, value }) {
+function uiSelect({ title, hint, options, value, okText = "确定" }) {
   return new Promise(res => {
     _uiResolve = res; _uiCancelVal = null;
     _uiGetVal = () => { const el = $("ui-body").querySelector("select,input,textarea"); return el ? el.value : ""; };
@@ -557,7 +560,7 @@ function uiSelect({ title, hint, options, value }) {
       options.map(o => `<option value="${esc(o.value)}"${o.value === value ? " selected" : ""}${o.disabled ? " disabled" : ""}>${esc(o.label)}</option>`).join("") +
       `</select>`;
     enhanceSelect($("ui-sel"));
-    _uiOpen(title, hint, { icon: "i-list" });
+    _uiOpen(title, hint, { icon: "i-list", okText });
   });
 }
 // 文本输入(单行或多行)。返回字符串或 null(取消)

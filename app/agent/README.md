@@ -1,8 +1,12 @@
-# CreatorHub AI 助手（第一版）
+# CreatorHub AI 助手（运营副驾驶与 MCP 底座）
 
 ## 范围
 
-- 全局右下角浮窗：在任何页面进行数据问答、手动日报分析、具体任务诊断。没有独立侧栏页面；旧 `#agent` 链接会打开浮窗。
+- 左侧一级独立工作台（`#agent`）+ 全局右下角快捷浮窗双态一体：在「AI 助手」主页面提供左栏常驻历史对话 + 右栏全宽对话/确认卡片/模型设置双栏体验；在其他业务页保留右下角快捷浮窗，可一键无缝切入全屏工作台，共用同一实例，流式输出、本地素材附件与未提交草稿零丢失。
+- 本地素材：支持选择、拖拽、粘贴本地路径，以及从汇总预览库选取图片或视频。粘贴路径时先在本机解析预览；提交只处理附件栏保留的文件，不从消息正文重新添加附件。消息文本（含未删除的路径）仍会发送给所选模型。图片和视频抽帧按附件顺序压缩后发送；「本地素材授权目录」用于限定模型可访问的其他素材。
+- 全能力预览确认式工作流：在智能对话或工作流模式下均可通过 `propose_workflow` 生成最多 5 步待确认卡片，覆盖 10 类 CreatorHub 业务动作——**单号内容发布（支持小红书等 11 平台图文/视频与本地草稿/平台草稿箱/入队发布，确认前可在线微调标题/正文/话题）**、**矩阵多号错峰群发**、**关键词采集**、**主页作品监控**、**评论监控**、**弹幕监控**、**首页推荐流采集**、**作品增长与 0 播健康预警**、**分享链接无水印下载**与**文案提取与 AI 拆解**。
+- MCP：可选的 Python SDK stdio 桥接，使用 `CREATORHUB_URL` 指定地址。开启本机 MCP 查询后，图片检查默认只返回本地元信息。向视觉模型发送图片需要单独开启 `mcp_visual_enabled` 且调用方显式指定 `analyze_visual=true`，可能产生模型费用。另行开启 MCP 写操作后，外部本地 Agent 可直接创建业务任务，不经过聊天确认卡；发布类默认 `save_as_draft=true`，显式设为 false 才会入队。
+- 不包含定时无人值守 AI 巡检、私信发送、删除数据、解除风险控制、源码修改或任意 Shell 执行。
 - 分析范围可跟随当前页面平台、选择指定平台或全平台；模型配置与历史记录全局共用。当前采集任务可显式带入诊断，不自动发送分析请求。
 - 收起、切换页面或平台不会清空未提交输入、配置编辑或当前分析；已提交分析始终保留其原范围标识。收起只隐藏窗口，不停止后台分析，需停止时使用“停止分析”。
 - 聊天式交互：用户消息气泡、连续追问、固定底部输入框、顶部渠道 / 本次模型选择、新建对话、按会话归组和搜索的历史。回复支持基础 Markdown 与复制，执行记录、证据和待确认工作流放在消息内。
@@ -11,9 +15,7 @@
 - 最多保存 20 个模型渠道，各自拥有地址、协议、密钥、模型目录和高级设置。渠道列表支持新增、编辑、使用和确认删除；助手页可直接切换当前渠道。新增或编辑非当前渠道不会自动切换，未保存草稿会阻止切换，当前渠道须先切换后再删除。
 - 每个渠道的表单依次为显示名称、API 地址、API 协议、API 密钥、模型目录。「添加模型」支持 ID 与可选显示名称，保存后保留目录；「取消」恢复上次保存的表单。启用开关、工具调用、调用限制和 MCP 开关随渠道保存与切换。列表显示配置状态，不伪装成已通过连通测试。
 - 获取成功后先打开「选择模型」弹窗：搜索、勾选、全选搜索结果或取消全选，然后显式「更新目录」。首次默认勾选全部返回项；已有目录时保留原选择与别名，未出现在本次上游结果的手动条目也可继续勾选。取消或 Esc 不修改目录。模型行支持编辑显示名称、配置 ID、移除；当前使用的模型独立选择，移除快捷项不清空可直接使用的 ID。
-- 工作流：为抖音、小红书、海外小红书、快手、TikTok、哔哩哔哩、Instagram、Twitter、Facebook、YouTube 生成最多五步的关键词采集 / 主页作品监控草稿，查看参数后明确确认创建；视频号支持只读分析，暂不支持生成创建计划。
-- MCP：可选的官方 Python SDK stdio 桥接，只开放七个本地只读查询工具（`list_accounts`、`list_tasks`、`get_task`、`get_metrics`、`get_risk_events`、`list_media_transcripts`、`get_media_transcript`），不调用付费模型、不加载数据库或启动浏览器。
-- 不包含定时 AI 巡检 / 日报发送、自动修复配置、发布 / 私信 / 删除、源码修改、多模态上传、外部 MCP Client。这些不是首版的隐式执行能力。
+- 工作流与 MCP 能力详见上方范围说明。
 
 用户操作与 MCP 安装说明见 `guide/index.html#ai-agent`。模型与 MCP 开关均默认关闭；与原有自动评论 AI 配置独立。
 
@@ -22,7 +24,8 @@
 | 文件 | 职责 |
 |---|---|
 | `config.py` | 独立配置，API Key 写入后不回显；更换目标地址须重新填写或清除 Key |
-| `providers.py` | 有界 HTTP 调用，保留原生工具结果与推理上下文，不自动重试或切换供应商 |
+| `media.py` | 本地图片路径解析、Pillow 真实图片校验、授权目录浏览、预览令牌与压缩编码 |
+| `providers.py` | 有界 HTTP 调用，支持三协议多模态图片与原生工具结果/推理上下文，不自动重试 |
 | `streaming.py` | 有界 SSE 解码、三种协议的增量文本 / 推理 / 工具参数组装，完成事件校验 |
 | `catalog.py` | 只读获取上游模型目录、协议鉴权、有界解析与不含密钥的错误提示 |
 | `tools.py` | 白名单字段查询、平台 / 账号范围约束、规则初判、统计口径 |
@@ -89,12 +92,16 @@ Windows 安装包的 AI 助手无新增 Python 依赖。MCP SDK 放在独立环�
 - `POST /models`：`{provider, base_url, api_key?, clear_api_key?, channel_id?}`，返回 `{models: [{id, name}], count, truncated, skipped}`。使用当前表单连接信息；不保存配置、不创建分析记录。`channel_id` 为空字符串表示未保存的新渠道，不复用任何旧密钥；省略时兼容旧版，读取当前渠道。
 - `POST /test`：使用已保存配置进行最小文本连通测试，不携带业务数据。
 - `GET /context?platform=...`：本地摘要、账号、最近任务，不调用模型。
-- `POST /runs`：`{request_id, prompt, mode, platform, account_id?, task_type?, task_id?, parent_run_id?, channel_id?, model?}`，返回 202。省略新增字段保留旧版单轮行为；`model` 仅覆盖本次请求，`parent_run_id` 显式续接同范围、同渠道的历史。
+- 工作台共用 `GET /api/media-library`（旧地址 `/api/agent/media-library` 仍可用）。来源包括主页监控、关键词采集、推荐流、链接下载、发布与草稿、AI 历史附件、本地导入、二创成品。可按平台、账号、来源和类型筛选；监控/采集可用 `parent_id` 限定任务，单条用 `source_kind + source_id`。只读本地已保存的图片和视频，分页续取使用 `next_offset`。点“附到 AI”只添加到输入框，不会自动发送。
+- 待确认发布卡的 `step_overrides` 可传有序 `media_refs`（原素材的零基序号或素材库/本次上传返回的签名引用），以及 `cover_ref`（引用或 `null` 清除封面）。不要传路径。预检与确认时按对话范围和本地文件状态重新解析；重启服务或文件变动后请重新选择。替换只影响当前待确认步骤，不改动源记录或其他步骤。
+- `POST /runs`：`{request_id, prompt, mode, platform, account_id?, task_type?, task_id?, parent_run_id?, channel_id?, model?, attachments?}`，返回 202。省略新增字段保留旧版单轮行为；`model` 仅覆盖本次请求，`parent_run_id` 显式续接同范围、同渠道的历史。
 - `GET /runs`、`GET /runs/{id}`、`POST /runs/{id}/cancel`：历史、证据、停止。
 - `GET /runs/{id}/events`：只读 SSE 订阅，先返回当前 `snapshot`，变化时继续推送；终态快照后返回 `done`。重连获取持久化的最新状态，不触发模型调用。不存在返回 404，访问边界与其他本地 API 一致。
 - `GET /runs/{id}/conversation`：该消息所在分支最近 30 轮（含证据 / 工作流）、`has_more` 和 `context_limit`；不调用模型。
-- `POST /workflows/{id}/apply`：`{confirmed: true, plan_hash}`。没有通用执行 / SQL / shell 工具。
-- `GET /tools`、`POST /tools/{name}`：MCP 开关开启后可用的只读工具（含账号、任务、指标、风控事件及已提取媒体文案检索 `list_media_transcripts` / `get_media_transcript`）；没有工作流提交工具。
+- `POST /workflows/{id}/preflight`：`{plan_hash, step_overrides?}`。只读检查待提交的发布、关键词采集和主页监控步骤，不调用模型、不解析外部主页、不创建任务。发布与普通矩阵群发和单号发布共用逐账号校验，需修正的账号会阻止整批提交。同账号同文件路径的正式发布记录仅提醒；不计草稿、失败、取消与已归档任务，不做内容指纹识别。
+- 待确认采集与监控可调整同平台范围内的 `account_id`、`max_contents`、`download_media`，采集另支持 `keywords`、`max_comments_per_content`，监控另支持 `target`、`interval_seconds`。保留 AI 单步上限和对话账号范围。已完成与等待核对中断回执的任务锁定。
+- `POST /workflows/{id}/apply`：`{confirmed: true, plan_hash, step_overrides?}`。发布步骤默认存本地草稿，支持在确认时微调未完成步骤；矩阵卡可按平台修改标题、正文、话题及可见范围。文案字段传 `null` 恢复通用内容，传空字符串则仅清空该平台的该项。提交时再次校验。已完成的步骤不重复提交；中断且缺少可靠回执的步骤需到业务页人工核对。
+- `GET /tools`、`POST /tools/{name}`：根据当前 MCP 查询、视觉与写操作授权开放工具，不开放聊天工作流确认接口。
 
 `mode` 为 `chat / diagnose / workflow`；诊断必须指定 `task_type`（`collections / publishes / comments / actions / monitors`）和数字任务 ID。
 工具字段不能扩大已选择的平台 / 账号范围。每次分析单独收集当前证据；只有显式提供合法 `parent_run_id` 才会带上有界、同范围的历史问答。

@@ -174,10 +174,14 @@ def _copy_account_data(kept: DouyinAccount, accounts: list[DouyinAccount]) -> No
     )
 
     for name in ("storage_state", "creator_storage_state", "cookie"):
-        value = next((str(getattr(row, name, "") or "")
-                      for row in newest_first if getattr(row, name, "")), "")
-        if value:
-            setattr(kept, name, value)
+        donor = next((row for row in newest_first if getattr(row, name, "")), None)
+        if donor is not None:
+            setattr(kept, name, getattr(donor, name))
+            if kept.platform == "xhs":
+                if name == "storage_state":
+                    kept.xhs_read_expired = donor.xhs_read_expired
+                elif name == "creator_storage_state":
+                    kept.xhs_creator_expired = donor.xhs_creator_expired
 
     # 若保留记录尚未绑定代理而新记录已绑定代理，补齐代理与 proxy_id(不覆盖既有固定代理)
     if not kept.proxy:
@@ -202,6 +206,7 @@ def _copy_account_data(kept: DouyinAccount, accounts: list[DouyinAccount]) -> No
         (row.write_paused_until for row in accounts if row.write_paused_until),
         default=kept.write_paused_until,
     )
+    kept.login_revision += 1
     if any(row.status == "active" for row in accounts):
         kept.status = "active"
 

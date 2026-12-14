@@ -549,8 +549,30 @@ function waitForAccountPaint(isCurrent) {
     window.addEventListener("hashchange", finish); finish();
   });
 }
+let accountSyncTimer = null, lastAccountSync = 0;
+function scheduleAccountSync() {
+  if (document.hidden || accountSyncTimer) return;
+  accountSyncTimer = setTimeout(() => {
+    accountSyncTimer = null;
+    if (!document.hidden) refreshAccounts({ quiet: true });
+  }, 450);
+}
+window.addEventListener("creatorhub:sse:matrix.account_updated", scheduleAccountSync);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && CURRENT_TAB !== "accounts") scheduleAccountSync();
+});
+// 事件流重连后补读离线期间错过的状态；断网轮询快照无需每次都拉账号。
+window.addEventListener("creatorhub:progress:update", e => {
+  if (e.detail?.kind === "snapshot" && Date.now() - lastAccountSync > 30000) scheduleAccountSync();
+});
+function accountSignatures(rows) {
+  return new Map(rows.map(a => [a.id, JSON.stringify([
+    a.platform, a.status, a.login_revision, a.account_role, a.has_read_login, a.has_publish_session,
+    a.has_monitor_session, a.alias, a.nickname, a.group_name,
+  ])]));
+}
 async function refreshAccounts({ quiet = false } = {}) {
-  const isCurrent = beginViewRequest("accounts");
+  const isCurrent = beginViewRequest("accounts", () => GLOBAL_MODE);
   let allAccs, workbench = [];
   const scopePf = GLOBAL_MODE ? "" : PLATFORM;
   const reqOpts = quiet ? { quiet: true } : undefined;
@@ -564,11 +586,27 @@ async function refreshAccounts({ quiet = false } = {}) {
     if (isCurrent() && !$("acc-table").querySelector("[data-account-id]")) $("acc-table").querySelector("tbody").innerHTML = empty(3, "账号暂未加载", "i-info", "检查连接后，点击页面右上角刷新。");
     return;
   }
-  if (!isCurrent()) return;
+  if (!isCurrent() || !Array.isArray(allAccs)) return;
+  const previous = accountSignatures(ALL_ACCOUNTS);
+  const next = accountSignatures(allAccs);
+  const changed = [...new Set([...previous.keys(), ...next.keys()])].filter(id => previous.get(id) !== next.get(id));
+  const notify = lastAccountSync && changed.length;
+  lastAccountSync = Date.now();
+  ALL_ACCOUNTS = allAccs;
+  ACCOUNTS = ALL_ACCOUNTS.filter(a => a.platform === PLATFORM);
+  if (notify) {
+    window.dispatchEvent(new CustomEvent("creatorhub:accounts-changed", { detail: { ids: changed } }));
+    if (CURRENT_TAB === "queue") refreshTaskQueue();
+  }
+  // 弹层内也要立即移除失效账号；只更新选择器，不重置用户已填写的表单。
+  populateAccountSelect();
+  populateCollectionAccount();
+  populateWatchAccount();
+  populateDanmakuAccount();
+  populatePubAcc();
+  populateAcAccount();
   await waitForAccountPaint(isCurrent);
   if (!isCurrent()) return;
-  ALL_ACCOUNTS = Array.isArray(allAccs) ? allAccs : [];
-  ACCOUNTS = ALL_ACCOUNTS.filter(a => a.platform === PLATFORM);
   const accs = GLOBAL_MODE ? ALL_ACCOUNTS : ACCOUNTS;
   const accountWork = new Map((workbench || []).map(value => [Number(value.account_id), value]));
   $("stat-acc").textContent = accs.length;
@@ -709,14 +747,8 @@ async function refreshAccounts({ quiet = false } = {}) {
   }).join("") || empty(3, "还没有账号", "i-user", "用上方按钮扫码登录,或粘贴 Cookie 添加一个账号");
   globalThis.CreatorHubWorkbench?.accountsUpdated?.();
   if ($("tb-acc")) $("tb-acc").textContent = accs.length;
-  populateAccountSelect();
   if (typeof applyWatchForm === "function") applyWatchForm(false);
-  else populateWatchAccount();
-  populateCollectionAccount();
   if (["douyin", "bilibili"].includes(PLATFORM)) applyDanmakuForm(false);
-  else populateDanmakuAccount();
-  populatePubAcc();
-  populateAcAccount();
   populateHubAccounts();
   populateTikTokAccounts();
   populateYouTubeToolsAccounts();

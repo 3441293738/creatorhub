@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict
+from typing import TYPE_CHECKING, Any, Dict
 import asyncio
 import threading
 
 from app.browser import BrowserManager
 from app.config import load_config
-from app.engine import MonitorEngine
 from app.platforms.channels import ChannelsBridgeManager, ChannelsProxyManager, set_active_proxy_manager
+
+if TYPE_CHECKING:
+    from app.engine import MonitorEngine
 
 
 cfg = load_config()

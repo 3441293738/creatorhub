@@ -12,13 +12,76 @@ function parseCollectionKeywords(raw) {
 function collectionKeywords() {
   return parseCollectionKeywords($("col-keywords") ? $("col-keywords").value : "");
 }
+// 普通表单与 AI 确认卡显示相同口径的上限，不把预计条数当成实际结果。
+function taskSummary(step) {
+  const parts = [];
+  if (step.kind === "create_collection") {
+    const count = step.keywords.length;
+    if (!count) return "";
+    if (count > (step.keywordLimit || 20)) return "关键词过多，请分批采集";
+    if (step.keywords.some(k => [...k].length > 80)) return "单个关键词最多 80 个字符";
+    if (!(step.max_contents > 0) || step.max_comments_per_content == null) return "";
+    parts.push(count + " 个关键词", "最多 " + count * step.max_contents + " 条作品",
+      step.max_comments_per_content ? "每条最多 " + step.max_comments_per_content + " 条评论" : "不采集评论");
+  } else {
+    if (!step.interval_seconds) return "";
+    parts.push("每 " + monitorIntervalText(step.interval_seconds) + "检查一次");
+    if (step.max_contents) parts.push("每轮最多 " + step.max_contents + " 条");
+    if (step.recent_days) parts.push("近 " + step.recent_days + " 天");
+  }
+  parts.push(step.download_media ? (step.download_label || "自动下载") : "仅记录，不下载");
+  return parts.join(" · ");
+}
+
+function updateTaskSummary(event) {
+  const field = event?.target;
+  if (field) {
+    const message = field.closest(".stack")?.querySelector(".task-feedback .status-text");
+    if (message) message.textContent = "";
+    if ($(field.id + "-error")) {
+      if (field.type === "number" && field.min && field.max) checkTaskNumbers([field.id]);
+      else setFieldError(field, "");
+    }
+  }
+  const col = $("col-estimate"), monitor = $("t-estimate");
+  if (col) {
+    const limits = [$("col-content-limit"), $("col-comment-limit")];
+    col.textContent = limits.every(el => el.value && el.validity.valid) ? taskSummary({
+      kind: "create_collection", keywords: collectionKeywords(),
+      max_contents: +limits[0].value, max_comments_per_content: +limits[1].value,
+      download_media: $("col-download").checked,
+      download_label: $("col-dl-keywords").value.trim() ? "按关键词下载" : "",
+    }) : "";
+  }
+  if (monitor) {
+    const mode = $("t-download").value;
+    const days = $("t-recent-days");
+    monitor.textContent = days.validity.valid ? taskSummary({
+      kind: "create_monitor", interval_seconds: monitorIntervalSeconds("t-interval", true),
+      max_contents: +$("t-max-items").value, recent_days: +days.value, download_media: mode !== "none",
+      download_label: $("t-dl-keywords").value.trim() ? "按关键词下载" : ({video: "仅下载视频", images: "仅下载图集"})[mode],
+    }) : "";
+  }
+}
+
+function checkTaskNumbers(ids) {
+  let first;
+  for (const id of ids) {
+    const field = $(id);
+    const valid = field.value !== "" && field.validity.valid && Number.isInteger(field.valueAsNumber);
+    setFieldError(field, valid ? "" : "请输入 " + field.min + "–" + field.max + " 的整数");
+    if (!valid && !first) first = field;
+  }
+  const details = first?.closest("details");
+  if (details) details.open = true;
+  return first;
+}
+
 function applyCollectionForm() {
   const downloadOn = !!($("col-download") && $("col-download").checked);
   const contentType = $("col-content-type")?.value || "all";
   const commentLimit = Number($("col-comment-limit")?.value ?? 20);
-  const xhs = PLATFORM === "xhs";
   const channels = PLATFORM === "shipinhao";
-  const tiktok = PLATFORM === "tiktok";
   const platformName = PF_NAME[PLATFORM] || "平台";
   populateCollectionAccount();
   if ($("col-dl-keywords-wrap")) $("col-dl-keywords-wrap").style.display = downloadOn ? "" : "none";
@@ -37,63 +100,16 @@ function applyCollectionForm() {
   if (repliesRow) repliesRow.style.opacity = commentsOff ? "0.55" : "";
   if ($("col-replies-help")) {
     $("col-replies-help").textContent = commentsOff
-      ? "当前每作品评论上限为 0，已自动跳过二级评论"
+      ? "评论数为 0，已跳过回复"
       : `采集${platformName}当前可返回的回复`;
   }
   if ($("collection-create-title")) {
     $("collection-create-title").textContent = `新建${platformName}关键词采集`;
   }
   if ($("collection-create-sub")) $("collection-create-sub").textContent = channels
-    ? "通过微信原生 Finder 协议按关键词搜索作品、解密视频并拉取评论线程"
-    : xhs || PLATFORM === "rednote"
-    ? "按关键词批量搜索笔记并抓取评论"
-    : tiktok
-    ? "通过离线签名 API 按关键词批量搜索 TikTok 视频并抓取评论"
-    : PLATFORM === "bilibili"
-    ? "通过离线 WBI 签名接口按关键词批量搜索视频并抓取评论"
-    : PLATFORM === "instagram"
-    ? "通过 Instagram 双栈协议按关键词/话题批量搜索帖子并抓取评论"
-    : PLATFORM === "twitter"
-    ? "通过 Twitter 混合协议按关键词搜索推文并采集回复线程"
-    : PLATFORM === "facebook"
-    ? "通过 Facebook 协议/隔离浏览器按关键词搜索帖子并采集评论"
-    : PLATFORM === "youtube"
-    ? "通过 YouTube SSR + Innertube 协议按关键词批量搜索视频并抓取评论，下载自动无损合流"
-    : "按关键词批量搜索视频并抓取评论";
+    ? "请先登录本机微信" : "按关键词查找作品，可选评论和下载";
   if ($("nav-collections-label")) $("nav-collections-label").textContent = "关键词采集";
-  if ($("col-content-limit-label")) $("col-content-limit-label").textContent = "每词作品上限";
-  if ($("col-page-limit-label")) $("col-page-limit-label").innerHTML = '每词采集深度 <span class="field-scope">1–40 页</span>';
-  if ($("col-page-help")) $("col-page-help").textContent = channels
-    ? "一页对应一次微信原生 Finder 关键词搜索翻页请求。"
-    : (xhs || PLATFORM === "rednote") ? "一页对应一次搜索结果下滑或接口翻页。"
-    : PLATFORM === "bilibili" ? "一页对应一次 WBI 搜索接口翻页。"
-    : PLATFORM === "instagram" ? "一页对应一次 tags/sections 搜索接口翻页。"
-    : PLATFORM === "twitter" ? "一页对应一次 SearchTimeline 翻页。"
-    : PLATFORM === "facebook" ? "一页对应一次 Facebook 关键词搜索分页。"
-    : PLATFORM === "youtube" ? "一页对应一次 Innertube 搜索翻页请求。"
-    : "一页对应一次搜索结果下滑。";
-  if ($("collection-callout-title")) $("collection-callout-title").textContent = channels
-    ? "连接本机已登录微信即可按关键词搜索、抓评论与解密下载（无需网页账号）"
-    : "作品上限、采集深度和停止条件任一满足即结束";
-  if ($("collection-callout-copy")) $("collection-callout-copy").textContent = channels
-    ? "视频号关键词搜索直接走「设置 → 视频号微信通道」一键连接的本机微信，无需登录创作者助手；如需追踪创作者主页请前往「主页作品监控」，查看自有作品请前往「数据与私信」。"
-    : tiktok
-    ? "TikTok 当前默认 native：关键词、评论和二级回复均由离线签名 API 直连，全程不打开浏览器；只有在设置中手动选择 auto/browser 才会使用页面。持续追踪博主请前往「主页作品监控」。"
-    : PLATFORM === "bilibili"
-    ? "哔哩哔哩默认使用离线 WBI 签名 API 直连搜索视频、抓取主评论与楼中楼回复，并携带 Referer 下载渐进式 MP4 媒体；持续追踪 UP 主请前往「主页作品监控」。"
-    : PLATFORM === "instagram"
-    ? "Instagram 默认使用 Mobile v1 / Web API 直连搜索标签与关键词、抓取评论与回复，并按序号保存单帖或混合轮播原图/视频；持续追踪创作者请前往「主页作品监控」。"
-    : PLATFORM === "twitter"
-    ? "Twitter 默认结合轻量 Syndication/REST 与独立浏览器拦截 GraphQL 时间线，支持关键词搜索与回复线程采集，并自动选取最高码率 MP4 与 ?name=orig 原图下载；持续追踪创作者请前往「主页作品监控」。"
-    : PLATFORM === "facebook"
-    ? "Facebook 采用 SSR/RelayModern 协议优先与独立隔离浏览器回退，支持关键词帖子搜索与评论抓取；纯文字帖子将自动标记跳过媒体下载。持续追踪主页/群组请前往「主页作品监控」。"
-    : PLATFORM === "youtube"
-    ? "YouTube 优先通过 SSR ytInitialData 与 Innertube Web (/youtubei/v1/*) 协议批量采集关键词视频及评论区，勾选下载后使用 yt-dlp + 内置 FFmpeg 无损合流保存 MP4；持续追踪频道请前往「主页作品监控」。"
-    : xhs || PLATFORM === "rednote"
-    ? `${platformName}关键词采集复用所选账号的可见浏览器或 API 读取模式；最新、类型、时间和数据门槛会在入库前复核；持续追踪博主请前往「主页作品监控」。`
-    : PLATFORM === "kuaishou"
-      ? "快手关键词采集复用所选账号的登录浏览器，拦截页面签名后的搜索和评论响应；类型、时间和数据门槛会在入库前复核；持续追踪博主请前往「主页作品监控」。"
-      : "抖音关键词采集优先按全局读取模式执行，平台筛选后会在本地复核类型、时间和数据门槛；任务串行执行，可随时取消，已入库结果会保留。";
+  updateTaskSummary();
 }
 function collectionStatus(status) {
   const labels = { pending: "等待中", running: "采集中", done: "已完成", partial: "部分完成", failed: "失败", canceled: "已取消" };
@@ -119,21 +135,15 @@ async function createCollection() {
   const stagnantPages = Number($("col-stagnant-pages").value || 0);
   const minLikes = Number($("col-min-likes").value || 0);
   const minComments = Number($("col-min-comments").value || 0);
-  let valid = true;
-  valid = setFieldError($("col-keywords"), !keywords.length ? "请至少填写一个关键词" : keywords.length > 20 ? "单个任务最多 20 个关键词" : "") && valid;
-  valid = requiresAccount
-    ? setFieldError($("col-account"), !accountId ? "请选择一个已登录账号" : "") && valid
-    : setFieldError($("col-account"), "") && valid;
-  valid = setFieldError($("col-content-limit"), contentLimit < 1 || contentLimit > 100 ? "请输入 1–100" : "") && valid;
-  valid = setFieldError($("col-comment-limit"), commentLimit < 0 || commentLimit > 200 ? "请输入 0–200" : "") && valid;
-  valid = setFieldError($("col-page-limit"), pageLimit < 1 || pageLimit > 40 ? "请输入 1–40" : "") && valid;
-  valid = setFieldError($("col-stagnant-pages"), stagnantPages < 1 || stagnantPages > 8 ? "请输入 1–8" : "") && valid;
-  valid = setFieldError($("col-min-likes"), minLikes < 0 ? "请输入非负整数" : "") && valid;
-  valid = setFieldError($("col-min-comments"), minComments < 0 ? "请输入非负整数" : "") && valid;
-  if (!valid) {
-    const form = $("col-keywords").closest(".card");
-    const first = form?.querySelector('[aria-invalid="true"]');
-    if (first) first.focus();
+  const keywordsValid = setFieldError($("col-keywords"), !keywords.length ? "请至少填写一个关键词"
+    : keywords.length > 20 ? "单个任务最多 20 个关键词"
+    : keywords.some(k => [...k].length > 80) ? "单个关键词最多 80 个字符" : "");
+  const accountValid = setFieldError($("col-account"), requiresAccount && !accountId
+    ? "请先在账号矩阵登录采集号或混合号" : "");
+  const invalidNumber = checkTaskNumbers(["col-content-limit", "col-comment-limit", "col-min-likes",
+    "col-min-comments", "col-page-limit", "col-stagnant-pages"]);
+  if (!keywordsValid || !accountValid || invalidNumber) {
+    (!keywordsValid ? $("col-keywords") : !accountValid ? $("col-account") : invalidNumber).focus();
     return;
   }
   const btn = evtBtn();
@@ -156,13 +166,14 @@ async function createCollection() {
           include_replies: commentLimit > 0 && $("col-replies").checked,
           download_media: $("col-download").checked,
           download_keywords: $("col-download").checked ? parseDownloadKeywords($("col-dl-keywords")?.value) : [],
-          video_quality: QUALITY_PLATFORMS.includes(PLATFORM) ? ($("col-quality").value || "highest") : "highest",
+          video_quality: $("col-quality-wrap").style.display !== "none" ? ($("col-quality").value || "highest") : "highest",
           download_dir: $("col-download").checked ? $("col-download-dir").value.trim() : "",
         }),
       });
       $("col-create-msg").textContent = `任务 #${job.id} 已进入队列`;
       $("col-keywords").value = "";
       if ($("col-dl-keywords")) $("col-dl-keywords").value = "";
+      updateTaskSummary();
       toast("关键词采集任务已创建", "ok");
       globalThis.CreatorHubWorkbench?.completed?.("collections");
       await refreshCollections();
@@ -379,6 +390,7 @@ function renderCollectionJobs() {
       ${job.error_count ? `<button type="button" class="collection-task-error" onclick="openCollectionResults(${job.id})" title="${esc(errorText)}">${ic("i-info")}<span class="collection-task-error-text">${job.error_count} 条异常 · ${esc(errorText)}</span><span class="collection-task-error-link">查看详情</span></button>` : ""}
       <div class="collection-task-actions" aria-label="任务 ${job.id} 操作">
         <button type="button" class="sm collection-task-primary" onclick="openCollectionResults(${job.id})">${ic("i-eye")}查看结果</button>
+        <button type="button" class="ghost sm" onclick="openMediaLibrary('collection',null,${job.id})">${ic("i-library")}任务素材</button>
         ${needsVerify ? `<button type="button" class="ghost sm" onclick="openCollectionVerifyBrowser(${job.id})" title="直接打开对应搜索/站点页面检查并完成验证">${ic("i-external")}打开验证页</button>` : ""}
         ${needsManualClear ? `<button type="button" class="ghost sm" onclick="clearRiskAccount(${job.account_id})" title="确认验证已完成或无需验证后，解除风控并立即恢复任务">解除风控继续</button>` : ""}
         ${canEdit ? `<button type="button" class="ghost sm" onclick="editCollection(${job.id})">${ic("i-settings")}编辑</button>` : ""}
@@ -488,7 +500,7 @@ async function editCollection(jobId, draft = null) {
     return;
   }
   const platformName = PF_NAME[job.platform] || "平台";
-  const accounts = _preferCrawlAccounts(ACCOUNTS.filter(a => a.platform === job.platform && a.status !== "invalid" && a.has_storage));
+  const accounts = collectionAccounts(job.platform);
   const supportsQuality = QUALITY_PLATFORMS.includes(job.platform);
   const initial = draft || {
     account_id: job.account_id,
@@ -665,6 +677,7 @@ async function openCollectionResults(jobId) {
     if ($("col-result-search")) $("col-result-search").value = "";
     if ($("col-result-status")) { $("col-result-status").value = ""; $("col-result-status")._csSync?.(); }
     COLLECTION_PAGE_ITEMS = [];
+    $("col-result-reuse").hidden = true;
   }
   COLLECTION_JOB_ID = nextJobId; COLLECTION_PAGE = 1;
   window.dispatchEvent(new Event("creatorhub:agent-context"));
@@ -688,6 +701,8 @@ async function openCollectionResults(jobId) {
 }
 function closeCollectionResults() {
   COLLECTION_JOB_ID = 0; COLLECTION_PAGE = 1; COLLECTION_PAGE_ITEMS = [];
+  COLLECTION_RENDERED_SIG = "";
+  $("col-result-reuse").hidden = true;
   if ($("col-result-search")) $("col-result-search").value = "";
   if ($("col-result-status")) { $("col-result-status").value = ""; $("col-result-status")._csSync?.(); }
   window.dispatchEvent(new Event("creatorhub:agent-context"));
@@ -758,8 +773,11 @@ function collectionResultCard(item) {
       ${filePanel}
       <div class="collection-result-actions">
         <button type="button" class="sm collection-preview-primary" onclick="openCollectionPreview(${item.job_id},${item.id})"${canPreview ? "" : " disabled"}>${ic("i-eye")}预览</button>
+        ${fileExists && !isTextOnly ? `<button type="button" class="ghost sm" onclick="openMediaLibrary('collection',${item.id})">${ic("i-library")}复用素材</button>` : ""}
         ${(fileExists || isTextOnly) ? `<button type="button" class="ghost sm" onclick="openMediaInHubForTranscript('collection',${item.id})">${ic("i-captions")}提文案</button>` : ""}
-        ${fileExists ? `<button type="button" class="ghost sm" onclick="openCollectionFile(${item.job_id},${item.id},this)">${ic("i-external")}打开文件</button>` : (!isTextOnly ? `<button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this)">${ic("i-download")}${item.download_status === "failed" ? "重试下载" : "下载媒体"}</button>` : "")}
+        ${!fileExists && !isTextOnly && !["pending", "downloading"].includes(item.download_status) ? `
+          <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this,true)">${ic("i-library")}下载并复用</button>
+          <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this)">${ic("i-download")}${item.download_status === "failed" ? "重试下载" : "仅下载"}</button>` : ""}
         <button type="button" class="ghost sm" onclick="showCollectionComments(${item.id})"${item.collected_comment_count ? "" : " disabled"}>${ic("i-msg")}评论 ${item.collected_comment_count}</button>
         <a class="collection-source-link" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${ic("i-external")}原作品</a>
       </div>
@@ -805,17 +823,27 @@ function scheduleCollectionContentFilter() {
   clearTimeout(COLLECTION_RESULT_FILTER_TIMER);
   COLLECTION_RESULT_FILTER_TIMER = setTimeout(() => loadCollectionContents(1), 220);
 }
-async function downloadCollectionContent(jobId, contentId, button) {
+function reuseCollectionPage() {
+  const ids = COLLECTION_PAGE_ITEMS.filter(item => item.local_exists && item.download_status === "done").map(item => item.id);
+  if (COLLECTION_JOB_ID && ids.length) openMediaLibrary("collection", ids, COLLECTION_JOB_ID);
+}
+async function downloadCollectionContent(jobId, contentId, button, reuse = false) {
+  const platform = PLATFORM;
+  const card = button.closest(".collection-result-item");
+  if (card?.getAttribute("aria-busy") === "true") return;
+  card?.setAttribute("aria-busy", "true");
   await withBusy(button, "下载中", async () => {
     try {
       const r = await api(`/api/collections/${jobId}/contents/${contentId}/download`, { method: "POST" });
       if (!r || !r.ok) throw new Error((r && r.error) || "下载未完成");
       toast("媒体下载完成", "ok");
+      if (CURRENT_TAB !== "collections" || PLATFORM !== platform || COLLECTION_JOB_ID !== jobId) return;
       COLLECTION_RENDERED_SIG = "";
+      if (reuse) openMediaLibrary("collection", contentId, jobId);
       await loadCollectionContents(COLLECTION_PAGE, true);
     } catch (e) {
       toast("下载失败：" + e.message, "err", 7000);
-    }
+    } finally { card?.removeAttribute("aria-busy"); }
   });
 }
 async function batchDownloadCurrentCollectionPage(button) {
@@ -965,6 +993,7 @@ function renderRichPager(container, {
   }
   const sizeSel = container.querySelector(".rich-pager-size");
   if (sizeSel && typeof onPageSize === "function") {
+    if (typeof enhanceSelect === "function") enhanceSelect(sizeSel);
     sizeSel.addEventListener("change", () => {
       const next = Number(sizeSel.value) || safeSize;
       if (next !== safeSize) onPageSize(next);
@@ -1165,7 +1194,11 @@ async function loadCollectionContents(page = COLLECTION_PAGE, quiet = false) {
   const dlStatus = ($("col-result-status")?.value || "").trim();
   const isCurrent = beginViewRequest("collection-contents", () => `${COLLECTION_JOB_ID}:${COLLECTION_PAGE}:${COLLECTION_PAGE_SIZE}:${q}:${dlStatus}`);
   const body = $("collection-content-list");
-  if (!quiet) setHtmlIfChanged(body, collectionResultSkeleton(4));
+  if (!quiet) {
+    $("col-result-reuse").hidden = true;
+    $("col-result-batch-dl").disabled = true;
+    setHtmlIfChanged(body, collectionResultSkeleton(4));
+  }
   try {
     const params = new URLSearchParams({ page: String(COLLECTION_PAGE), page_size: String(COLLECTION_PAGE_SIZE) });
     if (q) params.set("q", q);
@@ -1174,6 +1207,7 @@ async function loadCollectionContents(page = COLLECTION_PAGE, quiet = false) {
     if (!isCurrent()) return;
     COLLECTION_PAGE = Number(result.page || 1);
     COLLECTION_PAGE_ITEMS = Array.isArray(result.items) ? result.items : [];
+    $("col-result-reuse").hidden = !COLLECTION_PAGE_ITEMS.some(item => item.local_exists && item.download_status === "done");
     const pendingCount = COLLECTION_PAGE_ITEMS.filter(item => {
       const isTextOnly = (item.platform === "twitter" || item.platform === "facebook") && !item.media_count && !item.cover_url && item.media_type !== "video";
       return !item.local_exists && !isTextOnly && item.download_status !== "downloading";
@@ -1214,6 +1248,9 @@ async function loadCollectionContents(page = COLLECTION_PAGE, quiet = false) {
   } catch (e) {
     if (!isCurrent()) return;
     COLLECTION_RENDERED_SIG = "";
+    COLLECTION_PAGE_ITEMS = [];
+    $("col-result-reuse").hidden = true;
+    $("col-result-batch-dl").disabled = true;
     setHtmlIfChanged(body, collectionEmpty("结果加载失败", e.message));
     $("collection-result-count").textContent = "";
     const pager = $("collection-pager");

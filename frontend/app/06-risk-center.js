@@ -279,9 +279,11 @@ function riskAccountWait(account, now = Date.now()) {
       until: null, waiting: false, manual: false, title: "执行一次受风控闸门约束的轻量账号探测" };
 }
 
-function renderRiskAccounts() {
+let RISK_ACCOUNT_PAGE = 1, RISK_ACCOUNT_PAGE_SIZE = 10;
+function renderRiskAccounts(resetPage = false) {
   const tbody = $("risk-account-table");
   if (!tbody) return;
+  if (resetPage) RISK_ACCOUNT_PAGE = 1;
   const query = ($("risk-account-search")?.value || "").trim().toLowerCase();
   const status = $("risk-status-filter")?.value || "";
   const rows = RISK_ACCOUNTS.filter(account => {
@@ -290,8 +292,12 @@ function renderRiskAccounts() {
     return [account.nickname, account.reason, account.proxy, account.status_label]
       .some(value => String(value || "").toLowerCase().includes(query));
   });
+  const pages = Math.max(1, Math.ceil(rows.length / RISK_ACCOUNT_PAGE_SIZE));
+  if (RISK_ACCOUNT_PAGE > pages) RISK_ACCOUNT_PAGE = pages;
+  const start = (RISK_ACCOUNT_PAGE - 1) * RISK_ACCOUNT_PAGE_SIZE;
+  const pageRows = rows.slice(start, start + RISK_ACCOUNT_PAGE_SIZE);
   if ($("risk-filter-count")) $("risk-filter-count").textContent = `显示 ${rows.length} / ${RISK_ACCOUNTS.length}`;
-  tbody.innerHTML = rows.map(account => {
+  tbody.innerHTML = pageRows.map(account => {
     const progress = account.risk_level > 0
       ? Math.min(100, Math.round((account.recovery_successes || 0) * 100 / Math.max(1, account.recovery_target || 1)))
       : 100;
@@ -300,7 +306,7 @@ function renderRiskAccounts() {
       ? `<b>${esc(wait.label)} · ${esc(riskRemaining(wait.until))}</b><small>最早 ${esc(riskTime(wait.until))}</small>`
       : `<span class="mut">${esc(wait.label)}</span>${wait.manual ? "<small>浏览器处理后人工解除</small>" : ""}`;
     const queue = account.queued_tasks || { total: 0 };
-    const reason = account.reason || "未检测到风险信号";
+    const reason = cleanLogText(account.reason || "未检测到风险信号");
     const actualAccountId = account.platform_account_id
       ? `${account.platform_account_id_label || "账号 ID"} ${account.platform_account_id}`
       : "尚未获取平台账号 ID";
@@ -319,6 +325,19 @@ function renderRiskAccounts() {
       </td>
     </tr>`;
   }).join("") || empty(7, "没有匹配的账号状态", "i-shield", "调整筛选条件或先添加平台账号");
+  if (typeof renderRichPager === "function") {
+    renderRichPager($("risk-account-pager"), {
+      page: RISK_ACCOUNT_PAGE,
+      pages,
+      total: rows.length,
+      pageSize: RISK_ACCOUNT_PAGE_SIZE,
+      pageSizes: [10, 20, 50],
+      unitLabel: "个账号",
+      ariaLabel: "账号风险状态分页导航",
+      onPage: p => { RISK_ACCOUNT_PAGE = p; renderRiskAccounts(); },
+      onPageSize: sz => { RISK_ACCOUNT_PAGE_SIZE = sz; RISK_ACCOUNT_PAGE = 1; renderRiskAccounts(); },
+    });
+  }
 }
 
 function _riskValNum(id, fallback = 0) {

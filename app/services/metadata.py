@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app import runtime as app_runtime
+from app.services.task_rules import QUALITY_CHOICES
 from app.db import get_session
 from app.engine.share_downloader import clean_platform_share_target
 from app.models import CommentTask, CommentWatch, MonitorTarget
@@ -83,10 +84,6 @@ class RiskClearIn(BaseModel):
 
 class DmActionEditIn(BaseModel):
     content: str
-
-
-# ─────────── 全局设置 ───────────
-QUALITY_CHOICES = {"highest", "1080", "720", "540", "lowest"}
 
 
 # ─────────── 监控目标 ───────────

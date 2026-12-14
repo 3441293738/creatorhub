@@ -22,39 +22,12 @@
             支持完整分享文案、主页长链、平台短链或用户 ID
           </div>
         </div>
-        <div id="t-dir-wrap">
-          <label class="field" for="t-dir">下载目录(可选)</label>
-          <input id="t-dir" placeholder="留空使用全局默认目录">
-        </div>
-        <div class="meta-fields">
-          <div>
-            <label class="field" for="t-alias">管理别名(可选)</label>
-            <input id="t-alias" maxlength="60" placeholder="如：体育主号">
-          </div>
-          <div>
-            <label class="field" for="t-group">分组名(可选)<span class="field-scope meta-scope">当前平台独立</span></label>
-            <input id="t-group" maxlength="40" autocomplete="off" data-meta-combo="group" placeholder="选择或输入新分组">
-          </div>
-          <div>
-            <label class="field" for="t-tags">标签(可选)<span class="field-scope meta-scope">当前平台独立</span></label>
-            <input id="t-tags" autocomplete="off" data-meta-combo="tags" placeholder="选择或输入新标签">
-          </div>
-        </div>
         <div class="form-grid cols-auto">
           <div class="form-field" id="t-acc-wrap"><label for="t-acc">使用账号</label><select id="t-acc"></select></div>
-          <div class="form-field"><label for="t-interval">检查频率</label><select id="t-interval" aria-describedby="t-interval-help">
-              <option value="1">每 1 秒</option><option value="5">每 5 秒</option><option value="10">每 10 秒</option>
-              <option value="15">每 15 秒</option><option value="30">每 30 秒</option><option value="60">每 1 分钟</option>
-              <option value="300" selected>每 5 分钟</option><option value="600">每 10 分钟</option>
-              <option value="1800">每 30 分钟</option><option value="3600">每小时</option>
-              <option value="custom">自定义…</option>
-          </select><p id="t-interval-help" class="field-help">支持秒、分钟和自定义间隔；实际执行仍受任务耗时、错峰和账号限制影响。</p></div>
-          <div class="form-field" id="t-quality-wrap"><label for="t-quality">视频画质</label><select id="t-quality">
-              <option value="">跟随全局设置</option><option value="highest">原画 / 最高</option>
-              <option value="1080">1080P</option><option value="720">720P</option>
-              <option value="540">540P</option><option value="lowest">最低省流</option>
+          <div class="form-field"><label for="t-interval">检查频率</label><select id="t-interval">
+              <option value="300" selected>每 5 分钟</option>
           </select></div>
-          <div class="form-field" id="t-backfill-wrap"><label for="t-backfill">首次历史回填</label><select id="t-backfill">
+          <div class="form-field" id="t-backfill-wrap"><label for="t-backfill">首次查看历史作品</label><select id="t-backfill">
               <option value="">跟随全局设置</option>
               <option value="0">不下载历史作品</option><option value="5">最近 5 条</option>
               <option value="20">最近 20 条</option><option value="-1">尽可能全量</option>
@@ -64,16 +37,9 @@
               <option value="images">仅图集</option><option value="none">仅记录，不下载</option>
           </select><p id="t-download-conflict" class="field-help" style="color:var(--warn)" hidden></p></div>
         </div>
-        <div id="t-dl-keywords-wrap">
-          <label class="field" for="t-dl-keywords">下载关键词过滤(可选) <span class="field-scope">留空下载全部</span></label>
-          <input id="t-dl-keywords" maxlength="600" autocomplete="off"
-            placeholder="多个关键词用逗号分隔（如：考研, 考公），任一命中即下载，不区分大小写"
-            oninput="applyMonitorDownloadLinkage()">
-          <p class="field-help">仅当作品标题/描述命中任一关键词时才自动下载媒体；未命中作品照常入库元数据（仅记录），后续可在作品记录中二次筛选并批量补下。</p>
-        </div>
         <details class="collection-advanced monitor-advanced">
-          <summary>高级抓取与筛选 <span>控制翻页深度、单轮上限和入库条件</span></summary>
-          <div class="collection-advanced-body">
+          <summary>更多设置 <span>作品筛选、下载选项、分组与标签</span></summary>
+          <div class="collection-advanced-body stack">
             <div class="form-grid cols-4">
               <div class="form-field"><label for="t-max-scrolls">抓取深度</label><select id="t-max-scrolls">
                 <option value="0">平台默认</option><option value="3">3 次下滑</option>
@@ -106,11 +72,45 @@
               <div class="form-field"><label for="t-exclude-keywords">入库排除关键词</label>
                 <input id="t-exclude-keywords" maxlength="320" placeholder="多个词用逗号分隔" oninput="applyMonitorDownloadLinkage()"></div>
             </div>
-            <div class="field-help">此处筛选只决定作品是否进入监控记录（未命中直接丢弃）；上方「自动下载范围」与「下载关键词过滤」单独控制已入库作品的下载行为。深度越高，请求耗时与账号访问频率越高。</div>
+            <div class="form-grid cols-auto">
+              <div class="form-field" id="t-quality-wrap"><label for="t-quality">视频画质</label><select id="t-quality">
+                  <option value="">跟随全局设置</option><option value="highest">原画 / 最高</option>
+                  <option value="1080">1080P</option><option value="720">720P</option>
+                  <option value="540">540P</option><option value="lowest">最低省流</option>
+              </select></div>
+              <div class="form-field" id="t-dir-wrap">
+                <label class="field" for="t-dir">下载目录(可选)</label>
+                <input id="t-dir" placeholder="留空使用全局默认目录">
+              </div>
+            </div>
+            <div id="t-dl-keywords-wrap">
+              <label class="field" for="t-dl-keywords">下载关键词过滤(可选) <span class="field-scope">留空下载全部</span></label>
+              <input id="t-dl-keywords" maxlength="600" autocomplete="off"
+                placeholder="多个关键词用逗号分隔（如：考研, 考公），任一命中即下载，不区分大小写"
+                oninput="applyMonitorDownloadLinkage()">
+              <p class="field-help">命中任一关键词才下载，其他作品只记录数据。</p>
+            </div>
+            <div class="meta-fields">
+              <div>
+                <label class="field" for="t-alias">管理别名(可选)</label>
+                <input id="t-alias" maxlength="60" placeholder="如：体育主号">
+              </div>
+              <div>
+                <label class="field" for="t-group">分组名(可选)<span class="field-scope meta-scope">当前平台独立</span></label>
+                <input id="t-group" maxlength="40" autocomplete="off" data-meta-combo="group" placeholder="选择或输入新分组">
+              </div>
+              <div>
+                <label class="field" for="t-tags">标签(可选)<span class="field-scope meta-scope">当前平台独立</span></label>
+                <input id="t-tags" autocomplete="off" data-meta-combo="tags" placeholder="选择或输入新标签">
+              </div>
+            </div>
           </div>
         </details>
         <div class="form-actions">
-          <span class="status-text" id="add-msg" role="status" aria-live="polite"></span>
+          <div class="task-feedback" role="status">
+            <span class="status-text" id="add-msg"></span>
+            <span id="t-estimate" class="hint task-estimate"></span>
+          </div>
           <button onclick="addMonitor()"><svg><use href="#i-target"/></svg>开始监控</button>
         </div>
       </div>
@@ -193,6 +193,7 @@
       <div class="card-head">
         <span class="card-ic"><svg><use href="#i-download"/></svg></span>
         <h2>下载历史 <span class="sub" id="sd-history-count">0 条</span></h2>
+        <button type="button" class="ghost sm" onclick="openMediaLibrary('share')"><svg><use href="#i-library"/></svg>下载素材</button>
         <button class="ghost sm" onclick="refreshShareHistory()"><svg><use href="#i-refresh"/></svg>刷新</button>
       </div>
       <div class="manage-toolbar share-history-toolbar">

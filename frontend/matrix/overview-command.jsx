@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Icon } from "../ui/primitives";
 import {
   PF_MAP,
@@ -29,15 +29,18 @@ export function MatrixOverviewCommand({ ctx }) {
   const bridge = window.CreatorHubBridge;
   const scope = ctx.globalMode ? "all" : ctx.platform;
 
+  const request = useRef(0);
   const load = useCallback(async () => {
+    const serial = ++request.current;
     try {
       const res = await matrixApi(`/api/matrix/overview?platform=${encodeURIComponent(scope)}`);
+      if (request.current !== serial) return;
       setData(res);
       syncHeaderPlatformBadges(res.platform_strip, hideIdlePlatforms, scope);
     } catch (_) {
       // Fall back gracefully if offline
     } finally {
-      setLoading(false);
+      if (request.current === serial) setLoading(false);
     }
   }, [scope, hideIdlePlatforms]);
 
@@ -49,7 +52,10 @@ export function MatrixOverviewCommand({ ctx }) {
     }, 10000);
     const onRefresh = () => load();
     window.addEventListener("creatorhub:matrix:refresh", onRefresh);
+    window.addEventListener("creatorhub:accounts-changed", onRefresh);
     return () => {
+      request.current++;
+      window.removeEventListener("creatorhub:accounts-changed", onRefresh);
       clearInterval(timer);
       window.removeEventListener("creatorhub:matrix:refresh", onRefresh);
     };
@@ -110,7 +116,7 @@ export function MatrixOverviewCommand({ ctx }) {
   const alertPills = [
     alerts.invalid_accounts > 0 && {
       key: "invalid", tone: "danger", icon: "alert",
-      label: `${alerts.invalid_accounts} 个账号登录失效`, sub: "点击连续扫码补登",
+      label: `${alerts.invalid_accounts} 个账号待登录 / 授权`, sub: "查看需要补登的账号",
       onClick: () => jumpAccountFilter("invalid"),
     },
     alerts.proxy_issues > 0 && {

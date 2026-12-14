@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Icon, SelectBox } from "../ui/primitives";
+import { Icon, SelectBox, RichPager, paginateSlice } from "../ui/primitives";
 import {
   PLATFORMS,
   PF_MAP,
@@ -33,6 +33,10 @@ export function HubMatrixDashboard({ ctx }) {
   const [inbox, setInbox] = useState({ items: [], unread: 0 });
   const [groups, setGroups] = useState([]);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [accPage, setAccPage] = useState(1);
+  const [accPageSize, setAccPageSize] = useState(10);
+  const [inboxPage, setInboxPage] = useState(1);
+  const [inboxPageSize, setInboxPageSize] = useState(15);
 
   const pfName = PF_MAP[ctx.platform]?.name || ctx.platform || "当前平台";
   const effectivePf = ctx.globalMode ? (pfFilter === "auto" ? "all" : pfFilter) : ctx.platform;
@@ -40,8 +44,11 @@ export function HubMatrixDashboard({ ctx }) {
   useEffect(() => {
     setPfFilter("auto");
     setGroupFilter("");
+    setAccPage(1);
+    setInboxPage(1);
     if (ctx.globalMode && mode === "single") setMode("analytics");
   }, [ctx.platform, ctx.globalMode]);
+  useEffect(() => { setAccPage(1); setInboxPage(1); }, [pfFilter, groupFilter, query, accSort, unreadOnly]);
 
   // Toggle visibility of legacy #hub-single-account-card based on mode
   useEffect(() => {
@@ -298,7 +305,9 @@ export function HubMatrixDashboard({ ctx }) {
       )}
 
       {/* Cross-Account Comparison Table */}
-      {mode === "analytics" && (
+      {mode === "analytics" && (() => {
+        const accSlice = paginateSlice(sortedAccounts, accPage, accPageSize);
+        return (
         <div className="mx-ov-card" style={{ marginTop: "12px" }}>
           <div className="table-wrap">
             <table className="mx-dense-table" aria-label="跨平台账号数据对比排行">
@@ -315,10 +324,10 @@ export function HubMatrixDashboard({ ctx }) {
                 </tr>
               </thead>
               <tbody>
-                {sortedAccounts.length === 0 ? (
+                {accSlice.items.length === 0 ? (
                   <tr><td colSpan={8}><div className="mx-empty-compact">暂无匹配的已登录账号</div></td></tr>
                 ) : (
-                  sortedAccounts.map(acc => {
+                  accSlice.items.map(acc => {
                     const pf = PF_MAP[acc.platform] || { name: acc.platform, short: acc.platform, color: "#64748b" };
                     const role = ROLE_META[acc.account_role] || ROLE_META.hybrid;
                     return (
@@ -404,8 +413,20 @@ export function HubMatrixDashboard({ ctx }) {
               </tbody>
             </table>
           </div>
+          <RichPager
+            page={accSlice.page}
+            pages={accSlice.pages}
+            total={accSlice.total}
+            pageSize={accSlice.pageSize}
+            pageSizes={[10, 20, 50]}
+            unitLabel="个账号"
+            ariaLabel="账号数据对比分页"
+            onPage={setAccPage}
+            onPageSize={sz => { setAccPageSize(sz); setAccPage(1); }}
+          />
         </div>
-      )}
+        );
+      })()}
 
       {/* Cross-Account Published Works Wall */}
       {mode === "works" && (
@@ -445,10 +466,8 @@ export function HubMatrixDashboard({ ctx }) {
                           <div className="mx-mini-ph" style={{ display: "none" }}><Icon name={w.media_type === "images" ? "image" : "film"} /></div>
                         </>
                       ) : isTextPost ? (
-                        <div className="mx-mini-ph" style={{ padding: "14px", textAlign: "left", alignItems: "flex-start" }}>
-                          <span style={{ fontSize: "12.5px", lineHeight: 1.55, color: "var(--fg-2)", display: "-webkit-box", WebkitLineClamp: 5, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-                            {w.desc}
-                          </span>
+                        <div className="mx-mini-ph mx-mini-ph-text">
+                          <span>{w.desc}</span>
                         </div>
                       ) : (
                         <div className="mx-mini-ph"><Icon name={w.media_type === "images" ? "image" : "film"} /></div>
@@ -500,7 +519,9 @@ export function HubMatrixDashboard({ ctx }) {
       )}
 
       {/* Cross-Platform Aggregated DM Inbox */}
-      {mode === "inbox" && (
+      {mode === "inbox" && (() => {
+        const inboxSlice = paginateSlice(inbox.items || [], inboxPage, inboxPageSize);
+        return (
         <div className="mx-ov-card" style={{ marginTop: "12px" }}>
           <div className="table-wrap">
             <table className="mx-dense-table" aria-label="全平台聚合私信收件箱">
@@ -514,7 +535,7 @@ export function HubMatrixDashboard({ ctx }) {
                 </tr>
               </thead>
               <tbody>
-                {(inbox.items || []).length === 0 ? (
+                {inboxSlice.items.length === 0 ? (
                   <tr>
                     <td colSpan={5}>
                       <div className="mx-empty-compact">
@@ -533,7 +554,7 @@ export function HubMatrixDashboard({ ctx }) {
                     </td>
                   </tr>
                 ) : (
-                  inbox.items.map(row => {
+                  inboxSlice.items.map(row => {
                     const pf = PF_MAP[row.platform] || { short: row.platform, color: "#64748b" };
                     return (
                       <tr key={row.id}>
@@ -548,10 +569,10 @@ export function HubMatrixDashboard({ ctx }) {
                         <td style={{ maxWidth: "360px" }}>
                           <div className="mx-clamp-2">{row.last_text || "（非文本消息）"}</div>
                         </td>
-                        <td className="mut">{row.last_time ? fmtShortTime(row.last_time) : "—"}</td>
+                        <td className="mut num">{row.last_time ? fmtShortTime(row.last_time) : "—"}</td>
                         <td className="acttd">
                           <div className="mx-row-btns">
-                            <button type="button" className="sm" onClick={() => bridge?.openAggregatedDm?.(row.account_id, row.conv_id)}>
+                            <button type="button" className="ghost sm mx-dm-reply-btn" onClick={() => bridge?.openAggregatedDm?.(row.account_id, row.conv_id)}>
                               <Icon name="send" />回复
                             </button>
                             <button type="button" className="ghost sm" onClick={() => bridge?.accountActions?.openBrowser?.(row.account_id)}>
@@ -566,8 +587,20 @@ export function HubMatrixDashboard({ ctx }) {
               </tbody>
             </table>
           </div>
+          <RichPager
+            page={inboxSlice.page}
+            pages={inboxSlice.pages}
+            total={inboxSlice.total}
+            pageSize={inboxSlice.pageSize}
+            pageSizes={[15, 30, 50, 100]}
+            unitLabel="条会话"
+            ariaLabel="聚合私信收件箱分页"
+            onPage={setInboxPage}
+            onPageSize={sz => { setInboxPageSize(sz); setInboxPage(1); }}
+          />
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

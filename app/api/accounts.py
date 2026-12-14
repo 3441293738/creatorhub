@@ -25,8 +25,6 @@ from app.db import get_session
 from app.logging_setup import sanitize_log_text
 from app.models import AccountRiskState, AccountWork, DouyinAccount, FollowEdge, MonitorTarget
 from app.platforms.douyin.open_cli import cleanup_account_cli_auth, read_account_cli_meta
-from app.platforms.rednote import has_web_session as rednote_has_web_session
-from app.platforms.xhs import has_creator_cookies
 from app.progress_hub import progress_hub
 from app.risk import OperationKind, RiskController
 from app.services import account_profiles as account_profiles_service
@@ -35,6 +33,7 @@ from app.services import login_flows as login_flows_service
 from app.services import login_sessions as login_sessions_service
 from app.services import proxies as proxies_service
 from app.services.session_keepalive import inspect_session_expiry
+from app.services.task_rules import has_collection_session, has_monitor_session, has_publish_session
 from app.transport_matrix import resolve_transport
 
 router = APIRouter()
@@ -194,21 +193,11 @@ async def list_accounts(platform: str | None = None):
                 except Exception:
                     environment = None
                     environment_check = None
-            has_creator = (
-                bool(a.creator_storage_state)
-                or (a.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube")
-                    and bool(a.storage_state))
-                or (a.platform == "xhs" and has_creator_cookies(a.storage_state))
-            )
-            has_read_login = (
-                account_profiles_service._xhs_has_read_login_state(a.storage_state)
-                if a.platform == "xhs"
-                else rednote_has_web_session(a.storage_state)
-                if a.platform == "rednote"
-                else bool(a.storage_state)
-            )
+            has_creator = has_publish_session(a)
+            has_read_login = has_collection_session(a)
             out.append({
                 "id": a.id, "platform": a.platform, "nickname": a.nickname, "status": a.status,
+                "login_revision": a.login_revision,
                 "alias": a.alias or "",
                 "group_name": a.group_name or "",
                 "tags": _parse_account_tags(a.tags),
@@ -223,6 +212,8 @@ async def list_accounts(platform: str | None = None):
                 "gender": a.gender,
                 "has_creator": has_creator,
                 "has_read_login": has_read_login,
+                "has_publish_session": has_creator,
+                "has_monitor_session": has_monitor_session(a),
                 "open_cli_authorized": bool(cli_meta.get("logged_in")),
                 "open_cli_open_id": str(cli_meta.get("open_id") or ""),
                 "open_cli_capabilities": dict(cli_meta.get("capabilities") or {}),
@@ -705,6 +696,7 @@ async def refresh_account_profile(account_id: int):
         if not acc:
             raise HTTPException(404, "账号不存在")
         state = acc.storage_state or acc.creator_storage_state
+        login_revision = acc.login_revision
         platform = acc.platform
         creator_state = acc.creator_storage_state or ""
         profile_transport = (resolve_transport(
@@ -723,7 +715,7 @@ async def refresh_account_profile(account_id: int):
 
     async def _refresh_profile():
         return await account_profiles_service._enrich_account_profile(
-            account_id, state, detailed=True)
+            account_id, state, detailed=True, expected_revision=login_revision)
 
     res, outcome = await account_profiles_service._run_account_read(
         account_id, OperationKind.READ_LIGHT,
@@ -746,19 +738,8 @@ async def refresh_account_profile(account_id: int):
         )
     with get_session() as s:
         acc = s.get(DouyinAccount, account_id)
-        has_read_login = (
-            account_profiles_service._xhs_has_read_login_state(acc.storage_state)
-            if acc and acc.platform == "xhs"
-            else rednote_has_web_session(acc.storage_state)
-            if acc and acc.platform == "rednote"
-            else bool(acc and acc.storage_state)
-        )
-        has_creator_login = bool(acc and (
-            acc.creator_storage_state
-            or (acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube")
-                and acc.storage_state)
-            or (acc.platform == "xhs" and has_creator_cookies(acc.storage_state))
-        ))
+        has_read_login = bool(acc and has_collection_session(acc))
+        has_creator_login = bool(acc and has_publish_session(acc))
         return {"ok": True, "nickname": acc.nickname, "platform": acc.platform,
                 "douyin_id": acc.douyin_id, "sec_uid": acc.sec_uid,
                 "status": acc.status,
@@ -766,6 +747,8 @@ async def refresh_account_profile(account_id: int):
                                   else "read"),
                 "has_read_login": has_read_login,
                 "has_creator": has_creator_login,
+                "has_publish_session": has_creator_login,
+                "has_monitor_session": has_monitor_session(acc),
                 "last_keepalive_at": (acc.last_keepalive_at.isoformat() if acc.last_keepalive_at else None),
                 "last_cookie_refresh_at": (
                     acc.last_cookie_refresh_at.isoformat() if acc.last_cookie_refresh_at else None),
@@ -851,6 +834,8 @@ async def relogin_start(account_id: int, scope: str = "auto"):
         if platform in ("xhs", "rednote", "kuaishou", "douyin"):
             if requested_scope != "auto":
                 is_creator = requested_scope == "creator"
+            elif platform == "xhs" and acc.xhs_read_expired != acc.xhs_creator_expired:
+                is_creator = acc.xhs_creator_expired
             elif platform in ("rednote", "kuaishou"):
                 # 快手与海外小红书主站扫码即可同时支持读取与发布，仅在账号完全没有主站态
                 # （纯创作者登录账号）时，auto 才回落到创作者中心登录。
@@ -874,12 +859,18 @@ async def relogin_start(account_id: int, scope: str = "auto"):
         # 重登会清空旧认证 Cookie；完成扫码校验前账号不应继续显示“正常”。
         other_scope_available = (
             platform == "xhs" and (
-                (not is_creator and bool(acc.creator_storage_state))
-                or (is_creator and account_profiles_service._xhs_has_read_login_state(acc.storage_state))
+                (not is_creator and has_publish_session(acc))
+                or (is_creator and has_collection_session(acc))
             )
         )
         if not other_scope_available:
             acc.status = "invalid"
+        if platform == "xhs":
+            if is_creator:
+                acc.xhs_creator_expired = True
+            else:
+                acc.xhs_read_expired = True
+        acc.login_revision += 1
         s.add(acc)
         s.commit()
     task_id = uuid.uuid4().hex

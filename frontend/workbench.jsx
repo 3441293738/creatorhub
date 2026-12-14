@@ -35,8 +35,8 @@ document.querySelectorAll("main > [data-panel]").forEach(panel => {
 });
 
 const composerSpecs = {
-  monitors: ["t-url", "新建主页作品监控", "粘贴创作者主页链接或 ID，选择账号与下载策略（单条作品请前往「链接下载」）。"],
-  collections: ["col-keywords", "新建关键词采集", "输入关键词并设置采集上限与筛选条件，提交后在列表查看进度。"],
+  monitors: ["t-url", "新建主页作品监控", "定期检查主页更新，发现新作品时可自动下载。"],
+  collections: ["col-keywords", "新建关键词采集", "按关键词查找作品，可同时采集评论或下载媒体。"],
   comments: ["w-url", "新建评论监控", "粘贴单条作品或创作者主页链接，将自动识别对象类型并持续收集评论。"],
   danmaku: ["d-w-url", "新建弹幕监控", "粘贴视频或账号主页链接，自动识别对象类型并保留视频时间点弹幕。"],
   autocomment: ["ac-templates", "新建评论规则", "规则默认关闭，先试跑、检查文案，再手动启用。"],
@@ -61,13 +61,12 @@ const composers = Object.fromEntries(Object.entries(composerSpecs).map(([key, [f
   return [key, { key, field, title, description, node }];
 }));
 // Ask for target/account/execution first; optional filing metadata comes later.
-for (const key of ["monitors", "comments", "danmaku"]) {
+for (const key of ["comments", "danmaku"]) {
   const node = composers[key].node, stack = node.querySelector(".stack");
   const optional = [node.querySelector(".meta-fields")].filter(Boolean);
-  if (key === "monitors") optional.unshift($("t-dir").closest(".form-field") || $("t-dir").parentElement);
   if (!stack || !optional.length) continue;
   const details = document.createElement("details"); details.className = "collection-advanced wb-optional";
-  const summary = document.createElement("summary"); summary.textContent = key === "monitors" ? "备注、分组与存储位置（可选）" : "备注、分组与标签（可选）";
+  const summary = document.createElement("summary"); summary.textContent = "备注、分组与标签（可选）";
   const body = document.createElement("div"); body.className = "collection-advanced-body stack";
   body.append(...optional); details.append(summary, body);
   const before = [...stack.children].find(el => el.matches("details,.form-actions"));
@@ -125,6 +124,7 @@ editorLayout.className = "wb-publish-layout";
 editorLayout.append(publishNode.querySelector(".stack"), previewTarget);
 publishNode.append(editorLayout);
 const accountMatrixTarget = $("wb-account-matrix-root");
+const agentPageTarget = $("wb-agent-page-root");
 const mediaHubTarget = $("wb-media-hub-root");
 const remixStudioTarget = $("wb-remix-studio-root");
 const remixSettingsTarget = $("wb-remix-settings-root");
@@ -513,7 +513,7 @@ function App() {
     {growthMonitorTarget && createPortal(<WorkGrowthMonitor ctx={ctx} />, growthMonitorTarget)}
     {feedCollectionsTarget && createPortal(<FeedCollectionsCenter ctx={ctx} />, feedCollectionsTarget)}
     {matrixPublishTarget && createPortal(<MatrixBatchPublisher ctx={ctx} />, matrixPublishTarget)}
-    {createPortal(<AgentAssistant page={ctx} />, $("agent-root"))}
+    {createPortal(<AgentAssistant page={ctx} pageTarget={agentPageTarget} />, $("agent-root"))}
     {createPortal(<PublishPreview revision={previewVersion} contextVersion={`${ctx.platform}/${accountsVersion}`} />, previewTarget)}
     {rows.map(row => { const slot = row.querySelector("[data-account-menu]");
       return slot && createPortal(<ActionMenu label={`${row.querySelector('[data-account-detail]')?.textContent.trim()}的更多操作`}
@@ -545,7 +545,7 @@ document.querySelectorAll(".manage-toolbar").forEach((toolbar, i) => {
     const bulkBar = document.createElement("div"); bulkBar.className = "wb-bulk-bar"; bulkBar.hidden = true;
     bulkBar.append(selbar); toolbar.after(bulkBar);
   }
-  const controls = [...toolbar.children].filter(el => !el.matches('input[type="search"],.filter-count'));
+  const controls = [...toolbar.children].filter(el => !el.matches('input[type="search"],.filter-count,#col-result-reuse'));
   if (!controls.length) return;
   const details = document.createElement("details"); details.className = "wb-filter-details";
   const summary = document.createElement("summary"); summary.innerHTML = `<svg aria-hidden="true"><use href="#i-filter"/></svg><span>筛选与导出</span><span class="wb-filter-total"></span>`;

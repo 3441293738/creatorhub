@@ -1,14 +1,15 @@
 """作品上传、多平台定时/立即发布任务创建与队列管理接口。"""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 import asyncio
 import json
 import uuid as _uuid
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field as PydanticField
 from sqlalchemy import func
@@ -20,22 +21,58 @@ from app.models import DouyinAccount, PublishTask
 from app.platforms.bilibili import VIDEO_MANAGE_URL as BILI_MANAGE_URL
 from app.platforms.channels.options import normalize_channels_options, validate_channels_options
 from app.platforms.facebook import validate_facebook_publish_files
+from app.platforms.instagram.publish import IMAGE_EXTS as IG_IMAGE_EXTS, VIDEO_EXTS as IG_VIDEO_EXTS
 from app.platforms.kuaishou import MANAGE_URL as KS_MANAGE_URL
 from app.platforms.rednote import weighted_truncate
 from app.platforms.twitter import validate_twitter_publish_files
 from app.platforms.youtube import validate_youtube_publish_files
-from app.platforms.xhs import has_creator_cookies
+from app.services.task_rules import has_publish_session
 from app.progress_hub import progress_hub, run_in_io_pool
 from app.scheduling import utc_iso
 from app.services import login_sessions as login_sessions_service
 from app.services import metadata as metadata_service
+from app.services import media_library
+from app.services.publish_rules import VISIBILITIES, check_visibility, uses_default_visibility
 from app.submissions import submit_once
 
 router = APIRouter()
 
 
 # ─────────── 发布(创作平台)+ 跨平台转发 ───────────
-UPLOAD_DIR = Path("./data/uploads")
+UPLOAD_DIR = media_library.UPLOAD_DIR
+
+
+@router.get("/api/media-library")
+@router.get("/api/agent/media-library", include_in_schema=False)
+def browse_library(
+    platform: str = "", account_id: int | None = Query(None, gt=0),
+    source_kind: str = "", source_id: str = Query("", max_length=80),
+    source_ids: str = Query("", max_length=2000),
+    parent_id: int | None = Query(None, gt=0), q: str = Query("", max_length=100),
+    media_type: Literal["", "images", "video"] = "",
+    offset: int = Query(0, ge=0), limit: int = Query(24, ge=1, le=48),
+):
+    if platform and platform not in VISIBILITIES:
+        raise HTTPException(422, "未知素材平台")
+    selected = []
+    if source_ids:
+        if source_kind not in {"collection", "monitor", "feed"} or source_id:
+            raise HTTPException(422, "请选择同一类采集或监控记录")
+        parts = source_ids.split(",")
+        if len(parts) > 100 or any(not p.isascii() or not p.isdigit() or not 0 < int(p) < 2**63 for p in parts):
+            raise HTTPException(422, "每次请选择 1–100 条有效作品")
+        selected = list(dict.fromkeys(map(int, parts)))
+    return media_library.list_library(
+        platform=platform, account_id=account_id, source_kind=source_kind, source_id=source_id,
+        source_ids=selected, parent_id=parent_id, q=q, media_type=media_type, offset=offset, limit=limit,
+    )
+
+
+@router.api_route("/api/media-library/file/{ref}", methods=["GET", "HEAD"])
+def preview_library_file(ref: str):
+    file = media_library.resolve_refs([ref])[0]
+    return FileResponse(file["path"], filename=file["name"], content_disposition_type="inline",
+                        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"})
 
 
 def _write_chunk(handle, data: bytes) -> None:
@@ -54,7 +91,9 @@ async def publish_upload(files: list[UploadFile] = File(...)):
         with open(dest, "wb") as out:
             while chunk := await f.read(1 << 20):
                 await run_in_io_pool(_write_chunk, out, chunk)
-        saved.append({"path": str(dest), "name": f.filename})
+        info = media_library.uploaded_media(dest, f.filename)
+        saved.append({"path": str(dest), "name": f.filename, "ref": info["ref"] if info else "",
+                      "url": info["url"] if info else "", "size": info["size"] if info else 0})
     return {"files": saved}
 
 
@@ -90,6 +129,7 @@ class PublishUpdate(BaseModel):
     cover_path: str | None = None
     publish_action: str | None = None
     keep_draft: bool | None = None        # True=保存为/保持 CreatorHub 本地草稿；False/None=入队(pending)
+    retry_failed: bool = False
     title: str | None = None
     desc: str | None = None
     topics: str | None = None
@@ -237,6 +277,7 @@ def _publish_dict(t: PublishTask) -> dict:
         "publish_action": publish_action,
         "status": t.status, "result_url": result_url,
         "visibility": t.visibility, "allow_save": t.allow_save,
+        "visibility_options": VISIBILITIES.get(t.platform, ()),
         "allow_comment": t.allow_comment, "allow_duet": t.allow_duet,
         "allow_stitch": t.allow_stitch,
         "bili_options": bili_opts if isinstance(bili_opts, dict) else {},
@@ -346,101 +387,230 @@ def _validate_non_xhs_publish_files(platform: str, media_type: str,
     return paths
 
 
+def prepare_publish(acc: DouyinAccount | None, body: PublishIn, *, now: datetime,
+                    delay_minutes: int = 0, matrix: bool = False):
+    """Pure preparation: both preflight and creation consume this same candidate."""
+    pf = acc.platform if acc else ""
+    draft = body.save_as_draft
+    action = _norm_publish_action(body.publish_action)
+    issues = []
+
+    def issue(area, message, *, warn=False):
+        issues.append({"area": area, "message": str(message), "level": "warn" if warn else "blocked"})
+
+    if not acc or pf not in VISIBILITIES:
+        issue("账号", "账号不存在或平台不支持")
+    elif (acc.account_role or "").strip().lower() == "crawler":
+        issue("账号", "仅采集账号不可发布，请更换账号")
+    else:
+        if acc.status != "active":
+            issue("账号", "登录状态异常，请重新登录" if not draft else "入队前需重新登录", warn=draft)
+        if not has_publish_session(acc):
+            issue("账号", "请先完成创作者登录或授权")
+
+    original = body.title.strip()
+    title = weighted_truncate(original, 20) if pf == "rednote" else original[:_publish_title_cap(pf)]
+    if title != original:
+        issue("文案", f"标题将截短为「{title}」", warn=True)
+    if pf == "twitter":
+        from app.platforms.twitter.formatter import build_tweet_caption
+        full = build_tweet_caption(title, body.desc, body.topics, limit=100000)
+        if full != build_tweet_caption(title, body.desc, body.topics, long_text=bool(body.tw_options.get("long_text"))):
+            issue("文案", "标题、正文与话题合并后超长，推文会被截短", warn=True)
+    try:
+        check_visibility(pf, body.visibility, body)
+    except ValueError as exc:
+        issue("可见范围", exc)
+
+    channels_opts = {}
+    if pf == "shipinhao":
+        channels_opts, err = validate_channels_options(
+            body.channels_options, media_type=body.media_type, allow_incomplete_for_draft=draft,
+        )
+        if err:
+            issue("挂载", err)
+
+    bili_opts, yt_opts, fb_opts = dict(body.bili_options), dict(body.yt_options), dict(body.fb_options)
+    if pf == "facebook" and fb_opts.get("privacy") in ("only_me", "self"):
+        fb_opts["privacy"] = "private"
+    cover = ""
+    try:
+        cover = _resolve_task_cover_path(pf, body.cover_path, bili_opts, yt_opts)
+        if cover and pf == "youtube":
+            yt_opts["thumbnail_path"] = cover
+        elif cover and pf == "bilibili":
+            bili_opts["cover"] = cover
+    except (HTTPException, OSError, ValueError) as exc:
+        issue("封面", exc.detail if isinstance(exc, HTTPException) else exc)
+
+    paths = [p.strip() for p in body.media_paths if p.strip()]
+    limit = {"twitter": 4, "instagram": 10, "facebook": 20}.get(pf)
+    if matrix and body.media_type == "images" and limit and len(paths) > limit:
+        issue("素材", f"共 {len(paths)} 张，仅使用前 {limit} 张", warn=True)
+        paths = paths[:limit]
+    if body.media_type not in {"images", "video"}:
+        issue("素材", "请指定图片或视频")
+    elif not paths and draft:
+        if not (title or body.desc.strip() or cover):
+            issue("文案", "本地草稿至少需要标题、正文、封面或素材")
+        elif pf not in {"twitter", "facebook"}:
+            issue("素材", "可存本地草稿，入队前需补充素材", warn=True)
+    elif not paths and pf not in {"twitter", "facebook"}:
+        issue("素材", "请添加一个视频" if pf in {"tiktok", "youtube"} else "请添加素材，或改存本地草稿")
+    elif pf in {"tiktok", "youtube"} and body.media_type != "video":
+        issue("素材", "该平台仅支持单个视频，请切换素材类型")
+    elif not paths and not (title or body.desc.strip()):
+        issue("文案", "纯文本发布请填写标题或正文")
+    else:
+        try:
+            for i, raw in enumerate(paths):
+                file = Path(raw)
+                if not file.is_file():
+                    raise ValueError(f"第 {i + 1} 个文件不存在，请重新选择")
+                ext = file.suffix.lower()
+                allowed = media_library.IMAGE_EXTS if body.media_type == "images" else media_library.VIDEO_EXTS
+                if pf == "instagram":
+                    # 轮播可混排图片和视频；单项 Reels/图片仍按所选类型检查。
+                    allowed = (IG_IMAGE_EXTS | IG_VIDEO_EXTS if len(paths) > 1 else
+                               IG_IMAGE_EXTS if body.media_type == "images" else IG_VIDEO_EXTS)
+                elif body.media_type == "video" and i == 1 and pf in {"bilibili", "youtube"}:
+                    allowed = _COVER_EXTS
+                if ext not in allowed and not (ext == ".gif" and pf in {"twitter", "facebook"}):
+                    raise ValueError(f"第 {i + 1} 个文件与所选素材类型不匹配")
+            paths = _validate_publish_media_for_platform(
+                pf, body.media_type, paths, title=title, desc=body.desc, allow_empty_for_draft=draft,
+            )
+        except (HTTPException, OSError, ValueError) as exc:
+            issue("素材", exc.detail if isinstance(exc, HTTPException) else exc)
+
+    zone = (acc.timezone_id if acc else "") or "Asia/Shanghai"
+    when = None
+    try:
+        base = metadata_service._parse_when(body.scheduled_at, zone)
+        when = (base or now) + timedelta(minutes=delay_minutes) if delay_minutes else base
+        if when and when <= now:
+            issue("排期", "预约时间已过，请重新选择时间或清空预约", warn=draft)
+    except (HTTPException, ValueError, OverflowError) as exc:
+        issue("排期", exc.detail if isinstance(exc, HTTPException) else exc)
+
+    blocked = any(it["level"] == "blocked" for it in issues)
+    report = {
+        "account_id": body.account_id, "platform": pf,
+        "name": (acc.alias or acc.nickname or "") if acc else "",
+        "status": "blocked" if blocked else "warn" if issues else "ok",
+        "mode": "local" if draft else action, "issues": issues,
+        "title": title, "visibility": body.visibility, "media_type": body.media_type,
+        "platform_default_visibility": uses_default_visibility(pf, body),
+        "media_count": len(paths), "has_cover": bool(cover),
+        "scheduled_at": None if blocked else utc_iso(when),
+        "timezone": zone, "delay_minutes": delay_minutes,
+        "relative": not bool(body.scheduled_at),
+    }
+    if blocked:
+        return report, None
+    return report, PublishTask(
+        platform=pf, account_id=body.account_id, media_type=body.media_type,
+        title=title, desc=body.desc, topics=body.topics.strip(), location=body.location.strip()[:60],
+        cover_path=cover, publish_action=action, status="draft" if draft else "pending",
+        visibility=body.visibility, allow_save=body.allow_save, allow_comment=body.allow_comment,
+        allow_duet=body.allow_duet, allow_stitch=body.allow_stitch,
+        bili_options_json=json.dumps(bili_opts, ensure_ascii=False),
+        ig_options_json=json.dumps(body.ig_options, ensure_ascii=False),
+        tw_options_json=json.dumps(body.tw_options, ensure_ascii=False),
+        fb_options_json=json.dumps(fb_opts, ensure_ascii=False),
+        yt_options_json=json.dumps(yt_opts, ensure_ascii=False),
+        channels_options_json=json.dumps(channels_opts, ensure_ascii=False),
+        media_json=json.dumps(paths), scheduled_at=when, scheduled_at_is_utc=True,
+    )
+
+
+def preflight_report(rows, warnings=()):
+    return {
+        "rows": rows, "warnings": list(dict.fromkeys(warnings)), "visibility_options": VISIBILITIES,
+        "ok": bool(rows) and all(r["status"] != "blocked" for r in rows),
+    }
+
+
+def block_reason(row):
+    return "；".join(it["message"] for it in row["issues"] if it["level"] == "blocked")
+
+
+@router.post("/api/publish/preflight")
+def preflight_single(body: PublishIn):
+    with get_session() as s:
+        row, task = prepare_publish(s.get(DouyinAccount, body.account_id), body, now=datetime.utcnow())
+        report = preflight_report([row])
+        media_library.warn_reused_media(s, report, [task])
+        return report
+
+
 @router.post("/api/publish")
 async def add_publish(body: PublishIn, request: Request = None):
     with get_session() as s:
         def create():
-            if body.media_type not in ("images", "video"):
-                raise HTTPException(400, "media_type 须为 images 或 video")
-            acc = s.get(DouyinAccount, body.account_id)
-            if not acc or acc.platform not in (
-                    "xhs", "rednote", "kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
-                raise HTTPException(
-                    400, "请选择一个已登录的抖音 / 小红书 / 海外小红书 / 快手 / 视频号 / TikTok / 哔哩哔哩 / Instagram / Twitter / Facebook / YouTube 账号")
-            if str(acc.account_role or "hybrid").strip().lower() == "crawler":
-                raise HTTPException(
-                    400,
-                    "该账号角色设为「仅采集号 (crawler)」，已物理禁止执行作品发布以隔离主号风控；请改选「发布主号 (publish)」或「混合号 (hybrid)」",
-                )
-            publish_action = _norm_publish_action(body.publish_action)
-            save_as_draft = bool(body.save_as_draft)
-            if not save_as_draft and acc.status != "active":
-                raise HTTPException(400, "所选账号登录态已失效，请先重新登录或更换有效账号后再发布（可先勾选「暂存本地草稿」）")
-            bili_opts = dict(body.bili_options or {})
-            yt_opts = dict(body.yt_options or {})
-            channels_opts: dict[str, Any] = {}
-            if acc.platform == "shipinhao":
-                channels_opts, ch_err = validate_channels_options(
-                    body.channels_options,
-                    media_type=body.media_type,
-                    allow_incomplete_for_draft=save_as_draft,
-                )
-                if ch_err:
-                    raise HTTPException(422, ch_err)
-            cover_path = _resolve_task_cover_path(
-                acc.platform, body.cover_path, bili_opts, yt_opts
-            )
-            if cover_path:
-                if acc.platform == "youtube":
-                    yt_opts["thumbnail_path"] = cover_path
-                elif acc.platform == "bilibili":
-                    bili_opts["cover"] = cover_path
-
-            paths = _validate_publish_media_for_platform(
-                acc.platform,
-                body.media_type,
-                body.media_paths,
-                title=body.title,
-                desc=body.desc,
-                allow_empty_for_draft=save_as_draft,
-            )
-            if save_as_draft and not paths and not (body.title.strip() or body.desc.strip() or cover_path):
-                raise HTTPException(400, "暂存本地草稿请至少填写标题/正文，或上传媒体/封面文件")
-            pname = {"kuaishou": "快手", "douyin": "抖音",
-                     "shipinhao": "视频号", "tiktok": "TikTok",
-                     "bilibili": "哔哩哔哩", "rednote": "海外小红书", "instagram": "Instagram",
-                     "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube"}.get(
-                         acc.platform, "小红书")
-            if acc.platform == "rednote":
-                if not (acc.creator_storage_state or acc.storage_state):
-                    raise HTTPException(400, f"该{pname}账号不可发布:请先在账号页完成登录")
-            elif acc.platform in ("kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"):
-                if not (acc.creator_storage_state or acc.storage_state or acc.cookie):
-                    raise HTTPException(400, f"该{pname}账号不可发布:请先在账号页完成登录")
-            elif not (acc.creator_storage_state or has_creator_cookies(acc.storage_state)):
-                raise HTTPException(400, "该账号不可发布:请对该号完成「小红书扫码登录」或「创作者登录」")
-            allowed_vis = ("public", "friends", "unlisted", "private") if acc.platform == "youtube" else ("public", "friends", "private")
-            vis = body.visibility if body.visibility in allowed_vis else "public"
-            title_cap = _publish_title_cap(acc.platform)
-            norm_title = (
-                weighted_truncate(body.title.strip(), 20)
-                if acc.platform == "rednote"
-                else body.title.strip()[:title_cap]
-            )
-            t = PublishTask(
-                platform=acc.platform, account_id=body.account_id, media_type=body.media_type,
-                title=norm_title, desc=body.desc, topics=body.topics,
-                location=(body.location or "").strip()[:60],
-                cover_path=cover_path,
-                publish_action=publish_action,
-                status="draft" if save_as_draft else "pending",
-                visibility=vis, allow_save=bool(body.allow_save),
-                allow_comment=bool(body.allow_comment),
-                allow_duet=bool(body.allow_duet),
-                allow_stitch=bool(body.allow_stitch),
-                bili_options_json=json.dumps(bili_opts, ensure_ascii=False),
-                ig_options_json=json.dumps(body.ig_options or {}, ensure_ascii=False),
-                tw_options_json=json.dumps(body.tw_options or {}, ensure_ascii=False),
-                fb_options_json=json.dumps(body.fb_options or {}, ensure_ascii=False),
-                yt_options_json=json.dumps(yt_opts, ensure_ascii=False),
-                channels_options_json=json.dumps(channels_opts, ensure_ascii=False),
-                media_json=json.dumps(paths),
-                scheduled_at=metadata_service._parse_when(body.scheduled_at, acc.timezone_id),
-            )
-            s.add(t); s.flush()
-            return _publish_dict(t)
+            row, task = prepare_publish(s.get(DouyinAccount, body.account_id), body, now=datetime.utcnow())
+            if task is None:
+                raise HTTPException(422, block_reason(row))
+            s.add(task)
+            s.flush()
+            return _publish_dict(task)
         payload, _ = submit_once(s, request=request, scope="publish", body=body, create=create)
         return payload
+
+
+_PUBLISH_JSON_FIELDS = {
+    "media_paths": "media_json",
+    "bili_options": "bili_options_json",
+    "ig_options": "ig_options_json",
+    "tw_options": "tw_options_json",
+    "fb_options": "fb_options_json",
+    "yt_options": "yt_options_json",
+    "channels_options": "channels_options_json",
+}
+
+
+def _prepare_saved_publish(session, task: PublishTask, edit: PublishUpdate | None = None, *,
+                           run_now: bool = False) -> PublishTask:
+    """在原任务快照上合并编辑，复用新建预检；校验通过前不修改数据库记录。"""
+    changes = edit.model_dump(exclude_none=True, include=set(PublishIn.model_fields)) if edit else {}
+    fields = edit.model_fields_set if edit else set()
+    account_id = changes.get("account_id", task.account_id)
+    account = session.get(DouyinAccount, account_id) if account_id else None
+    if not account or account.platform != task.platform:
+        raise HTTPException(400, "发布账号不存在或与任务平台不匹配")
+    if task.scheduled_at and not task.scheduled_at_is_utc and "scheduled_at" not in fields:
+        raise HTTPException(422, "请先编辑并确认预约时区，或明确清空预约时间")
+
+    values = {name: getattr(task, name) for name in PublishIn.model_fields
+              if name in PublishTask.model_fields and name != "scheduled_at"}
+    try:
+        for name, column in _PUBLISH_JSON_FIELDS.items():
+            if name not in changes:
+                values[name] = json.loads(getattr(task, column) or ("[]" if name == "media_paths" else "{}"))
+        values.update(changes)
+        values["save_as_draft"] = bool(edit and edit.keep_draft)
+        values["scheduled_at"] = None if run_now else utc_iso(task.scheduled_at)
+        if "scheduled_at" in fields:
+            values["scheduled_at"] = edit.scheduled_at
+        if "cover_path" in fields:
+            values["cover_path"] = edit.cover_path or ""
+        body = PublishIn.model_validate(values)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, "原任务的素材或发布参数不完整，请编辑后再试") from exc
+
+    # 显式移除封面时，同时清理旧扩展字段，避免解析时又从扩展参数恢复封面。
+    cover_keys = {"youtube": ("yt_options", "thumbnail_path"), "bilibili": ("bili_options", "cover")}
+    if task.platform in cover_keys:
+        option, key = cover_keys[task.platform]
+        opts = getattr(body, option)
+        if "cover_path" in fields:
+            opts[key] = body.cover_path
+        elif option in changes and key in opts:
+            body.cover_path = str(opts[key] or "")
+    row, candidate = prepare_publish(account, body, now=datetime.utcnow())
+    if candidate is None:
+        raise HTTPException(422, block_reason(row))
+    return candidate
 
 
 @router.put("/api/publish/{tid}")
@@ -449,158 +619,35 @@ async def update_publish(tid: int, body: PublishUpdate):
         t = s.get(PublishTask, tid)
         if not t or t.archived:
             raise HTTPException(404)
+        if body.retry_failed and t.status != "failed":
+            raise HTTPException(409, "任务状态已变化，请刷新后再处理")
         if t.status not in ("draft", "pending", "failed", "canceled"):
             raise HTTPException(400, f"任务状态为 {t.status},不可编辑")
-        if t.scheduled_at and not t.scheduled_at_is_utc and "scheduled_at" not in body.model_fields_set:
-            raise HTTPException(422, "请确认预约时间，或明确清空时间选择尽快发布")
-        if body.account_id is not None:
-            acc = s.get(DouyinAccount, body.account_id)
-            if not acc or acc.platform != t.platform or acc.status != "active":
-                raise HTTPException(400, "发布账号不存在、登录态失效或与任务平台不匹配")
-            if str(acc.account_role or "hybrid").strip().lower() == "crawler":
-                raise HTTPException(
-                    400,
-                    "该账号角色设为「仅采集号 (crawler)」，禁止绑定发布任务",
-                )
-            t.account_id = body.account_id
-        if body.media_type is not None:
-            if body.media_type not in ("images", "video"):
-                raise HTTPException(400, "media_type 须为 images 或 video")
-            t.media_type = body.media_type
-        if body.title is not None:
-            t.title = (
-                weighted_truncate(body.title.strip(), 20)
-                if t.platform == "rednote"
-                else body.title.strip()[:_publish_title_cap(t.platform)]
-            )
-        if body.desc is not None:
-            t.desc = body.desc
-        if body.topics is not None:
-            t.topics = body.topics.strip()
-        if body.location is not None:
-            t.location = body.location.strip()[:60]
-        if body.publish_action is not None:
-            t.publish_action = _norm_publish_action(body.publish_action)
-        if body.visibility is not None:
-            allowed_vis = ("public", "friends", "unlisted", "private") if t.platform == "youtube" else ("public", "friends", "private")
-            if body.visibility not in allowed_vis:
-                raise HTTPException(400, "可见范围无效")
-            t.visibility = body.visibility
-        if body.allow_save is not None:
-            t.allow_save = body.allow_save
-        if body.allow_comment is not None:
-            t.allow_comment = body.allow_comment
-        if body.allow_duet is not None:
-            t.allow_duet = body.allow_duet
-        if body.allow_stitch is not None:
-            t.allow_stitch = body.allow_stitch
-        if body.bili_options is not None:
-            t.bili_options_json = json.dumps(body.bili_options, ensure_ascii=False)
-        if body.ig_options is not None:
-            t.ig_options_json = json.dumps(body.ig_options, ensure_ascii=False)
-        if body.tw_options is not None:
-            t.tw_options_json = json.dumps(body.tw_options, ensure_ascii=False)
-        if body.fb_options is not None:
-            t.fb_options_json = json.dumps(body.fb_options, ensure_ascii=False)
-        if body.yt_options is not None:
-            t.yt_options_json = json.dumps(body.yt_options, ensure_ascii=False)
-        if body.channels_options is not None:
-            if t.platform == "shipinhao":
-                want_draft_flag = bool(body.keep_draft) if body.keep_draft is not None else False
-                norm_ch, ch_err = validate_channels_options(
-                    body.channels_options,
-                    media_type=t.media_type,
-                    allow_incomplete_for_draft=want_draft_flag,
-                )
-                if ch_err:
-                    raise HTTPException(422, ch_err)
-                t.channels_options_json = json.dumps(norm_ch, ensure_ascii=False)
-            else:
-                t.channels_options_json = json.dumps(body.channels_options, ensure_ascii=False)
-        elif t.platform == "shipinhao" and not (bool(body.keep_draft) if body.keep_draft is not None else False):
-            try:
-                cur_ch = json.loads(getattr(t, "channels_options_json", "{}") or "{}")
-            except Exception:
-                cur_ch = {}
-            _, ch_err = validate_channels_options(
-                cur_ch,
-                media_type=t.media_type,
-                allow_incomplete_for_draft=False,
-            )
-            if ch_err:
-                raise HTTPException(422, ch_err)
-        if "cover_path" in body.model_fields_set:
-            new_cover = _validate_cover_path(body.cover_path)
-            t.cover_path = new_cover
-            if t.platform == "youtube":
-                try:
-                    cur_yt = json.loads(t.yt_options_json or "{}")
-                except Exception:
-                    cur_yt = {}
-                if not isinstance(cur_yt, dict):
-                    cur_yt = {}
-                cur_yt["thumbnail_path"] = new_cover
-                t.yt_options_json = json.dumps(cur_yt, ensure_ascii=False)
-            elif t.platform == "bilibili":
-                try:
-                    cur_bili = json.loads(t.bili_options_json or "{}")
-                except Exception:
-                    cur_bili = {}
-                if not isinstance(cur_bili, dict):
-                    cur_bili = {}
-                cur_bili["cover"] = new_cover
-                t.bili_options_json = json.dumps(cur_bili, ensure_ascii=False)
-        elif body.yt_options is not None and t.platform == "youtube" and "thumbnail_path" in body.yt_options:
-            t.cover_path = _validate_cover_path(str(body.yt_options.get("thumbnail_path") or ""))
-        elif body.bili_options is not None and t.platform == "bilibili" and "cover" in body.bili_options:
-            t.cover_path = _validate_cover_path(str(body.bili_options.get("cover") or ""))
-
-        want_draft = bool(body.keep_draft) if body.keep_draft is not None else False
-        if "media_paths" in body.model_fields_set and body.media_paths is not None:
-            checked_paths = _validate_publish_media_for_platform(
-                t.platform,
-                t.media_type,
-                body.media_paths,
-                title=t.title,
-                desc=t.desc,
-                allow_empty_for_draft=want_draft,
-            )
-            t.media_json = json.dumps(checked_paths)
-        elif not want_draft:
-            try:
-                cur_paths = json.loads(t.media_json or "[]")
-            except Exception:
-                cur_paths = []
-            _validate_publish_media_for_platform(
-                t.platform,
-                t.media_type,
-                cur_paths if isinstance(cur_paths, list) else [],
-                title=t.title,
-                desc=t.desc,
-                allow_empty_for_draft=False,
-            )
-
+        candidate = _prepare_saved_publish(s, t, body)
+        # 只写回本次实际编辑的字段，保留来源、旧文案和未展示的权限设置。
+        for name in body.model_fields_set & PublishIn.model_fields.keys():
+            if getattr(body, name) is None and name not in {"scheduled_at", "cover_path"}:
+                continue
+            column = _PUBLISH_JSON_FIELDS.get(name, name)
+            setattr(t, column, getattr(candidate, column))
         if "scheduled_at" in body.model_fields_set:
-            account = s.get(DouyinAccount, t.account_id) if t.account_id else None
-            t.scheduled_at = metadata_service._parse_when(body.scheduled_at, account.timezone_id if account else "Asia/Shanghai")
             t.scheduled_at_is_utc = True
-
-        if want_draft:
-            t.status = "draft"
+        if t.platform in {"youtube", "bilibili"}:
+            option = "yt_options" if t.platform == "youtube" else "bili_options"
+            if "cover_path" in body.model_fields_set or getattr(body, option) is not None:
+                t.cover_path = candidate.cover_path
+                column = _PUBLISH_JSON_FIELDS[option]
+                setattr(t, column, getattr(candidate, column))
+        if candidate.status == "draft" or t.status != "pending":
+            t.status = candidate.status
             t.error = ""
+        if t.status == "draft":
             t.blocked_reason = ""
             t.blocked_signal = ""
             t.next_allowed_at = None
-        elif t.status in ("draft", "failed", "canceled"):
-            pub_acc = s.get(DouyinAccount, t.account_id) if t.account_id else None
-            if not pub_acc or pub_acc.platform != t.platform or pub_acc.status != "active":
-                raise HTTPException(400, "绑定账号不存在或登录态已失效，无法加入发布队列；请先重新登录或保存为本地草稿")
-            t.status = "pending"
-            t.error = ""
         s.add(t); s.commit(); s.refresh(t)
         out = _publish_dict(t)
-    if want_draft or out.get("status") == "pending":
-        progress_hub.remove(f"publish:{tid}")
+    progress_hub.remove(f"publish:{tid}")
     return out
 
 
@@ -613,35 +660,7 @@ async def enqueue_publish_draft(tid: int):
             raise HTTPException(404, "发布任务不存在")
         if t.status not in ("draft", "failed", "canceled"):
             raise HTTPException(400, f"任务状态为 {t.status}，无法重新入队")
-        pub_acc = s.get(DouyinAccount, t.account_id) if t.account_id else None
-        if not pub_acc or pub_acc.platform != t.platform or pub_acc.status != "active":
-            raise HTTPException(400, "绑定账号不存在或登录态已失效，无法加入发布队列；请先在「账号矩阵」重新登录")
-        if t.scheduled_at and not t.scheduled_at_is_utc:
-            raise HTTPException(422, "请先编辑并确认预约时区，再加入队列")
-        try:
-            cur_paths = json.loads(t.media_json or "[]")
-        except Exception:
-            cur_paths = []
-        _validate_publish_media_for_platform(
-            t.platform,
-            t.media_type,
-            cur_paths if isinstance(cur_paths, list) else [],
-            title=t.title,
-            desc=t.desc,
-            allow_empty_for_draft=False,
-        )
-        if t.platform == "shipinhao":
-            try:
-                cur_ch = json.loads(getattr(t, "channels_options_json", "{}") or "{}")
-            except Exception:
-                cur_ch = {}
-            _, ch_err = validate_channels_options(
-                cur_ch,
-                media_type=t.media_type,
-                allow_incomplete_for_draft=False,
-            )
-            if ch_err:
-                raise HTTPException(422, ch_err)
+        _prepare_saved_publish(s, t)
         t.status = "pending"
         t.error = ""
         t.blocked_reason = ""
@@ -663,36 +682,12 @@ async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bo
         t = s.get(PublishTask, tid)
         if not t or t.archived:
             return {"ok": False, "error": "任务不存在"}
-        pub_acc = s.get(DouyinAccount, t.account_id) if t.account_id else None
-        if not pub_acc or pub_acc.platform != t.platform or pub_acc.status != "active":
-            return {"ok": False, "error": "绑定账号不存在或登录态已失效，请先在「账号矩阵」重新登录"}
-        if t.status == "draft":
-            if t.scheduled_at and not t.scheduled_at_is_utc:
-                return {"ok": False, "error": "请先编辑并确认预约时区，再执行发布"}
+        if t.status in ("draft", "pending", "failed"):
             try:
-                cur_paths = json.loads(t.media_json or "[]")
-                _validate_publish_media_for_platform(
-                    t.platform,
-                    t.media_type,
-                    cur_paths if isinstance(cur_paths, list) else [],
-                    title=t.title,
-                    desc=t.desc,
-                    allow_empty_for_draft=False,
-                )
-                if t.platform == "shipinhao":
-                    try:
-                        cur_ch = json.loads(getattr(t, "channels_options_json", "{}") or "{}")
-                    except Exception:
-                        cur_ch = {}
-                    _, ch_err = validate_channels_options(
-                        cur_ch,
-                        media_type=t.media_type,
-                        allow_incomplete_for_draft=False,
-                    )
-                    if ch_err:
-                        raise HTTPException(422, ch_err)
+                _prepare_saved_publish(s, t, run_now=True)
             except HTTPException as exc:
-                return {"ok": False, "error": f"草稿内容未完善：{exc.detail}"}
+                return {"ok": False, "error": str(exc.detail)}
+        if t.status == "draft":
             t.status = "pending"
             t.error = ""
             s.add(t); s.commit()
