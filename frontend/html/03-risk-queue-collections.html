@@ -341,7 +341,7 @@
           <summary>高级与维护参数 <span>账号体检周期、验证码等待、native 写入环境门禁与日志保留</span></summary>
           <div class="collection-advanced-body stack">
             <div class="form-grid cols-3">
-              <div class="form-field"><label for="risk-account-check">账号登录态体检间隔（分钟，0 关闭）</label><input id="risk-account-check" type="number" min="0" max="10080" oninput="onRiskFieldChange()"></div>
+              <div class="form-field"><label for="risk-account-check">账号登录态体检间隔（分钟，0 关闭）</label><input id="risk-account-check" type="number" min="0" max="10080" oninput="onRiskFieldChange()"><p class="field-help">推荐 120 分钟（2 小时），跨重启记忆并自动跳过近期已活跃账号；填 0 关闭自动体检。</p></div>
               <div class="form-field"><label for="risk-captcha-wait">浏览器验证码人工等待（分钟）</label><input id="risk-captcha-wait" type="number" min="0" max="1440" oninput="onRiskFieldChange()"></div>
               <div class="form-field"><label for="risk-retention">风控事件记录保留天数</label><input id="risk-retention" type="number" min="1" max="3650" oninput="onRiskFieldChange()"></div>
             </div>

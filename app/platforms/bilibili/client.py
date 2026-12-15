@@ -630,8 +630,8 @@ class BilibiliClient:
             "error": "" if merged is not None else "invalid_refreshed_state",
         }
 
-    async def fetch_self_profile(self) -> Tuple[dict, str]:
-        """校验登录态并拉取账号昵称、头像、UID、粉丝/关注数及投稿总数。"""
+    async def fetch_self_profile(self, *, include_stats: bool = True) -> Tuple[dict, str]:
+        """校验登录态并拉取账号资料；`include_stats=False` 仅请求 `/x/web-interface/nav` 用于轻量保活。"""
         nav_payload, err = await self._get_json(
             f"{API_BASE}/x/web-interface/nav", params={"_t": "1"}
         )
@@ -652,6 +652,12 @@ class BilibiliClient:
 
         mid = str(data.get("mid") or "")
         self._mid = mid
+
+        if not include_stats:
+            parsed = parse_bili_self_user(data, {}, {}, 0)
+            parsed["douyin_id"] = ""
+            parsed["has_stats"] = False
+            return parsed, ""
 
         stat_data: dict = {}
         acct_data: dict = {}
@@ -677,7 +683,9 @@ class BilibiliClient:
         if isinstance(page_meta, Mapping):
             archive_count = int(page_meta.get("count") or 0)
 
-        return parse_bili_self_user(data, stat_data, acct_data, archive_count), ""
+        parsed = parse_bili_self_user(data, stat_data, acct_data, archive_count)
+        parsed["has_stats"] = True
+        return parsed, ""
 
     # ═══════════ 创作中心稿件、分区、话题与统计 ═══════════
 

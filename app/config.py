@@ -28,11 +28,11 @@ class EngineConfig:
     danmaku_max_probe_points: int = 120       # 单条视频最多探测的时间点数
     danmaku_max_records_per_scan: int = 1000  # 单轮最多入库弹幕数,0=不限
     danmaku_max_records_total: int = 0        # 每个监控最多保留记录数,0=不限
-    account_check_interval_seconds: int = 1800  # 登录态独立体检/保活间隔(0=关闭)，不受普通活跃时间影响
-    idle_keepalive_hours: float = 6.0  # 兼容历史闲置保活配置；不再用于延迟登录态体检
+    account_check_interval_seconds: int = 7200  # 全局登录态体检/保活间隔(秒,默认2小时,0=关闭)；跨重启记忆并跳过近期已活跃账号
+    idle_keepalive_hours: float = 6.0  # 兼容历史闲置保活配置；已由每账号有效保活周期 + 活跃时间跳过机制统一替代
     keepalive_cookie_sync_enabled: bool = True       # 体检/保活成功后自动将最新响应/浏览器 Cookie 同步落库
     bilibili_auto_cookie_refresh: bool = True        # B站检测到需续期时自动执行官方 RSA-OAEP Cookie 续期
-    shipinhao_keepalive_interval_seconds: int = 900  # 视频号独立保活间隔(秒,0=跟随 account_check_interval_seconds)
+    shipinhao_keepalive_interval_seconds: int = 3600 # 视频号独立保活间隔(秒,默认1小时;0=跟随 account_check_interval_seconds)
     xhs_keepalive_interval_seconds: int = 14400      # 小红书独立保活间隔(秒,默认4小时降频防机械心跳;0=跟随全局)
     twitter_keepalive_interval_seconds: int = 14400  # X (Twitter) 独立保活间隔(秒,默认4小时降频防机械心跳;0=跟随全局)
     keepalive_notify_on_invalid: bool = True         # 账号登录态由有效转为失效时通过通知渠道告警

@@ -915,7 +915,7 @@
                   <div class="form-field"><label for="engine-work_health_interval_seconds">作品检查间隔（分钟）</label><input id="engine-work_health_interval_seconds" name="work_health_interval_seconds" data-scale="60" type="number" min="10" max="1440" step="1" required disabled><p class="field-help">最低 10 分钟，推荐 60 分钟（1 小时）</p></div>
                   <div class="form-field"><label for="engine-work_health_recent_days">检查最近几天的作品</label><input id="engine-work_health_recent_days" name="work_health_recent_days" type="number" min="1" max="90" step="1" required disabled><p class="field-help">推荐 7 天</p></div>
                   <div class="form-field"><label for="engine-work_health_zero_play_hours">零播放预警时长（小时）</label><input id="engine-work_health_zero_play_hours" name="work_health_zero_play_hours" type="number" min="1" max="168" step="0.5" required disabled><p class="field-help">发布满此时长仍 0 播则提醒</p></div>
-                  <div class="form-field"><label for="engine-shipinhao_keepalive_interval_seconds">视频号保活间隔（分钟）</label><input id="engine-shipinhao_keepalive_interval_seconds" name="shipinhao_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="1" required disabled><p class="field-help">推荐 15 分钟；填 0 跟随全局体检</p></div>
+                  <div class="form-field"><label for="engine-shipinhao_keepalive_interval_seconds">视频号保活间隔（分钟）</label><input id="engine-shipinhao_keepalive_interval_seconds" name="shipinhao_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="1" required disabled><p class="field-help">推荐 60 分钟（1 小时），跨重启记忆并跳过近期活跃；填 0 跟随全局体检</p></div>
                 </div>
                 <label class="switch-row" for="engine-work_health_stat_snapshots">
                   <input id="engine-work_health_stat_snapshots" name="work_health_stat_snapshots" type="checkbox" disabled>
@@ -1081,7 +1081,7 @@
                   <div class="form-field">
                     <label for="engine-xhs_keepalive_interval_seconds">小红书保活体检间隔（分钟）</label>
                     <input id="engine-xhs_keepalive_interval_seconds" name="xhs_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="10" required disabled>
-                    <p class="field-help">推荐 240 分钟（4 小时）以上并自动跳过近期活跃账号，避免每 30 分钟机械心跳；填 0 表示跟随全局间隔。</p>
+                    <p class="field-help">推荐 240 分钟（4 小时）以上并自动跳过近期活跃账号，避免高频机械心跳；填 0 表示跟随全局间隔。</p>
                   </div>
                 </div>
               </div>
@@ -1205,7 +1205,7 @@
                   <div class="form-field">
                     <label for="engine-twitter_keepalive_interval_seconds">X (Twitter) 保活体检间隔（分钟）</label>
                     <input id="engine-twitter_keepalive_interval_seconds" name="twitter_keepalive_interval_seconds" data-scale="60" type="number" min="0" max="1440" step="10" required disabled>
-                    <p class="field-help">推荐 240 分钟（4 小时）以上并跳过近期已活跃账号，避免每 30 分钟机械心跳；填 0 表示跟随全局间隔。</p>
+                    <p class="field-help">推荐 240 分钟（4 小时）以上并跳过近期已活跃账号，避免高频机械心跳；填 0 表示跟随全局间隔。</p>
                   </div>
                 </div>
               </div>

@@ -471,7 +471,7 @@ def _cookies_meaningfully_changed(
     before: list[dict[str, Any]],
     after: list[dict[str, Any]],
     *,
-    expiry_threshold_seconds: float = 300.0,
+    expiry_threshold_seconds: float = 3600.0,
 ) -> bool:
     before_map = {_cookie_identity(c): c for c in before}
     after_map = {_cookie_identity(c): c for c in after}

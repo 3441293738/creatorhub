@@ -12,6 +12,7 @@ from sqlmodel import select
 from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_channels_self_profile, fetch_douyin_account_works_api, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
+from app.engine.cadence import periodic_deadline
 from app.engine.monitor_helpers import _AccountCheckBusy, _TZ_COUNTRY, _loads, log
 from app.models import AccountActionTask, AccountRiskState, AccountStatSnapshot, AccountWork, CommentTask, DouyinAccount, FollowEdge, KeywordCollectionJob, PublishTask, RiskEvent
 from app.netfp import probe_ip_region
@@ -290,6 +291,7 @@ class HealthProbeMixin:
         *,
         allow_invalid_probe: bool = False,
         interactive_read: bool = False,
+        lightweight: bool = False,
     ) -> dict:
         aid, platform, state, creator_state, proxy, identity, revision = probe
         stale = {"ok": False, "deferred": True, "reason": "登录信息已更新", "signal": "session_changed"}
@@ -738,7 +740,7 @@ class HealthProbeMixin:
                             account_seed=getattr(identity, "fp_seed", "") or str(aid),
                         )
                         async with bcli.session_scope():
-                            u, err = await bcli.fetch_self_profile()
+                            u, err = await bcli.fetch_self_profile(include_stats=not lightweight)
                             if u:
                                 if getattr(self.cfg.engine, "bilibili_auto_cookie_refresh", True):
                                     ref = await bcli.maybe_refresh_cookies(state)
@@ -752,7 +754,18 @@ class HealthProbeMixin:
                                             cookie_refreshed = True
                                             keepalive_notes.append("B站官方 Cookie 续期成功")
                                     elif ref.get("missing_refresh_token"):
-                                        if bmode == "hybrid":
+                                        bili_browser_at = getattr(self, "_bili_browser_refresh_at", None)
+                                        if bili_browser_at is None:
+                                            bili_browser_at = {}
+                                            self._bili_browser_refresh_at = bili_browser_at
+                                        last_bili_browser = float(bili_browser_at.get(aid, 0.0) or 0.0)
+                                        can_browser_refresh = (
+                                            interactive_read
+                                            or not last_bili_browser
+                                            or (time.monotonic() - last_bili_browser) >= 43200.0
+                                        )
+                                        if bmode == "hybrid" and can_browser_refresh:
+                                            bili_browser_at[aid] = time.monotonic()
                                             bu, _berr = await fetch_bili_self_profile(self.browser, identity)
                                             if bu:
                                                 u = bu
@@ -1172,11 +1185,13 @@ class HealthProbeMixin:
                     if parsed.get("gender"):
                         account.gender = str(parsed.get("gender") or "")
                 elif platform in {"kuaishou", "bilibili", "instagram", "twitter"}:
-                    account.follower_count = int(parsed.get("follower_count") or 0)
-                    account.following_count = int(parsed.get("following_count") or 0)
-                    account.aweme_count = int(parsed.get("aweme_count") or 0)
-                    account.total_favorited = int(parsed.get("total_favorited") or 0)
-                    account.gender = str(parsed.get("gender") or "")
+                    if parsed.get("has_stats", True):
+                        account.follower_count = int(parsed.get("follower_count") or 0)
+                        account.following_count = int(parsed.get("following_count") or 0)
+                        account.aweme_count = int(parsed.get("aweme_count") or 0)
+                        account.total_favorited = int(parsed.get("total_favorited") or 0)
+                    if parsed.get("gender"):
+                        account.gender = str(parsed.get("gender") or "")
                 elif platform == "tiktok":
                     works_cnt = len(session.exec(
                         select(AccountWork.id).where(AccountWork.account_id == aid)
@@ -1395,6 +1410,66 @@ class HealthProbeMixin:
         until = last_at + timedelta(seconds=backoff_sec)
         return until if until > now_utc else None
 
+    def _effective_keepalive_interval_seconds(
+        self,
+        platform: str,
+        *,
+        expiring_soon: bool = False,
+    ) -> int:
+        """计算指定平台的有效自动保活周期（秒）；全局为 0 时关闭自动保活。"""
+        global_interval = max(0, int(getattr(self.cfg.engine, "account_check_interval_seconds", 7200) or 0))
+        if global_interval <= 0:
+            return 0
+        pf = str(platform or "").strip().lower()
+        if pf == "shipinhao":
+            sph = max(0, int(getattr(self.cfg.engine, "shipinhao_keepalive_interval_seconds", 3600) or 0))
+            base = sph if sph > 0 else global_interval
+        elif pf == "xhs":
+            xhs_i = max(0, int(getattr(self.cfg.engine, "xhs_keepalive_interval_seconds", 14400) or 0))
+            base = xhs_i if xhs_i > 0 else global_interval
+        elif pf == "twitter":
+            tw_i = max(0, int(getattr(self.cfg.engine, "twitter_keepalive_interval_seconds", 14400) or 0))
+            base = tw_i if tw_i > 0 else global_interval
+        else:
+            base = global_interval
+        if expiring_soon:
+            # 临期账号适度提前检查（周期减半，最低不低于 30 分钟），避免击穿降频保护
+            base = min(base, max(1800, base // 2))
+        return base
+
+    def _account_keepalive_due(
+        self,
+        account: DouyinAccount,
+        now_utc: datetime,
+        effective_interval: int,
+    ) -> bool:
+        """按数据库持久化时间戳判定账号是否到期（跨重启稳定记忆，并跳过近期已活跃账号）。"""
+        if effective_interval <= 0:
+            return False
+        anchors = [
+            ts for ts in (
+                getattr(account, "last_keepalive_at", None),
+                getattr(account, "last_active_at", None),
+                getattr(account, "last_cookie_refresh_at", None),
+            )
+            if ts is not None
+        ]
+        last_touch = max(anchors) if anchors else getattr(account, "created_at", None)
+        if last_touch is None:
+            return True
+        rc = getattr(self.cfg, "risk_control", None)
+        jitter_on = bool(
+            rc is None
+            or (getattr(rc, "enabled", True) and getattr(rc, "jitter_enabled", True))
+        )
+        deadline = periodic_deadline(
+            last_touch,
+            effective_interval,
+            key=f"keepalive:{account.id}",
+            jitter=0.25 if jitter_on else 0.0,
+        )
+        return deadline is None or now_utc >= deadline
+
     def enqueue_keepalive_accounts(
         self,
         *,
@@ -1404,6 +1479,7 @@ class HealthProbeMixin:
         """将指定或全部有效账号加入后台保活队列，按既有风控错峰节律平滑执行。"""
         pf = str(platform or "").strip().lower()
         target_ids = {int(i) for i in (account_ids or []) if i}
+        cooldown_map = getattr(self, "_keepalive_attempt_cooldown", None)
         added = 0
         with get_session() as session:
             manual_review_ids: set[int] = set()
@@ -1427,6 +1503,8 @@ class HealthProbeMixin:
                     continue
                 if target_ids and account.id not in target_ids:
                     continue
+                if isinstance(cooldown_map, dict):
+                    cooldown_map.pop(int(account.id), None)
                 if account.id not in self._pending_account_checks:
                     self._pending_account_checks.add(account.id)
                     added += 1
@@ -1445,6 +1523,7 @@ class HealthProbeMixin:
             probe,
             allow_invalid_probe=True,
             interactive_read=True,
+            lightweight=False,
         )
         with get_session() as session:
             acc = session.get(DouyinAccount, account_id)
@@ -1489,28 +1568,27 @@ class HealthProbeMixin:
                 probes.append(self._account_probe_tuple(account))
         completed = 0
         for probe in probes[:3]:
-            result = await self._probe_account_health(probe)
+            result = await self._probe_account_health(probe, lightweight=True)
             if result.get("ok"):
                 completed += 1
         return completed
 
     async def _check_accounts(self):
         import random
-        interval = self.cfg.engine.account_check_interval_seconds
-        if interval <= 0:
+        interval = max(0, int(getattr(self.cfg.engine, "account_check_interval_seconds", 7200) or 0))
+        mono_now = time.monotonic()
+        auto_scan_due = bool(
+            interval > 0
+            and (self._last_acct_check <= 0.0 or (mono_now - self._last_acct_check) >= 60.0)
+        )
+        if not auto_scan_due and not self._pending_account_checks:
             return
-        now = time.time()
-        target_interval = getattr(self, "_next_acct_check_interval", float(interval))
-        sweep_due = now - self._last_acct_check >= target_interval
 
-        # 微信视频号会话有效期较短，支持独立更紧凑的保活周期
-        sph_interval = int(getattr(self.cfg.engine, "shipinhao_keepalive_interval_seconds", 900) or 0)
-        sph_target = getattr(self, "_next_shipinhao_check_interval", float(sph_interval))
-        last_sph = getattr(self, "_last_shipinhao_check", 0.0)
-        sph_due = bool(sph_interval > 0 and (now - last_sph >= sph_target))
+        cooldown_map = getattr(self, "_keepalive_attempt_cooldown", None)
+        if cooldown_map is None:
+            cooldown_map = {}
+            self._keepalive_attempt_cooldown = cooldown_map
 
-        if not sweep_due and not sph_due and not self._pending_account_checks:
-            return
         with get_session() as session:
             now_utc = datetime.utcnow()
             manual_review_ids: set[int] = set()
@@ -1532,61 +1610,55 @@ class HealthProbeMixin:
                 and account.id not in manual_review_ids
             ]
             probes = [self._account_probe_tuple(account) for account in rows]
-            priority_ids = {
-                account.id for account in rows
-                if account.id and (
-                    account.platform == "shipinhao"
-                    or inspect_session_expiry(
-                        account.platform, account.storage_state, account.creator_storage_state
-                    ).get("expiring_soon")
-                )
-            }
-            shipinhao_ids = {account.id for account in rows if account.id and account.platform == "shipinhao"}
-            # X (Twitter) 与小红书支持独立降频保活间隔（默认 4 小时），避免每 30 分钟机械心跳触发风控；
-            # 开启夜间静默时跳过自动后台探活，同时跳过近期刚发帖/活跃过的账号；
-            # 任何平台连续保活失败、代理异常或处于风险/网络冷却期时均按退避策略延后自动探活。
-            tw_interval = int(getattr(self.cfg.engine, "twitter_keepalive_interval_seconds", 14400) or 0)
-            xhs_interval = int(getattr(self.cfg.engine, "xhs_keepalive_interval_seconds", 14400) or 0)
+            priority_ids: set[int] = set()
+            due_ids: set[int] = set()
+            effective_intervals: dict[int, int] = {}
+
             quiet_on = bool(getattr(self.cfg.engine, "quiet_hours_enabled", False))
-            throttled_deferred_ids: set[int] = set(risk_cooling_ids)
+            quiet_reads = bool(getattr(self.cfg.engine, "quiet_hours_include_reads", False))
+
             for account in rows:
                 if not account.id:
                     continue
+                aid = int(account.id)
+                expiring_soon = bool(
+                    inspect_session_expiry(
+                        account.platform, account.storage_state, account.creator_storage_state
+                    ).get("expiring_soon")
+                )
+                if account.platform == "shipinhao" or expiring_soon:
+                    priority_ids.add(aid)
+                eff_interval = self._effective_keepalive_interval_seconds(
+                    account.platform, expiring_soon=expiring_soon
+                )
+                effective_intervals[aid] = eff_interval
+                if not auto_scan_due or eff_interval <= 0:
+                    continue
+                if aid in risk_cooling_ids:
+                    continue
                 if account.proxy and account.proxy_status in {"bad", "auth_error", "blocked", "disabled"}:
-                    throttled_deferred_ids.add(account.id)
                     continue
-                if self._keepalive_failure_backoff_until(session, account, now_utc, interval) is not None:
-                    throttled_deferred_ids.add(account.id)
+                if float(cooldown_map.get(aid, 0.0) or 0.0) > mono_now:
                     continue
-                if account.platform not in {"twitter", "xhs"}:
+                if self._keepalive_failure_backoff_until(session, account, now_utc, eff_interval) is not None:
                     continue
                 if quiet_on and not self.risk._in_active_window(account, now_utc):
-                    throttled_deferred_ids.add(account.id)
-                    continue
-                pf_interval = tw_interval if account.platform == "twitter" else xhs_interval
-                if account.id in priority_ids or pf_interval <= 0:
-                    continue
-                last_ka = getattr(account, "last_keepalive_at", None)
-                last_act = getattr(account, "last_active_at", None)
-                if last_act is not None and (last_ka is None or last_act > last_ka):
-                    last_ka = last_act
-                if last_ka is not None:
-                    elapsed_ka = (now_utc - last_ka).total_seconds()
-                    if elapsed_ka < float(pf_interval) * random.uniform(0.85, 1.25):
-                        throttled_deferred_ids.add(account.id)
+                    if account.platform in {"twitter", "xhs"} or quiet_reads:
+                        continue
+                if self._account_keepalive_due(account, now_utc, eff_interval):
+                    due_ids.add(aid)
 
         eligible = {probe[0] for probe in probes}
         self._pending_account_checks.intersection_update(eligible)
-        if sweep_due:
-            self._last_acct_check = now
-            self._next_acct_check_interval = float(interval) * random.uniform(0.84, 1.32)
-            self._pending_account_checks.update(eligible - throttled_deferred_ids)
-        if sph_due:
-            self._last_shipinhao_check = now
-            self._next_shipinhao_check_interval = float(sph_interval) * random.uniform(0.85, 1.25)
-            self._pending_account_checks.update(shipinhao_ids - throttled_deferred_ids)
+        if auto_scan_due:
+            self._last_acct_check = mono_now
+            self._last_shipinhao_check = mono_now
+            self._pending_account_checks.update(due_ids)
 
-        # 临期账号与易失效平台（视频号）排在前面优先保活，其余同档随机错峰
+        if not self._pending_account_checks:
+            return
+
+        # 临期账号与视频号排在前面优先保活，其余同档随机错峰
         priority_probes = [p for p in probes if p[0] in priority_ids]
         normal_probes = [p for p in probes if p[0] not in priority_ids]
         random.shuffle(priority_probes)
@@ -1595,20 +1667,27 @@ class HealthProbeMixin:
 
         checked_in_tick = 0
         for probe in ordered_probes:
-            if probe[0] not in self._pending_account_checks:
+            aid = probe[0]
+            if aid not in self._pending_account_checks:
                 continue
             if checked_in_tick > 0:
-                await asyncio.sleep(random.uniform(1.4, 3.8))
-            result = await self._probe_account_health(probe)
+                await asyncio.sleep(random.uniform(2.0, 5.0))
+            result = await self._probe_account_health(probe, lightweight=True)
             checked_in_tick += 1
             transient_defer = (
                 result.get("deferred")
                 and result.get("signal") in {"account_busy", "operation_pacing", "kind_gap", "session_changed"}
             )
             if not transient_defer:
-                self._pending_account_checks.discard(probe[0])
-            # 单轮最多探活 3 个账号，避免整批账号在同一分钟密集请求平台接口
-            if checked_in_tick >= 3:
+                self._pending_account_checks.discard(aid)
+                if result.get("ok"):
+                    cooldown_map.pop(aid, None)
+                else:
+                    eff_sec = effective_intervals.get(aid, interval or 7200)
+                    retry_cd = min(1800.0, max(600.0, float(eff_sec) * 0.25))
+                    cooldown_map[aid] = time.monotonic() + retry_cd
+            # 单轮最多探活 2 个账号，避免整批账号在同一分钟密集请求平台接口或并发拉起多浏览器
+            if checked_in_tick >= 2:
                 break
 
     # ── 本账号作品健康监控与每日数据快照 ──

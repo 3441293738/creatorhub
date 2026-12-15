@@ -92,9 +92,11 @@ class MonitorEngine(
         self._collection_tasks: dict[int, asyncio.Task] = {}  # 一次性关键词采集
         self._content_download_tasks: dict[int, asyncio.Task] = {}  # 监控作品媒体下载协程
         self._canceled_content_downloads: set[int] = set()          # 用户显式取消的单条监控下载 id
-        self._last_acct_check = 0.0   # 启动后首轮校验，不沿用历史“正常”状态
-        self._last_shipinhao_check = 0.0  # 视频号独立高频保活计时
+        self._last_acct_check = 0.0   # 最近一次巡检数据库到期账号的时间(monotonic)
+        self._last_shipinhao_check = 0.0  # 兼容保留字段；各平台到期统一按持久化时间戳计算
         self._pending_account_checks: set[int] = set()
+        self._keepalive_attempt_cooldown: dict[int, float] = {}
+        self._bili_browser_refresh_at: dict[int, float] = {}
         self._geo_checked: dict = {}          # account_id -> 已校验过地区的代理(避免重复探测)
         self.risk = RiskController(cfg)
         self._last_risk_prune_day = None
