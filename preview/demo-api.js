@@ -2,7 +2,83 @@
   "use strict";
 
   let demoDiagLevel = "info";
-  const demoGeneralSettings = { download_dir: "data/media", video_quality: "highest", download_cover: true };
+  const demoGeneralSettings = { download_dir: "", video_quality: "highest", download_cover: true };
+  const DEMO_DEFAULT_DOWNLOAD_DIR = "D:\\CreatorHub\\data\\media";
+  const DEMO_PUBLISH_VISIBILITIES = {
+    youtube: ["public", "unlisted", "private"],
+    xhs: ["public", "private"],
+    rednote: ["public", "private"],
+    bilibili: ["public", "private"],
+    douyin: ["public", "friends", "private"],
+    kuaishou: ["public", "friends", "private"],
+    tiktok: ["public", "friends", "private"],
+    facebook: ["public", "friends", "private"],
+    twitter: ["public"],
+    instagram: ["public"],
+    shipinhao: ["public"],
+  };
+  function demoDownloadDirInfo(rawDir) {
+    const cleaned = String(rawDir || "").trim().replace(/^["'`“‘]+|["'`”’]+$/g, "").trim();
+    const isCustom = Boolean(cleaned) && cleaned !== "./data/media" && cleaned !== "data/media" && cleaned !== DEMO_DEFAULT_DOWNLOAD_DIR;
+    const effective = isCustom ? cleaned : DEMO_DEFAULT_DOWNLOAD_DIR;
+    const isUnc = /^\\\\/.test(cleaned);
+    const isRelative = isCustom && !(/^[A-Za-z]:[\\/]/.test(cleaned) || cleaned.startsWith("/") || cleaned.startsWith("~") || isUnc);
+    const sep = effective.includes("\\") ? "\\" : "/";
+    const join = (...parts) => [effective.replace(/[\\/]+$/, ""), ...parts].join(sep);
+    return {
+      ok: true,
+      configured_dir: isCustom ? effective : "",
+      cleaned_dir: cleaned,
+      effective_dir: effective,
+      default_dir: DEMO_DEFAULT_DOWNLOAD_DIR,
+      is_custom: isCustom,
+      is_relative: isRelative,
+      is_unc: isUnc,
+      exists: !isCustom,
+      will_create: isCustom,
+      writable: true,
+      free_bytes: 186 * 1024 * 1024 * 1024,
+      total_bytes: 512 * 1024 * 1024 * 1024,
+      free_label: "186 GB",
+      notices: [],
+      warning: isUnc
+        ? "检测到局域网共享路径（UNC），建议映射为本地盘符以确保全模块稳定兼容"
+        : (isRelative ? "检测到相对路径；如需保存到外部文件夹或移动硬盘，请使用完整路径" : ""),
+      error: "",
+      subdirs: [
+        { module: "主页作品监控", pattern: join("<作者昵称>") },
+        { module: "通用链接下载", pattern: join("share") },
+        { module: "关键词采集", pattern: join("keyword-collections") },
+        { module: "推荐流采集", pattern: join("feed_works", "<平台>") },
+      ],
+      picker_supported: false,
+    };
+  }
+  const demoRemixVoices = {
+    provider: "siliconflow",
+    provider_label: "硅基流动 FishAudio",
+    model: "FunAudioLLM/CosyVoice2-0.5B",
+    tts_enabled: true,
+    tts_ready: true,
+    default_voice: "alex",
+    default_voice_label: "沉稳男声 · Alex",
+    custom_voices: [
+      { id: "demo_voice_1", name: "品牌主播声线（示例复刻）", voice_uri: "speech:demo-brand-host:001", provider: "siliconflow", kind: "custom", compatible: true, created_at: "2026-12-12T10:00:00Z" },
+    ],
+    preset_voices: [
+      { value: "alex", label: "沉稳男声 · Alex" },
+      { value: "anna", label: "知性女声 · Anna" },
+      { value: "bella", label: "活力女声 · Bella" },
+      { value: "benjamin", label: "磁性解说 · Benjamin" },
+    ],
+    items: [
+      { id: "demo_voice_1", name: "品牌主播声线（示例复刻）", voice_uri: "speech:demo-brand-host:001", provider: "siliconflow", kind: "custom", compatible: true, created_at: "2026-12-12T10:00:00Z" },
+      { id: "alex", name: "沉稳男声 · Alex", voice_uri: "alex", provider: "siliconflow", kind: "preset", compatible: true, created_at: "" },
+      { id: "anna", name: "知性女声 · Anna", voice_uri: "anna", provider: "siliconflow", kind: "preset", compatible: true, created_at: "" },
+      { id: "bella", name: "活力女声 · Bella", voice_uri: "bella", provider: "siliconflow", kind: "preset", compatible: true, created_at: "" },
+      { id: "benjamin", name: "磁性解说 · Benjamin", voice_uri: "benjamin", provider: "siliconflow", kind: "preset", compatible: true, created_at: "" },
+    ],
+  };
   const demoAdsPower = { api_url: "http://127.0.0.1:50325", api_key_set: false, close_on_idle: true, referral_url: "https://www.adspower.net/share/creatorhub" };
   const demoDeletedMediaUids = new Set();
   const realFetch = window.fetch.bind(window);
@@ -877,7 +953,10 @@
       row("rednote", "dm_sync", "私信会话同步与发送", "", false, false, "海外版无国内 RWP 私信长连接与网页私信接口"),
       row("rednote", "follows", "关注/粉丝列表同步", "", false, false, "海外版暂未验证独立关注/粉丝列表读取通道"),
       row("kuaishou", "account_management", "作品/评论/关注/写入", "", false, true),
+      row("kuaishou", "dm_sync", "私信会话/历史同步", "", false, false, "快手普通账号网页端未开放完整私信收件箱，暂不支持自动同步；请点「打开浏览器收发」或使用快手 App"),
       row("shipinhao", "account_management", "作品/评论/发布", "", false, true),
+      row("shipinhao", "dm_sync", "私信会话/历史同步", "", false, false, "视频号网页端暂不支持私信会话同步，请在桌面微信中收发"),
+      row("tiktok", "dm_sync", "私信会话/历史同步", "", false, false, "TikTok 暂未开放网页私信同步，请点「打开浏览器收发」手动操作"),
       row("bilibili", "public_monitor", "搜索/空间/评论/XML弹幕读取", "bilibili_read_mode", true, true),
       row("bilibili", "account_works", "创作中心稿件/关注/粉丝读取", "bilibili_read_mode", true, true),
       row("bilibili", "dm_sync", "私信会话与 Broadcast 实时流", "bilibili_read_mode", true, true),
@@ -917,10 +996,52 @@
 
   function getData(url) {
     const path = url.pathname;
-    if (path === "/api/agent/settings") return { display_name:"", models:[], enabled:false, mcp_enabled:false, provider:"openai_compatible", base_url:"", model:"", api_key_set:false, tool_calling:true, output_token_parameter:"max_tokens", timeout_seconds:45, max_rounds:4, max_output_tokens:2048 };
-    if (path === "/api/agent/channels") return { active_channel_id:"default", channels:[{id:"default", display_name:"", models:[], enabled:false, mcp_enabled:false, provider:"openai_compatible", base_url:"", model:"", api_key_set:false, api_path_mode:"auto", tool_calling:true, output_token_parameter:"max_tokens", timeout_seconds:45, max_rounds:4, max_output_tokens:2048}] };
+    if (path === "/api/agent/settings") return { display_name:"", models:[], enabled:false, mcp_enabled:false, mcp_visual_enabled:false, mcp_write_enabled:false, local_media_dirs:[], provider:"openai_compatible", base_url:"", model:"", api_key_set:false, tool_calling:true, output_token_parameter:"max_tokens", timeout_seconds:60, max_rounds:6, max_output_tokens:4096, reasoning_mode:"default", thinking_budget:1024 };
+    if (path === "/api/agent/channels") return { active_channel_id:"default", channels:[{id:"default", display_name:"", models:[], enabled:false, mcp_enabled:false, mcp_visual_enabled:false, mcp_write_enabled:false, local_media_dirs:[], provider:"openai_compatible", base_url:"", model:"", api_key_set:false, api_path_mode:"auto", tool_calling:true, output_token_parameter:"max_tokens", timeout_seconds:60, max_rounds:6, max_output_tokens:4096, reasoning_mode:"default", thinking_budget:1024}] };
     if (path === "/api/agent/runs") return [];
     if (path === "/api/agent/context") return { accounts:{accounts:[]}, tasks:{tasks:[]}, metrics:{accounts:0, task_status_counts:{}} };
+    if (path === "/api/media-library" || path === "/api/agent/media-library") {
+      const pf = (url.searchParams.get("platform") || "").trim().toLowerCase();
+      const sourceKind = (url.searchParams.get("source_kind") || "").trim().toLowerCase();
+      const mediaType = (url.searchParams.get("media_type") || "").trim().toLowerCase();
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+      const limit = Math.max(1, Math.min(60, Number(url.searchParams.get("limit") || 24)));
+      const catalog = [
+        {
+          source_kind: "monitor", source_id: 301, platform: "douyin",
+          title: "手机电影感剪辑示范 · 城市露营 Vlog（示例素材）", media_type: "video",
+          files: [{ ref: "monitor:301:0:demo01", name: "demo_camping_vlog.mp4", path: "data/media/demo/demo_camping_vlog.mp4", media_type: "video", size_bytes: 18420000, url: "", uses: [] }],
+          local_files: ["data/media/demo/demo_camping_vlog.mp4"], primary_path: "data/media/demo/demo_camping_vlog.mp4",
+          cover_url: "", like_count: 1860, created_at: iso(1800) + "Z",
+        },
+        {
+          source_kind: "collection", source_id: 401, platform: "xhs",
+          title: "周末露营装备清单图文合集（示例素材）", media_type: "images",
+          files: [
+            { ref: "collection:401:0:demo02", name: "camp_gear_01.jpg", path: "data/media/keyword-collections/camp_gear_01.jpg", media_type: "images", size_bytes: 420000, url: "", uses: [] },
+            { ref: "collection:401:1:demo03", name: "camp_gear_02.jpg", path: "data/media/keyword-collections/camp_gear_02.jpg", media_type: "images", size_bytes: 390000, url: "", uses: [] },
+          ],
+          local_files: ["data/media/keyword-collections/camp_gear_01.jpg", "data/media/keyword-collections/camp_gear_02.jpg"],
+          primary_path: "data/media/keyword-collections/camp_gear_01.jpg",
+          cover_url: "", like_count: 920, created_at: iso(3600) + "Z",
+        },
+        {
+          source_kind: "remix", source_id: 501, platform: "douyin",
+          title: "AI 二创成片 · 咖啡拉花教学 1080P（示例素材）", media_type: "video",
+          files: [{ ref: "remix:501:0:demo04", name: "remix_coffee_1080p.mp4", path: "data/remix/exports/remix_coffee_1080p.mp4", media_type: "video", size_bytes: 24100000, url: "", uses: [] }],
+          local_files: ["data/remix/exports/remix_coffee_1080p.mp4"], primary_path: "data/remix/exports/remix_coffee_1080p.mp4",
+          cover_url: "", like_count: 0, created_at: iso(5400) + "Z",
+        },
+      ].filter(it =>
+        (!pf || it.platform === pf)
+        && (!sourceKind || it.source_kind === sourceKind)
+        && (!mediaType || it.media_type === mediaType)
+        && (!q || `${it.title} ${it.primary_path}`.toLowerCase().includes(q))
+      );
+      const sliced = catalog.slice(offset, offset + limit);
+      return { items: sliced, count: sliced.length, next_offset: offset + limit < catalog.length ? offset + limit : null };
+    }
     const platform = url.searchParams.get("platform") || "douyin";
     if (path === "/api/overview/summary") return {
       platform, accounts: accounts.filter(item => item.platform === platform).length,
@@ -1083,6 +1204,7 @@
       return { id: bid, name: "在线演示批量文案提取", platform: "", source_kind: "monitor", items: [], preset_id: "clean_copy", total_count: 1, done_count: 1, failed_count: 0, skipped_count: 0, status: "done", cancel_requested: false, error: "" };
     }
     if (path === "/api/remix/settings") return demoRemixSettings;
+    if (path === "/api/remix/voices") return { ok: true, ...demoRemixVoices };
     if (path === "/api/remix/recipes") return { items: demoRemixRecipes };
     if (path === "/api/remix/brand-kits") return { items: demoBrandKits };
     if (path === "/api/remix/projects") return { items: [demoRemixProject], total: 1, page: 1, page_size: 20, pages: 1 };
@@ -1359,13 +1481,19 @@
     if (path === "/api/webhooks/stats") return { total_24h: 1, delivered_24h: 1, failed_24h: 0, skipped_24h: 0, pending_total: 0, failed_total: 0 };
     if (path === "/api/webhooks") return demoWebhookSubscriptions;
     if (path === "/api/webhook-events") return demoWebhookEventLogs;
-    if (path === "/api/settings") return {
-      download_dir: demoGeneralSettings.download_dir, video_quality: demoGeneralSettings.video_quality,
-      download_cover: demoGeneralSettings.download_cover,
-      ai_enabled: demoAiConfig.enabled, ai_base_url: "", ai_model: demoAiConfig.resolved.model,
-      ai_temperature: String(demoAiConfig.temperature), ai_prompt: demoAiConfig.custom_prompt,
-      ai_api_key_set: false, ai_config: demoAiConfig, ai_channels: demoAiChannels,
-    };
+    if (path === "/api/settings") {
+      const dlInfo = demoDownloadDirInfo(demoGeneralSettings.download_dir);
+      return {
+        download_dir: dlInfo.configured_dir || "./data/media",
+        download_dir_configured: dlInfo.configured_dir,
+        download_dir_info: dlInfo,
+        video_quality: demoGeneralSettings.video_quality,
+        download_cover: demoGeneralSettings.download_cover,
+        ai_enabled: demoAiConfig.enabled, ai_base_url: "", ai_model: demoAiConfig.resolved.model,
+        ai_temperature: String(demoAiConfig.temperature), ai_prompt: demoAiConfig.custom_prompt,
+        ai_api_key_set: false, ai_config: demoAiConfig, ai_channels: demoAiChannels,
+      };
+    }
     if (path === "/api/channels/protocol/status" || path === "/api/channels/protocol/config") return channelsProtoPayload();
     if (path === "/api/douyin/open-cli/status") return douyinCliPayload();
     if (path === "/api/channels/protocol/discover") return { endpoints: [], wechat_processes: [], bridge: channelsProtoPayload().bridge };
@@ -1900,6 +2028,50 @@
     }
     if (path === "/api/accounts/keepalive-all") return { ok: true, platform: "all", queued: accounts.length, pending_total: accounts.length };
     if (/^\/api\/accounts\/\d+\/keepalive$/.test(path)) return { ok: true, status: "active", refreshed: false, message: "在线演示：会话状态正常" };
+    if (path === "/api/settings/download-dir/inspect") {
+      return demoDownloadDirInfo(body.path);
+    }
+    if (path === "/api/settings/download-dir/pick") {
+      return { ok: false, canceled: false, supported: false, error: "在线演示模式不支持调用本机文件夹选择弹窗，请在本地运行 CreatorHub 后使用。" };
+    }
+    if (path === "/api/settings/download-dir/open") {
+      const dlInfo = demoDownloadDirInfo(body.path || demoGeneralSettings.download_dir);
+      return { ok: true, path: dlInfo.effective_dir, note: "在线演示模式仅预览路径" };
+    }
+    if (path === "/api/publish/preflight" || path === "/api/matrix/publish-preflight") {
+      const isMatrix = path === "/api/matrix/publish-preflight";
+      const ids = isMatrix
+        ? (Array.isArray(body.account_ids) && body.account_ids.length ? body.account_ids : [accounts[0].id])
+        : [Number(body.account_id || accounts[0].id)];
+      const stagger = isMatrix ? Math.max(0, Number(body.stagger_minutes || 0)) : 0;
+      const rows = ids.map((aid, idx) => {
+        const acc = accounts.find(a => a.id === Number(aid)) || accounts[0];
+        const pf = acc ? acc.platform : (body.platform || "douyin");
+        const visList = DEMO_PUBLISH_VISIBILITIES[pf] || ["public"];
+        const vis = visList.includes(body.visibility) ? body.visibility : visList[0];
+        const mediaPaths = Array.isArray(body.media_paths) ? body.media_paths : [];
+        const draft = Boolean(body.save_as_draft);
+        return {
+          account_id: acc ? acc.id : Number(aid),
+          platform: pf,
+          name: acc ? (acc.alias || acc.nickname) : `账号 #${aid}`,
+          status: "ok",
+          mode: draft ? "local" : (body.publish_action || "publish"),
+          issues: [],
+          title: String(body.title || ""),
+          visibility: vis,
+          media_type: body.media_type || "video",
+          platform_default_visibility: visList.length === 1,
+          media_count: mediaPaths.length,
+          has_cover: Boolean(body.cover_path),
+          scheduled_at: body.scheduled_at || null,
+          timezone: (acc && acc.timezone_id) || "Asia/Shanghai",
+          delay_minutes: stagger * idx,
+          relative: !body.scheduled_at,
+        };
+      });
+      return { rows, warnings: [], visibility_options: DEMO_PUBLISH_VISIBILITIES, ok: rows.length > 0 };
+    }
     if (path === "/api/settings/ai-test") return { ok: false, error: "在线演示模式不连接外部大模型接口，请在本地运行后测试" };
     if (path === "/api/settings/ai-migrate-to-channel") return { ok: true, ai_channels: demoAiChannels };
     if (path === "/api/notifications/test-draft" || /^\/api\/notifications\/history\/\d+\/resend$/.test(path)) {
@@ -2083,6 +2255,24 @@
       } catch (_) {}
       return new Response(JSON.stringify({ ...demoRemixProject }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
+    if (method === "POST" && /^\/api\/remix\/projects\/\d+\/voice$/.test(url.pathname)) {
+      let body = {};
+      try { body = JSON.parse(init && init.body ? init.body : "{}"); } catch (_) {}
+      const targetVoice = String(body.voice || "").trim();
+      const targetIds = new Set(Array.isArray(body.scene_ids) ? body.scene_ids : []);
+      let updated = 0;
+      for (const sc of (demoRemixProject.spec && demoRemixProject.spec.scenes) || []) {
+        if (targetIds.size && !targetIds.has(sc.id)) continue;
+        sc.narration = { ...(sc.narration || {}), voice: targetVoice };
+        if (typeof body.speed === "number") sc.narration.speed = body.speed;
+        if (body.enable_tts) {
+          sc.audio_mode = "tts_replace";
+          sc.original_volume = 0;
+        }
+        updated += 1;
+      }
+      return new Response(JSON.stringify({ ok: true, voice: targetVoice, updated_scenes: updated, project: { ...demoRemixProject } }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
     if (url.pathname.startsWith("/api/remix/") && method !== "GET") {
       return new Response(JSON.stringify({ detail: "在线演示模式仅展示画布排版与分镜编辑交互；真实 FFmpeg 渲染、AI 导演与配音合成请在本地运行 CreatorHub 后使用。" }), { status: 400, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
@@ -2122,7 +2312,7 @@
       return new Response(JSON.stringify({
         ok: true,
         use_bundled: true,
-        app_version: "0.12.0 (demo)",
+        app_version: "0.13.0 (demo)",
         source: "bundled",
         remote_enabled: false,
         remote_status: "disabled",
@@ -2171,7 +2361,7 @@
     if (method === "PUT" && url.pathname === "/api/settings") {
       try {
         const body = JSON.parse(init && init.body ? init.body : "{}");
-        if (typeof body.download_dir === "string" && body.download_dir.trim()) demoGeneralSettings.download_dir = body.download_dir.trim();
+        if (typeof body.download_dir === "string") demoGeneralSettings.download_dir = body.download_dir.trim();
         if (typeof body.video_quality === "string" && body.video_quality.trim()) demoGeneralSettings.video_quality = body.video_quality.trim();
         if (typeof body.download_cover === "boolean") demoGeneralSettings.download_cover = body.download_cover;
       } catch (_) {}
