@@ -1,3 +1,9 @@
+<p align="center">
+  <a href="https://3441293738.github.io/creatorhub/">
+    <img src="assets/logo.svg" alt="CreatorHub Logo" width="92" height="92">
+  </a>
+</p>
+
 <h1 align="center">CreatorHub</h1>
 
 <p align="center">

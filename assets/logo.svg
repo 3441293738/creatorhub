@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512" role="img" aria-labelledby="ch-logo-title ch-logo-desc">
+  <title id="ch-logo-title">CreatorHub</title>
+  <desc id="ch-logo-desc">CreatorHub brand icon featuring a C-shaped multi-platform hub ring, frosted play prism, and signal pulse node.</desc>
+  <defs>
+    <linearGradient id="ch-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#171d2b"/>
+      <stop offset="55%" stop-color="#0d1018"/>
+      <stop offset="100%" stop-color="#07090e"/>
+    </linearGradient>
+    <radialGradient id="ch-aura-cyan" cx="0.24" cy="0.22" r="0.62">
+      <stop offset="0%" stop-color="#25f4ee" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#25f4ee" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ch-aura-rose" cx="0.82" cy="0.82" r="0.62">
+      <stop offset="0%" stop-color="#fe2c55" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#fe2c55" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ch-ring" x1="0.10" y1="0.06" x2="0.86" y2="0.94">
+      <stop offset="0%" stop-color="#25f4ee"/>
+      <stop offset="50%" stop-color="#5ea2ff"/>
+      <stop offset="100%" stop-color="#fe2c55"/>
+    </linearGradient>
+    <linearGradient id="ch-prism" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e4ecff"/>
+    </linearGradient>
+    <filter id="ch-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="ch-node-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Liquid Glass Squircle Base -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ch-bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ch-aura-cyan)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ch-aura-rose)"/>
+  <path d="M 64 10 H 192 A 54 54 0 0 1 244 64 V 94 C 185 114 71 114 12 94 V 64 A 54 54 0 0 1 64 10 Z" fill="rgba(255,255,255,0.045)"/>
+  <rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="3"/>
+
+  <!-- C-Shaped Multi-Platform Hub Ring -->
+  <path d="M 171.6 77.0 A 74 74 0 1 0 171.6 179.0" fill="none" stroke="url(#ch-ring)" stroke-width="22" stroke-linecap="round" filter="url(#ch-shadow)"/>
+
+  <!-- Chromatic Dispersion Ghost Layers + Frosted Play Core -->
+  <path d="M 94 99 C 94 93.5 100 90 104.8 92.9 L 151.5 121.5 C 156.2 124.4 156.2 131.6 151.5 134.5 L 104.8 163.1 C 100 166 94 162.5 94 157 Z" fill="#25f4ee" opacity="0.36" transform="translate(-4, 0)"/>
+  <path d="M 94 99 C 94 93.5 100 90 104.8 92.9 L 151.5 121.5 C 156.2 124.4 156.2 131.6 151.5 134.5 L 104.8 163.1 C 100 166 94 162.5 94 157 Z" fill="#fe2c55" opacity="0.36" transform="translate(4, 0)"/>
+  <path d="M 94 99 C 94 93.5 100 90 104.8 92.9 L 151.5 121.5 C 156.2 124.4 156.2 131.6 151.5 134.5 L 104.8 163.1 C 100 166 94 162.5 94 157 Z" fill="url(#ch-prism)" filter="url(#ch-shadow)"/>
+
+  <!-- Hub Signal Pulse Node -->
+  <circle cx="198" cy="128" r="15" fill="#25f4ee" filter="url(#ch-node-glow)"/>
+  <circle cx="198" cy="128" r="6.5" fill="#ffffff"/>
+</svg>
