@@ -735,8 +735,13 @@ function collectionResultCard(item) {
   const canPreview = Boolean(item.preview_available);
   const file = collectionFileDisplay(item);
   const fileExists = Boolean(item.local_exists);
-  const downloadClass = fileExists ? "done" : (!isTextOnly && item.download_status === "failed") ? "failed" : "skipped";
-  const downloadLabel = fileExists ? "已下载" : isTextOnly ? "纯文字帖" : item.download_status === "failed" ? "下载失败" : item.download_status === "done" ? "文件缺失" : "未下载";
+  const liveDl = window.CreatorHubProgress?.getTask?.("download:collection:" + item.id);
+  const isLiveDownloading = !fileExists && (
+    ["pending", "downloading"].includes(item.download_status)
+    || Boolean(liveDl && ["queued", "running"].includes(liveDl.status))
+  );
+  const downloadClass = fileExists ? "done" : isLiveDownloading ? "downloading" : (!isTextOnly && item.download_status === "failed") ? "failed" : "skipped";
+  const downloadLabel = fileExists ? "已下载" : isLiveDownloading ? (liveDl?.status === "queued" ? "排队下载" : "下载中") : isTextOnly ? "纯文字帖" : item.download_status === "failed" ? "下载失败" : item.download_status === "done" ? "文件缺失" : "未下载";
   const byline = [item.author_name || "未知作者", item.create_time ? fmtTime(item.create_time) : "", item.aweme_id || ""].filter(Boolean);
   const authorId = String(item.author_id || "").trim();
   const authorRow = authorId
@@ -775,9 +780,9 @@ function collectionResultCard(item) {
         <button type="button" class="sm collection-preview-primary" onclick="openCollectionPreview(${item.job_id},${item.id})"${canPreview ? "" : " disabled"}>${ic("i-eye")}预览</button>
         ${fileExists && !isTextOnly ? `<button type="button" class="ghost sm" onclick="openMediaLibrary('collection',${item.id})">${ic("i-library")}复用素材</button>` : ""}
         ${(fileExists || isTextOnly) ? `<button type="button" class="ghost sm" onclick="openMediaInHubForTranscript('collection',${item.id})">${ic("i-captions")}提文案</button>` : ""}
-        ${!fileExists && !isTextOnly && !["pending", "downloading"].includes(item.download_status) ? `
+        ${!fileExists && !isTextOnly && !isLiveDownloading ? `
           <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this,true)">${ic("i-library")}下载并复用</button>
-          <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this)">${ic("i-download")}${item.download_status === "failed" ? "重试下载" : "仅下载"}</button>` : ""}
+          <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this)">${ic("i-download")}${item.download_status === "failed" ? "重试下载" : "仅下载"}</button>` : isLiveDownloading ? `<button type="button" class="ghost sm" disabled><span class="spin"></span>后台下载中</button>` : ""}
         <button type="button" class="ghost sm" onclick="showCollectionComments(${item.id})"${item.collected_comment_count ? "" : " disabled"}>${ic("i-msg")}评论 ${item.collected_comment_count}</button>
         <a class="collection-source-link" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${ic("i-external")}原作品</a>
       </div>
@@ -827,24 +832,65 @@ function reuseCollectionPage() {
   const ids = COLLECTION_PAGE_ITEMS.filter(item => item.local_exists && item.download_status === "done").map(item => item.id);
   if (COLLECTION_JOB_ID && ids.length) openMediaLibrary("collection", ids, COLLECTION_JOB_ID);
 }
+const _WATCHED_COLLECTION_DOWNLOADS = new Map();
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "collection_download") return;
+  if (!["completed", "failed", "canceled"].includes(task.status)) return;
+  const watched = _WATCHED_COLLECTION_DOWNLOADS.get(task.task_key);
+  if (watched) {
+    _WATCHED_COLLECTION_DOWNLOADS.delete(task.task_key);
+    if (task.status === "completed") {
+      toast(watched.reuse ? "媒体下载完成，已打开素材库" : "媒体下载完成 ✓", "ok");
+      if (watched.reuse && CURRENT_TAB === "collections" && PLATFORM === watched.platform && COLLECTION_JOB_ID === watched.jobId) {
+        openMediaLibrary("collection", watched.contentId, watched.jobId);
+      }
+    } else if (task.status === "failed") {
+      toast("下载失败：" + (task.error || "下载未完成"), "err", 7000);
+    }
+  }
+  if (CURRENT_TAB === "collections" && COLLECTION_JOB_ID > 0) {
+    COLLECTION_RENDERED_SIG = "";
+    loadCollectionContents(COLLECTION_PAGE, true);
+  }
+});
 async function downloadCollectionContent(jobId, contentId, button, reuse = false) {
   const platform = PLATFORM;
-  const card = button.closest(".collection-result-item");
+  const card = button?.closest?.(".collection-result-item");
   if (card?.getAttribute("aria-busy") === "true") return;
   card?.setAttribute("aria-busy", "true");
-  await withBusy(button, "下载中", async () => {
-    try {
-      const r = await api(`/api/collections/${jobId}/contents/${contentId}/download`, { method: "POST" });
-      if (!r || !r.ok) throw new Error((r && r.error) || "下载未完成");
-      toast("媒体下载完成", "ok");
-      if (CURRENT_TAB !== "collections" || PLATFORM !== platform || COLLECTION_JOB_ID !== jobId) return;
-      COLLECTION_RENDERED_SIG = "";
-      if (reuse) openMediaLibrary("collection", contentId, jobId);
-      await loadCollectionContents(COLLECTION_PAGE, true);
-    } catch (e) {
-      toast("下载失败：" + e.message, "err", 7000);
-    } finally { card?.removeAttribute("aria-busy"); }
-  });
+  const restore = btnLoading(button, "提交中");
+  try {
+    const r = await api(`/api/collections/${jobId}/contents/${contentId}/download?async_mode=true`, { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) {
+        _WATCHED_COLLECTION_DOWNLOADS.set(r.task_key, { jobId, contentId, platform, reuse });
+      }
+      toast(
+        r.already_running
+          ? "该采集作品正在后台下载中，可在右上角「活动中心」查看进度"
+          : (reuse ? "已加入后台下载队列，完成后将自动打开素材库" : "已加入后台下载队列，可在右上角「活动中心」查看实时进度"),
+        "info",
+        4200,
+      );
+      if (CURRENT_TAB === "collections" && PLATFORM === platform && COLLECTION_JOB_ID === jobId) {
+        COLLECTION_RENDERED_SIG = "";
+        await loadCollectionContents(COLLECTION_PAGE, true);
+      }
+      return;
+    }
+    if (!r || !r.ok) throw new Error((r && r.error) || "下载未完成");
+    toast("媒体下载完成", "ok");
+    if (CURRENT_TAB !== "collections" || PLATFORM !== platform || COLLECTION_JOB_ID !== jobId) return;
+    COLLECTION_RENDERED_SIG = "";
+    if (reuse) openMediaLibrary("collection", contentId, jobId);
+    await loadCollectionContents(COLLECTION_PAGE, true);
+  } catch (e) {
+    toast("下载失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+    card?.removeAttribute("aria-busy");
+  }
 }
 async function batchDownloadCurrentCollectionPage(button) {
   if (!COLLECTION_JOB_ID) return;

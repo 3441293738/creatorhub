@@ -31,6 +31,7 @@ from app.engine.growth_eval import (
     describe_rule,
 )
 from app.engine.share_downloader import detect_platform
+from app.progress_hub import progress_hub
 from app.models import (
     AccountWork,
     DouyinAccount,
@@ -1304,7 +1305,12 @@ async def create_growth_watch(body: GrowthWatchCreate):
 
     if body.scan_now and body.enabled and app_runtime.engine is not None:
         try:
-            asyncio.create_task(app_runtime.engine.scan_growth_watch(watch_id))
+            _enqueue_growth_watch_scan_bg(
+                watch_id,
+                label=str(payload.get("display_title") or payload.get("alias") or payload.get("title") or f"增长监控 #{watch_id}"),
+                platform=str(payload.get("platform") or ""),
+                account_id=payload.get("account_id"),
+            )
         except RuntimeError:
             pass
 
@@ -1507,22 +1513,135 @@ async def update_growth_watch(watch_id: int, body: GrowthWatchUpdate):
         return {"ok": True, "item": _watch_dict(w, rules=rules, accounts_map=accounts_map, channels_map=channels_map)}
 
 
+def _enqueue_growth_watch_scan_bg(
+    watch_id: int,
+    *,
+    label: str,
+    platform: str,
+    account_id: int | None,
+) -> dict[str, Any]:
+    task_key = f"growth_watch_scan:{watch_id}"
+    if f"gw:{watch_id}" in getattr(app_runtime.engine, "_inflight", set()):
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="growth_scan",
+        title=f"增长监控采集 · {label}"[:120],
+        platform=platform,
+        account_id=account_id,
+        source_tab="growth-monitor",
+        status="running",
+        phase="scanning",
+        phase_label="正在后台采集作品增长快照…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"watch_id": watch_id},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.scan_growth_watch(watch_id)
+            if not isinstance(res, dict):
+                res = {"ok": True, "saved": 0}
+            err = str(res.get("error") or "")
+            saved = int(res.get("saved") or 0)
+            alerts = int(res.get("alerts_triggered") or 0)
+            if res.get("skipped") and not saved:
+                skip_note = res.get("skipped") if isinstance(res.get("skipped"), str) else ""
+                phase_label = str(res.get("reason") or skip_note or "采集已延后")
+                st = "skipped"
+            elif (not res.get("ok") or err) and not saved:
+                phase_label = "增长快照采集未成功"
+                st = "failed"
+            else:
+                alert_note = f"，命中 {alerts} 条预警" if alerts else ""
+                phase_label = f"完成 · 已记录 {saved} 条作品快照{alert_note}"
+                st = "completed"
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="growth_scan",
+                title=f"增长监控采集 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="growth-monitor",
+                status=st,
+                phase=st,
+                phase_label=phase_label,
+                error=err[:400],
+                determinate=(st == "completed"),
+                percent=100.0 if st == "completed" else None,
+                cancelable=False,
+                extra={"watch_id": watch_id, "result": res},
+            )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="growth_scan",
+                title=f"增长监控采集 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="growth-monitor",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="growth_scan",
+                title=f"增长监控采集 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="growth-monitor",
+                status="failed",
+                phase="failed",
+                phase_label="增长快照采集失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"watch_id": watch_id},
+            )
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
+
+
 @router.delete("/api/growth-watches/{watch_id}")
 async def delete_growth_watch(watch_id: int):
     with get_session() as s:
         w = s.get(WorkGrowthWatch, watch_id)
         if not w:
+            progress_hub.remove(f"growth_watch_scan:{watch_id}")
             raise HTTPException(404, "增长监控任务不存在")
         for model in (WorkGrowthRule, WorkTrackedItem, WorkMetricSnapshot, WorkGrowthAlertState, WorkGrowthAlertLog):
             for row in s.exec(select(model).where(model.watch_id == watch_id)).all():
                 s.delete(row)
         s.delete(w)
         s.commit()
+    progress_hub.remove(f"growth_watch_scan:{watch_id}")
     return {"ok": True}
 
 
 @router.post("/api/growth-watches/{watch_id}/scan")
-async def trigger_growth_watch_scan(watch_id: int):
+async def trigger_growth_watch_scan(watch_id: int, async_mode: bool = False):
     if app_runtime.engine is None:
         raise HTTPException(503, "后台监控引擎未就绪")
     with get_session() as s:
@@ -1533,7 +1652,17 @@ async def trigger_growth_watch_scan(watch_id: int):
             acc = s.get(DouyinAccount, w.account_id)
             if not acc or acc.platform != w.platform or acc.status != "active":
                 raise HTTPException(400, "绑定账号不存在或登录态已失效，无法立即采集；请先重新登录或更换有效账号")
-    return await app_runtime.engine.scan_growth_watch(watch_id)
+        label = str(w.alias or w.title or w.target_id_ref or f"增长监控 #{watch_id}")
+        platform = str(w.platform or "")
+        account_id = w.account_id
+    if not async_mode:
+        return await app_runtime.engine.scan_growth_watch(watch_id)
+    return _enqueue_growth_watch_scan_bg(
+        watch_id,
+        label=label,
+        platform=platform,
+        account_id=account_id,
+    )
 
 
 @router.get("/api/growth-watches/{watch_id}/items/{item_id}/trend")

@@ -90,6 +90,16 @@ def parse_note_brief(item: dict) -> Optional[dict]:
         except ValueError:
             pass
     user = _object(card.get("user"))
+    interact = _object(_first(card, "interact_info", "interactInfo"))
+    is_top = bool(
+        card.get("is_top")
+        or card.get("isTop")
+        or item.get("is_top")
+        or item.get("isTop")
+        or interact.get("sticky")
+        or interact.get("is_top")
+        or interact.get("isTop")
+    )
     return {
         "note_id": note_id,
         "xsec_token": xsec_token,
@@ -98,6 +108,8 @@ def parse_note_brief(item: dict) -> Optional[dict]:
         "title": _first(card, "display_title", "displayTitle", "title", "desc", default="") or "",
         "cover": cov_url,
         "create_time": create_time,
+        "is_top": is_top,
+        "comment_count": _num(_first(interact, "comment_count", "commentCount", default=0)),
         "author_id": str(_first(user, "user_id", "userId", "userid", "id", default="") or ""),
         "author_name": _text(_first(user, "nickname", "nick_name", "nickName", "name")),
         "avatar": _text(_first(user, "avatar", "images")),
@@ -245,20 +257,25 @@ def parse_note_detail(note_card: dict, brief: dict | None = None, *,
 
 # ── 评论 ──
 def parse_comment(raw: dict) -> Optional[dict]:
-    cid = str(_first(raw, "id", "comment_id", default="") or "")
+    if not isinstance(raw, dict):
+        return None
+    cid = str(_first(raw, "id", "comment_id", "commentId", default="") or "")
     if not cid:
         return None
-    user = raw.get("user_info") or raw.get("user") or {}
-    target = raw.get("target_comment") or {}
+    user = _object(raw.get("user_info") or raw.get("userInfo") or raw.get("user"))
+    target = _object(raw.get("target_comment") or raw.get("targetComment"))
+    raw_ts = _num(_first(raw, "create_time", "createTime", "time", default=0))
+    if raw_ts > 10_000_000_000:
+        raw_ts //= 1000
     return {
         "comment_id": cid,
-        "text": (_first(raw, "content", "text", default="") or "").strip(),
-        "user_nickname": _first(user, "nickname", "nick_name", "name", default="") or "",
-        "like_count": _num(_first(raw, "like_count", "liked_count", default=0)),
-        "create_time": int(_first(raw, "create_time", "createTime", default=0) or 0) // 1000
-        if int(_first(raw, "create_time", "createTime", default=0) or 0) > 10_000_000_000
-        else int(_first(raw, "create_time", "createTime", default=0) or 0),
-        "reply_to": str(_first(target, "id", "comment_id", default="") or ""),
+        "text": str(_first(raw, "content", "text", default="") or "").strip(),
+        "user_nickname": str(_first(user, "nickname", "nick_name", "nickName", "name", default="") or ""),
+        "user_sec_uid": str(_first(user, "user_id", "userId", "userid", "id", default="") or ""),
+        "ip_label": str(_first(raw, "ip_location", "ipLocation", default="") or "").strip(),
+        "like_count": _num(_first(raw, "like_count", "likeCount", "liked_count", "likedCount", default=0)),
+        "create_time": raw_ts,
+        "reply_to": str(_first(target, "id", "comment_id", "commentId", default="") or ""),
     }
 
 

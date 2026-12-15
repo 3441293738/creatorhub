@@ -475,28 +475,178 @@ async def list_account_risk_events(account_id: int, limit: int = 80):
         }
 
 
+_BG_RISK_PROBES: set[int] = set()
+
+
 @router.post("/api/risk-control/accounts/{account_id}/probe")
-async def probe_account_risk(account_id: int, request: Request):
+async def probe_account_risk(account_id: int, request: Request, async_mode: bool = False):
     actor = metadata_service._require_risk_admin(request)
-    result = await accounts_api.refresh_account_profile(account_id)
-    woken = 0
-    skipped = bool(isinstance(result, dict) and result.get("skipped"))
-    if app_runtime.engine is not None and not skipped:
-        with get_session() as session:
-            state = session.get(AccountRiskState, account_id)
-            account = session.get(DouyinAccount, account_id)
-            recovered = bool(state is not None and state.risk_level == 0
-                             and account and account.status == "active"
-                             and account.proxy_status not in {
-                                 "bad", "auth_error", "blocked"})
-        if recovered:
-            woken = app_runtime.engine._wake_deferred_tasks(account_id)
-    _record_risk_admin_audit(
-        "manual_probe", actor=actor, account_id=account_id,
-        detail={"skipped": skipped,
-                "reason": result.get("reason", "") if isinstance(result, dict) else "",
-                "woken_tasks": woken})
-    return {"ok": True, "result": result, "woken_tasks": woken}
+    with get_session() as session:
+        acc = session.get(DouyinAccount, account_id)
+        if not acc:
+            raise HTTPException(404, "账号不存在")
+        acc_label = str(acc.nickname or acc.douyin_id or f"账号 #{account_id}")
+        platform = str(acc.platform or "")
+
+    async def _execute_probe() -> dict:
+        result = await accounts_api.refresh_account_profile(account_id)
+        woken = 0
+        skipped = bool(isinstance(result, dict) and result.get("skipped"))
+        if app_runtime.engine is not None and not skipped:
+            with get_session() as session:
+                state = session.get(AccountRiskState, account_id)
+                account = session.get(DouyinAccount, account_id)
+                recovered = bool(state is not None and state.risk_level == 0
+                                 and account and account.status == "active"
+                                 and account.proxy_status not in {
+                                     "bad", "auth_error", "blocked"})
+            if recovered:
+                woken = app_runtime.engine._wake_deferred_tasks(account_id)
+        _record_risk_admin_audit(
+            "manual_probe", actor=actor, account_id=account_id,
+            detail={"skipped": skipped,
+                    "reason": result.get("reason", "") if isinstance(result, dict) else "",
+                    "woken_tasks": woken})
+        return {"ok": True, "result": result, "woken_tasks": woken}
+
+    if not async_mode:
+        return await _execute_probe()
+
+    task_key = f"risk_probe:{account_id}"
+    if account_id in _BG_RISK_PROBES:
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+    _BG_RISK_PROBES.add(account_id)
+    title = f"风控恢复探测 · {acc_label}"[:120]
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="account_probe",
+        title=title,
+        platform=platform,
+        account_id=account_id,
+        source_tab="risk-control",
+        status="running",
+        phase="probing",
+        phase_label="正在后台执行风控恢复轻量探测…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"account_id": account_id, "kind": "risk_probe"},
+    )
+
+    async def _runner():
+        try:
+            payload = await _execute_probe()
+            res_inner = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+            if res_inner.get("skipped"):
+                reason = str(res_inner.get("reason") or "仍处于冷却期")
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="account_probe",
+                    title=title,
+                    platform=platform,
+                    account_id=account_id,
+                    source_tab="risk-control",
+                    status="skipped",
+                    phase="deferred",
+                    phase_label="尚未放行探测",
+                    error=reason[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"account_id": account_id, "kind": "risk_probe", "result": payload},
+                )
+            else:
+                woken = int(payload.get("woken_tasks") or 0)
+                wake_note = f"，唤醒 {woken} 条任务" if woken else ""
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="account_probe",
+                    title=title,
+                    platform=platform,
+                    account_id=account_id,
+                    source_tab="risk-control",
+                    status="completed",
+                    phase="done",
+                    phase_label=f"探测完成{wake_note}",
+                    error="",
+                    determinate=True,
+                    percent=100.0,
+                    cancelable=False,
+                    extra={"account_id": account_id, "kind": "risk_probe", "result": payload},
+                )
+            progress_hub.emit_event("matrix.account_updated", {"account_id": account_id})
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="account_probe",
+                title=title,
+                platform=platform,
+                account_id=account_id,
+                source_tab="risk-control",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"account_id": account_id, "kind": "risk_probe"},
+            )
+            raise
+        except HTTPException as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="account_probe",
+                title=title,
+                platform=platform,
+                account_id=account_id,
+                source_tab="risk-control",
+                status="failed",
+                phase="failed",
+                phase_label="风控探测失败",
+                error=str(exc.detail or "探测失败")[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"account_id": account_id, "kind": "risk_probe"},
+            )
+            progress_hub.emit_event("matrix.account_updated", {"account_id": account_id})
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="account_probe",
+                title=title,
+                platform=platform,
+                account_id=account_id,
+                source_tab="risk-control",
+                status="failed",
+                phase="failed",
+                phase_label="风控探测失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"account_id": account_id, "kind": "risk_probe"},
+            )
+            progress_hub.emit_event("matrix.account_updated", {"account_id": account_id})
+        finally:
+            _BG_RISK_PROBES.discard(account_id)
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 @router.post("/api/risk-control/accounts/{account_id}/clear")

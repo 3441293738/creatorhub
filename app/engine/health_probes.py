@@ -348,6 +348,14 @@ class HealthProbeMixin:
                             "signal": decision.signal,
                             "next_allowed_at": decision.next_allowed_at}
                 await self._verify_proxy_region(aid, proxy, identity.timezone_id)
+                is_adspower = (
+                    (
+                        callable(getattr(self.browser, "effective_browser_backend", None))
+                        and self.browser.effective_browser_backend(identity) == "adspower"
+                    )
+                    or str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                )
+                adspower_force_browser = bool(is_adspower and not proxy and self.browser is not None)
 
                 xhs_wants_browser = (
                     platform == "xhs"
@@ -416,8 +424,11 @@ class HealthProbeMixin:
                     # Login health follows the account-profile transport, not
                     # the public content-read mode. Public profiles prove only
                     # that an account exists, never that its Cookie is valid.
-                    mode = resolve_transport(
-                        self.cfg, "douyin", "account_profile")["effective_mode"]
+                    mode = (
+                        "browser"
+                        if adspower_force_browser
+                        else resolve_transport(self.cfg, "douyin", "account_profile")["effective_mode"]
+                    )
                     dy_base_state = state or creator_state
                     cookie = dy_cookie_from_state(dy_base_state)
                     used_browser = False
@@ -630,7 +641,11 @@ class HealthProbeMixin:
                     # TikTok must be checked against its own authenticated home
                     # hydration. Falling through to Douyin's /user/self probe
                     # falsely marks a valid TikTok profile as logged out.
-                    tk_mode = str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+                    tk_mode = (
+                        "browser"
+                        if adspower_force_browser
+                        else str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+                    )
                     u, err = {}, ""
                     used_browser = False
                     native_category = ""
@@ -707,8 +722,11 @@ class HealthProbeMixin:
                             keepalive_notes.append("TikTok Cookie 已同步")
 
                 elif platform == "bilibili":
-                    bmode = str(getattr(
-                        self.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
+                    bmode = (
+                        "browser"
+                        if adspower_force_browser
+                        else str(getattr(self.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
+                    )
                     u, err = {}, ""
                     used_browser = False
                     if bmode in {"api", "hybrid"} and state:
@@ -782,7 +800,11 @@ class HealthProbeMixin:
                                 keepalive_notes.append("B站浏览器登录态已同步")
 
                 elif platform == "rednote":
-                    rmode = self._rednote_read_mode()
+                    rmode = (
+                        "browser"
+                        if adspower_force_browser
+                        else self._rednote_read_mode(identity)
+                    )
                     u, err = {}, ""
                     rn_state = state or creator_state
                     used_browser = False
@@ -871,8 +893,11 @@ class HealthProbeMixin:
                             keepalive_notes.append("Rednote 浏览器登录态已同步")
 
                 elif platform == "instagram":
-                    imode = str(getattr(
-                        self.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
+                    imode = (
+                        "browser"
+                        if adspower_force_browser
+                        else str(getattr(self.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
+                    )
                     u, err = {}, ""
                     used_browser = False
                     if imode in {"api", "hybrid"} and state:
@@ -961,8 +986,11 @@ class HealthProbeMixin:
                             keepalive_notes.append("X 浏览器登录态已同步")
 
                 elif platform == "facebook":
-                    fmode = str(getattr(
-                        self.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower()
+                    fmode = (
+                        "browser"
+                        if adspower_force_browser
+                        else str(getattr(self.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower()
+                    )
                     u, err = {}, ""
                     used_browser = False
                     if fmode in {"api", "hybrid"} and state:
@@ -1004,8 +1032,11 @@ class HealthProbeMixin:
                             keepalive_notes.append("Facebook 浏览器登录态已同步")
 
                 elif platform == "youtube":
-                    ymode = str(getattr(
-                        self.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower()
+                    ymode = (
+                        "browser"
+                        if adspower_force_browser
+                        else str(getattr(self.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower()
+                    )
                     u, err = {}, ""
                     used_browser = False
                     if ymode in {"api", "hybrid"} and state:

@@ -860,23 +860,50 @@ class CommentRuleRunnerMixin:
         recent_days = max(0, int(rf.get("recent_days") or self.cfg.engine.comment_recent_days or 7))
         acc_uid = str(rf.get("account_uid") or "")
         cands: list = []
-        # ── 小红书:签名直连 ──
+        # ── 小红书:混合签名直连 + 隔离浏览器回退(主号/AdsPower 严格走浏览器防风控) ──
         if platform == "xhs":
-            client = self._xhs_client(identity, state, proxy)
-            if client is None:
+            from app.browser import fetch_xhs_comments, fetch_xhs_notes, fetch_xhs_search
+            rmode = self._xhs_effective_read_mode(identity)
+            can_browser = identity is not None and callable(getattr(self.browser, "visible_page", None))
+            client = self._xhs_client(identity, state, proxy) if rmode in {"api", "hybrid"} else None
+            if rmode == "api" and client is None:
                 return [], "账号登录态缺少 a1,请重新扫码登录"
+            use_browser = rmode == "browser" or client is None
             if mode == "auto_comment":
-                if kind == "keyword":
-                    raw = await client.search_notes(rf["keyword"])
-                else:   # creator
-                    d = await client.notes_by_creator(rf["sec_uid"], xsec_token=rf["xsec_token"])
-                    raw = d.get("notes") or []
+                raw = []
+                if not use_browser and client is not None:
+                    try:
+                        async with client.session_scope():
+                            if kind == "keyword":
+                                raw = await client.search_notes(rf["keyword"])
+                            else:   # creator
+                                d = await client.notes_by_creator(rf["sec_uid"], xsec_token=rf["xsec_token"])
+                                raw = d.get("notes") or []
+                    except XhsApiError as exc:
+                        if rmode == "api" or exc.category == "auth" or not can_browser:
+                            return [], exc
+                        use_browser = True
+                    if not raw and rmode == "hybrid" and can_browser:
+                        use_browser = True
+                if use_browser and can_browser:
+                    if kind == "keyword":
+                        raw, b_err = await fetch_xhs_search(
+                            self.browser, identity, rf["keyword"], set(), max_scrolls=4, keep_context=True
+                        )
+                    else:
+                        raw, _a, b_err = await fetch_xhs_notes(
+                            self.browser, identity, rf["sec_uid"], set(),
+                            xsec_token=rf["xsec_token"], xsec_source="pc_feed",
+                            max_scrolls=4, ssr_fallback=True, keep_context=True,
+                        )
+                    if b_err and not raw:
+                        return [], b_err
                 for it in raw[:recent_works]:
                     b = parse_note_brief(it)
                     if not b:
                         continue
                     title = b.get("title", "") or ""
-                    author = b.get("author", "") or b.get("user_nickname", "") or ""
+                    author = b.get("author_name", "") or b.get("author", "") or b.get("user_nickname", "") or ""
                     cands.append({"aweme_id": b["note_id"],
                                   "xsec_token": b.get("xsec_token", ""),
                                   "target_comment_id": "", "target_nick": author,
@@ -888,26 +915,70 @@ class CommentRuleRunnerMixin:
                 if kind == "work" and rf["aweme_id"]:
                     notes = [{"note_id": rf["aweme_id"], "xsec_token": rf["xsec_token"], "title": ""}]
                 else:
-                    d = await client.notes_by_creator(acc_sec_uid, xsec_token=rf["xsec_token"])
-                    for it in (d.get("notes") or [])[:recent_works]:
+                    raw_notes = []
+                    if not use_browser and client is not None:
+                        try:
+                            async with client.session_scope():
+                                d = await client.notes_by_creator(acc_sec_uid, xsec_token=rf["xsec_token"])
+                                raw_notes = d.get("notes") or []
+                        except XhsApiError as exc:
+                            if rmode == "api" or exc.category == "auth" or not can_browser:
+                                return [], exc
+                            use_browser = True
+                        if not raw_notes and rmode == "hybrid" and can_browser:
+                            use_browser = True
+                    if use_browser and can_browser:
+                        raw_notes, _a, b_err = await fetch_xhs_notes(
+                            self.browser, identity, acc_sec_uid, set(),
+                            xsec_token=rf["xsec_token"], xsec_source="pc_feed",
+                            max_scrolls=4, ssr_fallback=True, keep_context=True,
+                        )
+                        if b_err and not raw_notes:
+                            return [], b_err
+                    for it in raw_notes[:recent_works]:
                         b = parse_note_brief(it)
                         if b:
                             notes.append({"note_id": b["note_id"],
                                           "xsec_token": b.get("xsec_token", ""),
                                           "title": b.get("title", "") or ""})
-                for nt in notes:
-                    try:
-                        d = await client.note_comments(nt["note_id"], xsec_token=nt["xsec_token"])
-                        rawc = d.get("comments") or []
-                    except XhsApiError as e:
-                        return [], e
-                    except Exception as exc:
-                        category, _signal = classify_platform_error(exc)
-                        if category in {
-                                RiskCategory.RISK, RiskCategory.AUTH,
-                                RiskCategory.NETWORK}:
-                            return [], exc
-                        continue
+                for idx_nt, nt in enumerate(notes):
+                    if idx_nt > 0:
+                        await self._xhs_gap()
+                    rawc = []
+                    need_b = use_browser or client is None
+                    if not need_b and client is not None:
+                        try:
+                            async with client.session_scope():
+                                page_c = await client.collect_note_comments(
+                                    nt["note_id"],
+                                    xsec_token=nt["xsec_token"],
+                                    xsec_source="pc_feed",
+                                    max_comments=80,
+                                    max_requests=4,
+                                    include_replies=True,
+                                    request_interval=max(1.2, float(self.cfg.engine.xhs_item_gap_seconds or 2.0) * 0.7),
+                                )
+                                rawc = page_c.get("comments") or []
+                        except XhsApiError as e:
+                            if rmode == "api" or e.category == "auth" or not can_browser:
+                                return [], e
+                            use_browser = True
+                            need_b = True
+                        except Exception as exc:
+                            category, _signal = classify_platform_error(exc)
+                            if category in {RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
+                                if rmode == "api" or category == RiskCategory.AUTH or not can_browser:
+                                    return [], exc
+                                use_browser = True
+                                need_b = True
+                            else:
+                                continue
+                    if need_b and can_browser:
+                        rawc, _cerr = await fetch_xhs_comments(
+                            self.browser, identity, nt["note_id"], set(),
+                            xsec_token=nt["xsec_token"], xsec_source="pc_feed",
+                            max_scrolls=3, keep_context=True, include_replies=True,
+                        )
                     for rc in flatten_xhs_comments(rawc):
                         c = parse_xhs_comment(rc)
                         if not c or not c.get("comment_id"):

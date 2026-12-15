@@ -436,6 +436,9 @@ function monRow(t) {
     : t.enabled
     ? `<span class="pill active">监控中</span>`
     : `<span class="pill paused">已暂停</span>`;
+  const liveScan = window.CreatorHubProgress?.getTask?.("monitor_scan:" + t.id);
+  const scanRunning = _WATCHED_MONITOR_SCANS.has("monitor_scan:" + t.id)
+    || Boolean(liveScan && ["queued", "running"].includes(liveScan.status));
   return `<tr${selected ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><label class="task-selection" title="选择此主页作品监控"><input type="checkbox" data-id="${t.id}" aria-label="选择主页作品监控 ${esc(plainLabel)}" onchange="monToggleOne(${t.id}, this.checked)"${selected ? " checked" : ""}></label></td>
     <td><div class="user-cell">${t.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(t.avatar))}" alt="" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((plainLabel || "监").replace(/^#/, "").slice(0, 1))}</span>`}<div><span title="${esc(plainLabel)}">${label}</span>${t.alias ? `<div class="alias-line" title="${esc(t.alias)}">${esc(t.alias)}</div>` : ""}${accTag}</div></div></td>
@@ -449,7 +452,7 @@ function monRow(t) {
     <td class="mut">${t.last_scan_at ? new Date(t.last_scan_at + "Z").toLocaleString() : "—"}${t.last_error ? ` <span class="warn-ic" title="${esc(t.last_error)}">${ic("i-info")}</span>` : ""}${isLegacyKeyword || accBlocked ? "" : autoRunHint(t.next_auto_run_at)}</td>
     <td>${statusPill}</td>
     <td class="acttd">
-      ${isLegacyKeyword ? "" : `<button class="ghost sm" onclick="runNow(${t.id})">立即抓取</button>
+      ${isLegacyKeyword ? "" : `<button class="ghost sm"${scanRunning ? " disabled" : ""} onclick="runNow(${t.id})">${scanRunning ? '<span class="spin"></span>后台抓取中' : "立即抓取"}</button>
       <button class="ghost sm" onclick="editMonitor(${t.id})">编辑</button>
       <button class="ghost sm" onclick="toggleMon(${t.id})">${t.enabled ? "暂停" : "启用"}</button>`}
       <button class="ghost sm danger" onclick="delMon(${t.id})">${ic("i-trash")}删除</button>
@@ -504,6 +507,7 @@ async function refreshMonitors() {
   renderMonitorRows();
 }
 const _WATCHED_MONITOR_SCANS = new Set();
+const _WATCHED_CONTENT_DOWNLOADS = new Set();
 function renderInlineDownloadProgHtml(recordId, downloadStatus = "", liveTask = null) {
   const prog = window.CreatorHubProgress;
   const task = liveTask || prog?.getTask?.("download:content:" + recordId);
@@ -619,41 +623,54 @@ window.addEventListener("creatorhub:progress:update", e => {
         else toast(`抓取完成,检查 ${r.scanned ?? r.new} 条，筛除 ${r.filtered || 0} 条，新增 ${r.new} 条`, "ok");
       }
     }
+    if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors" && MONITORS.length) {
+      renderMonitorRows();
+    }
     return;
   }
-  if (task.category === "monitor_download" && typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors") {
+  if (task.category === "monitor_download") {
     const recId = Number(task.extra?.record_id || String(task.task_key || "").split(":")[2] || 0);
-    if (!recId) return;
-    syncInlineDownloadPill(recId, task.status);
-    document.querySelectorAll(`[data-dl-prog="${recId}"]`).forEach(slot => {
-      slot.innerHTML = renderInlineDownloadProgHtml(recId, ["queued", "running"].includes(task.status) ? "downloading" : "", task);
-    });
-    if (["completed", "failed", "canceled"].includes(task.status)) {
-      scheduleLiveContentsRefresh(450);
+    if (_WATCHED_CONTENT_DOWNLOADS.has(task.task_key) && ["completed", "failed", "canceled"].includes(task.status)) {
+      _WATCHED_CONTENT_DOWNLOADS.delete(task.task_key);
+      if (task.status === "completed") toast("作品下载完成 ✓", "ok");
+      else if (task.status === "failed") toast("下载失败:" + (task.error || "下载未完成"), "err", 7000);
+    }
+    if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors" && recId) {
+      syncInlineDownloadPill(recId, task.status);
+      document.querySelectorAll(`[data-dl-prog="${recId}"]`).forEach(slot => {
+        slot.innerHTML = renderInlineDownloadProgHtml(recId, ["queued", "running"].includes(task.status) ? "downloading" : "", task);
+      });
+      if (["completed", "failed", "canceled"].includes(task.status)) {
+        scheduleLiveContentsRefresh(450);
+      }
     }
   }
 });
 async function runNow(id) {
   const btn = evtBtn();
-  await withBusy(btn, "发起中", async () => {
-    try {
-      const r = await api("/api/monitors/" + id + "/run-now?async_mode=true", { method: "POST" });
-      if (r.async && r.queued) {
-        if (r.task_key) _WATCHED_MONITOR_SCANS.add(r.task_key);
-        toast(r.already_running ? "该监控正在后台抓取中，可在右上角「活动中心」查看进度" : "已开始后台抓取，可在右上角「活动中心」查看实时进度", "info", 4500);
-        return;
-      }
-      if (r.skipped) toast(r.reason || "本轮已跳过，请查看监控状态", "info", 6000);
-      else if (r.partial) toast(`部分完成：已获取 ${r.captured ?? r.new} 条作品，${r.failed || 0} 条详情失败。${r.error || ""}`, "info", 10000);
-      else if (r.error) toast("抓取未成功:" + r.error, "err", 10000);
-      else if (r.refreshed) toast(`抓取完成，新增 ${r.new} 条记录；已刷新 ${r.refreshed} 条失败记录的访问参数，可在作品记录中手动重试。`, "info", 10000);
-      else if ((r.scanned ?? 0) === 0 && (r.new ?? 0) === 0 && !r.filtered && (r.backfill_count === 0 || monitorById(id)?.initial_backfill_count === 0)) {
-        toast("未抓取到作品：当前「首次历史回填」为“不回填历史(0 条)”，仅监控新建之后的新发布；可在「编辑」中改为“最近 5 条”后重抓。", "info", 8000);
-      }
-      else toast(`抓取完成,检查 ${r.scanned ?? r.new} 条，筛除 ${r.filtered || 0} 条，新增 ${r.new} 条`, "ok");
-      refreshMonitors(); refreshContents();
-    } catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/monitors/" + id + "/run-now?async_mode=true", { method: "POST", quiet: true });
+    if (r.async && r.queued) {
+      if (r.task_key) _WATCHED_MONITOR_SCANS.add(r.task_key);
+      renderMonitorRows();
+      toast(r.already_running ? "该监控正在后台抓取中，可在右上角「活动中心」查看进度" : "已开始后台抓取，可在右上角「活动中心」查看实时进度", "info", 4500);
+      return;
+    }
+    if (r.skipped) toast(r.reason || "本轮已跳过，请查看监控状态", "info", 6000);
+    else if (r.partial) toast(`部分完成：已获取 ${r.captured ?? r.new} 条作品，${r.failed || 0} 条详情失败。${r.error || ""}`, "info", 10000);
+    else if (r.error) toast("抓取未成功:" + r.error, "err", 10000);
+    else if (r.refreshed) toast(`抓取完成，新增 ${r.new} 条记录；已刷新 ${r.refreshed} 条失败记录的访问参数，可在作品记录中手动重试。`, "info", 10000);
+    else if ((r.scanned ?? 0) === 0 && (r.new ?? 0) === 0 && !r.filtered && (r.backfill_count === 0 || monitorById(id)?.initial_backfill_count === 0)) {
+      toast("未抓取到作品：当前「首次历史回填」为“不回填历史(0 条)”，仅监控新建之后的新发布；可在「编辑」中改为“最近 5 条”后重抓。", "info", 8000);
+    }
+    else toast(`抓取完成,检查 ${r.scanned ?? r.new} 条，筛除 ${r.filtered || 0} 条，新增 ${r.new} 条`, "ok");
+    refreshMonitors(); refreshContents();
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    restore();
+  }
 }
 async function toggleMon(id) { try { await api("/api/monitors/" + id + "/toggle", { method: "POST" }); refreshMonitors(); } catch (e) { toast("操作失败:" + e.message, "err"); } }
 async function delMon(id) { if (await uiConfirm({ title: "删除监控", message: "删除该监控?", okText: "删除", danger: true })) { try { await api("/api/monitors/" + id, { method: "DELETE" }); selMon.delete(id); toast("监控已删除", "ok"); refreshMonitors(); } catch (e) { toast("删除失败:" + e.message, "err"); } } }
@@ -1039,14 +1056,32 @@ async function refreshContents(resetPage = false) {
 }
 async function retryDl(id) {
   const btn = evtBtn();
-  await withBusy(btn, "重试中", async () => {
-    try {
-      const result = await api("/api/contents/" + id + "/retry-download", { method: "POST" });
-      if (!result.ok) throw new Error(result.error || "下载未完成");
-      toast("重试成功，作品已下载", "ok");
-    } catch (e) { toast("重试失败:" + e.message, "err", 7000); }
-  });
-  await refreshContents();
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const result = await api("/api/contents/" + id + "/retry-download?async_mode=true", { method: "POST", quiet: true });
+    if (result?.async && result?.queued) {
+      if (result.task_key) _WATCHED_CONTENT_DOWNLOADS.add(result.task_key);
+      syncInlineDownloadPill(id, "queued");
+      document.querySelectorAll(`[data-dl-prog="${id}"]`).forEach(slot => {
+        slot.innerHTML = renderInlineDownloadProgHtml(id, "downloading");
+      });
+      toast(
+        result.already_running
+          ? "该作品正在后台下载队列中，可在右上角「活动中心」查看进度"
+          : "已加入后台下载队列，可在右上角「活动中心」查看实时进度",
+        "info",
+        4000,
+      );
+      return;
+    }
+    if (!result.ok) throw new Error(result.error || "下载未完成");
+    toast("重试成功，作品已下载", "ok");
+    await refreshContents();
+  } catch (e) {
+    toast("重试失败:" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
 }
 async function delContent(id) {
   if (!await uiConfirm({ title: "删除作品", message: "删除这条作品记录及其已下载的本地文件?", okText: "删除", danger: true })) return;

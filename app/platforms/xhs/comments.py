@@ -58,7 +58,8 @@ async def collect_note_comments(client, note_id: str, xsec_token: str = "", *,
                                 xsec_source: str = "pc_feed",
                                 max_comments: int = 200, max_requests: int = 20,
                                 include_replies: bool = True,
-                                request_interval: float = 1.8) -> dict:
+                                request_interval: float = 1.8,
+                                stop_cids: set[str] | None = None) -> dict:
     limit = max(0, min(2000, int(max_comments)))
     budget = max(0, min(100, int(max_requests)))
     interval = max(0.0, min(60.0, float(request_interval)))
@@ -108,6 +109,8 @@ async def collect_note_comments(client, note_id: str, xsec_token: str = "", *,
     async with client.session_scope():
         cursor = ""
         root_cursors = {cursor}
+        page_index = 0
+        known_set = set(stop_cids) if stop_cids else set()
         while True:
             if requests >= budget or len(comments) >= limit:
                 incomplete = True
@@ -115,8 +118,10 @@ async def collect_note_comments(client, note_id: str, xsec_token: str = "", *,
             page = await read(
                 client.note_comments, note_id, xsec_token=xsec_token,
                 cursor=cursor, xsec_source=xsec_source)
+            page_index += 1
             roots = _rows(page)
             before_roots = len(seen)
+            page_unseen = 0
             for root in roots:
                 if len(comments) >= limit:
                     incomplete = True
@@ -125,11 +130,16 @@ async def collect_note_comments(client, note_id: str, xsec_token: str = "", *,
                 if not parent:
                     incomplete = True
                     continue
+                if parent not in known_set:
+                    page_unseen += 1
                 append(root)
                 if not include_replies:
                     continue
                 embedded = root.get("sub_comments", root.get("subComments"))
                 for reply in _rows({"comments": embedded}):
+                    rcid = _id(reply)
+                    if rcid and rcid not in known_set:
+                        page_unseen += 1
                     append(reply, parent)
                 has_replies = _more(root.get("sub_comment_has_more"))
                 expected = _count(root.get("sub_comment_count"))
@@ -148,15 +158,28 @@ async def collect_note_comments(client, note_id: str, xsec_token: str = "", *,
                         incomplete = True
                         break
                     before_replies = len(seen)
-                    replies = await read(
-                        client.note_sub_comments, note_id, parent,
-                        xsec_token=xsec_token, cursor=reply_cursor,
-                        page_size=min(10, limit - len(comments)))
+                    try:
+                        replies = await read(
+                            client.note_sub_comments, note_id, parent,
+                            xsec_token=xsec_token, cursor=reply_cursor,
+                            page_size=min(10, limit - len(comments)),
+                            xsec_source=xsec_source)
+                    except TypeError:
+                        replies = await read(
+                            client.note_sub_comments, note_id, parent,
+                            xsec_token=xsec_token, cursor=reply_cursor,
+                            page_size=min(10, limit - len(comments)))
                     for reply in _rows(replies):
+                        rcid = _id(reply)
+                        if rcid and rcid not in known_set:
+                            page_unseen += 1
                         append(reply, parent)
                     has_replies = _more(replies.get("has_more"))
                     if has_replies is not True:
                         incomplete = incomplete or has_replies is None
+                        break
+                    if known_set and all(_id(r) in known_set for r in _rows(replies) if _id(r)):
+                        incomplete = True
                         break
                     next_cursor = str(replies.get("cursor") or "")
                     if (not next_cursor or next_cursor in reply_cursors
@@ -165,6 +188,10 @@ async def collect_note_comments(client, note_id: str, xsec_token: str = "", *,
                         break
                     reply_cursors.add(next_cursor)
                     reply_cursor = next_cursor
+            # 增量翻页拟人提前收敛：跳过第 1 页置顶/热评后，若后续整页均无新评论则自然停步
+            if known_set and page_index >= 2 and roots and page_unseen == 0:
+                incomplete = True
+                break
             has_roots = _more(page.get("has_more"))
             if has_roots is not True:
                 incomplete = incomplete or has_roots is None

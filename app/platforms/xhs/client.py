@@ -211,7 +211,9 @@ def _coherent_direct_headers(user_agent: str, impersonate: str) -> dict[str, str
 
 class XhsApiClient:
     def __init__(self, cookie_str: str, user_agent: str = "", timeout: float = 30.0,
-                 proxy: str = "", *, storage_state: str = "", b1: str = ""):
+                 proxy: str = "", *, storage_state: str = "", b1: str = "",
+                 account_seed: str = "", locale: str = "zh-CN",
+                 timezone: str = "Asia/Shanghai"):
         from xhshow import Xhshow            # 延迟导入,未装库时也能加载本模块
         from xhshow.config import CryptoConfig
         from curl_cffi.requests import AsyncSession
@@ -221,6 +223,7 @@ class XhsApiClient:
         self._session_owner = None
         self.storage_state = storage_state or ""
         self._captured_set_cookies: List[tuple[str, str]] = []
+        self._blocked_get_uris: set[str] = set()
         self.cookie_str = cookie_str or (
             cookie_str_from_state(self.storage_state) if self.storage_state else ""
         )
@@ -228,7 +231,11 @@ class XhsApiClient:
         sign_meta = extract_sign_meta_from_state(self.storage_state)
         self._dsl_pair = str(sign_meta.get("dsllt") or "").strip()
         raw_sc = sign_meta.get("sc")
-        self._sign_count = int(raw_sc) if isinstance(raw_sc, int) and raw_sc >= 0 else 0
+        self._initial_sc = int(raw_sc) if isinstance(raw_sc, int) and not isinstance(raw_sc, bool) and raw_sc >= 0 else None
+        self._sign_count = self._initial_sc or 0
+        self.account_seed = str(account_seed or "").strip()
+        self.locale = str(locale or "zh-CN").strip() or "zh-CN"
+        self.timezone = str(timezone or "Asia/Shanghai").strip() or "Asia/Shanghai"
         self.timeout = timeout
         from ...netfp import curl_proxy_url
         # 规范化:裸 host:port 补成 http://...; socks5 自动转 socks5h 远端 DNS
@@ -245,6 +252,9 @@ class XhsApiClient:
                 self._cookie_map.get("a1", ""),
                 user_agent=self.user_agent,
                 cookies=self._cookie_map,
+                locale=self.locale,
+                timezone=self.timezone,
+                account_seed=self.account_seed,
             )
         self.b1 = extracted_b1
         cfg = CryptoConfig()
@@ -267,6 +277,12 @@ class XhsApiClient:
         }
 
     def _next_sign_count(self) -> int:
+        a1 = self._cookie_map.get("a1", "")
+        if a1:
+            from . import creator_sign
+            val = creator_sign.next_account_sign_count("xhs", a1, self._initial_sc)
+            self._sign_count = val + 1
+            return val
         val = self._sign_count
         self._sign_count += 1
         return val
@@ -347,27 +363,52 @@ class XhsApiClient:
                         for k, v in params.items())
 
     async def _get(self, uri: str, params: Dict[str, Any]) -> dict:
-        # 带参数 GET:优先用 execjs 签名(xhshow 的带参 GET 签名有 bug,会被判"无登录")。
+        if uri in self._blocked_get_uris:
+            raise XhsApiError(
+                f"小红书接口 {uri} 需页面实时环境签名(HTTP 461)，建议切换混合/浏览器读取",
+                category="risk",
+                status_code=461,
+                signal="http_461",
+            )
+        # 带参数 GET:优先用常驻 Node 补环境签名；无 Node 时使用修正了 GET second_digest 的纯 Python XYS 签名器(避免 xhshow 带参 GET bug)。
         try:
             from . import creator_sign
             use_execjs = bool(params) and creator_sign.available()
         except Exception:
             use_execjs = False
         sc = self._next_sign_count()
+        query = self._query(params) if params else ""
+        spliced = f"{uri}?{query}" if query else uri
+        a1 = self._cookie_map.get("a1", "")
         if use_execjs:
             from . import creator_sign
-            # 网页主签名(xhs_main_260411.js)+ method=GET,对"路径?query"签名
-            spliced = creator_sign.splice_str(uri, params)
-            a1 = self._cookie_map.get("a1", "") or creator_sign.trans_cookies(self.cookie_str).get("a1", "")
+            if not a1:
+                a1 = creator_sign.trans_cookies(self.cookie_str).get("a1", "")
             headers = {
                 **self.base_headers,
                 **creator_sign.generate_xsc_main(
                     a1, spliced, "", "GET",
                     b1=self.b1, user_agent=self.user_agent,
                     sign_count=sc, dsl_pair=self._dsl_pair,
+                    cookie_str=self.cookie_str,
                 ),
                 "Cookie": self.cookie_str,
             }
+            url = _HOST + spliced
+        elif params and a1:
+            from ..rednote.signer import RednoteSigner
+            py_signer = RednoteSigner(user_agent=self.user_agent)
+            sign = py_signer.sign_headers(
+                "GET",
+                uri,
+                self.cookie_str,
+                params=params,
+                b1=self.b1,
+                dsl_pair=self._dsl_pair,
+                sign_count=sc,
+                user_agent=self.user_agent,
+            )
+            headers = {**self.base_headers, **sign, "Cookie": self.cookie_str}
             url = _HOST + spliced
         else:
             sign = self._signer.sign_headers_get(uri, self.cookie_str, params=params or {})
@@ -384,7 +425,12 @@ class XhsApiClient:
             headers = {**self.base_headers, "x-mns": "unload", **sign, "Cookie": self.cookie_str}
             url = _HOST + (self._signer.build_url(uri, params) if params else uri)
         r = await self._request("get", url, headers=headers)
-        return self._unwrap(r)
+        try:
+            return self._unwrap(r)
+        except XhsApiError as exc:
+            if exc.status_code in (406, 461):
+                self._blocked_get_uris.add(uri)
+            raise
 
     async def _post(self, uri: str, data: Dict[str, Any], *,
                     host: str = _HOST) -> dict:
@@ -505,37 +551,44 @@ class XhsApiClient:
 
     async def note_comments(self, note_id: str, xsec_token: str = "",
                             cursor: str = "", xsec_source: str = "") -> dict:
+        eff_source = xsec_source or ("pc_feed" if xsec_token else "")
         params = {
             "note_id": note_id, "cursor": cursor, "top_comment_id": "",
             "image_formats": "jpg,webp,avif", "xsec_token": xsec_token,
         }
-        if xsec_source:
-            params["xsec_source"] = xsec_source
+        if eff_source:
+            params["xsec_source"] = eff_source
         return await self._get("/api/sns/web/v2/comment/page", params)
 
     async def note_sub_comments(self, note_id: str, root_comment_id: str,
                                 xsec_token: str = "", cursor: str = "",
-                                page_size: int = 10) -> dict:
+                                page_size: int = 10, xsec_source: str = "") -> dict:
         """Read one reply page; pagination and pacing live in comments.py."""
         if not note_id or not root_comment_id:
             raise ValueError("读取回复需要笔记 ID 和根评论 ID")
-        return await self._get("/api/sns/web/v2/comment/sub/page", {
+        eff_source = xsec_source or ("pc_feed" if xsec_token else "")
+        params = {
             "note_id": note_id, "root_comment_id": root_comment_id,
             "num": max(1, min(30, int(page_size))), "cursor": cursor,
             "image_formats": "jpg,webp,avif", "top_comment_id": "",
             "xsec_token": xsec_token,
-        })
+        }
+        if eff_source:
+            params["xsec_source"] = eff_source
+        return await self._get("/api/sns/web/v2/comment/sub/page", params)
 
     async def collect_note_comments(self, note_id: str, xsec_token: str = "", *,
                                     xsec_source: str = "pc_feed",
                                     max_comments: int = 200, max_requests: int = 20,
                                     include_replies: bool = True,
-                                    request_interval: float = 0.5) -> dict:
+                                    request_interval: float = 1.6,
+                                    stop_cids: set[str] | None = None) -> dict:
         from .comments import collect_note_comments
         return await collect_note_comments(
             self, note_id, xsec_token, xsec_source=xsec_source,
             max_comments=max_comments, max_requests=max_requests,
-            include_replies=include_replies, request_interval=request_interval)
+            include_replies=include_replies, request_interval=request_interval,
+            stop_cids=stop_cids)
 
     async def post_comment(self, note_id: str, content: str, xsec_token: str = "",
                            target_comment_id: str = "") -> dict:

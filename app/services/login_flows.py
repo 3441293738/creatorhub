@@ -541,9 +541,9 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 environment=login_environment,
             )
 
-            if is_xhs:
+            if is_xhs or is_rednote:
                 # 无论是主站扫码还是创作者扫码，均不立刻切换裸 HTTP 协议栈调资料接口，
-                # 避免刚登录完成 100ms 内出现浏览器/HTTP 双端 TLS+UA 撕裂触发风控。
+                # 避免刚登录完成 100ms 内出现浏览器/HTTP 双端 TLS+UA 或出口 IP 撕裂触发风控。
                 profile_status = (
                     "ok" if observed_profile.get("sec_uid")
                     else "deferred")

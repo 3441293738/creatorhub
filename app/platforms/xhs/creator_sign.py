@@ -235,9 +235,77 @@ def _crc32_signed(data: str | bytes) -> int:
     return u - 0x100000000 if (u & 0x80000000) else u
 
 
-_SYNTH_B1_CACHE: dict[str, tuple[float, str]] = {}
+_SYNTH_B1_CACHE: dict[str, str] = {}
+_ACCOUNT_SIGN_SEQ: dict[str, int] = {}
+_ACCOUNT_LOADTS_MS: dict[str, tuple[float, int]] = {}
 _SYNTH_B1_LOCK = threading.Lock()
-_SYNTH_B1_TTL_SECONDS = 3600.0
+
+
+def deterministic_b1_fields(seed_material: str, a1: str = "") -> tuple[str, str, str]:
+    """Derive immutable per-account ``(x36, x43_canvas_hash, x44_init_ms)`` for ``b1``.
+
+    Real browsers persist ``localStorage.b1`` once when the profile first opens
+    the site, so hardware canvas hash ``x43`` and initial timestamp ``x44``
+    must stay rock-solid across polls and process restarts instead of drifting.
+    """
+    digest = hashlib.sha256(seed_material.encode("utf-8")).digest()
+    x36 = str(2 + (digest[0] % 11))
+    x43 = digest[4:8].hex()
+    birth_ms = 0
+    clean_a1 = str(a1 or "").strip()
+    if len(clean_a1) >= 11:
+        try:
+            cand = int(clean_a1[:11], 16)
+            if 1_577_836_800_000 <= cand <= int(time.time() * 1000) + 86_400_000:
+                birth_ms = cand
+        except ValueError:
+            birth_ms = 0
+    offset_ms = 1200 + (int.from_bytes(digest[8:12], "little") % 45_000)
+    if not birth_ms:
+        # Fallback deterministic anchor in recent plausible epoch window
+        birth_ms = 1_735_689_600_000 + (int.from_bytes(digest[12:16], "little") % 15_552_000_000)
+    return x36, x43, str(birth_ms + offset_ms)
+
+
+def next_account_sign_count(
+    platform: str,
+    a1: str,
+    initial_sc: int | None = None,
+) -> int:
+    """Monotonically advance ``x-s-common.x10`` (`sc`) per account across polls."""
+    clean_a1 = str(a1 or "").strip()
+    if not clean_a1:
+        return int(initial_sc) if isinstance(initial_sc, int) and initial_sc >= 0 else 0
+    key = f"{platform}:{clean_a1}"
+    with _SYNTH_B1_LOCK:
+        cur = _ACCOUNT_SIGN_SEQ.get(key)
+        if cur is None:
+            if isinstance(initial_sc, int) and not isinstance(initial_sc, bool) and initial_sc > 0:
+                cur = int(initial_sc)
+            else:
+                seed = hashlib.sha256(key.encode("utf-8")).digest()
+                cur = 12 + (seed[0] % 27)
+        elif isinstance(initial_sc, int) and not isinstance(initial_sc, bool) and initial_sc > cur:
+            cur = int(initial_sc)
+        _ACCOUNT_SIGN_SEQ[key] = cur + 1
+        return cur
+
+
+def account_session_loadts(platform: str, a1: str) -> str:
+    """Return a coherent per-account tab ``loadts`` (refreshed only after 2h idle)."""
+    clean_a1 = str(a1 or "").strip() or "__anon__"
+    key = f"{platform}:{clean_a1}"
+    now = time.time()
+    now_ms_val = int(now * 1000)
+    with _SYNTH_B1_LOCK:
+        cached = _ACCOUNT_LOADTS_MS.get(key)
+        if cached is not None and (now - cached[0]) < 7200.0 and cached[1] <= now_ms_val:
+            _ACCOUNT_LOADTS_MS[key] = (now, cached[1])
+            return str(cached[1])
+        digest = hashlib.sha256(f"{key}:{int(now // 7200)}".encode("utf-8")).digest()
+        load_ms = now_ms_val - (18_000 + (int.from_bytes(digest[:4], "little") % 150_000))
+        _ACCOUNT_LOADTS_MS[key] = (now, load_ms)
+        return str(load_ms)
 
 
 def synthesize_xhs_b1(
@@ -247,19 +315,17 @@ def synthesize_xhs_b1(
     cookies: dict | None = None,
     locale: str = "zh-CN",
     timezone: str = "Asia/Shanghai",
+    account_seed: str = "",
 ) -> str:
-    """Synthesize a per-account XHS-coherent ``b1`` when browser localStorage lacks one.
-
-    Avoids falling back to the shared static ``fff`` fingerprint embedded in legacy JS bundles.
-    """
+    """Synthesize a deterministic, non-drifting per-account ``b1`` when browser localStorage lacks one."""
     clean_a1 = str(a1 or "").strip()
     ua = str(user_agent or "").strip()
-    cache_key = f"{clean_a1}:{locale}:{ua[:48]}"
-    now = time.time()
+    seed_key = str(account_seed or clean_a1 or "xhs-anon").strip()
+    cache_key = f"xhs:{seed_key}:{clean_a1}:{locale}:{timezone}:{ua[:64]}"
     with _SYNTH_B1_LOCK:
         cached = _SYNTH_B1_CACHE.get(cache_key)
-        if cached is not None and (now - cached[0]) < _SYNTH_B1_TTL_SECONDS and cached[1]:
-            return cached[1]
+        if cached:
+            return cached
     try:
         from xhshow.config import CryptoConfig
         from xhshow.generators.fingerprint import FingerprintGenerator
@@ -277,9 +343,13 @@ def synthesize_xhs_b1(
         if clean_a1 and "a1" not in cookie_map:
             cookie_map["a1"] = clean_a1
         fp = gen.generate(cookies=cookie_map, user_agent=eff_ua)
+        x36, x43, x44 = deterministic_b1_fields(cache_key, clean_a1)
         fp["x1"] = eff_ua
         fp["x3"] = str(locale or "zh-CN")
         fp["x12"] = str(timezone or "Asia/Shanghai")
+        fp["x36"] = x36
+        fp["x43"] = x43
+        fp["x44"] = x44
         fp["x66"] = {
             "referer": "https://www.xiaohongshu.com/",
             "location": "https://www.xiaohongshu.com/explore",
@@ -288,9 +358,9 @@ def synthesize_xhs_b1(
         b1_val = str(gen.generate_b1(fp) or "").strip()
         if b1_val:
             with _SYNTH_B1_LOCK:
-                if len(_SYNTH_B1_CACHE) > 256:
+                if len(_SYNTH_B1_CACHE) > 512:
                     _SYNTH_B1_CACHE.clear()
-                _SYNTH_B1_CACHE[cache_key] = (now, b1_val)
+                _SYNTH_B1_CACHE[cache_key] = b1_val
             return b1_val
     except Exception:
         pass
@@ -359,9 +429,16 @@ def generate_xs_xs_common(
     user_agent: str = "",
     sign_count: int | None = None,
     dsl_pair: str = "",
+    cookie_str: str = "",
 ) -> tuple:
+    env = {
+        "cookieStr": str(cookie_str or ""),
+        "userAgent": str(user_agent or ""),
+        "b1": str(b1 or ""),
+        "loadts": account_session_loadts("xhs_creator", a1),
+    }
     ret = _worker("xhs_creator_260411.js").call(
-        "get_request_headers_params", api, data, a1)
+        "get_request_headers_params", api, data, a1, "POST", env)
     return _rewrite_xs_and_common(
         ret["xs"], ret["xt"], ret["xs_common"],
         a1=a1, b1=b1, user_agent=user_agent,
@@ -379,11 +456,17 @@ def generate_xsc_main(
     user_agent: str = "",
     sign_count: int | None = None,
     dsl_pair: str = "",
+    cookie_str: str = "",
 ) -> dict:
-    """网页主签名(xhs_main_260411.js,带 method)。用于 www/edith 的带参 GET 等。
-    api 传"路径?query"(splice_str 结果),data='',method='GET'。"""
+    """网页主签名(xhs_main_260411.js,带账号独立 cookie/UA/loadts 上下文)。"""
+    env = {
+        "cookieStr": str(cookie_str or ""),
+        "userAgent": str(user_agent or ""),
+        "b1": str(b1 or ""),
+        "loadts": account_session_loadts("xhs", a1),
+    }
     ret = _worker("xhs_main_260411.js").call(
-        "get_request_headers_params", api, data, a1, method)
+        "get_request_headers_params", api, data, a1, method, env)
     xs, xt, xs_common = _rewrite_xs_and_common(
         ret["xs"], ret["xt"], ret["xs_common"],
         a1=a1, b1=b1, user_agent=user_agent,

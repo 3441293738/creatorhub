@@ -587,6 +587,13 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
     monitor_download: { label: "监控下载", tab: "monitors" },
     collection_download: { label: "采集下载", tab: "collections" },
     monitor_scan: { label: "主页作品监控", tab: "monitors" },
+    comment_watch_scan: { label: "评论监控", tab: "comments" },
+    danmaku_watch_scan: { label: "弹幕监控", tab: "danmaku" },
+    feed_scan: { label: "推荐流采集", tab: "feed-collections" },
+    growth_scan: { label: "增长监控", tab: "growth-monitor" },
+    dm_sync: { label: "私信同步", tab: "hub" },
+    account_probe: { label: "资料/风控探测", tab: "accounts" },
+    youtube_warmup: { label: "YouTube 养号", tab: "youtube-tools" },
     follow_sync: { label: "关注/粉丝", tab: "hub" },
     matrix_batch: { label: "矩阵批处理", tab: "accounts" },
     works_sync: { label: "作品同步", tab: "hub" },
@@ -783,10 +790,52 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
         if (typeof refreshMonitors === "function") refreshMonitors();
         if (typeof refreshContents === "function") refreshContents();
       }
+    } else if (task.category === "comment_watch_scan") {
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "comments") {
+        if (typeof refreshWatches === "function") refreshWatches();
+        if (typeof refreshComments === "function") refreshComments();
+      }
+    } else if (task.category === "danmaku_watch_scan") {
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "danmaku") {
+        if (typeof refreshDanmakuWatches === "function") refreshDanmakuWatches();
+        if (typeof refreshDanmaku === "function") refreshDanmaku();
+      }
+    } else if (task.category === "collection_download") {
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "collections") {
+        if (typeof COLLECTION_JOB_ID !== "undefined" && COLLECTION_JOB_ID > 0 && typeof loadCollectionContents === "function") {
+          if (typeof COLLECTION_RENDERED_SIG !== "undefined") COLLECTION_RENDERED_SIG = "";
+          loadCollectionContents(typeof COLLECTION_PAGE !== "undefined" ? COLLECTION_PAGE : 1, true);
+        }
+      }
+    } else if (task.category === "feed_scan") {
+      window.dispatchEvent(new Event("creatorhub:feed:refresh"));
+    } else if (task.category === "growth_scan") {
+      window.dispatchEvent(new Event("creatorhub:growth:refresh"));
+    } else if (task.category === "dm_sync") {
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub") {
+        if (typeof refreshDmConvs === "function") refreshDmConvs();
+        if (typeof refreshDmAutomation === "function") refreshDmAutomation();
+      }
+    } else if (task.category === "account_probe") {
+      if (typeof refreshAccounts === "function") refreshAccounts({ quiet: true });
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "risk-control" && typeof refreshRiskCenter === "function") {
+        refreshRiskCenter();
+      }
+    } else if (task.category === "comment_rule") {
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "autocomment") {
+        if (typeof refreshCommentRules === "function") refreshCommentRules();
+        if (typeof refreshCommentTasks === "function") refreshCommentTasks();
+      }
     } else if (task.category === "works_sync" && task.status === "completed") {
       if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub") {
-        if (typeof refreshMyWorks === "function") refreshMyWorks();
-        if (typeof refreshHubSummary === "function") refreshHubSummary();
+        if (task.extra?.kind === "work_comments") {
+          if (typeof WC_WORK !== "undefined" && WC_WORK && Number(WC_WORK.id) === Number(task.extra?.work_id) && typeof loadWorkComments === "function") {
+            loadWorkComments(1);
+          }
+        } else {
+          if (typeof refreshMyWorks === "function") refreshMyWorks();
+          if (typeof refreshHubSummary === "function") refreshHubSummary();
+        }
       }
     }
   }
@@ -1004,8 +1053,16 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
     if (!task) return;
     const cat = CATEGORY_META[task.category] || CATEGORY_META.task;
     const targetTab = task.source_tab || cat.tab || "queue";
-    if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !["share-download", "accounts", "queue", "media-hub", "remix-studio"].includes(targetTab)) {
+    const globalCapableTabs = ["share-download", "accounts", "queue", "media-hub", "remix-studio", "feed-collections", "growth-monitor", "risk-control"];
+    if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !globalCapableTabs.includes(targetTab)) {
       if (typeof switchPlatform === "function") switchPlatform(task.platform);
+    }
+    if (targetTab === "dm") {
+      if (task.account_id && typeof HUB_ACC !== "undefined") HUB_ACC = String(task.account_id);
+      if (typeof switchTab === "function") switchTab("hub", true);
+      if (typeof switchHub === "function") setTimeout(() => switchHub("dm"), 40);
+      toggleDrawer(false);
+      return;
     }
     if ((task.category === "remix" || task.category === "remix_gen") && task.extra?.project_id) {
       const pid = Number(task.extra.project_id);
@@ -5799,6 +5856,65 @@ async function runYouTubeInteract() {
   });
 }
 
+const _WATCHED_YT_TASKS = new Set();
+function _renderYouTubeWatchCompletion(res) {
+  const status = $("yt-watch-status");
+  const resultBox = $("yt-watch-result");
+  const st = res?.stats || {};
+  const pctText = st.view_percentage != null ? `${st.view_percentage}%` : "—";
+  const durText = st.video_duration ? `${st.video_duration}s` : "未知";
+  if (status) status.textContent = `观看完成：已看 ${st.view_time || 0} 秒（约 ${pctText}）`;
+  if (resultBox) {
+    resultBox.classList.remove("hidden");
+    resultBox.innerHTML =
+      `<div class="platform-callout" role="status"><svg aria-hidden="true"><use href="#i-check"/></svg>`
+      + `<div><b>真实观看完成 · ${esc(res?.video_id || "")}</b>`
+      + `<p>实际观看 <b>${esc(String(st.view_time || 0))} 秒</b>（完播占比 ${esc(pctText)} / 视频总长 ${esc(durText)}）`
+      + ` · 点赞：${st.liked ? "已赞" : "未执行"} · 订阅：${st.subscribed ? "已订阅" : "未执行"} · 评论：${st.commented ? "已发布" : "未执行"}</p></div></div>`;
+  }
+}
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "youtube_warmup") return;
+  const kind = task.extra?.kind;
+  if (["queued", "running"].includes(task.status)) {
+    if (kind === "yt_watch" && $("yt-watch-status")) {
+      $("yt-watch-status").textContent = task.phase_label || "正在后台隔离浏览器中真实播放视频…";
+    } else if (kind === "yt_warmup" && $("yt-warmup-status")) {
+      $("yt-warmup-status").textContent = task.phase_label || "正在后台执行关键词养号浏览…";
+    }
+    return;
+  }
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+  const wasWatched = _WATCHED_YT_TASKS.has(task.task_key);
+  if (wasWatched) _WATCHED_YT_TASKS.delete(task.task_key);
+  const res = task.extra?.result;
+  if (kind === "yt_watch") {
+    if (task.status === "completed") {
+      _renderYouTubeWatchCompletion(res);
+      if (wasWatched) toast("YouTube 视频观看完成", "ok", 6000);
+    } else if (task.status === "failed") {
+      if ($("yt-watch-status")) $("yt-watch-status").textContent = "观看失败：" + (task.error || "执行失败");
+      if (wasWatched) toast("YouTube 视频观看失败：" + (task.error || "执行失败"), "err", 7000);
+    }
+    refreshTaskQueueBadge({ quiet: true });
+  } else if (kind === "yt_warmup") {
+    if (task.status === "completed") {
+      const sum = res?.summary || {};
+      YT_WARMUP_ITEMS = Array.isArray(sum.videos) ? sum.videos : [];
+      renderYouTubeWarmupResults();
+      const likedN = sum.liked_count != null ? sum.liked_count : YT_WARMUP_ITEMS.filter(v => v.liked).length;
+      const watchedN = sum.watched_count != null ? sum.watched_count : YT_WARMUP_ITEMS.length;
+      if ($("yt-warmup-status")) $("yt-warmup-status").textContent = `养号完成：观看 ${watchedN} 条视频，随机点赞 ${likedN} 条`;
+      if (wasWatched) toast(`YouTube 养号完成（观看 ${watchedN} 条 / 点赞 ${likedN} 条）`, "ok", 6000);
+    } else if (task.status === "failed") {
+      if ($("yt-warmup-status")) $("yt-warmup-status").textContent = "养号失败：" + (task.error || "执行失败");
+      if (wasWatched) toast("YouTube 养号失败：" + (task.error || "执行失败"), "err", 7000);
+    }
+    refreshTaskQueueBadge({ quiet: true });
+  }
+});
+
 async function runYouTubeWatch() {
   const accountId = Number($("yt-watch-account")?.value || 0);
   const videoUrl = $("yt-watch-url")?.value.trim() || "";
@@ -5819,40 +5935,44 @@ async function runYouTubeWatch() {
 
   const status = $("yt-watch-status");
   const resultBox = $("yt-watch-result");
-  if (status) status.textContent = "正在隔离浏览器中真实播放视频，请勿提前关闭窗口…";
+  if (status) status.textContent = "正在启动后台真实观看任务…";
   if (resultBox) { resultBox.classList.add("hidden"); resultBox.innerHTML = ""; }
 
-  await withBusy(evtBtn(), "观看中", async () => {
-    try {
-      const res = await api("/api/youtube/watch", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_id: accountId, video_url: videoUrl,
-          duration_seconds: durationSeconds, use_percentage: usePercentage,
-          percentage, percentage_limit: percentageLimit,
-          like_video: likeVideo, subscribe_channel: subscribeChannel,
-          comment_text: commentText, skip_ads: skipAds, channel_name: channelName,
-        }),
-      });
-      const st = res.stats || {};
-      const pctText = st.view_percentage != null ? `${st.view_percentage}%` : "—";
-      const durText = st.video_duration ? `${st.video_duration}s` : "未知";
-      if (status) status.textContent = `观看完成：已看 ${st.view_time || 0} 秒（约 ${pctText}）`;
-      if (resultBox) {
-        resultBox.classList.remove("hidden");
-        resultBox.innerHTML =
-          `<div class="platform-callout" role="status"><svg aria-hidden="true"><use href="#i-check"/></svg>`
-          + `<div><b>真实观看完成 · ${esc(res.video_id || "")}</b>`
-          + `<p>实际观看 <b>${esc(String(st.view_time || 0))} 秒</b>（完播占比 ${esc(pctText)} / 视频总长 ${esc(durText)}）`
-          + ` · 点赞：${st.liked ? "已赞" : "未执行"} · 订阅：${st.subscribed ? "已订阅" : "未执行"} · 评论：${st.commented ? "已发布" : "未执行"}</p></div></div>`;
-      }
-      toast("YouTube 视频观看完成", "ok", 6000);
-      refreshTaskQueueBadge();
-    } catch (e) {
-      if (status) status.textContent = "观看失败：" + e.message;
-      toast("YouTube 视频观看失败：" + e.message, "err", 7000);
+  const restore = btnLoading(evtBtn(), "启动中");
+  try {
+    const res = await api("/api/youtube/watch?async_mode=true", {
+      method: "POST",
+      quiet: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        account_id: accountId, video_url: videoUrl,
+        duration_seconds: durationSeconds, use_percentage: usePercentage,
+        percentage, percentage_limit: percentageLimit,
+        like_video: likeVideo, subscribe_channel: subscribeChannel,
+        comment_text: commentText, skip_ads: skipAds, channel_name: channelName,
+      }),
+    });
+    if (res && res.async && res.queued) {
+      if (res.task_key) _WATCHED_YT_TASKS.add(res.task_key);
+      if (status) status.textContent = "已在后台隔离浏览器中开始真实播放视频，可切往其他页面，在顶栏「活动中心」查看实时进度…";
+      toast(
+        res.already_running
+          ? "该账号正在后台执行 YouTube 真实观看，可在顶栏「活动中心」查看进度"
+          : "已启动后台 YouTube 真实观看，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4500,
+      );
+      return;
     }
-  });
+    _renderYouTubeWatchCompletion(res);
+    toast("YouTube 视频观看完成", "ok", 6000);
+    refreshTaskQueueBadge({ quiet: true });
+  } catch (e) {
+    if (status) status.textContent = "观看失败：" + e.message;
+    toast("YouTube 视频观看失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
 }
 
 function renderYouTubeWarmupResults() {
@@ -5883,29 +6003,44 @@ async function runYouTubeWarmup() {
   if (!valid) return;
 
   const status = $("yt-warmup-status");
-  if (status) status.textContent = `正在搜索「${keyword}」并模拟浏览观看（共 ${maxVideos} 条）…`;
+  if (status) status.textContent = `正在启动后台养号浏览任务（搜索「${keyword}」，共 ${maxVideos} 条）…`;
 
-  await withBusy(evtBtn(), "养号中", async () => {
-    try {
-      const res = await api("/api/youtube/warmup", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_id: accountId, keyword,
-          max_videos: maxVideos, watch_seconds: watchSeconds, like_probability: likeProbability,
-        }),
-      });
-      const sum = res.summary || {};
-      YT_WARMUP_ITEMS = Array.isArray(sum.videos) ? sum.videos : [];
-      renderYouTubeWarmupResults();
-      const likedN = sum.liked_count != null ? sum.liked_count : YT_WARMUP_ITEMS.filter(v => v.liked).length;
-      if (status) status.textContent = `养号完成：观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条视频，随机点赞 ${likedN} 条`;
-      toast(`YouTube 养号完成（观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条 / 点赞 ${likedN} 条）`, "ok", 6000);
-      refreshTaskQueueBadge();
-    } catch (e) {
-      if (status) status.textContent = "养号失败：" + e.message;
-      toast("YouTube 养号失败：" + e.message, "err", 7000);
+  const restore = btnLoading(evtBtn(), "启动中");
+  try {
+    const res = await api("/api/youtube/warmup?async_mode=true", {
+      method: "POST",
+      quiet: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        account_id: accountId, keyword,
+        max_videos: maxVideos, watch_seconds: watchSeconds, like_probability: likeProbability,
+      }),
+    });
+    if (res && res.async && res.queued) {
+      if (res.task_key) _WATCHED_YT_TASKS.add(res.task_key);
+      if (status) status.textContent = `已在后台搜索「${keyword}」并模拟浏览观看（共 ${maxVideos} 条），可切往其他页面，在顶栏「活动中心」查看进度…`;
+      toast(
+        res.already_running
+          ? "该账号正在后台执行 YouTube 养号浏览，可在顶栏「活动中心」查看进度"
+          : "已启动后台 YouTube 养号浏览，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4500,
+      );
+      return;
     }
-  });
+    const sum = res.summary || {};
+    YT_WARMUP_ITEMS = Array.isArray(sum.videos) ? sum.videos : [];
+    renderYouTubeWarmupResults();
+    const likedN = sum.liked_count != null ? sum.liked_count : YT_WARMUP_ITEMS.filter(v => v.liked).length;
+    if (status) status.textContent = `养号完成：观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条视频，随机点赞 ${likedN} 条`;
+    toast(`YouTube 养号完成（观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条 / 点赞 ${likedN} 条）`, "ok", 6000);
+    refreshTaskQueueBadge({ quiet: true });
+  } catch (e) {
+    if (status) status.textContent = "养号失败：" + e.message;
+    toast("YouTube 养号失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
 }
 
 function renderYouTubeSearchResults() {
@@ -6412,6 +6547,9 @@ function renderRiskAccounts(resetPage = false) {
     const actualAccountId = account.platform_account_id
       ? `${account.platform_account_id_label || "账号 ID"} ${account.platform_account_id}`
       : "尚未获取平台账号 ID";
+    const liveProbe = window.CreatorHubProgress?.getTask?.("risk_probe:" + account.account_id);
+    const probeRunning = _WATCHED_RISK_PROBES.has("risk_probe:" + account.account_id)
+      || Boolean(liveProbe && ["queued", "running"].includes(liveProbe.status));
     return `<tr>
       <td><div class="risk-account"><b>${esc(account.nickname || "未命名账号")}</b><small title="${esc(actualAccountId)}">${esc(riskPlatformLabel(account.platform))} · ${esc(actualAccountId)}</small></div></td>
       <td><div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><span class="risk-status ${esc(account.status_tone)}">${esc(account.status_label)}</span><span class="pill bare num">L${Number(account.risk_level) || 0}</span></div></td>
@@ -6420,7 +6558,7 @@ function renderRiskAccounts(resetPage = false) {
       <td><b class="num">${account.blocked_tasks || 0} / ${queue.total || 0}</b><div class="mut" style="font-size:11px" title="${esc(account.latest_block_reason || "")}">受阻 / 待执行${account.task_next_allowed_at ? ` · ${esc(riskRemaining(account.task_next_allowed_at))}` : ""}</div></td>
       <td><div class="risk-account"><span>${account.proxy ? `<code>${esc(account.proxy)}</code>` : '<span style="color:var(--warn)">⚠️ 本机直连</span>'}</span><small>${esc(account.proxy_status || "unknown")} · ${esc(account.network_key || "—")}</small>${account.proxy_warning ? `<small style="color:var(--warn)" title="${esc(account.proxy_warning)}">⚠️ ${esc(account.proxy_warning)}</small>` : ""}</div></td>
       <td class="acttd">
-        <button class="ghost sm" onclick="probeRiskAccount(${account.account_id})" ${wait.waiting ? "disabled" : ""} title="${esc(wait.title)}">${wait.manual ? "待验证" : wait.waiting ? "等待探测" : "探测"}</button>
+        <button class="ghost sm" onclick="probeRiskAccount(${account.account_id})" ${(wait.waiting || probeRunning) ? "disabled" : ""} title="${esc(probeRunning ? "正在后台执行轻量风控探测…" : wait.title)}">${probeRunning ? '<span class="spin"></span>后台探测中' : (wait.manual ? "待验证" : wait.waiting ? "等待探测" : "探测")}</button>
         <button class="ghost sm" onclick="showRiskEvents(${account.account_id})">记录</button>
         <button class="ghost sm" onclick="openAccountBrowser(${account.account_id})">浏览器</button>
         ${account.status !== "normal" ? `<button class="ghost sm danger" onclick="clearRiskAccount(${account.account_id})">解除</button>` : ""}
@@ -6919,17 +7057,59 @@ async function saveRiskConfig() {
   finally { INFLIGHT--; restore(); _barSync(); }
 }
 
+const _WATCHED_RISK_PROBES = new Set();
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "account_probe" || task.extra?.kind !== "risk_probe") return;
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "risk-control" && RISK_ACCOUNTS.length) {
+    renderRiskAccounts();
+  }
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+  if (_WATCHED_RISK_PROBES.has(task.task_key)) {
+    _WATCHED_RISK_PROBES.delete(task.task_key);
+    const payload = task.extra?.result;
+    const resInner = payload?.result || {};
+    if (task.status === "failed") {
+      toast("探测失败：" + (task.error || "未知错误"), "err", 7000);
+    } else if (task.status === "skipped" || resInner.skipped) {
+      toast("当前尚未放行探测：" + (resInner.reason || task.error || "仍处于冷却期"), "info", 7000);
+    } else {
+      const woken = Number(payload?.woken_tasks || 0);
+      toast(`轻量探测成功，恢复进度已更新${woken ? `，已唤醒 ${woken} 条任务` : ""}`, "ok");
+    }
+  }
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "risk-control") {
+    refreshRiskCenter();
+  }
+});
+
 async function probeRiskAccount(accountId) {
   const button = evtBtn();
-  await withBusy(button, "探测中", async () => {
-    try {
-      const response = await api(`/api/risk-control/accounts/${accountId}/probe`, { method: "POST" });
-      const result = response.result || {};
-      if (result.skipped) toast("当前尚未放行探测：" + (result.reason || "仍处于冷却期"), "info", 7000);
-      else toast(`轻量探测成功，恢复进度已更新${response.woken_tasks ? `，已唤醒 ${response.woken_tasks} 条任务` : ""}`, "ok");
-    } catch (e) { toast("探测失败：" + e.message, "err", 7000); }
+  const restore = btnLoading(button, "提交中");
+  try {
+    const response = await api(`/api/risk-control/accounts/${accountId}/probe?async_mode=true`, { method: "POST", quiet: true });
+    if (response && response.async && response.queued) {
+      if (response.task_key) _WATCHED_RISK_PROBES.add(response.task_key);
+      renderRiskAccounts();
+      toast(
+        response.already_running
+          ? "该账号正在后台执行风控探测，可在顶栏「活动中心」查看进度"
+          : "已开始后台风控恢复探测，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4200,
+      );
+      return;
+    }
+    const result = response.result || {};
+    if (result.skipped) toast("当前尚未放行探测：" + (result.reason || "仍处于冷却期"), "info", 7000);
+    else toast(`轻量探测成功，恢复进度已更新${response.woken_tasks ? `，已唤醒 ${response.woken_tasks} 条任务` : ""}`, "ok");
     await refreshRiskCenter();
-  });
+  } catch (e) {
+    toast("探测失败：" + e.message, "err", 7000);
+    await refreshRiskCenter();
+  } finally {
+    restore();
+  }
 }
 
 async function clearRiskAccount(accountId) {
@@ -7323,9 +7503,42 @@ async function deleteRednoteWork(workId) {
   } catch (e) { toast("删除失败:" + e.message, "err"); }
 }
 const _WATCHED_WORKS_SYNCS = new Set();
+const _WATCHED_WORK_COMMENT_SYNCS = new Set();
+function _syncWorkCommentsModalBtn() {
+  const modal = $("wcmodal");
+  if (!modal || modal.style.display === "none" || !WC_WORK) return;
+  const btn = modal.querySelector('button[onclick*="syncWorkComments"]');
+  if (!btn) return;
+  const key = "work_comments_sync:" + WC_WORK.id;
+  const live = window.CreatorHubProgress?.getTask?.(key);
+  const running = _WATCHED_WORK_COMMENT_SYNCS.has(key) || Boolean(live && ["queued", "running"].includes(live.status));
+  btn.disabled = running;
+  btn.innerHTML = running ? `<span class="spin"></span>后台抓取中` : `${ic("i-refresh")}抓取最新评论`;
+}
 window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task || task.category !== "works_sync") return;
+  if (task.extra?.kind === "work_comments") {
+    _syncWorkCommentsModalBtn();
+    if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+    const wasWatched = _WATCHED_WORK_COMMENT_SYNCS.has(task.task_key);
+    if (wasWatched) {
+      _WATCHED_WORK_COMMENT_SYNCS.delete(task.task_key);
+      const r = task.extra?.result;
+      if (task.status === "failed") {
+        toast("抓取失败:" + (task.error || task.phase_label || "未知错误"), "err", 7000);
+      } else if (task.status === "skipped" || (r && r.skipped)) {
+        toast(`抓取暂缓:${r?.reason || task.error || "操作间隔尚未结束"}`, "info", 5000);
+      } else if (r) {
+        toast(`抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+      }
+    }
+    _syncWorkCommentsModalBtn();
+    if (WC_WORK && Number(WC_WORK.id) === Number(task.extra?.work_id) && task.status === "completed") {
+      loadWorkComments(1);
+    }
+    return;
+  }
   if (!_WATCHED_WORKS_SYNCS.has(task.task_key)) return;
   if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
   _WATCHED_WORKS_SYNCS.delete(task.task_key);
@@ -7340,28 +7553,30 @@ window.addEventListener("creatorhub:progress:update", e => {
   }
   refreshMyWorks();
   refreshHubSummary();
-  if (typeof refreshAccounts === "function") refreshAccounts();
+  if (typeof refreshAccounts === "function") refreshAccounts({ quiet: true });
   window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
 });
 async function syncMyWorks() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
-  await withBusy(evtBtn(), "发起中", async () => {
-    try {
-      const r = await api("/api/accounts/" + HUB_ACC + "/works/sync?async_mode=true", { method: "POST" });
-      if (r.async && r.queued) {
-        if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
-        toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
-        return;
-      }
-      if (r.skipped) { toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
-      toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
-      refreshMyWorks();
-      refreshHubSummary();
-      if (typeof refreshAccounts === "function") refreshAccounts();
-      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+  const restore = btnLoading(evtBtn(), "提交中");
+  try {
+    const r = await api("/api/accounts/" + HUB_ACC + "/works/sync?async_mode=true", { method: "POST", quiet: true });
+    if (r.async && r.queued) {
+      if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
+      toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
+      return;
     }
-    catch (e) { toast("同步失败:" + e.message, "err"); }
-  });
+    if (r.skipped) { toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
+    toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+    refreshMyWorks();
+    refreshHubSummary();
+    if (typeof refreshAccounts === "function") refreshAccounts({ quiet: true });
+    window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+  } catch (e) {
+    toast("同步失败:" + e.message, "err");
+  } finally {
+    restore();
+  }
 }
 
 // ── 作品评论(弹窗:抖音直连分页 / 小红书客户端 / 快手拦截,落库后展示)──
@@ -7386,6 +7601,7 @@ async function openWorkComments(workId, platform, title) {
   if ($("wc-pager")) { $("wc-pager").hidden = true; $("wc-pager").innerHTML = ""; }
   $("wcmodal").style.display = "flex";
   modalOpened($("wcmodal"));
+  _syncWorkCommentsModalBtn();
   setTimeout(() => $("wcmodal").querySelector(".pv-close")?.focus(), 0);
   await loadWorkComments(1);
 }
@@ -7472,15 +7688,33 @@ function cmtRow(c, platform = "") {
 }
 async function syncWorkComments() {
   if (!WC_WORK) return;
-  await withBusy(evtBtn(), "抓取中", async () => {
-    try {
-      const r = await api("/api/account-works/" + WC_WORK.id + "/comments/sync", { method: "POST" });
-      if (r.skipped) { toast(`抓取暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
-      toast(`抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+  const workId = WC_WORK.id;
+  const btn = evtBtn();
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/account-works/" + workId + "/comments/sync?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_WORK_COMMENT_SYNCS.add(r.task_key);
+      restore();
+      _syncWorkCommentsModalBtn();
+      toast(
+        r.already_running
+          ? "该作品评论正在后台抓取中，可在顶栏「活动中心」查看进度"
+          : "已开始后台抓取该作品评论，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4200,
+      );
+      return;
     }
-    catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
-  await loadWorkComments(1);
+    if (r.skipped) { toast(`抓取暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
+    toast(`抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+    if (WC_WORK && WC_WORK.id === workId) await loadWorkComments(1);
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    restore();
+    _syncWorkCommentsModalBtn();
+  }
 }
 
 // ── 关注 / 粉丝 ──
@@ -7754,8 +7988,11 @@ function syncDmPlatformUI() {
     hint.innerHTML = `<span class="ic-text"><svg aria-hidden="true"><use href="#i-msg"/></svg><b>网页私信</b></span>：${esc(text)}`;
   }
   if (syncBtn) {
-    syncBtn.disabled = !!unsupported;
-    syncBtn.title = unsupported || "同步当前账号的私信会话";
+    const liveDm = HUB_ACC ? window.CreatorHubProgress?.getTask?.("dm_sync:" + HUB_ACC) : null;
+    const dmSyncing = Boolean(HUB_ACC && (_WATCHED_DM_SYNCS.has("dm_sync:" + HUB_ACC) || (liveDm && ["queued", "running"].includes(liveDm.status))));
+    syncBtn.disabled = !!unsupported || dmSyncing;
+    syncBtn.title = unsupported || (dmSyncing ? "正在后台同步当前账号私信…" : "同步当前账号的私信会话");
+    syncBtn.innerHTML = dmSyncing ? `<span class="spin"></span>后台同步中` : `${ic("i-refresh")}同步私信`;
   }
 }
 
@@ -7788,21 +8025,64 @@ function convRow(c) {
     ${c.unread_count ? `<span class="unread">${c.unread_count}</span>` : ""}
   </div>`;
 }
+const _WATCHED_DM_SYNCS = new Set();
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "dm_sync") return;
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub") {
+    syncDmPlatformUI();
+  }
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+  if (_WATCHED_DM_SYNCS.has(task.task_key)) {
+    _WATCHED_DM_SYNCS.delete(task.task_key);
+    const r = task.extra?.result;
+    if (task.status === "failed") {
+      toast("私信同步失败:" + (task.error || "未知错误"), "err", 7000);
+    } else if (task.status === "skipped" || r?.skipped) {
+      if (r?.cached) toast(`检查间隔保护中，已展示 ${r.fetched} 个现有会话`, "ok");
+      else toast(`检查间隔保护中：${r?.reason || task.error || "请稍后再试"}`, "info");
+    } else if (r) {
+      toast(`同步完成：${r.fetched} 个会话，新增消息 ${r.added}`, "ok");
+    }
+  }
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub" && String(HUB_ACC) === String(task.account_id)) {
+    syncDmPlatformUI();
+    refreshDmConvs();
+    refreshDmAutomation();
+  }
+});
 async function syncDm() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
   const unsupported = dmUnsupportedReason(PLATFORM);
   if (unsupported) { toast(unsupported, "info", 6000); return; }
-  await withBusy(evtBtn(), "同步中", async () => {
-    try {
-      const r = await api("/api/accounts/" + HUB_ACC + "/dm/sync", { method: "POST" });
-      if (r.skipped && r.cached) toast(`检查间隔保护中，已展示 ${r.fetched} 个现有会话`, "ok");
-      else if (r.skipped) toast(`检查间隔保护中，请稍后再试`, "ok");
-      else toast(`同步完成：${r.fetched} 个会话，新增消息 ${r.added}`, "ok");
+  const btn = evtBtn() || $("dm-sync-btn");
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/accounts/" + HUB_ACC + "/dm/sync?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_DM_SYNCS.add(r.task_key);
+      restore();
+      syncDmPlatformUI();
+      toast(
+        r.already_running
+          ? "该账号私信正在后台同步中，可在顶栏「活动中心」查看进度"
+          : "已开始后台同步私信，可在顶栏「活动中心」查看进度",
+        "info",
+        4200,
+      );
+      return;
     }
-    catch (e) { toast("同步失败:" + e.message, "err"); }
-  });
-  refreshDmConvs();
-  refreshDmAutomation();
+    if (r.skipped && r.cached) toast(`检查间隔保护中，已展示 ${r.fetched} 个现有会话`, "ok");
+    else if (r.skipped) toast(`检查间隔保护中，请稍后再试`, "ok");
+    else toast(`同步完成：${r.fetched} 个会话，新增消息 ${r.added}`, "ok");
+    refreshDmConvs();
+    refreshDmAutomation();
+  } catch (e) {
+    toast("同步失败:" + e.message, "err");
+  } finally {
+    restore();
+    syncDmPlatformUI();
+  }
 }
 async function openDmConv(convId) {
   DM_CONV = convId;
@@ -8183,32 +8463,67 @@ function applyDanmakuForm(resetFeedback = false) {
   if (probeWrap) probeWrap.hidden = mode === "creator" || isBili;
   populateDanmakuAccount();
 }
+const _WATCHED_PROFILE_REFRESHES = new Set();
+function _toastProfileRefreshResult(r) {
+  if (!r) return;
+  if (r.skipped) {
+    toast("本次未执行资料刷新:" + (r.reason || "账号当前不可探测"), "info");
+    return;
+  }
+  if (["xhs", "rednote"].includes(r.platform || PLATFORM) && r.login_scope === "creator" && !r.has_read_login) {
+    toast("创作平台登录有效，资料已更新；主站读取登录尚未配置", "info", 8000);
+    return;
+  }
+  const refreshedPlatform = r.platform || PLATFORM;
+  const idLbl = refreshedPlatform === "xhs" ? " · 小红书号 "
+    : refreshedPlatform === "kuaishou" ? " · 快手号 "
+    : refreshedPlatform === "shipinhao" ? " · 视频号 "
+    : refreshedPlatform === "tiktok" ? " · TikTok号 "
+    : refreshedPlatform === "rednote" ? " · Rednote号 " : refreshedPlatform === "bilibili" ? " · UID " : " · 抖音号 ";
+  toast("资料已更新，登录状态已恢复:" + (r.nickname || "") + (r.douyin_id ? idLbl + r.douyin_id : ""), "ok");
+}
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "account_probe" || task.extra?.kind !== "account_refresh") return;
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+  if (_WATCHED_PROFILE_REFRESHES.has(task.task_key)) {
+    _WATCHED_PROFILE_REFRESHES.delete(task.task_key);
+    const r = task.extra?.result;
+    if (task.status === "failed") {
+      toast("刷新失败:" + (task.error || "未知错误"), "err", 7000);
+    } else if (task.status === "skipped") {
+      toast("本次未执行资料刷新:" + (r?.reason || task.error || "账号当前不可探测"), "info");
+    } else {
+      _toastProfileRefreshResult(r);
+    }
+  }
+  refreshAccounts({ quiet: true });
+  window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+});
 async function refreshProfile(id) {
   const btn = evtBtn();
-  await withBusy(btn, "\u83b7\u53d6\u4e2d", async () => {
-    try {
-      const r = await api("/api/accounts/" + id + "/refresh-profile", { method: "POST" });
-      if (r.skipped) {
-        toast("\u672c\u6b21\u672a\u6267\u884c\u8d44\u6599\u5237\u65b0:" + (r.reason || "\u8d26\u53f7\u5f53\u524d\u4e0d\u53ef\u63a2\u6d4b"), "info");
-        return;
-      }
-      if (["xhs", "rednote"].includes(r.platform || PLATFORM) && r.login_scope === "creator" && !r.has_read_login) {
-        toast("创作平台登录有效，资料已更新；主站读取登录尚未配置", "info", 8000);
-        return;
-      }
-      const refreshedPlatform = r.platform || PLATFORM;
-      const idLbl = refreshedPlatform === "xhs" ? " · 小红书号 "
-        : refreshedPlatform === "kuaishou" ? " · 快手号 "
-        : refreshedPlatform === "shipinhao" ? " · 视频号 "
-        : refreshedPlatform === "tiktok" ? " · TikTok号 "
-        : refreshedPlatform === "rednote" ? " · Rednote号 " : refreshedPlatform === "bilibili" ? " · UID " : " · 抖音号 ";
-      toast("\u8d44\u6599\u5df2\u66f4\u65b0\uff0c\u767b\u5f55\u72b6\u6001\u5df2\u6062\u590d:" + (r.nickname || "") + (r.douyin_id ? idLbl + r.douyin_id : ""), "ok");
-    } catch (e) {
-      toast("\u5237\u65b0\u5931\u8d25:" + e.message, "err");
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/accounts/" + id + "/refresh-profile?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_PROFILE_REFRESHES.add(r.task_key);
+      toast(
+        r.already_running
+          ? "该账号正在后台刷新资料，可在顶栏「活动中心」查看进度"
+          : "已开始后台刷新账号资料，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4200,
+      );
+      return;
     }
-  });
-  await refreshAccounts();
-  window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    _toastProfileRefreshResult(r);
+    await refreshAccounts({ quiet: true });
+    window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+  } catch (e) {
+    toast("刷新失败:" + e.message, "err");
+  } finally {
+    restore();
+  }
 }
 async function setProxy(id) {
   const a = findAnyAccount(id);
@@ -15567,8 +15882,13 @@ function collectionResultCard(item) {
   const canPreview = Boolean(item.preview_available);
   const file = collectionFileDisplay(item);
   const fileExists = Boolean(item.local_exists);
-  const downloadClass = fileExists ? "done" : (!isTextOnly && item.download_status === "failed") ? "failed" : "skipped";
-  const downloadLabel = fileExists ? "已下载" : isTextOnly ? "纯文字帖" : item.download_status === "failed" ? "下载失败" : item.download_status === "done" ? "文件缺失" : "未下载";
+  const liveDl = window.CreatorHubProgress?.getTask?.("download:collection:" + item.id);
+  const isLiveDownloading = !fileExists && (
+    ["pending", "downloading"].includes(item.download_status)
+    || Boolean(liveDl && ["queued", "running"].includes(liveDl.status))
+  );
+  const downloadClass = fileExists ? "done" : isLiveDownloading ? "downloading" : (!isTextOnly && item.download_status === "failed") ? "failed" : "skipped";
+  const downloadLabel = fileExists ? "已下载" : isLiveDownloading ? (liveDl?.status === "queued" ? "排队下载" : "下载中") : isTextOnly ? "纯文字帖" : item.download_status === "failed" ? "下载失败" : item.download_status === "done" ? "文件缺失" : "未下载";
   const byline = [item.author_name || "未知作者", item.create_time ? fmtTime(item.create_time) : "", item.aweme_id || ""].filter(Boolean);
   const authorId = String(item.author_id || "").trim();
   const authorRow = authorId
@@ -15607,9 +15927,9 @@ function collectionResultCard(item) {
         <button type="button" class="sm collection-preview-primary" onclick="openCollectionPreview(${item.job_id},${item.id})"${canPreview ? "" : " disabled"}>${ic("i-eye")}预览</button>
         ${fileExists && !isTextOnly ? `<button type="button" class="ghost sm" onclick="openMediaLibrary('collection',${item.id})">${ic("i-library")}复用素材</button>` : ""}
         ${(fileExists || isTextOnly) ? `<button type="button" class="ghost sm" onclick="openMediaInHubForTranscript('collection',${item.id})">${ic("i-captions")}提文案</button>` : ""}
-        ${!fileExists && !isTextOnly && !["pending", "downloading"].includes(item.download_status) ? `
+        ${!fileExists && !isTextOnly && !isLiveDownloading ? `
           <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this,true)">${ic("i-library")}下载并复用</button>
-          <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this)">${ic("i-download")}${item.download_status === "failed" ? "重试下载" : "仅下载"}</button>` : ""}
+          <button type="button" class="ghost sm" onclick="downloadCollectionContent(${item.job_id},${item.id},this)">${ic("i-download")}${item.download_status === "failed" ? "重试下载" : "仅下载"}</button>` : isLiveDownloading ? `<button type="button" class="ghost sm" disabled><span class="spin"></span>后台下载中</button>` : ""}
         <button type="button" class="ghost sm" onclick="showCollectionComments(${item.id})"${item.collected_comment_count ? "" : " disabled"}>${ic("i-msg")}评论 ${item.collected_comment_count}</button>
         <a class="collection-source-link" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${ic("i-external")}原作品</a>
       </div>
@@ -15659,24 +15979,65 @@ function reuseCollectionPage() {
   const ids = COLLECTION_PAGE_ITEMS.filter(item => item.local_exists && item.download_status === "done").map(item => item.id);
   if (COLLECTION_JOB_ID && ids.length) openMediaLibrary("collection", ids, COLLECTION_JOB_ID);
 }
+const _WATCHED_COLLECTION_DOWNLOADS = new Map();
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "collection_download") return;
+  if (!["completed", "failed", "canceled"].includes(task.status)) return;
+  const watched = _WATCHED_COLLECTION_DOWNLOADS.get(task.task_key);
+  if (watched) {
+    _WATCHED_COLLECTION_DOWNLOADS.delete(task.task_key);
+    if (task.status === "completed") {
+      toast(watched.reuse ? "媒体下载完成，已打开素材库" : "媒体下载完成 ✓", "ok");
+      if (watched.reuse && CURRENT_TAB === "collections" && PLATFORM === watched.platform && COLLECTION_JOB_ID === watched.jobId) {
+        openMediaLibrary("collection", watched.contentId, watched.jobId);
+      }
+    } else if (task.status === "failed") {
+      toast("下载失败：" + (task.error || "下载未完成"), "err", 7000);
+    }
+  }
+  if (CURRENT_TAB === "collections" && COLLECTION_JOB_ID > 0) {
+    COLLECTION_RENDERED_SIG = "";
+    loadCollectionContents(COLLECTION_PAGE, true);
+  }
+});
 async function downloadCollectionContent(jobId, contentId, button, reuse = false) {
   const platform = PLATFORM;
-  const card = button.closest(".collection-result-item");
+  const card = button?.closest?.(".collection-result-item");
   if (card?.getAttribute("aria-busy") === "true") return;
   card?.setAttribute("aria-busy", "true");
-  await withBusy(button, "下载中", async () => {
-    try {
-      const r = await api(`/api/collections/${jobId}/contents/${contentId}/download`, { method: "POST" });
-      if (!r || !r.ok) throw new Error((r && r.error) || "下载未完成");
-      toast("媒体下载完成", "ok");
-      if (CURRENT_TAB !== "collections" || PLATFORM !== platform || COLLECTION_JOB_ID !== jobId) return;
-      COLLECTION_RENDERED_SIG = "";
-      if (reuse) openMediaLibrary("collection", contentId, jobId);
-      await loadCollectionContents(COLLECTION_PAGE, true);
-    } catch (e) {
-      toast("下载失败：" + e.message, "err", 7000);
-    } finally { card?.removeAttribute("aria-busy"); }
-  });
+  const restore = btnLoading(button, "提交中");
+  try {
+    const r = await api(`/api/collections/${jobId}/contents/${contentId}/download?async_mode=true`, { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) {
+        _WATCHED_COLLECTION_DOWNLOADS.set(r.task_key, { jobId, contentId, platform, reuse });
+      }
+      toast(
+        r.already_running
+          ? "该采集作品正在后台下载中，可在右上角「活动中心」查看进度"
+          : (reuse ? "已加入后台下载队列，完成后将自动打开素材库" : "已加入后台下载队列，可在右上角「活动中心」查看实时进度"),
+        "info",
+        4200,
+      );
+      if (CURRENT_TAB === "collections" && PLATFORM === platform && COLLECTION_JOB_ID === jobId) {
+        COLLECTION_RENDERED_SIG = "";
+        await loadCollectionContents(COLLECTION_PAGE, true);
+      }
+      return;
+    }
+    if (!r || !r.ok) throw new Error((r && r.error) || "下载未完成");
+    toast("媒体下载完成", "ok");
+    if (CURRENT_TAB !== "collections" || PLATFORM !== platform || COLLECTION_JOB_ID !== jobId) return;
+    COLLECTION_RENDERED_SIG = "";
+    if (reuse) openMediaLibrary("collection", contentId, jobId);
+    await loadCollectionContents(COLLECTION_PAGE, true);
+  } catch (e) {
+    toast("下载失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+    card?.removeAttribute("aria-busy");
+  }
 }
 async function batchDownloadCurrentCollectionPage(button) {
   if (!COLLECTION_JOB_ID) return;
@@ -16781,6 +17142,9 @@ function monRow(t) {
     : t.enabled
     ? `<span class="pill active">监控中</span>`
     : `<span class="pill paused">已暂停</span>`;
+  const liveScan = window.CreatorHubProgress?.getTask?.("monitor_scan:" + t.id);
+  const scanRunning = _WATCHED_MONITOR_SCANS.has("monitor_scan:" + t.id)
+    || Boolean(liveScan && ["queued", "running"].includes(liveScan.status));
   return `<tr${selected ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><label class="task-selection" title="选择此主页作品监控"><input type="checkbox" data-id="${t.id}" aria-label="选择主页作品监控 ${esc(plainLabel)}" onchange="monToggleOne(${t.id}, this.checked)"${selected ? " checked" : ""}></label></td>
     <td><div class="user-cell">${t.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(t.avatar))}" alt="" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((plainLabel || "监").replace(/^#/, "").slice(0, 1))}</span>`}<div><span title="${esc(plainLabel)}">${label}</span>${t.alias ? `<div class="alias-line" title="${esc(t.alias)}">${esc(t.alias)}</div>` : ""}${accTag}</div></div></td>
@@ -16794,7 +17158,7 @@ function monRow(t) {
     <td class="mut">${t.last_scan_at ? new Date(t.last_scan_at + "Z").toLocaleString() : "—"}${t.last_error ? ` <span class="warn-ic" title="${esc(t.last_error)}">${ic("i-info")}</span>` : ""}${isLegacyKeyword || accBlocked ? "" : autoRunHint(t.next_auto_run_at)}</td>
     <td>${statusPill}</td>
     <td class="acttd">
-      ${isLegacyKeyword ? "" : `<button class="ghost sm" onclick="runNow(${t.id})">立即抓取</button>
+      ${isLegacyKeyword ? "" : `<button class="ghost sm"${scanRunning ? " disabled" : ""} onclick="runNow(${t.id})">${scanRunning ? '<span class="spin"></span>后台抓取中' : "立即抓取"}</button>
       <button class="ghost sm" onclick="editMonitor(${t.id})">编辑</button>
       <button class="ghost sm" onclick="toggleMon(${t.id})">${t.enabled ? "暂停" : "启用"}</button>`}
       <button class="ghost sm danger" onclick="delMon(${t.id})">${ic("i-trash")}删除</button>
@@ -16849,6 +17213,7 @@ async function refreshMonitors() {
   renderMonitorRows();
 }
 const _WATCHED_MONITOR_SCANS = new Set();
+const _WATCHED_CONTENT_DOWNLOADS = new Set();
 function renderInlineDownloadProgHtml(recordId, downloadStatus = "", liveTask = null) {
   const prog = window.CreatorHubProgress;
   const task = liveTask || prog?.getTask?.("download:content:" + recordId);
@@ -16964,41 +17329,54 @@ window.addEventListener("creatorhub:progress:update", e => {
         else toast(`抓取完成,检查 ${r.scanned ?? r.new} 条，筛除 ${r.filtered || 0} 条，新增 ${r.new} 条`, "ok");
       }
     }
+    if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors" && MONITORS.length) {
+      renderMonitorRows();
+    }
     return;
   }
-  if (task.category === "monitor_download" && typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors") {
+  if (task.category === "monitor_download") {
     const recId = Number(task.extra?.record_id || String(task.task_key || "").split(":")[2] || 0);
-    if (!recId) return;
-    syncInlineDownloadPill(recId, task.status);
-    document.querySelectorAll(`[data-dl-prog="${recId}"]`).forEach(slot => {
-      slot.innerHTML = renderInlineDownloadProgHtml(recId, ["queued", "running"].includes(task.status) ? "downloading" : "", task);
-    });
-    if (["completed", "failed", "canceled"].includes(task.status)) {
-      scheduleLiveContentsRefresh(450);
+    if (_WATCHED_CONTENT_DOWNLOADS.has(task.task_key) && ["completed", "failed", "canceled"].includes(task.status)) {
+      _WATCHED_CONTENT_DOWNLOADS.delete(task.task_key);
+      if (task.status === "completed") toast("作品下载完成 ✓", "ok");
+      else if (task.status === "failed") toast("下载失败:" + (task.error || "下载未完成"), "err", 7000);
+    }
+    if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "monitors" && recId) {
+      syncInlineDownloadPill(recId, task.status);
+      document.querySelectorAll(`[data-dl-prog="${recId}"]`).forEach(slot => {
+        slot.innerHTML = renderInlineDownloadProgHtml(recId, ["queued", "running"].includes(task.status) ? "downloading" : "", task);
+      });
+      if (["completed", "failed", "canceled"].includes(task.status)) {
+        scheduleLiveContentsRefresh(450);
+      }
     }
   }
 });
 async function runNow(id) {
   const btn = evtBtn();
-  await withBusy(btn, "发起中", async () => {
-    try {
-      const r = await api("/api/monitors/" + id + "/run-now?async_mode=true", { method: "POST" });
-      if (r.async && r.queued) {
-        if (r.task_key) _WATCHED_MONITOR_SCANS.add(r.task_key);
-        toast(r.already_running ? "该监控正在后台抓取中，可在右上角「活动中心」查看进度" : "已开始后台抓取，可在右上角「活动中心」查看实时进度", "info", 4500);
-        return;
-      }
-      if (r.skipped) toast(r.reason || "本轮已跳过，请查看监控状态", "info", 6000);
-      else if (r.partial) toast(`部分完成：已获取 ${r.captured ?? r.new} 条作品，${r.failed || 0} 条详情失败。${r.error || ""}`, "info", 10000);
-      else if (r.error) toast("抓取未成功:" + r.error, "err", 10000);
-      else if (r.refreshed) toast(`抓取完成，新增 ${r.new} 条记录；已刷新 ${r.refreshed} 条失败记录的访问参数，可在作品记录中手动重试。`, "info", 10000);
-      else if ((r.scanned ?? 0) === 0 && (r.new ?? 0) === 0 && !r.filtered && (r.backfill_count === 0 || monitorById(id)?.initial_backfill_count === 0)) {
-        toast("未抓取到作品：当前「首次历史回填」为“不回填历史(0 条)”，仅监控新建之后的新发布；可在「编辑」中改为“最近 5 条”后重抓。", "info", 8000);
-      }
-      else toast(`抓取完成,检查 ${r.scanned ?? r.new} 条，筛除 ${r.filtered || 0} 条，新增 ${r.new} 条`, "ok");
-      refreshMonitors(); refreshContents();
-    } catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/monitors/" + id + "/run-now?async_mode=true", { method: "POST", quiet: true });
+    if (r.async && r.queued) {
+      if (r.task_key) _WATCHED_MONITOR_SCANS.add(r.task_key);
+      renderMonitorRows();
+      toast(r.already_running ? "该监控正在后台抓取中，可在右上角「活动中心」查看进度" : "已开始后台抓取，可在右上角「活动中心」查看实时进度", "info", 4500);
+      return;
+    }
+    if (r.skipped) toast(r.reason || "本轮已跳过，请查看监控状态", "info", 6000);
+    else if (r.partial) toast(`部分完成：已获取 ${r.captured ?? r.new} 条作品，${r.failed || 0} 条详情失败。${r.error || ""}`, "info", 10000);
+    else if (r.error) toast("抓取未成功:" + r.error, "err", 10000);
+    else if (r.refreshed) toast(`抓取完成，新增 ${r.new} 条记录；已刷新 ${r.refreshed} 条失败记录的访问参数，可在作品记录中手动重试。`, "info", 10000);
+    else if ((r.scanned ?? 0) === 0 && (r.new ?? 0) === 0 && !r.filtered && (r.backfill_count === 0 || monitorById(id)?.initial_backfill_count === 0)) {
+      toast("未抓取到作品：当前「首次历史回填」为“不回填历史(0 条)”，仅监控新建之后的新发布；可在「编辑」中改为“最近 5 条”后重抓。", "info", 8000);
+    }
+    else toast(`抓取完成,检查 ${r.scanned ?? r.new} 条，筛除 ${r.filtered || 0} 条，新增 ${r.new} 条`, "ok");
+    refreshMonitors(); refreshContents();
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    restore();
+  }
 }
 async function toggleMon(id) { try { await api("/api/monitors/" + id + "/toggle", { method: "POST" }); refreshMonitors(); } catch (e) { toast("操作失败:" + e.message, "err"); } }
 async function delMon(id) { if (await uiConfirm({ title: "删除监控", message: "删除该监控?", okText: "删除", danger: true })) { try { await api("/api/monitors/" + id, { method: "DELETE" }); selMon.delete(id); toast("监控已删除", "ok"); refreshMonitors(); } catch (e) { toast("删除失败:" + e.message, "err"); } } }
@@ -17384,14 +17762,32 @@ async function refreshContents(resetPage = false) {
 }
 async function retryDl(id) {
   const btn = evtBtn();
-  await withBusy(btn, "重试中", async () => {
-    try {
-      const result = await api("/api/contents/" + id + "/retry-download", { method: "POST" });
-      if (!result.ok) throw new Error(result.error || "下载未完成");
-      toast("重试成功，作品已下载", "ok");
-    } catch (e) { toast("重试失败:" + e.message, "err", 7000); }
-  });
-  await refreshContents();
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const result = await api("/api/contents/" + id + "/retry-download?async_mode=true", { method: "POST", quiet: true });
+    if (result?.async && result?.queued) {
+      if (result.task_key) _WATCHED_CONTENT_DOWNLOADS.add(result.task_key);
+      syncInlineDownloadPill(id, "queued");
+      document.querySelectorAll(`[data-dl-prog="${id}"]`).forEach(slot => {
+        slot.innerHTML = renderInlineDownloadProgHtml(id, "downloading");
+      });
+      toast(
+        result.already_running
+          ? "该作品正在后台下载队列中，可在右上角「活动中心」查看进度"
+          : "已加入后台下载队列，可在右上角「活动中心」查看实时进度",
+        "info",
+        4000,
+      );
+      return;
+    }
+    if (!result.ok) throw new Error(result.error || "下载未完成");
+    toast("重试成功，作品已下载", "ok");
+    await refreshContents();
+  } catch (e) {
+    toast("重试失败:" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
 }
 async function delContent(id) {
   if (!await uiConfirm({ title: "删除作品", message: "删除这条作品记录及其已下载的本地文件?", okText: "删除", danger: true })) return;
@@ -18349,6 +18745,82 @@ function populateDanmakuFacets() {
   populateWatchRecordSource("danmaku");
 }
 const selDanmakuWatch = new Set();
+const _WATCHED_COMMENT_SCANS = new Set();
+const _WATCHED_DANMAKU_SCANS = new Set();
+function _renderWatchScanBtnHtml(kind, id) {
+  const taskKey = (kind === "danmaku" ? "danmaku_watch_scan:" : "comment_watch_scan:") + id;
+  const live = window.CreatorHubProgress?.getTask?.(taskKey);
+  const running = Boolean(live && ["queued", "running"].includes(live.status));
+  const dataAttr = kind === "danmaku" ? `data-danmaku-scan-btn="${id}"` : `data-watch-scan-btn="${id}"`;
+  const fnName = kind === "danmaku" ? `scanDanmakuWatch(${id})` : `scanWatch(${id})`;
+  if (running) {
+    const tip = esc(live.phase_label || "正在后台抓取中，可在右上角「活动中心」查看进度");
+    return `<button class="ghost sm busy" ${dataAttr} disabled aria-busy="true" title="${tip}"><span class="spin"></span><span>后台抓取中</span></button>`;
+  }
+  return `<button class="ghost sm" ${dataAttr} onclick="${fnName}">立即抓取</button>`;
+}
+function _syncWatchScanBtnDom(kind, id, task) {
+  const attr = kind === "danmaku" ? `data-danmaku-scan-btn="${id}"` : `data-watch-scan-btn="${id}"`;
+  const running = Boolean(task && ["queued", "running"].includes(task.status));
+  document.querySelectorAll(`button[${attr}]`).forEach(btn => {
+    if (running) {
+      btn.disabled = true;
+      btn.classList.add("busy");
+      btn.setAttribute("aria-busy", "true");
+      btn.title = task.phase_label || "正在后台抓取中，可在右上角「活动中心」查看进度";
+      btn.innerHTML = `<span class="spin"></span><span>后台抓取中</span>`;
+    } else {
+      btn.disabled = false;
+      btn.classList.remove("busy");
+      btn.removeAttribute("aria-busy");
+      btn.removeAttribute("title");
+      btn.textContent = "立即抓取";
+    }
+  });
+}
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task) return;
+  if (task.category === "comment_watch_scan") {
+    const wid = Number(task.extra?.watch_id || String(task.task_key || "").split(":")[1] || 0);
+    if (wid) _syncWatchScanBtnDom("comment", wid, task);
+    if (_WATCHED_COMMENT_SCANS.has(task.task_key) && ["completed", "failed", "canceled", "skipped"].includes(task.status)) {
+      _WATCHED_COMMENT_SCANS.delete(task.task_key);
+      const r = task.extra?.result;
+      if (task.status === "failed") {
+        toast("评论抓取未成功：" + (task.error || task.phase_label || "未知错误"), "err", 8000);
+      } else if (task.status === "skipped") {
+        toast(r?.reason || task.error || task.phase_label || "本轮抓取已跳过", "info", 6000);
+      } else {
+        const added = r?.new_comments ?? 0;
+        const suffix = (!added && r?.hint) ? `（${r.hint}）` : "";
+        toast(`评论抓取完成，新增 ${added} 条${suffix}`, "ok");
+      }
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "comments") {
+        refreshWatches();
+        refreshComments();
+      }
+    }
+  } else if (task.category === "danmaku_watch_scan") {
+    const wid = Number(task.extra?.watch_id || String(task.task_key || "").split(":")[1] || 0);
+    if (wid) _syncWatchScanBtnDom("danmaku", wid, task);
+    if (_WATCHED_DANMAKU_SCANS.has(task.task_key) && ["completed", "failed", "canceled", "skipped"].includes(task.status)) {
+      _WATCHED_DANMAKU_SCANS.delete(task.task_key);
+      const r = task.extra?.result;
+      if (task.status === "failed") {
+        toast("弹幕抓取未成功：" + (task.error || task.phase_label || "未知错误"), "err", 8000);
+      } else if (task.status === "skipped") {
+        toast(r?.reason || task.error || task.phase_label || "本轮抓取已跳过", "info", 6000);
+      } else {
+        toast("弹幕抓取完成，新增 " + (r?.new_danmaku ?? 0) + " 条", "ok");
+      }
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "danmaku") {
+        refreshDanmakuWatches();
+        refreshDanmaku();
+      }
+    }
+  }
+});
 const DANMAKU_WATCH_CBS = '#danmaku-watch-table input[type="checkbox"][data-id]';
 function danmakuWatchToggleOne(id, on) {
   on ? selDanmakuWatch.add(id) : selDanmakuWatch.delete(id);
@@ -18471,7 +18943,7 @@ function danmakuWatchRow(w) {
     '<td class="mut">' + (w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—") + error + (blocked ? "" : autoRunHint(w.next_auto_run_at)) + "</td>" +
     "<td>" + statusPill + "</td>" +
     '<td class="acttd">' +
-      '<button class="ghost sm" onclick="scanDanmakuWatch(' + w.id + ')">立即抓取</button>' +
+      _renderWatchScanBtnHtml("danmaku", w.id) +
       '<button class="ghost sm" onclick="editDanmakuWatch(' + w.id + ')">编辑</button>' +
       '<button class="ghost sm" onclick="toggleDanmakuWatch(' + w.id + ", " + (!w.enabled) + ')">' +
         (w.enabled ? "暂停" : "启用") + "</button>" +
@@ -18662,14 +19134,38 @@ async function editDanmakuWatch(id) {
 }
 async function scanDanmakuWatch(id) {
   const btn = evtBtn();
-  toast("抓取中…正在加载视频弹幕", "info", 7000);
-  await withBusy(btn, "抓取中", async () => {
-    try {
-      const result = await api("/api/danmaku-watches/" + id + "/scan-now", { method: "POST" });
-      toast("弹幕抓取完成,新增 " + (result.new_danmaku ?? 0) + " 条", "ok");
-    } catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
-  refreshDanmakuWatches(); refreshDanmaku();
+  if (btn?.disabled) return;
+  const restore = btnLoading(btn, "发起中");
+  let queuedBg = false;
+  try {
+    const result = await api("/api/danmaku-watches/" + id + "/scan-now?async_mode=true", {
+      method: "POST",
+      quiet: true,
+    });
+    if (result && result.async && result.queued) {
+      queuedBg = true;
+      if (result.task_key) _WATCHED_DANMAKU_SCANS.add(result.task_key);
+      _syncWatchScanBtnDom("danmaku", id, {
+        status: "running",
+        phase_label: "正在后台加载视频弹幕…",
+      });
+      toast(
+        result.already_running
+          ? "该弹幕监控已在后台抓取中，可在右上角「活动中心」查看进度"
+          : "已转入后台抓取弹幕，可在右上角「活动中心」查看实时进度",
+        "info",
+        4200,
+      );
+      return;
+    }
+    toast("弹幕抓取完成，新增 " + (result.new_danmaku ?? 0) + " 条", "ok");
+    refreshDanmakuWatches();
+    refreshDanmaku();
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    if (!queuedBg) restore();
+  }
 }
 async function toggleDanmakuWatch(id, on) {
   try {
@@ -18959,7 +19455,7 @@ function watchRow(w) {
     <td class="mut">${w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—"}${w.last_error ? ` <span class="warn-ic" title="${esc(w.last_error)}">${ic("i-info")}</span>` : ""}${blocked ? "" : autoRunHint(w.next_auto_run_at)}</td>
     <td>${statusPill}</td>
     <td class="acttd">
-      <button class="ghost sm" onclick="scanWatch(${w.id})">立即抓取</button>
+      ${_renderWatchScanBtnHtml("comment", w.id)}
       <button class="ghost sm" onclick="editWatchMeta(${w.id})">编辑</button>
       <button class="ghost sm" onclick="toggleWatch(${w.id}, ${!w.enabled})">${w.enabled ? "暂停" : "启用"}</button>
       <button class="ghost sm danger" onclick="delWatch(${w.id})">${ic("i-trash")}删除</button>
@@ -19095,12 +19591,41 @@ async function editWatchMeta(id) {
 }
 async function scanWatch(id) {
   const btn = evtBtn();
-  toast("抓取中…正在拉取评论区", "info", 7000);
-  await withBusy(btn, "抓取中", async () => {
-    try { const r = await api("/api/comment-watches/" + id + "/scan-now", { method: "POST" }); toast(`评论抓取完成,新增 ${r.new_comments ?? 0} 条`, "ok"); }
-    catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
-  refreshWatches(); refreshComments();
+  if (btn?.disabled) return;
+  const restore = btnLoading(btn, "发起中");
+  let queuedBg = false;
+  try {
+    const r = await api("/api/comment-watches/" + id + "/scan-now?async_mode=true", {
+      method: "POST",
+      quiet: true,
+    });
+    if (r && r.async && r.queued) {
+      queuedBg = true;
+      if (r.task_key) _WATCHED_COMMENT_SCANS.add(r.task_key);
+      _syncWatchScanBtnDom("comment", id, {
+        status: "running",
+        phase_label: r.is_adspower
+          ? "正在通过 AdsPower 浏览器后台拉取评论区…"
+          : "正在后台拉取评论区…",
+      });
+      const msg = r.already_running
+        ? "该评论监控已在后台抓取中，可在右上角「活动中心」查看实时进度"
+        : r.is_adspower
+          ? "已转入后台通过 AdsPower 浏览器抓取，不影响页面操作（右上角「活动中心」可看进度）"
+          : "已转入后台抓取评论，可在右上角「活动中心」查看实时进度";
+      toast(msg, "info", 4500);
+      return;
+    }
+    const added = r.new_comments ?? 0;
+    const suffix = (!added && r.hint) ? `（${r.hint}）` : "";
+    toast(`评论抓取完成，新增 ${added} 条${suffix}`, "ok");
+    refreshWatches();
+    refreshComments();
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    if (!queuedBg) restore();
+  }
 }
 async function toggleWatch(id, on) { try { await api("/api/comment-watches/" + id, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: on }) }); refreshWatches(); } catch (e) { toast("操作失败:" + e.message, "err"); } }
 async function delWatch(id) {
@@ -21986,10 +22511,14 @@ async function previewRule(id) {
   const rule = AC_RULES.find(x => x.id === id);
   toast("正在试跑预览（不会写入队列或发送评论），可能需十余秒…", "info", 8000);
   let res = null;
-  await withBusy(btn, "预览中", async () => {
-    try { res = await api(`/api/comment-rules/${id}/preview?limit=8`, { method: "POST" }); }
-    catch (e) { toast("预览失败：" + e.message, "err", 7000); }
-  });
+  const restore = btnLoading(btn, "预览中");
+  try {
+    res = await api(`/api/comment-rules/${id}/preview?limit=8`, { method: "POST", quiet: true });
+  } catch (e) {
+    toast("预览失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
   if (!res) return;
   if (!res.ok) { toast("预览未通过：" + (res.error || "未知原因"), "err", 8000); return; }
 
@@ -22045,10 +22574,54 @@ async function previewRule(id) {
   if (!action || !items.length) return;
   await runRule(id, action === "draft");
 }
+const _WATCHED_AC_RUNS = new Set();
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "comment_rule") return;
+  if (task.extra?.kind === "task_send" && typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "autocomment") {
+    renderCommentTaskRows();
+  }
+  if (!["completed", "failed", "canceled", "skipped", "waiting_user"].includes(task.status)) return;
+  if (_WATCHED_AC_RUNS.has(task.task_key)) {
+    _WATCHED_AC_RUNS.delete(task.task_key);
+    const r = task.extra?.result;
+    if (task.extra?.kind === "rule_run") {
+      if (task.status === "failed" || (r && !r.ok)) {
+        toast("未生成:" + (task.error || r?.error || ""), "err", 7000);
+      } else if (r && r.created > 0) {
+        toast(`已生成 ${r.created} 条${r.manual_only ? "人工发布草稿" : r.review ? "待审草稿" : "待发任务"}（发现 ${r.candidates} 个目标）`, "ok", 6000);
+      } else if (r) {
+        toast(`发现 ${r.candidates || 0} 个目标，生成 0 条` + (r.note ? `：${r.note}` : ""), "info", 9000);
+      }
+    } else if (task.extra?.kind === "task_send") {
+      if (task.status === "completed") {
+        toast("评论已发送 ✓", "ok", 6000);
+      } else if (task.status === "waiting_user") {
+        toast("评论已提交，结果待人工核对：" + (task.error || ""), "info", 7000);
+      } else if (task.status === "failed") {
+        toast("未成功:" + (task.error || r?.error || "发送失败"), "err", 7000);
+      }
+    }
+  }
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "autocomment") {
+    refreshCommentRules();
+    refreshCommentTasks();
+  }
+});
 async function runRule(id, asDraft = false) {
-  toast(asDraft ? "正在生成草稿待审…" : "正在正式执行规则…", "info", 8000);
   try {
-    const r = await api(`/api/comment-rules/${id}/run-now${asDraft ? "?as_draft=true" : ""}`, { method: "POST" });
+    const r = await api(`/api/comment-rules/${id}/run-now?async_mode=true${asDraft ? "&as_draft=true" : ""}`, { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_AC_RUNS.add(r.task_key);
+      toast(
+        r.already_running
+          ? "该评论规则正在后台执行中，可在顶栏「活动中心」查看进度"
+          : (asDraft ? "已开始后台扫描并生成评论草稿，可在顶栏「活动中心」查看进度" : "已开始后台执行评论规则，可在顶栏「活动中心」查看进度"),
+        "info",
+        4500,
+      );
+      return;
+    }
     if (!r.ok) toast("未生成:" + (r.error || ""), "err", 7000);
     else if (r.created > 0) toast(`已生成 ${r.created} 条${r.manual_only ? "人工发布草稿" : r.review ? "待审草稿" : "待发任务"}（发现 ${r.candidates} 个目标）`, "ok", 6000);
     else toast(`发现 ${r.candidates} 个目标，生成 0 条` + (r.note ? `：${r.note}` : ""), "info", 9000);
@@ -22176,6 +22749,9 @@ function renderCommentTaskRows() {
     const accName = (ACCOUNTS.find(a => a.id === t.account_id) || {}).nickname || (t.account_id ? `账号 #${t.account_id}` : "");
     const [srcLabel, srcCls] = AC_SRC_META[t.content_source] || (t.content_source ? [t.content_source, ""] : ["", ""]);
     const hasContent = Boolean((t.content || "").trim());
+    const liveSend = window.CreatorHubProgress?.getTask?.("comment_task_send:" + t.id);
+    const sendRunning = _WATCHED_AC_RUNS.has("comment_task_send:" + t.id)
+      || Boolean(liveSend && ["queued", "running"].includes(liveSend.status));
     return `<tr data-ac-id="${t.id}"${checked ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><input type="checkbox" ${selectable ? "" : "disabled"} ${checked ? "checked" : ""} onchange="onAcTaskSelect(${t.id}, this.checked)" aria-label="选择任务 #${t.id}"></td>
     <td class="wrap"><div class="ac-task-pair">
@@ -22195,7 +22771,7 @@ function renderCommentTaskRows() {
       ${isDraft && hasContent ? `<button class="sm" onclick="approveTask(${t.id})">通过</button>` : ""}
       ${editable ? `<button class="ghost sm" onclick="regenerateTask(${t.id})">AI 重写</button>` : ""}
       ${editable ? `<button class="ghost sm" onclick="editTaskContent(${t.id})">编辑</button>` : ""}
-      ${canSend && hasContent ? `<button class="ghost sm" onclick="runTask(${t.id})">立即发</button>` : ""}
+      ${canSend && hasContent ? `<button class="ghost sm"${sendRunning ? " disabled" : ""} onclick="runTask(${t.id})">${sendRunning ? '<span class="spin"></span>后台发送中' : "立即发"}</button>` : ""}
       ${editable ? `<button class="ghost sm" onclick="cancelTask(${t.id})">${isDraft ? "弃用" : "取消"}</button>` : ""}
       ${t.status === "uncertain" ? `<button class="ghost sm" onclick="resolveTaskResult('comments',${t.id})">核对结果</button>` : t.status !== "doing" ? `<button class="ghost sm danger" onclick="delTask(${t.id})">${ic("i-trash")}删除</button>` : ""}
     </td></tr>`;
@@ -22259,12 +22835,29 @@ async function editTaskContent(id) {
 }
 async function runTask(id) {
   const btn = evtBtn();
-  toast("发送中…正在开浏览器发评论(有头窗口会弹出)", "info", 8000);
-  await withBusy(btn, "发送中", async () => {
-    try { const r = await api("/api/comment-tasks/" + id + "/run-now", { method: "POST" }); toast(r.ok ? "已发送 ✓" : "未成功:" + (r.error || ""), r.ok ? "ok" : "err", 7000); }
-    catch (e) { toast("发送失败:" + e.message, "err"); }
-  });
-  refreshCommentTasks();
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/comment-tasks/" + id + "/run-now?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_AC_RUNS.add(r.task_key);
+      renderCommentTaskRows();
+      toast(
+        r.already_running
+          ? "该评论正在后台发送中，可在顶栏「活动中心」查看进度"
+          : "已开始后台发送评论（如需有头浏览器会自动弹出），可在顶栏「活动中心」查看进度",
+        "info",
+        4800,
+      );
+      return;
+    }
+    toast(r.ok ? "已发送 ✓" : "未成功:" + (r.error || ""), r.ok ? "ok" : "err", 7000);
+    refreshCommentTasks();
+  } catch (e) {
+    toast("发送失败:" + e.message, "err");
+    refreshCommentTasks();
+  } finally {
+    restore();
+  }
 }
 async function cancelTask(id) {
   try { await api("/api/comment-tasks/" + id + "/cancel", { method: "POST" }); AC_SELECTED_TASKS.delete(id); toast("已取消", "ok"); refreshCommentTasks(); }
@@ -22653,11 +23246,30 @@ async function recoverQueueItem(button, changeAccount = false) {
       await editPublish(item.id, { task, accounts });
     } else if (action === "download") {
       const path = item.queue_type === "collection_downloads"
-        ? `/api/collections/${item.parent_id}/contents/${item.id}/download`
-        : `/api/contents/${item.id}/retry-download`;
-      const result = await withBusy(button, "下载中", () => api(path, { method: "POST" }));
-      if (!result?.ok) throw new Error(result?.error || "下载未完成");
-      toast("下载完成，可在素材库复用", "ok");
+        ? `/api/collections/${item.parent_id}/contents/${item.id}/download?async_mode=true`
+        : `/api/contents/${item.id}/retry-download?async_mode=true`;
+      const restore = btnLoading(button, "提交中");
+      let result;
+      try {
+        result = await api(path, { method: "POST", quiet: true });
+      } finally {
+        restore();
+      }
+      if (result?.async && result?.queued) {
+        if (result.task_key && item.queue_type !== "collection_downloads" && typeof _WATCHED_CONTENT_DOWNLOADS !== "undefined") {
+          _WATCHED_CONTENT_DOWNLOADS.add(result.task_key);
+        }
+        toast(
+          result.already_running
+            ? "该任务已在后台下载队列中，可在顶栏「活动中心」查看进度"
+            : "已加入后台下载队列，可在顶栏「活动中心」查看实时进度",
+          "info",
+          4200,
+        );
+      } else {
+        if (!result?.ok) throw new Error(result?.error || "下载未完成");
+        toast("下载完成，可在素材库复用", "ok");
+      }
     }
   } catch (e) { toast(e.message, "err", 6000); }
   finally {

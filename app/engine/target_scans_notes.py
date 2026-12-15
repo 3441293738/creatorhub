@@ -74,9 +74,9 @@ class NoteTargetScanMixin:
         if detail_budget > 4 and not configured_max_items:
             detail_budget = random.randint(4, min(8, detail_budget))
 
-        # 小红书签名直连需要登录态里的 a1 / web_session 等 Cookie
+        rmode = self._xhs_effective_read_mode(identity)
         cookie_str = cookie_str_from_state(state)
-        if not state or not has_a1(cookie_str):
+        if not state or (rmode == "api" and not has_a1(cookie_str)):
             msg = "小红书监控需要绑定一个已登录的小红书账号(登录态缺少 a1,请重新扫码登录)"
             with get_session() as s:
                 t = s.get(MonitorTarget, target_id)
@@ -87,7 +87,7 @@ class NoteTargetScanMixin:
             return {"ok": False, "new": 0, "error": msg}
 
         client = None
-        browser_reads = self._xhs_browser_reads_enabled(identity)
+        browser_reads = rmode == "browser" or not has_a1(cookie_str)
         if not browser_reads:
             client = XhsApiClient(
                 cookie_str,
@@ -95,6 +95,12 @@ class NoteTargetScanMixin:
                 timeout=self.cfg.engine.request_timeout_seconds,
                 proxy=proxy,
                 storage_state=state,
+                account_seed=(
+                    (getattr(identity, "fp_seed", "") or getattr(identity, "profile_dir", ""))
+                    if identity is not None else ""
+                ),
+                locale=(getattr(identity, "locale", "zh-CN") if identity is not None else "zh-CN"),
+                timezone=(getattr(identity, "timezone_id", "Asia/Shanghai") if identity is not None else "Asia/Shanghai"),
             )
         error = ""
         author = None
@@ -106,6 +112,7 @@ class NoteTargetScanMixin:
                     xsec_token=xsec_token, xsec_source="pc_feed",
                     max_scrolls=strategy["max_scrolls"],
                     block_media=self.cfg.engine.block_media_resources,
+                    ssr_fallback=True,
                     keep_context=True)
                 if browser_error:
                     error = browser_error
@@ -172,8 +179,33 @@ class NoteTargetScanMixin:
                             RiskCategory.NETWORK}:
                         raise
                     author = None
+                if rmode == "hybrid" and not briefs_raw and identity is not None:
+                    browser_reads = True
+                    briefs_raw, b_author, browser_error = await fetch_xhs_notes(
+                        self.browser, identity, user_id, known,
+                        xsec_token=xsec_token, xsec_source="pc_feed",
+                        max_scrolls=strategy["max_scrolls"],
+                        block_media=self.cfg.engine.block_media_resources,
+                        ssr_fallback=True,
+                        keep_context=True)
+                    if b_author:
+                        author = b_author
+                    if browser_error and not briefs_raw:
+                        error = browser_error
         except XhsApiError as e:
-            error = e
+            if rmode == "hybrid" and e.category != "auth" and identity is not None:
+                browser_reads = True
+                briefs_raw, author, browser_error = await fetch_xhs_notes(
+                    self.browser, identity, user_id, known,
+                    xsec_token=xsec_token, xsec_source="pc_feed",
+                    max_scrolls=strategy["max_scrolls"],
+                    block_media=self.cfg.engine.block_media_resources,
+                    ssr_fallback=True,
+                    keep_context=True)
+                if browser_error:
+                    error = browser_error
+            else:
+                error = e
         except Exception as e:
             category, _signal = classify_platform_error(e)
             error = (e if category in {
@@ -448,7 +480,7 @@ class NoteTargetScanMixin:
         if detail_budget > 4 and not configured_max_items:
             detail_budget = random.randint(4, min(8, detail_budget))
 
-        rmode = self._rednote_read_mode()
+        rmode = self._rednote_effective_read_mode(identity)
         cookie_str = rednote_cookie_str_from_state(state)
         if not state:
             msg = "海外小红书监控需要绑定一个已登录的海外小红书账号"

@@ -30,6 +30,7 @@ SEARCH_API = "/api/sns/web/v2/search/notes"
 SEARCH_API_LEGACY = "/api/sns/web/v1/search/notes"
 FEED_API = "/api/sns/web/v1/feed"
 COMMENT_API = "/api/sns/web/v2/comment/page"
+SUB_COMMENT_API = "/api/sns/web/v2/comment/sub/page"
 # 小红书网页端「当前登录用户」接口(旧的 v1/user/selfinfo 已不再用)
 USER_ME_API = "/api/sns/web/v2/user/me"
 FAVORITE_BOARDS_API = "/api/sns/web/v1/board/user"
@@ -396,6 +397,8 @@ async def _xhs_page_failure(page) -> str:
         return "captcha:小红书要求安全验证"
     if "passport" in current_url or "/login" in current_url:
         return "logged_out:小红书登录态已失效"
+    if "/404" in current_url:
+        return "not_found:当前笔记无法直接访问（若仅填写纯笔记 ID，请改用带 xsec_token 的完整小红书笔记分享链接）"
     try:
         login_visible = await page.get_by_text(
             "登录", exact=True).first.is_visible(timeout=1200)
@@ -421,6 +424,11 @@ async def _xhs_page_failure(page) -> str:
             "一分钟后再试", "安全验证", "安全限制", "扫码验证身份",
             "账号异常", "网络连接异常", "人机验证", "滑块验证")):
         return f"captcha:小红书平台频控/安全验证：{normalized[:120]}"
+    if len(normalized) <= 320 and any(
+        marker in normalized
+        for marker in ("当前笔记暂时无法浏览", "你访问的页面不见了", "笔记不存在", "该笔记因违规无法查看")
+    ):
+        return "not_found:当前笔记无法访问或已不可见（若仅填纯笔记 ID，请粘贴带 xsec_token 的完整笔记分享链接）"
     return ""
 
 
@@ -428,7 +436,7 @@ async def fetch_xhs_notes(mgr: BrowserManager, identity: Identity, user_id: str,
                           known_ids: Set[str], xsec_token: str = "", xsec_source: str = "",
                           max_scrolls: int = 8, settle_ms: int = 1800,
                           block_media: bool = True, open_url: str = "",
-                          ssr_fallback: bool = False,
+                          ssr_fallback: bool = True,
                           keep_context: bool = False,
                           ) -> Tuple[List[dict], Optional[dict], str]:
     """打开创作者主页并下滑,拦截 user_posted 收集笔记精简卡片。
@@ -480,6 +488,19 @@ async def fetch_xhs_notes(mgr: BrowserManager, identity: Identity, user_id: str,
                 wait_until="domcontentloaded", timeout=30000)
             await responses.wait(
                 max(1500, min(5000, settle_ms)), on_response)
+            if ssr_fallback:
+                try:
+                    ssr_first = json.loads(
+                        await page.evaluate(_SSR_NOTES_JS) or "[]")
+                    for it in ssr_first:
+                        it = _decamel(it)
+                        nid = str(
+                            it.get("note_id") or it.get("id")
+                            or (it.get("note_card") or {}).get("note_id") or "")
+                        if nid and nid not in collected:
+                            collected[nid] = it
+                except Exception:
+                    pass
             if not collected:
                 page_failure = await _xhs_page_failure(page)
             if not page_failure:
@@ -849,35 +870,164 @@ async def fetch_xhs_note_detail(mgr: BrowserManager, identity: Identity, note_id
     return (result or None), error
 
 
+async def _focus_xhs_comment_pane(page) -> bool:
+    """将鼠标平滑移入笔记详情右侧可滚动评论容器，确保滚轮事件命中局部滚动区而非左侧媒体区。"""
+    for sel in (
+        "#noteContainer .note-scroller",
+        ".note-scroller",
+        "#noteContainer .interaction-container",
+        ".interaction-container",
+        ".comments-container",
+        '[class*="note-scroller"]',
+        '[class*="comments-container"]',
+        "#noteContainer",
+    ):
+        try:
+            loc = page.locator(sel).first
+            if await loc.is_visible(timeout=400):
+                box = await loc.bounding_box()
+                if isinstance(box, dict) and float(box.get("width") or 0) > 32 and float(box.get("height") or 0) > 32:
+                    tx, ty = DEFAULT_HUMAN_ENGINE.sample_box_point(box)
+                    await DEFAULT_HUMAN_ENGINE.move_mouse(page, tx, ty)
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+async def _nudge_xhs_note_scroller(page) -> bool:
+    """定位右侧真正具备溢出高度的滚动容器并执行阻尼滚轮推进。"""
+    try:
+        box = await page.evaluate(
+            """() => {
+              const sels = [
+                '#noteContainer .note-scroller',
+                '.note-scroller',
+                '#noteContainer .interaction-container',
+                '.interaction-container',
+                '.comments-container',
+                '[class*="note-scroller"]',
+                '[class*="comments-container"]'
+              ];
+              for (const sel of sels) {
+                const el = document.querySelector(sel);
+                if (el && el.scrollHeight > el.clientHeight + 8) {
+                  const r = el.getBoundingClientRect();
+                  if (r.width > 40 && r.height > 40) {
+                    return { x: r.x, y: r.y, width: r.width, height: r.height };
+                  }
+                }
+              }
+              return null;
+            }"""
+        )
+        if not isinstance(box, dict) or not box.get("width"):
+            return False
+        tx, ty = DEFAULT_HUMAN_ENGINE.sample_box_point(box)
+        await DEFAULT_HUMAN_ENGINE.move_mouse(page, tx, ty)
+        await human_scroll(page, distance=560, settle=False)
+        return True
+    except Exception:
+        return False
+
+
 async def fetch_xhs_comments(mgr: BrowserManager, identity: Identity, note_id: str,
                              known_cids: Set[str], xsec_token: str = "",
                              xsec_source: str = "pc_feed", max_scrolls: int = 6,
-                             settle_ms: int = 1600, block_media: bool = True
+                             settle_ms: int = 1600, block_media: bool = True,
+                             keep_context: bool = False,
+                             include_replies: bool = True,
+                             meta_out: Optional[dict] = None,
                              ) -> Tuple[List[dict], str]:
-    """打开笔记页,下滑评论区,拦截 comment/page 收集评论。返回 (新评论原始列表, error)。"""
+    """打开笔记页，拟人聚焦右侧评论区滚动并拦截 comment/page 与 comment/sub/page。返回 (新评论原始列表, error)。"""
+    _ = block_media
     collected: Dict[str, dict] = {}
+    page_batches: List[List[str]] = []
+    saw_comment_response = False
+    has_more_comments = True
+    note_card_meta: dict = {}
     error = ""
     page_failure = ""
 
     async def on_response(resp):
-        if COMMENT_API in resp.url:
+        nonlocal saw_comment_response, has_more_comments
+        url = str(resp.url or "")
+        if "xiaohongshu.com" not in url:
+            return
+        if FEED_API in url:
             try:
-                data = (await resp.json()).get("data") or {}
+                fdata = (await resp.json()).get("data") or {}
+                for it in (fdata.get("items") or []):
+                    card = it.get("note_card") or {}
+                    if str(card.get("note_id") or it.get("id") or "") == note_id or not note_card_meta:
+                        note_card_meta.update(card)
+                        if it.get("xsec_token") and not note_card_meta.get("xsec_token"):
+                            note_card_meta["xsec_token"] = it["xsec_token"]
             except Exception:
-                return
+                pass
+            return
+        is_root = COMMENT_API in url
+        is_sub = SUB_COMMENT_API in url
+        if not is_root and not is_sub:
+            return
+        try:
+            payload = await resp.json()
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        if is_root:
+            if resp.status == 200 and (payload.get("success") is True or payload.get("code") == 0):
+                saw_comment_response = True
+                if "has_more" in data:
+                    has_more_comments = bool(data.get("has_more"))
+            batch_ids: List[str] = []
             for c in (data.get("comments") or []):
-                cid = str(c.get("id") or "")
+                cid = str(c.get("id") or c.get("comment_id") or "")
                 if cid:
+                    batch_ids.append(cid)
+                    prev = collected.get(cid)
+                    if prev and prev.get("sub_comments") and not c.get("sub_comments"):
+                        c = {**c, "sub_comments": prev["sub_comments"]}
                     collected[cid] = c
+            if batch_ids:
+                page_batches.append(batch_ids)
+        elif is_sub:
+            parsed_q = urllib.parse.parse_qs( urllib.parse.urlsplit(url).query )
+            root_id = (parsed_q.get("root_comment_id") or [""])[0]
+            sub_rows = data.get("comments") or []
+            if root_id and root_id in collected and isinstance(sub_rows, list):
+                existing = list(collected[root_id].get("sub_comments") or [])
+                seen_sub = {str(s.get("id") or s.get("comment_id") or "") for s in existing if isinstance(s, dict)}
+                for sub in sub_rows:
+                    sid = str(sub.get("id") or sub.get("comment_id") or "")
+                    if sid and sid not in seen_sub:
+                        existing.append(sub)
+                        seen_sub.add(sid)
+                collected[root_id] = {**collected[root_id], "sub_comments": existing}
+            else:
+                for sub in sub_rows:
+                    sid = str(sub.get("id") or sub.get("comment_id") or "")
+                    if sid:
+                        collected[sid] = sub
 
     try:
-        async with _visible_page_scope(mgr, identity, False) as page:
+        async with _visible_page_scope(mgr, identity, keep_context) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
-                page, lambda r: COMMENT_API in r.url and r.status == 200)
+                page, lambda r: (COMMENT_API in r.url or SUB_COMMENT_API in r.url) and r.status == 200)
             await page.goto(
                 _note_url(note_id, xsec_token, xsec_source),
                 wait_until="domcontentloaded", timeout=30000)
+            try:
+                ssr_card = _decamel(json.loads(
+                    await page.evaluate(_SSR_NOTE_DETAIL_JS, note_id) or "{}"))
+                if ssr_card:
+                    for k, v in ssr_card.items():
+                        note_card_meta.setdefault(k, v)
+            except Exception:
+                pass
             # 首屏评论也可能只存在 SSR 状态中，不再单独发 comment/page。
             try:
                 ssr_comments = _decamel(json.loads(
@@ -889,20 +1039,118 @@ async def fetch_xhs_comments(mgr: BrowserManager, identity: Identity, note_id: s
                         collected[cid] = comment
             except Exception:
                 pass
-            if not collected:
+
+            ssr_comment_total: Optional[int] = None
+            if note_card_meta:
+                s_interact = note_card_meta.get("interact_info") or note_card_meta.get("interactInfo") or {}
+                if isinstance(s_interact, dict) and ("comment_count" in s_interact or "commentCount" in s_interact):
+                    s_raw_cnt = str(s_interact.get("comment_count") if s_interact.get("comment_count") is not None else s_interact.get("commentCount") or "").strip()
+                    if s_raw_cnt in {"0", "评论"}:
+                        ssr_comment_total = 0
+                    elif s_raw_cnt.isdigit():
+                        ssr_comment_total = int(s_raw_cnt)
+
+            if not note_card_meta and not collected and not saw_comment_response:
                 page_failure = await _xhs_page_failure(page)
-            if not collected and not page_failure:
-                await responses.wait(
-                    max(1500, min(4000, settle_ms)), on_response)
-                if not collected:
-                    page_failure = await _xhs_page_failure(page)
+
+            ssr_satisfied = (
+                ssr_comment_total is not None
+                and (ssr_comment_total == 0 or (ssr_comment_total > 0 and len(collected) >= ssr_comment_total))
+            )
+
+            initial_wait_ms = max(3500, min(8000, int(settle_ms or 1600) * 3))
+            if not page_failure and not ssr_satisfied and not collected and not saw_comment_response:
+                await responses.wait(initial_wait_ms, on_response)
+
             if not page_failure:
-                await _scroll_collection(
-                    mgr, page, collected, max_scrolls, known_cids)
-            if not collected:
-                page_failure = await _xhs_page_failure(page)
+                await _focus_xhs_comment_pane(page)
+                if note_card_meta:
+                    caption_len = sum(
+                        len(str(note_card_meta.get(k) or ""))
+                        for k in ("title", "display_title", "desc")
+                    )
+                    await _xhs_reading_pause(
+                        mgr,
+                        content_length=(80 if ssr_satisfied else min(900, max(100, caption_len))),
+                    )
+
+                if not ssr_satisfied and not collected and not saw_comment_response:
+                    if await _nudge_xhs_note_scroller(page):
+                        await responses.wait(2600, on_response)
+
+                if not ssr_satisfied and not collected and not saw_comment_response:
+                    page_failure = await _xhs_page_failure(page)
+
+            if not page_failure and not ssr_satisfied:
+                stagnant = 0
+                for step_idx in range(max(0, int(max_scrolls))):
+                    if saw_comment_response and not has_more_comments:
+                        break
+                    before = len(collected)
+                    batches_before = len(page_batches)
+                    await _focus_xhs_comment_pane(page)
+                    await mgr.xhs_interaction.scroll_step(page)
+                    if len(collected) == before:
+                        await _nudge_xhs_note_scroller(page)
+                    await responses.wait(1800, on_response)
+                    fresh_batches = page_batches[batches_before:]
+                    # 跳过首屏置顶/高赞老热评后，若后续新翻出的一整页评论全部已知，则自然停止翻页
+                    if (
+                        known_cids
+                        and step_idx >= 1
+                        and fresh_batches
+                        and all(batch and all(cid in known_cids for cid in batch) for batch in fresh_batches)
+                    ):
+                        break
+                    if len(collected) == before:
+                        stagnant += 1
+                        if stagnant >= 2:
+                            break
+                    else:
+                        stagnant = 0
+
+                if include_replies and collected:
+                    for _ in range(min(3, max(1, int(max_scrolls or 2) // 2))):
+                        try:
+                            more_btns = page.locator('.show-more, [class*="show-more"]')
+                            cnt = await more_btns.count()
+                            if cnt <= 0:
+                                break
+                            clicked_any = False
+                            for idx in range(min(cnt, 4)):
+                                btn = more_btns.nth(idx)
+                                if await btn.is_visible(timeout=300):
+                                    await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=page, timeout=2000)
+                                    clicked_any = True
+                                    await mgr.xhs_interaction.pause(0.42, 0.85)
+                            if not clicked_any:
+                                break
+                            await responses.wait(1600, on_response)
+                        except Exception:
+                            break
+
+            if not collected and not saw_comment_response:
+                page_failure = page_failure or await _xhs_page_failure(page)
+        if isinstance(meta_out, dict) and note_card_meta:
+            meta_out["note_card"] = note_card_meta
+        expected_total = 0
+        if note_card_meta:
+            interact = note_card_meta.get("interact_info") or note_card_meta.get("interactInfo") or {}
+            if isinstance(interact, dict):
+                raw_cnt = str(interact.get("comment_count") or interact.get("commentCount") or "0").strip()
+                if raw_cnt.isdigit():
+                    expected_total = int(raw_cnt)
+                elif raw_cnt and raw_cnt != "0":
+                    expected_total = 1
         if not collected and not error:
-            error = page_failure or "未拦截到评论（笔记可能暂无评论，或 xsec_token 已过期）"
+            if page_failure:
+                error = page_failure
+            elif not saw_comment_response and (not note_card_meta or expected_total > 0):
+                error = (
+                    "未读取到评论区响应（如仅填写纯笔记 ID，建议改填带 xsec_token 的完整小红书笔记分享链接）"
+                    if not xsec_token
+                    else "未拦截到评论接口响应（笔记可能不可见，或 xsec_token 已过期）"
+                )
     except Exception as e:
         error = f"打开笔记页失败: {e!r}"
 

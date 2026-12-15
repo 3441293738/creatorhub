@@ -9,6 +9,82 @@ function populateDanmakuFacets() {
   populateWatchRecordSource("danmaku");
 }
 const selDanmakuWatch = new Set();
+const _WATCHED_COMMENT_SCANS = new Set();
+const _WATCHED_DANMAKU_SCANS = new Set();
+function _renderWatchScanBtnHtml(kind, id) {
+  const taskKey = (kind === "danmaku" ? "danmaku_watch_scan:" : "comment_watch_scan:") + id;
+  const live = window.CreatorHubProgress?.getTask?.(taskKey);
+  const running = Boolean(live && ["queued", "running"].includes(live.status));
+  const dataAttr = kind === "danmaku" ? `data-danmaku-scan-btn="${id}"` : `data-watch-scan-btn="${id}"`;
+  const fnName = kind === "danmaku" ? `scanDanmakuWatch(${id})` : `scanWatch(${id})`;
+  if (running) {
+    const tip = esc(live.phase_label || "正在后台抓取中，可在右上角「活动中心」查看进度");
+    return `<button class="ghost sm busy" ${dataAttr} disabled aria-busy="true" title="${tip}"><span class="spin"></span><span>后台抓取中</span></button>`;
+  }
+  return `<button class="ghost sm" ${dataAttr} onclick="${fnName}">立即抓取</button>`;
+}
+function _syncWatchScanBtnDom(kind, id, task) {
+  const attr = kind === "danmaku" ? `data-danmaku-scan-btn="${id}"` : `data-watch-scan-btn="${id}"`;
+  const running = Boolean(task && ["queued", "running"].includes(task.status));
+  document.querySelectorAll(`button[${attr}]`).forEach(btn => {
+    if (running) {
+      btn.disabled = true;
+      btn.classList.add("busy");
+      btn.setAttribute("aria-busy", "true");
+      btn.title = task.phase_label || "正在后台抓取中，可在右上角「活动中心」查看进度";
+      btn.innerHTML = `<span class="spin"></span><span>后台抓取中</span>`;
+    } else {
+      btn.disabled = false;
+      btn.classList.remove("busy");
+      btn.removeAttribute("aria-busy");
+      btn.removeAttribute("title");
+      btn.textContent = "立即抓取";
+    }
+  });
+}
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task) return;
+  if (task.category === "comment_watch_scan") {
+    const wid = Number(task.extra?.watch_id || String(task.task_key || "").split(":")[1] || 0);
+    if (wid) _syncWatchScanBtnDom("comment", wid, task);
+    if (_WATCHED_COMMENT_SCANS.has(task.task_key) && ["completed", "failed", "canceled", "skipped"].includes(task.status)) {
+      _WATCHED_COMMENT_SCANS.delete(task.task_key);
+      const r = task.extra?.result;
+      if (task.status === "failed") {
+        toast("评论抓取未成功：" + (task.error || task.phase_label || "未知错误"), "err", 8000);
+      } else if (task.status === "skipped") {
+        toast(r?.reason || task.error || task.phase_label || "本轮抓取已跳过", "info", 6000);
+      } else {
+        const added = r?.new_comments ?? 0;
+        const suffix = (!added && r?.hint) ? `（${r.hint}）` : "";
+        toast(`评论抓取完成，新增 ${added} 条${suffix}`, "ok");
+      }
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "comments") {
+        refreshWatches();
+        refreshComments();
+      }
+    }
+  } else if (task.category === "danmaku_watch_scan") {
+    const wid = Number(task.extra?.watch_id || String(task.task_key || "").split(":")[1] || 0);
+    if (wid) _syncWatchScanBtnDom("danmaku", wid, task);
+    if (_WATCHED_DANMAKU_SCANS.has(task.task_key) && ["completed", "failed", "canceled", "skipped"].includes(task.status)) {
+      _WATCHED_DANMAKU_SCANS.delete(task.task_key);
+      const r = task.extra?.result;
+      if (task.status === "failed") {
+        toast("弹幕抓取未成功：" + (task.error || task.phase_label || "未知错误"), "err", 8000);
+      } else if (task.status === "skipped") {
+        toast(r?.reason || task.error || task.phase_label || "本轮抓取已跳过", "info", 6000);
+      } else {
+        toast("弹幕抓取完成，新增 " + (r?.new_danmaku ?? 0) + " 条", "ok");
+      }
+      if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "danmaku") {
+        refreshDanmakuWatches();
+        refreshDanmaku();
+      }
+    }
+  }
+});
 const DANMAKU_WATCH_CBS = '#danmaku-watch-table input[type="checkbox"][data-id]';
 function danmakuWatchToggleOne(id, on) {
   on ? selDanmakuWatch.add(id) : selDanmakuWatch.delete(id);
@@ -131,7 +207,7 @@ function danmakuWatchRow(w) {
     '<td class="mut">' + (w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—") + error + (blocked ? "" : autoRunHint(w.next_auto_run_at)) + "</td>" +
     "<td>" + statusPill + "</td>" +
     '<td class="acttd">' +
-      '<button class="ghost sm" onclick="scanDanmakuWatch(' + w.id + ')">立即抓取</button>' +
+      _renderWatchScanBtnHtml("danmaku", w.id) +
       '<button class="ghost sm" onclick="editDanmakuWatch(' + w.id + ')">编辑</button>' +
       '<button class="ghost sm" onclick="toggleDanmakuWatch(' + w.id + ", " + (!w.enabled) + ')">' +
         (w.enabled ? "暂停" : "启用") + "</button>" +
@@ -322,14 +398,38 @@ async function editDanmakuWatch(id) {
 }
 async function scanDanmakuWatch(id) {
   const btn = evtBtn();
-  toast("抓取中…正在加载视频弹幕", "info", 7000);
-  await withBusy(btn, "抓取中", async () => {
-    try {
-      const result = await api("/api/danmaku-watches/" + id + "/scan-now", { method: "POST" });
-      toast("弹幕抓取完成,新增 " + (result.new_danmaku ?? 0) + " 条", "ok");
-    } catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
-  refreshDanmakuWatches(); refreshDanmaku();
+  if (btn?.disabled) return;
+  const restore = btnLoading(btn, "发起中");
+  let queuedBg = false;
+  try {
+    const result = await api("/api/danmaku-watches/" + id + "/scan-now?async_mode=true", {
+      method: "POST",
+      quiet: true,
+    });
+    if (result && result.async && result.queued) {
+      queuedBg = true;
+      if (result.task_key) _WATCHED_DANMAKU_SCANS.add(result.task_key);
+      _syncWatchScanBtnDom("danmaku", id, {
+        status: "running",
+        phase_label: "正在后台加载视频弹幕…",
+      });
+      toast(
+        result.already_running
+          ? "该弹幕监控已在后台抓取中，可在右上角「活动中心」查看进度"
+          : "已转入后台抓取弹幕，可在右上角「活动中心」查看实时进度",
+        "info",
+        4200,
+      );
+      return;
+    }
+    toast("弹幕抓取完成，新增 " + (result.new_danmaku ?? 0) + " 条", "ok");
+    refreshDanmakuWatches();
+    refreshDanmaku();
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    if (!queuedBg) restore();
+  }
 }
 async function toggleDanmakuWatch(id, on) {
   try {
@@ -619,7 +719,7 @@ function watchRow(w) {
     <td class="mut">${w.last_scan_at ? new Date(w.last_scan_at + "Z").toLocaleString() : "—"}${w.last_error ? ` <span class="warn-ic" title="${esc(w.last_error)}">${ic("i-info")}</span>` : ""}${blocked ? "" : autoRunHint(w.next_auto_run_at)}</td>
     <td>${statusPill}</td>
     <td class="acttd">
-      <button class="ghost sm" onclick="scanWatch(${w.id})">立即抓取</button>
+      ${_renderWatchScanBtnHtml("comment", w.id)}
       <button class="ghost sm" onclick="editWatchMeta(${w.id})">编辑</button>
       <button class="ghost sm" onclick="toggleWatch(${w.id}, ${!w.enabled})">${w.enabled ? "暂停" : "启用"}</button>
       <button class="ghost sm danger" onclick="delWatch(${w.id})">${ic("i-trash")}删除</button>
@@ -755,12 +855,41 @@ async function editWatchMeta(id) {
 }
 async function scanWatch(id) {
   const btn = evtBtn();
-  toast("抓取中…正在拉取评论区", "info", 7000);
-  await withBusy(btn, "抓取中", async () => {
-    try { const r = await api("/api/comment-watches/" + id + "/scan-now", { method: "POST" }); toast(`评论抓取完成,新增 ${r.new_comments ?? 0} 条`, "ok"); }
-    catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
-  refreshWatches(); refreshComments();
+  if (btn?.disabled) return;
+  const restore = btnLoading(btn, "发起中");
+  let queuedBg = false;
+  try {
+    const r = await api("/api/comment-watches/" + id + "/scan-now?async_mode=true", {
+      method: "POST",
+      quiet: true,
+    });
+    if (r && r.async && r.queued) {
+      queuedBg = true;
+      if (r.task_key) _WATCHED_COMMENT_SCANS.add(r.task_key);
+      _syncWatchScanBtnDom("comment", id, {
+        status: "running",
+        phase_label: r.is_adspower
+          ? "正在通过 AdsPower 浏览器后台拉取评论区…"
+          : "正在后台拉取评论区…",
+      });
+      const msg = r.already_running
+        ? "该评论监控已在后台抓取中，可在右上角「活动中心」查看实时进度"
+        : r.is_adspower
+          ? "已转入后台通过 AdsPower 浏览器抓取，不影响页面操作（右上角「活动中心」可看进度）"
+          : "已转入后台抓取评论，可在右上角「活动中心」查看实时进度";
+      toast(msg, "info", 4500);
+      return;
+    }
+    const added = r.new_comments ?? 0;
+    const suffix = (!added && r.hint) ? `（${r.hint}）` : "";
+    toast(`评论抓取完成，新增 ${added} 条${suffix}`, "ok");
+    refreshWatches();
+    refreshComments();
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    if (!queuedBg) restore();
+  }
 }
 async function toggleWatch(id, on) { try { await api("/api/comment-watches/" + id, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: on }) }); refreshWatches(); } catch (e) { toast("操作失败:" + e.message, "err"); } }
 async function delWatch(id) {

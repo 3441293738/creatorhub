@@ -1,6 +1,7 @@
 """评论监控目标管理与已采集评论查询清理接口。"""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
@@ -22,6 +23,7 @@ from app.platforms.rednote import looks_like_rednote_note, resolve_rednote_note,
 from app.platforms.youtube import looks_like_youtube_video, resolve_youtube_channel_target, resolve_youtube_video_ref
 from app.platforms.twitter import looks_like_twitter_tweet, resolve_twitter_target, resolve_twitter_user_target
 from app.platforms.xhs import looks_like_note as xhs_looks_like_note, resolve_note as xhs_resolve_note, resolve_user as xhs_resolve_user
+from app.progress_hub import progress_hub
 from app.scheduling import utc_iso
 from app.services import collections as collections_service
 from app.services import contents as contents_service
@@ -669,11 +671,13 @@ async def del_watch(wid: int, with_comments: bool = False):
     with get_session() as s:
         w = s.get(CommentWatch, wid)
         if not w:
+            progress_hub.remove(f"comment_watch_scan:{wid}")
             return {"ok": True}
         if with_comments:
             for c in s.exec(select(CommentRecord).where(CommentRecord.watch_id == wid)).all():
                 s.delete(c)
         s.delete(w); s.commit()
+    progress_hub.remove(f"comment_watch_scan:{wid}")
     return {"ok": True}
 
 
@@ -686,6 +690,7 @@ async def batch_del_watches(body: WatchBatchDeleteIn):
             for wid in watch_ids:
                 w = s.get(CommentWatch, wid)
                 if not w:
+                    progress_hub.remove(f"comment_watch_scan:{wid}")
                     continue
                 if body.with_comments:
                     for c in s.exec(select(CommentRecord).where(CommentRecord.watch_id == wid)).all():
@@ -693,11 +698,13 @@ async def batch_del_watches(body: WatchBatchDeleteIn):
                 s.delete(w)
                 deleted += 1
             s.commit()
+        for wid in watch_ids:
+            progress_hub.remove(f"comment_watch_scan:{wid}")
     return {"ok": True, "deleted": deleted}
 
 
 @router.post("/api/comment-watches/{wid}/scan-now")
-async def scan_watch_now(wid: int):
+async def scan_watch_now(wid: int, async_mode: bool = False):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
@@ -705,13 +712,141 @@ async def scan_watch_now(wid: int):
         if not w:
             raise HTTPException(404, "评论监控不存在")
         _ensure_watch_account_active(s, w, action="立即抓取")
-    result = await app_runtime.engine.scan_comment_watch(wid)
-    if isinstance(result, dict):
-        if result.get("skipped") and not result.get("new_comments"):
-            raise HTTPException(400, str(result.get("reason") or result.get("error") or "本轮抓取已跳过"))
-        if not result.get("ok") and not result.get("new_comments"):
-            raise HTTPException(400, str(result.get("error") or "评论抓取失败"))
-    return result
+        label = (
+            w.alias
+            or w.title
+            or w.aweme_id
+            or (w.sec_uid[:12] if w.sec_uid else "")
+            or f"评论监控 #{wid}"
+        )
+        platform = str(w.platform or "")
+        account_id = w.account_id
+        acc = s.get(DouyinAccount, account_id) if account_id else None
+        is_adspower = str(getattr(acc, "browser_backend", "") or "").strip().lower() == "adspower"
+
+    if not async_mode:
+        result = await app_runtime.engine.scan_comment_watch(wid)
+        if isinstance(result, dict):
+            if result.get("skipped") and not result.get("new_comments"):
+                raise HTTPException(400, str(result.get("reason") or result.get("error") or "本轮抓取已跳过"))
+            if not result.get("ok") and not result.get("new_comments"):
+                raise HTTPException(400, str(result.get("error") or "评论抓取失败"))
+        return result
+
+    task_key = f"comment_watch_scan:{wid}"
+    if f"cw:{wid}" in getattr(app_runtime.engine, "_inflight", set()):
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+
+    init_phase_label = (
+        "正在拉起/复用 AdsPower 指纹浏览器拉取评论区…"
+        if is_adspower
+        else "正在后台拉取评论区…"
+    )
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="comment_watch_scan",
+        title=f"抓取评论 · {label}"[:120],
+        platform=platform,
+        account_id=account_id,
+        source_tab="comments",
+        status="running",
+        phase="scanning",
+        phase_label=init_phase_label,
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"watch_id": wid, "is_adspower": is_adspower},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.scan_comment_watch(wid)
+            if not isinstance(res, dict):
+                res = {"ok": True, "new_comments": 0}
+            err = str(res.get("error") or "")
+            added = int(res.get("new_comments") or 0)
+            hint = str(res.get("hint") or "").strip()
+            if res.get("skipped") and not added:
+                skip_note = res.get("skipped") if isinstance(res.get("skipped"), str) else ""
+                phase_label = str(res.get("reason") or err or skip_note or "本轮抓取已跳过")
+                st = "skipped"
+            elif (not res.get("ok") or err) and not added:
+                phase_label = "评论抓取未成功"
+                st = "failed"
+            else:
+                suffix = f"（{hint}）" if (not added and hint) else ""
+                phase_label = f"完成 · 新增 {added} 条评论{suffix}"
+                st = "completed"
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="comment_watch_scan",
+                title=f"抓取评论 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="comments",
+                status=st,
+                phase=st,
+                phase_label=phase_label,
+                error=err[:400],
+                determinate=(st == "completed"),
+                percent=100.0 if st == "completed" else None,
+                cancelable=False,
+                extra={"watch_id": wid, "is_adspower": is_adspower, "result": res},
+            )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="comment_watch_scan",
+                title=f"抓取评论 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="comments",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="comment_watch_scan",
+                title=f"抓取评论 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="comments",
+                status="failed",
+                phase="failed",
+                phase_label="评论抓取失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"watch_id": wid, "is_adspower": is_adspower},
+            )
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {
+        "ok": True,
+        "queued": True,
+        "async": True,
+        "is_adspower": is_adspower,
+        "task_key": task_key,
+    }
 
 
 @router.get("/api/comments")

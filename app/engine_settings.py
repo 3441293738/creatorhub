@@ -34,7 +34,7 @@ class EngineSettingsPatch(BaseModel):
     browser_session_idle_seconds: int | None = Field(None, ge=0, le=86400)
     browser_force_headed: bool | None = None
 
-    xhs_read_mode: Literal["browser", "api"] | None = None
+    xhs_read_mode: Literal["hybrid", "browser", "api"] | None = None
     xhs_publish_role_force_browser: bool | None = None
     rednote_read_mode: Literal["browser", "hybrid", "api"] | None = None
     douyin_read_mode: Literal["hybrid", "api", "browser"] | None = None

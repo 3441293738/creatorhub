@@ -532,10 +532,12 @@ def synthesize_rednote_b1(
     user_agent: str = "",
     locale: str = "en-US",
     timezone: str = "UTC",
+    account_seed: str = "",
 ) -> str:
-    """Synthesize a Rednote-coherent ``b1`` (`23651` -> `23655`) without domestic URLs."""
+    """Synthesize a deterministic, non-drifting Rednote-coherent ``b1`` without domestic URLs."""
     from xhshow.config import CryptoConfig
     from xhshow.generators.fingerprint import FingerprintGenerator
+    from ..xhs.creator_sign import deterministic_b1_fields
 
     cfg = CryptoConfig()
     ua = str(user_agent or cfg.PUBLIC_USERAGENT).strip()
@@ -546,10 +548,17 @@ def synthesize_rednote_b1(
         SIGNATURE_XSCOMMON_TEMPLATE={**cfg.SIGNATURE_XSCOMMON_TEMPLATE, "x2": x2},
     )
     gen = FingerprintGenerator(cfg)
-    fp = gen.generate(cookies=dict(cookies), user_agent=ua)
+    cookie_dict = dict(cookies)
+    a1 = str(cookie_dict.get("a1") or "").strip()
+    seed_key = f"rednote:{account_seed or a1 or 'anon'}:{a1}:{locale}:{timezone}:{ua[:64]}"
+    x36, x43, x44 = deterministic_b1_fields(seed_key, a1)
+    fp = gen.generate(cookies=cookie_dict, user_agent=ua)
     fp["x1"] = ua
     fp["x3"] = str(locale or "en-US")
     fp["x12"] = str(timezone or "UTC")
+    fp["x36"] = x36
+    fp["x43"] = x43
+    fp["x44"] = x44
     fp["x66"] = {
         "referer": "",
         "location": FRONT_HOME_PAGE_URL,
@@ -566,37 +575,48 @@ def resolve_rednote_sign_context(
     user_agent: str = "",
     locale: str = "en-US",
     timezone: str = "UTC",
+    account_seed: str = "",
 ) -> RednoteSignContext:
-    """Return cached or freshly built ``RednoteSignContext`` (300s TTL per ``a1``)."""
+    """Return a stable per-account ``RednoteSignContext`` with monotonic ``sc``."""
     if explicit_context is not None and explicit_context.b1:
         if user_agent and not explicit_context.user_agent:
             explicit_context.user_agent = user_agent
         return explicit_context
 
+    from ..xhs.creator_sign import next_account_sign_count
+
     cookies = parse_cookie_header(cookie_str)
     a1 = str(cookies.get("a1") or "").strip()
     from_state = extract_sign_context_from_state(storage_state)
-    cache_key = f"{a1}:{locale}:{user_agent[:48]}"
+    cache_key = f"{account_seed or a1}:{a1}:{locale}:{timezone}:{user_agent[:64]}"
     now = time.time()
 
     with _CACHE_LOCK:
         cached = _SIGN_CTX_CACHE.get(cache_key)
         if from_state.b1:
+            base_sc = (
+                from_state.sign_count
+                if from_state.sign_count is not None
+                else (cached.sign_count if cached and cached.sign_count is not None else None)
+            )
+            if cached is not None and cached.b1 == from_state.b1:
+                if from_state.dsl_pair and not cached.dsl_pair:
+                    cached.dsl_pair = from_state.dsl_pair
+                if user_agent and not cached.user_agent:
+                    cached.user_agent = user_agent
+                return cached
+            init_sc = next_account_sign_count("rednote", a1, base_sc) if a1 else (base_sc or 0)
             ctx = RednoteSignContext(
                 b1=from_state.b1,
                 dsl_pair=from_state.dsl_pair or (cached.dsl_pair if cached else ""),
-                sign_count=(
-                    from_state.sign_count
-                    if from_state.sign_count is not None
-                    else (cached.sign_count if cached and cached.sign_count is not None else 0)
-                ),
+                sign_count=init_sc,
                 user_agent=user_agent,
                 source="storage_state",
                 updated_at=now,
             )
             _SIGN_CTX_CACHE[cache_key] = ctx
             return ctx
-        if cached is not None and (now - cached.updated_at) < SIGN_CONTEXT_TTL_SECONDS:
+        if cached is not None and cached.b1:
             if from_state.dsl_pair and not cached.dsl_pair:
                 cached.dsl_pair = from_state.dsl_pair
             if user_agent and not cached.user_agent:
@@ -608,11 +628,17 @@ def resolve_rednote_sign_context(
         user_agent=user_agent,
         locale=locale,
         timezone=timezone,
+        account_seed=account_seed,
+    )
+    init_sc = (
+        next_account_sign_count("rednote", a1, from_state.sign_count)
+        if a1
+        else (from_state.sign_count if from_state.sign_count is not None else 0)
     )
     ctx = RednoteSignContext(
         b1=b1,
         dsl_pair=from_state.dsl_pair,
-        sign_count=from_state.sign_count if from_state.sign_count is not None else 0,
+        sign_count=init_sc,
         user_agent=user_agent,
         source="synthesized_rednote_fp" if not from_state.dsl_pair else "hybrid_state_fp",
         updated_at=now,

@@ -325,9 +325,42 @@ async function deleteRednoteWork(workId) {
   } catch (e) { toast("删除失败:" + e.message, "err"); }
 }
 const _WATCHED_WORKS_SYNCS = new Set();
+const _WATCHED_WORK_COMMENT_SYNCS = new Set();
+function _syncWorkCommentsModalBtn() {
+  const modal = $("wcmodal");
+  if (!modal || modal.style.display === "none" || !WC_WORK) return;
+  const btn = modal.querySelector('button[onclick*="syncWorkComments"]');
+  if (!btn) return;
+  const key = "work_comments_sync:" + WC_WORK.id;
+  const live = window.CreatorHubProgress?.getTask?.(key);
+  const running = _WATCHED_WORK_COMMENT_SYNCS.has(key) || Boolean(live && ["queued", "running"].includes(live.status));
+  btn.disabled = running;
+  btn.innerHTML = running ? `<span class="spin"></span>后台抓取中` : `${ic("i-refresh")}抓取最新评论`;
+}
 window.addEventListener("creatorhub:progress:update", e => {
   const task = e?.detail?.task;
   if (!task || task.category !== "works_sync") return;
+  if (task.extra?.kind === "work_comments") {
+    _syncWorkCommentsModalBtn();
+    if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+    const wasWatched = _WATCHED_WORK_COMMENT_SYNCS.has(task.task_key);
+    if (wasWatched) {
+      _WATCHED_WORK_COMMENT_SYNCS.delete(task.task_key);
+      const r = task.extra?.result;
+      if (task.status === "failed") {
+        toast("抓取失败:" + (task.error || task.phase_label || "未知错误"), "err", 7000);
+      } else if (task.status === "skipped" || (r && r.skipped)) {
+        toast(`抓取暂缓:${r?.reason || task.error || "操作间隔尚未结束"}`, "info", 5000);
+      } else if (r) {
+        toast(`抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+      }
+    }
+    _syncWorkCommentsModalBtn();
+    if (WC_WORK && Number(WC_WORK.id) === Number(task.extra?.work_id) && task.status === "completed") {
+      loadWorkComments(1);
+    }
+    return;
+  }
   if (!_WATCHED_WORKS_SYNCS.has(task.task_key)) return;
   if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
   _WATCHED_WORKS_SYNCS.delete(task.task_key);
@@ -342,28 +375,30 @@ window.addEventListener("creatorhub:progress:update", e => {
   }
   refreshMyWorks();
   refreshHubSummary();
-  if (typeof refreshAccounts === "function") refreshAccounts();
+  if (typeof refreshAccounts === "function") refreshAccounts({ quiet: true });
   window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
 });
 async function syncMyWorks() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
-  await withBusy(evtBtn(), "发起中", async () => {
-    try {
-      const r = await api("/api/accounts/" + HUB_ACC + "/works/sync?async_mode=true", { method: "POST" });
-      if (r.async && r.queued) {
-        if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
-        toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
-        return;
-      }
-      if (r.skipped) { toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
-      toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
-      refreshMyWorks();
-      refreshHubSummary();
-      if (typeof refreshAccounts === "function") refreshAccounts();
-      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+  const restore = btnLoading(evtBtn(), "提交中");
+  try {
+    const r = await api("/api/accounts/" + HUB_ACC + "/works/sync?async_mode=true", { method: "POST", quiet: true });
+    if (r.async && r.queued) {
+      if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
+      toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
+      return;
     }
-    catch (e) { toast("同步失败:" + e.message, "err"); }
-  });
+    if (r.skipped) { toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
+    toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+    refreshMyWorks();
+    refreshHubSummary();
+    if (typeof refreshAccounts === "function") refreshAccounts({ quiet: true });
+    window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+  } catch (e) {
+    toast("同步失败:" + e.message, "err");
+  } finally {
+    restore();
+  }
 }
 
 // ── 作品评论(弹窗:抖音直连分页 / 小红书客户端 / 快手拦截,落库后展示)──
@@ -388,6 +423,7 @@ async function openWorkComments(workId, platform, title) {
   if ($("wc-pager")) { $("wc-pager").hidden = true; $("wc-pager").innerHTML = ""; }
   $("wcmodal").style.display = "flex";
   modalOpened($("wcmodal"));
+  _syncWorkCommentsModalBtn();
   setTimeout(() => $("wcmodal").querySelector(".pv-close")?.focus(), 0);
   await loadWorkComments(1);
 }
@@ -474,15 +510,33 @@ function cmtRow(c, platform = "") {
 }
 async function syncWorkComments() {
   if (!WC_WORK) return;
-  await withBusy(evtBtn(), "抓取中", async () => {
-    try {
-      const r = await api("/api/account-works/" + WC_WORK.id + "/comments/sync", { method: "POST" });
-      if (r.skipped) { toast(`抓取暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
-      toast(`抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+  const workId = WC_WORK.id;
+  const btn = evtBtn();
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/account-works/" + workId + "/comments/sync?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_WORK_COMMENT_SYNCS.add(r.task_key);
+      restore();
+      _syncWorkCommentsModalBtn();
+      toast(
+        r.already_running
+          ? "该作品评论正在后台抓取中，可在顶栏「活动中心」查看进度"
+          : "已开始后台抓取该作品评论，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4200,
+      );
+      return;
     }
-    catch (e) { toast("抓取失败:" + e.message, "err"); }
-  });
-  await loadWorkComments(1);
+    if (r.skipped) { toast(`抓取暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
+    toast(`抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+    if (WC_WORK && WC_WORK.id === workId) await loadWorkComments(1);
+  } catch (e) {
+    toast("抓取失败:" + e.message, "err");
+  } finally {
+    restore();
+    _syncWorkCommentsModalBtn();
+  }
 }
 
 // ── 关注 / 粉丝 ──

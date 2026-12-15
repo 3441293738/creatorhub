@@ -335,12 +335,15 @@ class CollectionContentBatchDownloadIn(BaseModel):
 
 
 @router.post("/api/collections/{job_id}/contents/{content_id}/download")
-async def download_keyword_collection_content(job_id: int, content_id: int):
+async def download_keyword_collection_content(job_id: int, content_id: int, async_mode: bool = False):
     """手动单条补下关键词采集作品的媒体文件。"""
     if not app_runtime.engine or not getattr(app_runtime.engine, "keyword_collector", None):
         raise HTTPException(503, "引擎未就绪")
     with get_session() as session:
         _get_collection_content(session, job_id, content_id)
+    if async_mode:
+        res = app_runtime.engine.keyword_collector.enqueue_batch_collection_downloads(job_id, [content_id])
+        return {"ok": True, "async": True, "task_key": f"download:collection:{content_id}", **res}
     return await app_runtime.engine.keyword_collector.download_collection_content(job_id, content_id)
 
 

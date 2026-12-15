@@ -35,6 +35,7 @@ from app.models import (
     WorkGrowthWatch,
 )
 from app.reporting import build_feed_works_report
+from app.progress_hub import progress_hub
 from app.risk import network_key
 from app.scheduling import utc_iso
 from app.services import contents as contents_service
@@ -600,14 +601,16 @@ async def delete_feed_task(task_id: int):
     with get_session() as s:
         task = s.get(FeedCollectionTask, task_id)
         if not task:
+            progress_hub.remove(f"feed_task_run:{task_id}")
             raise HTTPException(404, "推荐流任务不存在")
         s.delete(task)
         s.commit()
+    progress_hub.remove(f"feed_task_run:{task_id}")
     return {"ok": True}
 
 
 @router.post("/api/feed-tasks/{task_id}/run")
-async def run_feed_task_now(task_id: int):
+async def run_feed_task_now(task_id: int, async_mode: bool = False):
     if app_runtime.engine is None:
         raise HTTPException(503, "后台调度引擎未就绪")
     with get_session() as s:
@@ -615,7 +618,119 @@ async def run_feed_task_now(task_id: int):
         if task is None:
             raise HTTPException(404, "推荐流任务不存在")
         _ensure_feed_task_account_active(s, task, action="立即采集")
-    return await app_runtime.engine.run_feed_task(task_id, manual=True)
+        label = str(task.name or f"推荐流 #{task_id}")
+        platform = str(task.platform or "")
+        account_id = task.account_id
+    if not async_mode:
+        return await app_runtime.engine.run_feed_task(task_id, manual=True)
+
+    task_key = f"feed_task_run:{task_id}"
+    if f"feed:{task_id}" in getattr(app_runtime.engine, "_inflight", set()):
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="feed_scan",
+        title=f"推荐流采集 · {label}"[:120],
+        platform=platform,
+        account_id=account_id,
+        source_tab="feed-collections",
+        status="running",
+        phase="scanning",
+        phase_label="正在后台拉取个性化推荐流…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"task_id": task_id},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.run_feed_task(task_id, manual=True)
+            if not isinstance(res, dict):
+                res = {"ok": True}
+            err = str(res.get("error") or "")
+            fetched = int(res.get("fetched") or 0)
+            new_works = int(res.get("new_works") or 0)
+            dedup_works = int(res.get("dedup_works") or 0)
+            hint = str(res.get("hint") or "").strip()
+            if res.get("skipped") and not fetched:
+                phase_label = str(res.get("reason") or hint or "本轮推荐流采集已延后")
+                st = "skipped"
+            elif (not res.get("ok") or err) and not fetched:
+                phase_label = "推荐流采集未成功"
+                st = "failed"
+            else:
+                phase_label = (
+                    hint
+                    if (hint and not fetched)
+                    else f"完成 · 获取 {fetched} 条（新增 {new_works}，去重 {dedup_works}）"
+                )
+                st = "completed"
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="feed_scan",
+                title=f"推荐流采集 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="feed-collections",
+                status=st,
+                phase=st,
+                phase_label=phase_label,
+                error=err[:400],
+                determinate=(st == "completed"),
+                percent=100.0 if st == "completed" else None,
+                cancelable=False,
+                extra={"task_id": task_id, "result": res},
+            )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="feed_scan",
+                title=f"推荐流采集 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="feed-collections",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="feed_scan",
+                title=f"推荐流采集 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="feed-collections",
+                status="failed",
+                phase="failed",
+                phase_label="推荐流采集失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"task_id": task_id},
+            )
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 def _filtered_works_stmt(

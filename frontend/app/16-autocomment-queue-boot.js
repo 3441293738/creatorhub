@@ -651,10 +651,14 @@ async function previewRule(id) {
   const rule = AC_RULES.find(x => x.id === id);
   toast("正在试跑预览（不会写入队列或发送评论），可能需十余秒…", "info", 8000);
   let res = null;
-  await withBusy(btn, "预览中", async () => {
-    try { res = await api(`/api/comment-rules/${id}/preview?limit=8`, { method: "POST" }); }
-    catch (e) { toast("预览失败：" + e.message, "err", 7000); }
-  });
+  const restore = btnLoading(btn, "预览中");
+  try {
+    res = await api(`/api/comment-rules/${id}/preview?limit=8`, { method: "POST", quiet: true });
+  } catch (e) {
+    toast("预览失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
   if (!res) return;
   if (!res.ok) { toast("预览未通过：" + (res.error || "未知原因"), "err", 8000); return; }
 
@@ -710,10 +714,54 @@ async function previewRule(id) {
   if (!action || !items.length) return;
   await runRule(id, action === "draft");
 }
+const _WATCHED_AC_RUNS = new Set();
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "comment_rule") return;
+  if (task.extra?.kind === "task_send" && typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "autocomment") {
+    renderCommentTaskRows();
+  }
+  if (!["completed", "failed", "canceled", "skipped", "waiting_user"].includes(task.status)) return;
+  if (_WATCHED_AC_RUNS.has(task.task_key)) {
+    _WATCHED_AC_RUNS.delete(task.task_key);
+    const r = task.extra?.result;
+    if (task.extra?.kind === "rule_run") {
+      if (task.status === "failed" || (r && !r.ok)) {
+        toast("未生成:" + (task.error || r?.error || ""), "err", 7000);
+      } else if (r && r.created > 0) {
+        toast(`已生成 ${r.created} 条${r.manual_only ? "人工发布草稿" : r.review ? "待审草稿" : "待发任务"}（发现 ${r.candidates} 个目标）`, "ok", 6000);
+      } else if (r) {
+        toast(`发现 ${r.candidates || 0} 个目标，生成 0 条` + (r.note ? `：${r.note}` : ""), "info", 9000);
+      }
+    } else if (task.extra?.kind === "task_send") {
+      if (task.status === "completed") {
+        toast("评论已发送 ✓", "ok", 6000);
+      } else if (task.status === "waiting_user") {
+        toast("评论已提交，结果待人工核对：" + (task.error || ""), "info", 7000);
+      } else if (task.status === "failed") {
+        toast("未成功:" + (task.error || r?.error || "发送失败"), "err", 7000);
+      }
+    }
+  }
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "autocomment") {
+    refreshCommentRules();
+    refreshCommentTasks();
+  }
+});
 async function runRule(id, asDraft = false) {
-  toast(asDraft ? "正在生成草稿待审…" : "正在正式执行规则…", "info", 8000);
   try {
-    const r = await api(`/api/comment-rules/${id}/run-now${asDraft ? "?as_draft=true" : ""}`, { method: "POST" });
+    const r = await api(`/api/comment-rules/${id}/run-now?async_mode=true${asDraft ? "&as_draft=true" : ""}`, { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_AC_RUNS.add(r.task_key);
+      toast(
+        r.already_running
+          ? "该评论规则正在后台执行中，可在顶栏「活动中心」查看进度"
+          : (asDraft ? "已开始后台扫描并生成评论草稿，可在顶栏「活动中心」查看进度" : "已开始后台执行评论规则，可在顶栏「活动中心」查看进度"),
+        "info",
+        4500,
+      );
+      return;
+    }
     if (!r.ok) toast("未生成:" + (r.error || ""), "err", 7000);
     else if (r.created > 0) toast(`已生成 ${r.created} 条${r.manual_only ? "人工发布草稿" : r.review ? "待审草稿" : "待发任务"}（发现 ${r.candidates} 个目标）`, "ok", 6000);
     else toast(`发现 ${r.candidates} 个目标，生成 0 条` + (r.note ? `：${r.note}` : ""), "info", 9000);
@@ -841,6 +889,9 @@ function renderCommentTaskRows() {
     const accName = (ACCOUNTS.find(a => a.id === t.account_id) || {}).nickname || (t.account_id ? `账号 #${t.account_id}` : "");
     const [srcLabel, srcCls] = AC_SRC_META[t.content_source] || (t.content_source ? [t.content_source, ""] : ["", ""]);
     const hasContent = Boolean((t.content || "").trim());
+    const liveSend = window.CreatorHubProgress?.getTask?.("comment_task_send:" + t.id);
+    const sendRunning = _WATCHED_AC_RUNS.has("comment_task_send:" + t.id)
+      || Boolean(liveSend && ["queued", "running"].includes(liveSend.status));
     return `<tr data-ac-id="${t.id}"${checked ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><input type="checkbox" ${selectable ? "" : "disabled"} ${checked ? "checked" : ""} onchange="onAcTaskSelect(${t.id}, this.checked)" aria-label="选择任务 #${t.id}"></td>
     <td class="wrap"><div class="ac-task-pair">
@@ -860,7 +911,7 @@ function renderCommentTaskRows() {
       ${isDraft && hasContent ? `<button class="sm" onclick="approveTask(${t.id})">通过</button>` : ""}
       ${editable ? `<button class="ghost sm" onclick="regenerateTask(${t.id})">AI 重写</button>` : ""}
       ${editable ? `<button class="ghost sm" onclick="editTaskContent(${t.id})">编辑</button>` : ""}
-      ${canSend && hasContent ? `<button class="ghost sm" onclick="runTask(${t.id})">立即发</button>` : ""}
+      ${canSend && hasContent ? `<button class="ghost sm"${sendRunning ? " disabled" : ""} onclick="runTask(${t.id})">${sendRunning ? '<span class="spin"></span>后台发送中' : "立即发"}</button>` : ""}
       ${editable ? `<button class="ghost sm" onclick="cancelTask(${t.id})">${isDraft ? "弃用" : "取消"}</button>` : ""}
       ${t.status === "uncertain" ? `<button class="ghost sm" onclick="resolveTaskResult('comments',${t.id})">核对结果</button>` : t.status !== "doing" ? `<button class="ghost sm danger" onclick="delTask(${t.id})">${ic("i-trash")}删除</button>` : ""}
     </td></tr>`;
@@ -924,12 +975,29 @@ async function editTaskContent(id) {
 }
 async function runTask(id) {
   const btn = evtBtn();
-  toast("发送中…正在开浏览器发评论(有头窗口会弹出)", "info", 8000);
-  await withBusy(btn, "发送中", async () => {
-    try { const r = await api("/api/comment-tasks/" + id + "/run-now", { method: "POST" }); toast(r.ok ? "已发送 ✓" : "未成功:" + (r.error || ""), r.ok ? "ok" : "err", 7000); }
-    catch (e) { toast("发送失败:" + e.message, "err"); }
-  });
-  refreshCommentTasks();
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/comment-tasks/" + id + "/run-now?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_AC_RUNS.add(r.task_key);
+      renderCommentTaskRows();
+      toast(
+        r.already_running
+          ? "该评论正在后台发送中，可在顶栏「活动中心」查看进度"
+          : "已开始后台发送评论（如需有头浏览器会自动弹出），可在顶栏「活动中心」查看进度",
+        "info",
+        4800,
+      );
+      return;
+    }
+    toast(r.ok ? "已发送 ✓" : "未成功:" + (r.error || ""), r.ok ? "ok" : "err", 7000);
+    refreshCommentTasks();
+  } catch (e) {
+    toast("发送失败:" + e.message, "err");
+    refreshCommentTasks();
+  } finally {
+    restore();
+  }
 }
 async function cancelTask(id) {
   try { await api("/api/comment-tasks/" + id + "/cancel", { method: "POST" }); AC_SELECTED_TASKS.delete(id); toast("已取消", "ok"); refreshCommentTasks(); }
@@ -1318,11 +1386,30 @@ async function recoverQueueItem(button, changeAccount = false) {
       await editPublish(item.id, { task, accounts });
     } else if (action === "download") {
       const path = item.queue_type === "collection_downloads"
-        ? `/api/collections/${item.parent_id}/contents/${item.id}/download`
-        : `/api/contents/${item.id}/retry-download`;
-      const result = await withBusy(button, "下载中", () => api(path, { method: "POST" }));
-      if (!result?.ok) throw new Error(result?.error || "下载未完成");
-      toast("下载完成，可在素材库复用", "ok");
+        ? `/api/collections/${item.parent_id}/contents/${item.id}/download?async_mode=true`
+        : `/api/contents/${item.id}/retry-download?async_mode=true`;
+      const restore = btnLoading(button, "提交中");
+      let result;
+      try {
+        result = await api(path, { method: "POST", quiet: true });
+      } finally {
+        restore();
+      }
+      if (result?.async && result?.queued) {
+        if (result.task_key && item.queue_type !== "collection_downloads" && typeof _WATCHED_CONTENT_DOWNLOADS !== "undefined") {
+          _WATCHED_CONTENT_DOWNLOADS.add(result.task_key);
+        }
+        toast(
+          result.already_running
+            ? "该任务已在后台下载队列中，可在顶栏「活动中心」查看进度"
+            : "已加入后台下载队列，可在顶栏「活动中心」查看实时进度",
+          "info",
+          4200,
+        );
+      } else {
+        if (!result?.ok) throw new Error(result?.error || "下载未完成");
+        toast("下载完成，可在素材库复用", "ok");
+      }
     }
   } catch (e) { toast(e.message, "err", 6000); }
   finally {

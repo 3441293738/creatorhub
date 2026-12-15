@@ -63,7 +63,8 @@ TRANSPORT_SPECS: tuple[dict[str, Any], ...] = (
 
     # XHS modes that are actually configurable today.
     {"platform": "xhs", "operation": "public_monitor", "label": "作品/关键词/公开评论读取",
-     "setting": "xhs_read_mode", "api": True, "browser": True,
+     "setting": "xhs_read_mode", "default": "hybrid", "api": True, "browser": True,
+     "hybrid_order": "api_first",
      "auth_protocol": "x-s / x-t / x-s-common + a1",
      "wire_protocol": "JSON", "signer_runtime": "persistent_node"},
     {"platform": "xhs", "operation": "comment_write", "label": "评论/回复发送",
@@ -630,7 +631,7 @@ def build_transport_matrix(cfg: Any, accounts: Iterable[Any]) -> dict[str, Any]:
             "douyin_open_cli_enabled": douyin_cli_readiness["enabled"],
             "douyin_open_cli_installed": douyin_cli_readiness["installed"],
             "douyin_open_cli_ready": douyin_cli_readiness["ready"],
-            "xhs_read_mode": _setting_value(cfg, "xhs_read_mode", "api"),
+            "xhs_read_mode": _setting_value(cfg, "xhs_read_mode", "hybrid"),
             "rednote_read_mode": _setting_value(cfg, "rednote_read_mode", "hybrid"),
             "rednote_publish_mode": _setting_value(cfg, "rednote_publish_mode", "browser"),
             "xhs_publish_mode": _setting_value(cfg, "xhs_publish_mode", "browser"),

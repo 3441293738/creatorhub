@@ -93,7 +93,11 @@ def _rednote_login_response_handler(
             if path not in (_XHS_USER_ME_API, "/web_api/sns/v2/user/me"):
                 return
             data = payload.get("data") if isinstance(payload, dict) else None
-            if not isinstance(data, dict) or data.get("guest") is True:
+            if not isinstance(data, dict):
+                return
+            if data.get("guest") is True:
+                if login_signals is not None:
+                    login_signals["guest_me_seq"] = int(login_signals.get("guest_me_seq") or 0) + 1
                 return
             if not (data.get("user_id") or data.get("red_id") or data.get("userId")):
                 return
@@ -102,6 +106,75 @@ def _rednote_login_response_handler(
             return
 
     return on_response
+
+
+_REDNOTE_LOGIN_MODAL_OPEN_JS = """() => {
+  try {
+    const isVis = el => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 80 && r.height > 80;
+    };
+    const sels = [
+      '.login-container',
+      '.login-modal',
+      '.login-box-container',
+      '[class*="login-modal"]',
+      '[class*="login-container"]',
+      '[class*="loginModal"]',
+      '[class*="loginBox"]',
+      'div[role="dialog"]',
+      '.reds-modal-open .reds-modal'
+    ];
+    for (const sel of sels) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isVis(el)) return true;
+      }
+    }
+    const txt = (document.body && document.body.innerText) || '';
+    if (
+      txt.includes('使用 Google 账号登录') ||
+      txt.includes('使用 Apple 账号登录') ||
+      txt.includes('使用手机号或扫码登录') ||
+      txt.includes('Sign in with Google') ||
+      txt.includes('Sign in with Apple') ||
+      txt.includes('Continue with Google')
+    ) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}"""
+
+
+async def _is_rednote_login_modal_open(target_page) -> bool:
+    try:
+        return bool(await target_page.evaluate(_REDNOTE_LOGIN_MODAL_OPEN_JS))
+    except Exception:
+        return False
+
+
+def _has_oauth_flow_page(pages: list) -> bool:
+    """Google / Apple 等第三方 OAuth 授权弹窗或跳转进行中时，禁止刷新主站登录页。"""
+    oauth_markers = (
+        "accounts.google.com",
+        "appleid.apple.com",
+        "facebook.com",
+        "line.me",
+        "kakao.com",
+    )
+    for p in pages or ():
+        try:
+            if p is None or p.is_closed():
+                continue
+            host = (urlparse(str(getattr(p, "url", "") or "")).hostname or "").lower()
+            if host and any(host == m or host.endswith("." + m) for m in oauth_markers):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 async def interactive_rednote_login(
@@ -117,7 +190,7 @@ async def interactive_rednote_login(
     国内 ``www.xiaohongshu.com``），不接受任何 ``xiaohongshu.com`` Cookie 或响应。
     """
     from app.browser.manager import install_rednote_domain_guard
-    from app.platforms.rednote.domains import HOME_PAGE_URL as REDNOTE_CREATOR_HOME_URL, LOGIN_PAGE_URL as REDNOTE_LOGIN_URL, SHOW_QRCODE_SCRIPT
+    from app.platforms.rednote.domains import HOME_PAGE_URL as REDNOTE_CREATOR_HOME_URL, LOGIN_PAGE_URL as REDNOTE_LOGIN_URL
 
     ctx = await mgr.context_for(identity)
     await install_rednote_domain_guard(ctx)
@@ -181,38 +254,32 @@ async def interactive_rednote_login(
 
     security_notified = False
     security_cleared_notified = False
+    known_guest_sessions: set[str] = set()
+    last_handled_guest_seq = 0
     last_rechecked_session = ""
+    pending_ws_value = ""
+    pending_ws_changed_at = 0.0
     next_identity_recheck_at = 0.0
     next_page_identity_poll_at = 0.0
-    next_login_btn_click_at = 0.0
 
-    async def _ensure_rednote_login_modal(target_page) -> bool:
-        nonlocal next_login_btn_click_at
+    async def _open_rednote_login_modal_once(target_page) -> None:
+        """首屏未自动弹出登录框且尚未登录时，仅轻点一次「登录」按钮，绝不轮询重入或乱点内部选项。"""
+        if authenticated_user or await _is_rednote_login_modal_open(target_page):
+            return
         try:
-            if bool(await target_page.evaluate(SHOW_QRCODE_SCRIPT)):
-                return True
+            if await _xhs_page_identity(target_page):
+                return
         except Exception:
             pass
         locator_fn = getattr(target_page, "locator", None)
         if not callable(locator_fn):
-            return False
-        now = asyncio.get_running_loop().time()
-        if now < next_login_btn_click_at:
-            return False
+            return
         try:
-            modal = locator_fn(".login-container, .login-modal, .login-box-container").first
-            if await modal.is_visible(timeout=300):
-                return False
+            btn = locator_fn(".login-btn, .side-bar .login-btn").first
+            if await btn.is_visible(timeout=800):
+                await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=target_page, timeout=2500)
         except Exception:
             pass
-        try:
-            btn = locator_fn(".login-btn").first
-            if await btn.is_visible(timeout=500):
-                next_login_btn_click_at = now + 3.0
-                await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=target_page, timeout=2000)
-        except Exception:
-            pass
-        return False
 
     async with mgr.visible_page(identity) as page:
         await _focus(page)
@@ -228,7 +295,25 @@ async def interactive_rednote_login(
         )
         if nav_state == "closed":
             return False, "", ""
-        qr_triggered = await _ensure_rednote_login_modal(page)
+        # 等待首屏 SSR hydration 与初始游客 user/me Cookie 落定，把初始游客 web_session 记入忽略集合，
+        # 严防刚弹出登录窗口就被误判成“新登录会话”而触发 page.reload() 把弹窗刷没。
+        await mgr.xhs_interaction.pause(0.9, 1.4)
+        if not authenticated_user:
+            init_page_user = await _xhs_page_identity(page)
+            if init_page_user:
+                authenticated_user.update(init_page_user)
+        initial_ws = await _rednote_web_session(ctx)
+        if initial_ws and not authenticated_user:
+            known_guest_sessions.add(initial_ws)
+            last_rechecked_session = initial_ws
+        last_handled_guest_seq = int(login_signals.get("guest_me_seq") or 0)
+        if not authenticated_user and not _is_rednote_security_verification_url(page.url):
+            await _open_rednote_login_modal_once(page)
+            # 唤起登录框可能新下发游客 web_session，一并纳入游客集合
+            post_modal_ws = await _rednote_web_session(ctx)
+            if post_modal_ws and not authenticated_user:
+                known_guest_sessions.add(post_modal_ws)
+                last_rechecked_session = post_modal_ws
         security_verification_seen = _is_rednote_security_verification_url(page.url)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0, timeout_seconds)
@@ -241,12 +326,12 @@ async def interactive_rednote_login(
                     await page.goto(
                         REDNOTE_LOGIN_URL, wait_until="domcontentloaded", timeout=30000
                     )
-                    qr_triggered = False
+                    await mgr.xhs_interaction.pause(0.8, 1.2)
+                    await _open_rednote_login_modal_once(page)
                 except Exception:
                     pass
-            if not qr_triggered:
-                qr_triggered = await _ensure_rednote_login_modal(page)
-            for candidate in context_pages(page):
+            all_pages = context_pages(page)
+            for candidate in all_pages:
                 observe(candidate)
             security_verification_seen = (
                 security_verification_seen
@@ -268,30 +353,57 @@ async def interactive_rednote_login(
                 security_cleared_notified = True
                 await report_status(active_url)
             ws = await _rednote_web_session(ctx)
+            cur_guest_seq = int(login_signals.get("guest_me_seq") or 0)
+            if cur_guest_seq != last_handled_guest_seq:
+                last_handled_guest_seq = cur_guest_seq
+                if ws and not authenticated_user and not login_signals.get("qr_confirmed"):
+                    known_guest_sessions.add(ws)
+                    last_rechecked_session = ws
+                    pending_ws_value = ""
             if (
                 ws
                 and len(ws) >= 20
-                and not authenticated_user
+                and ws not in known_guest_sessions
                 and ws != last_rechecked_session
+            ):
+                if ws != pending_ws_value:
+                    pending_ws_value = ws
+                    pending_ws_changed_at = loop.time()
+            # 仅当全新非游客 web_session 稳定超过 8 秒、且当前没有打开登录弹窗或第三方 OAuth 授权窗时，
+            # 才允许执行单次兜底刷新校验身份，彻底杜绝操作中途被自动刷新打断。
+            if (
+                pending_ws_value
+                and ws == pending_ws_value
+                and not authenticated_user
+                and not login_signals.get("qr_confirmed")
+                and (loop.time() - pending_ws_changed_at) >= max(8.0, _XHS_IDENTITY_RECHECK_DELAY_SECONDS)
                 and loop.time() >= next_identity_recheck_at
                 and "rednote.com" in active_url.lower()
                 and "passport" not in active_url.lower()
                 and not _is_rednote_security_verification_url(active_url)
+                and not _has_oauth_flow_page(all_pages)
             ):
-                last_rechecked_session = ws
-                next_identity_recheck_at = (
-                    loop.time() + _XHS_IDENTITY_RECHECK_DELAY_SECONDS
-                )
-                try:
-                    _LOG.info(
-                        "Rednote web_session changed; reloading page to verify identity"
+                if await _is_rednote_login_modal_open(active_page):
+                    # 登录框仍打开说明该 web_session 仅是扫码/验证过程态，记为游客态并不刷新页面
+                    known_guest_sessions.add(ws)
+                    last_rechecked_session = ws
+                    pending_ws_value = ""
+                else:
+                    last_rechecked_session = ws
+                    pending_ws_value = ""
+                    next_identity_recheck_at = (
+                        loop.time() + max(8.0, _XHS_IDENTITY_RECHECK_DELAY_SECONDS)
                     )
-                    await active_page.reload(
-                        wait_until="domcontentloaded", timeout=30000
-                    )
-                    active_url = str(active_page.url or "")
-                except Exception as exc:
-                    _LOG.warning("Rednote identity recheck reload failed: %r", exc)
+                    try:
+                        _LOG.info(
+                            "Rednote web_session changed after modal closed; reloading once to verify identity"
+                        )
+                        await active_page.reload(
+                            wait_until="domcontentloaded", timeout=30000
+                        )
+                        active_url = str(active_page.url or "")
+                    except Exception as exc:
+                        _LOG.warning("Rednote identity recheck reload failed: %r", exc)
             if (
                 not authenticated_user
                 and loop.time() >= next_page_identity_poll_at

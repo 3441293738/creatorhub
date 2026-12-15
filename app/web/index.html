@@ -14362,9 +14362,10 @@
                 <div class="stack">
                   <div class="form-field">
                     <label for="engine-xhs_read_mode">作品与公开评论读取</label>
-                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="API 直连适合采集小号；发布主号与绑定 AdsPower 的账号会自动优先走浏览器通道防风控">
-                      <option value="api">API 直连（推荐采集小号 · 轻量不弹窗）</option>
-                      <option value="browser">浏览器页面（推荐主号 · 协议完全一致）</option>
+                    <select id="engine-xhs_read_mode" name="xhs_read_mode" disabled title="优先走账号独立指纹签名直连，遇接口频控或空软降级自动回退浏览器；发布主号与绑定 AdsPower 的账号固定走浏览器防风控">
+                      <option value="hybrid">API 优先，失败回退浏览器（推荐）</option>
+                      <option value="api">仅 API 直连（轻量不弹窗）</option>
+                      <option value="browser">仅浏览器页面（协议完全一致）</option>
                     </select>
                   </div>
                   <div class="form-field">

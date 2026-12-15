@@ -70,8 +70,8 @@ class EngineConfig:
     resident_browser_sessions: bool = True
     browser_session_idle_seconds: int = 1800
     xhs_cdp_idle_seconds: int | None = None
-    # 小红书读取默认使用常驻签名客户端直连；browser 保留为页面兼容模式。
-    xhs_read_mode: str = "api"               # api | browser
+    # 小红书读取通道: hybrid=常驻签名直连优先、失败或软降级空列表时自动回退浏览器(默认推荐); api=仅直连; browser=仅页面
+    xhs_read_mode: str = "hybrid"            # hybrid | api | browser
     xhs_publish_role_force_browser: bool = True  # 小红书发布主号(account_role=publish)强制走浏览器读取/体检，不混用裸 HTTP 直连
     # 海外小红书(Rednote)读取通道: hybrid=XYS/XYW+b1 直连优先、普通兼容失败回退页面(默认推荐); api=仅直连; browser=仅页面
     rednote_read_mode: str = "hybrid"        # hybrid | api | browser
@@ -271,11 +271,6 @@ def load_config(path: str | None = None) -> Config:
                                      if k in EngineConfig.__dataclass_fields__})
         if cfg.engine.xhs_browser_mode == "playwright":
             cfg.engine.xhs_browser_mode = "patchright"
-        xhs_read_mode = str(
-            cfg.engine.xhs_read_mode or "api").strip().lower()
-        cfg.engine.xhs_read_mode = (
-            xhs_read_mode if xhs_read_mode in {"browser", "api"}
-            else "api")
         for pub_name in ("xhs_publish_mode", "rednote_publish_mode"):
             pub_val = str(getattr(cfg.engine, pub_name, "browser") or "browser").strip().lower()
             setattr(cfg.engine, pub_name, pub_val if pub_val in {"browser", "api"} else "browser")
@@ -294,6 +289,7 @@ def load_config(path: str | None = None) -> Config:
         proxy_port = int(cfg.engine.channels_proxy_port or 2023)
         cfg.engine.channels_proxy_port = proxy_port if 1024 <= proxy_port <= 65535 else 2023
         for name, default in (
+                ("xhs_read_mode", "hybrid"),
                 ("rednote_read_mode", "hybrid"),
                 ("bilibili_read_mode", "hybrid"),
                 ("bilibili_write_mode", "hybrid"),

@@ -299,10 +299,21 @@ class CommentWatchMixin:
                     s.add(w); s.commit()
                     return {"ok": False, "new_comments": 0, "error": msg}
 
+        is_adspower_watch = (
+            identity is not None
+            and not proxy
+            and (
+                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                or (
+                    callable(getattr(self.browser, "effective_browser_backend", None))
+                    and self.browser.effective_browser_backend(identity) == "adspower"
+                )
+            )
+        )
         # 公开抖音读取可复用一个带 Cookie 的 Web API 会话；创作中心仍由
-        # 浏览器处理。没有登录态时 hybrid 继续允许匿名浏览器回退。
+        # 浏览器处理。没有登录态时 hybrid 继续允许匿名浏览器回退。AdsPower 账号强制走浏览器代理。
         api_client = None
-        if (platform == "douyin" and mode == "public"
+        if (platform == "douyin" and mode == "public" and not is_adspower_watch
                 and self.cfg.engine.douyin_read_mode in {"api", "hybrid"}):
             cookie = dy_cookie_from_state(state)
             if cookie:
@@ -317,6 +328,9 @@ class CommentWatchMixin:
         error = ""
         total_new = 0
         author = None
+        if not hasattr(self, "_watch_scan_hints"):
+            self._watch_scan_hints = {}
+        self._watch_scan_hints.pop(watch_id, None)
         if platform == "xhs" and not state:
             msg = "小红书评论监控需要绑定一个已登录的小红书账号(笔记页需登录)"
             with get_session() as s:
@@ -417,11 +431,14 @@ class CommentWatchMixin:
             error = e
         except Exception as e:
             category, _signal = classify_platform_error(e)
-            error = (e if category in {
-                RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK
-            } else repr(e))
+            error = (
+                e
+                if category in {RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}
+                else (str(e) if isinstance(e, RuntimeError) and str(e) else repr(e))
+            )
             log.warning("评论监控 %s 失败: %s", watch_id, e)
 
+        scan_hint = str(getattr(self, "_watch_scan_hints", {}).pop(watch_id, "") or "")
         with get_session() as s:
             w = s.get(CommentWatch, watch_id)
             if w:
@@ -438,7 +455,10 @@ class CommentWatchMixin:
                 w.comment_count = len(s.exec(select(CommentRecord.id)
                                              .where(CommentRecord.watch_id == watch_id)).all())
                 s.add(w); s.commit()
-        return {"ok": not error, "new_comments": total_new, "error": error}
+        res = {"ok": not error, "new_comments": total_new, "error": error}
+        if scan_hint:
+            res["hint"] = scan_hint
+        return res
 
     async def _ingest(self, watch_id, aweme_id, fresh, name, work_desc, first_scan,
                       platform="douyin") -> int:
@@ -470,11 +490,13 @@ class CommentWatchMixin:
         cfg = self.cfg.engine
         with get_session() as s:
             watch = s.get(CommentWatch, watch_id)
+            explicit_days = int(watch.recent_days or 0) if watch else 0
             return {
+                "account_id": watch.account_id if watch else None,
+                "explicit_recent_days": explicit_days,
                 "recent_works": ((watch.recent_works if watch else 0)
                                  or cfg.comment_recent_works),
-                "recent_days": ((watch.recent_days if watch else 0)
-                                or cfg.comment_recent_days),
+                "recent_days": (explicit_days or cfg.comment_recent_days),
                 "max_scrolls": ((watch.max_scrolls if watch else 0)
                                 or cfg.comment_max_scrolls),
             }
@@ -814,7 +836,22 @@ class CommentWatchMixin:
             known = set(s.exec(select(CommentRecord.comment_id).where(
                 CommentRecord.watch_id == watch_id,
                 CommentRecord.aweme_id == aweme_id)).all())
-        mode = str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native")
+        is_adspower_tk = (
+            identity is not None
+            and not proxy
+            and (
+                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                or (
+                    callable(getattr(self.browser, "effective_browser_backend", None))
+                    and self.browser.effective_browser_backend(identity) == "adspower"
+                )
+            )
+        )
+        mode = (
+            "browser"
+            if is_adspower_tk
+            else str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native")
+        )
         raw: list = []
         native_error = ""
         target_url = tiktok_video_url(aweme_id, author_unique_id)
@@ -854,7 +891,22 @@ class CommentWatchMixin:
     async def _cw_tiktok_user(self, watch_id, identity, state, unique_id,
                               name, first_scan, proxy):
         settings = self._comment_watch_settings(watch_id)
-        mode = str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+        is_adspower_tk = (
+            identity is not None
+            and not proxy
+            and (
+                str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                or (
+                    callable(getattr(self.browser, "effective_browser_backend", None))
+                    and self.browser.effective_browser_backend(identity) == "adspower"
+                )
+            )
+        )
+        mode = (
+            "browser"
+            if is_adspower_tk
+            else str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+        )
         items: list = []
         error = ""
         use_browser = mode == "browser"

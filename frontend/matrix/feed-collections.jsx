@@ -213,6 +213,7 @@ export function FeedCollectionsCenter({ ctx }) {
   const segRef = useRef(null);
   const panelRef = useRef(null);
   const prevSubTab = useRef(subTab);
+  const watchedRunsRef = useRef(new Set());
 
   const effectivePf = globalMode ? filterPf : activePf;
 
@@ -404,17 +405,84 @@ export function FeedCollectionsCenter({ ctx }) {
     setEditorOpen(true);
   }, [activePf, specByPlatform, accounts]);
 
-  // Listen to global workbench refresh & create button events
+  // Listen to global workbench refresh, create & background progress events
   useEffect(() => {
+    const syncLiveRunningTasks = () => {
+      const list = window.CreatorHubProgress?.getTasks?.() || [];
+      const activeIds = list
+        .filter(t => t?.category === "feed_scan" && ["queued", "running"].includes(t.status))
+        .map(t => Number(t.extra?.task_id || String(t.task_key || "").split(":")[1] || 0))
+        .filter(Boolean);
+      if (activeIds.length) {
+        setRunningTaskIds(prev => {
+          const next = new Set(prev);
+          let changed = false;
+          activeIds.forEach(id => {
+            if (!next.has(id)) {
+              next.add(id);
+              changed = true;
+            }
+          });
+          return changed ? next : prev;
+        });
+      }
+    };
+    syncLiveRunningTasks();
+
     const onRefresh = () => {
       if (isActive) refreshAll();
     };
     const onCreate = () => openCreateDrawer();
+    const onProgress = (e) => {
+      if (e?.detail?.kind === "snapshot") {
+        syncLiveRunningTasks();
+        return;
+      }
+      const t = e?.detail?.task;
+      if (!t || t.category !== "feed_scan") return;
+      const tid = Number(t.extra?.task_id || String(t.task_key || "").split(":")[1] || 0);
+      if (["queued", "running"].includes(t.status)) {
+        if (tid) {
+          setRunningTaskIds(prev => (prev.has(tid) ? prev : new Set(prev).add(tid)));
+        }
+        return;
+      }
+      if (["completed", "failed", "canceled", "skipped"].includes(t.status)) {
+        if (tid) {
+          setRunningTaskIds(prev => {
+            if (!prev.has(tid)) return prev;
+            const next = new Set(prev);
+            next.delete(tid);
+            return next;
+          });
+        }
+        if (watchedRunsRef.current.has(t.task_key)) {
+          watchedRunsRef.current.delete(t.task_key);
+          const res = t.extra?.result;
+          const pfLbl = (PF_MAP[t.platform]?.name) || t.platform || "";
+          if (t.status === "failed") {
+            matrixToast(t.error || res?.error || "推荐流采集未完成", "err", 5200);
+          } else if (t.status === "skipped") {
+            matrixToast(res?.hint || t.error || "推荐流采集已暂缓", "info", 5200);
+          } else if (res?.hint && !res?.fetched) {
+            matrixToast(res.hint, "info", 5200);
+          } else {
+            matrixToast(
+              `${pfLbl}推荐流采集完成：获取 ${res?.fetched || 0} 条（新增 ${res?.new_works || 0}，去重 ${res?.dedup_works || 0}）`,
+              "ok",
+              4500
+            );
+          }
+        }
+      }
+    };
     window.addEventListener("creatorhub:feed:refresh", onRefresh);
     window.addEventListener("creatorhub:feed:create", onCreate);
+    window.addEventListener("creatorhub:progress:update", onProgress);
     return () => {
       window.removeEventListener("creatorhub:feed:refresh", onRefresh);
       window.removeEventListener("creatorhub:feed:create", onCreate);
+      window.removeEventListener("creatorhub:progress:update", onProgress);
     };
   }, [isActive, refreshAll, openCreateDrawer]);
 
@@ -501,8 +569,21 @@ export function FeedCollectionsCenter({ ctx }) {
   const handleRunTask = async (task) => {
     if (runningTaskIds.has(task.id)) return;
     setRunningTaskIds(prev => new Set(prev).add(task.id));
+    let queuedInBg = false;
     try {
-      const res = await matrixApi(`/api/feed-tasks/${task.id}/run`, { method: "POST" });
+      const res = await matrixApi(`/api/feed-tasks/${task.id}/run?async_mode=true`, { method: "POST", quiet: true });
+      if (res?.async && res?.queued) {
+        queuedInBg = true;
+        if (res.task_key) watchedRunsRef.current.add(res.task_key);
+        matrixToast(
+          res.already_running
+            ? `「${task.name || task.platform_label}」正在后台采集中，可在顶栏「活动中心」查看进度`
+            : `已开始后台采集「${task.name || task.platform_label}」，可在顶栏「活动中心」查看进度`,
+          "info",
+          4200
+        );
+        return;
+      }
       if (res?.hint && !res?.fetched) {
         matrixToast(res.hint, "info", 5200);
       } else if (res?.ok) {
@@ -518,11 +599,13 @@ export function FeedCollectionsCenter({ ctx }) {
     } catch (err) {
       matrixToast(err.message || "触发采集失败", "err", 4800);
     } finally {
-      setRunningTaskIds(prev => {
-        const next = new Set(prev);
-        next.delete(task.id);
-        return next;
-      });
+      if (!queuedInBg) {
+        setRunningTaskIds(prev => {
+          const next = new Set(prev);
+          next.delete(task.id);
+          return next;
+        });
+      }
     }
   };
 

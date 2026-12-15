@@ -1042,6 +1042,65 @@ async function runYouTubeInteract() {
   });
 }
 
+const _WATCHED_YT_TASKS = new Set();
+function _renderYouTubeWatchCompletion(res) {
+  const status = $("yt-watch-status");
+  const resultBox = $("yt-watch-result");
+  const st = res?.stats || {};
+  const pctText = st.view_percentage != null ? `${st.view_percentage}%` : "—";
+  const durText = st.video_duration ? `${st.video_duration}s` : "未知";
+  if (status) status.textContent = `观看完成：已看 ${st.view_time || 0} 秒（约 ${pctText}）`;
+  if (resultBox) {
+    resultBox.classList.remove("hidden");
+    resultBox.innerHTML =
+      `<div class="platform-callout" role="status"><svg aria-hidden="true"><use href="#i-check"/></svg>`
+      + `<div><b>真实观看完成 · ${esc(res?.video_id || "")}</b>`
+      + `<p>实际观看 <b>${esc(String(st.view_time || 0))} 秒</b>（完播占比 ${esc(pctText)} / 视频总长 ${esc(durText)}）`
+      + ` · 点赞：${st.liked ? "已赞" : "未执行"} · 订阅：${st.subscribed ? "已订阅" : "未执行"} · 评论：${st.commented ? "已发布" : "未执行"}</p></div></div>`;
+  }
+}
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "youtube_warmup") return;
+  const kind = task.extra?.kind;
+  if (["queued", "running"].includes(task.status)) {
+    if (kind === "yt_watch" && $("yt-watch-status")) {
+      $("yt-watch-status").textContent = task.phase_label || "正在后台隔离浏览器中真实播放视频…";
+    } else if (kind === "yt_warmup" && $("yt-warmup-status")) {
+      $("yt-warmup-status").textContent = task.phase_label || "正在后台执行关键词养号浏览…";
+    }
+    return;
+  }
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+  const wasWatched = _WATCHED_YT_TASKS.has(task.task_key);
+  if (wasWatched) _WATCHED_YT_TASKS.delete(task.task_key);
+  const res = task.extra?.result;
+  if (kind === "yt_watch") {
+    if (task.status === "completed") {
+      _renderYouTubeWatchCompletion(res);
+      if (wasWatched) toast("YouTube 视频观看完成", "ok", 6000);
+    } else if (task.status === "failed") {
+      if ($("yt-watch-status")) $("yt-watch-status").textContent = "观看失败：" + (task.error || "执行失败");
+      if (wasWatched) toast("YouTube 视频观看失败：" + (task.error || "执行失败"), "err", 7000);
+    }
+    refreshTaskQueueBadge({ quiet: true });
+  } else if (kind === "yt_warmup") {
+    if (task.status === "completed") {
+      const sum = res?.summary || {};
+      YT_WARMUP_ITEMS = Array.isArray(sum.videos) ? sum.videos : [];
+      renderYouTubeWarmupResults();
+      const likedN = sum.liked_count != null ? sum.liked_count : YT_WARMUP_ITEMS.filter(v => v.liked).length;
+      const watchedN = sum.watched_count != null ? sum.watched_count : YT_WARMUP_ITEMS.length;
+      if ($("yt-warmup-status")) $("yt-warmup-status").textContent = `养号完成：观看 ${watchedN} 条视频，随机点赞 ${likedN} 条`;
+      if (wasWatched) toast(`YouTube 养号完成（观看 ${watchedN} 条 / 点赞 ${likedN} 条）`, "ok", 6000);
+    } else if (task.status === "failed") {
+      if ($("yt-warmup-status")) $("yt-warmup-status").textContent = "养号失败：" + (task.error || "执行失败");
+      if (wasWatched) toast("YouTube 养号失败：" + (task.error || "执行失败"), "err", 7000);
+    }
+    refreshTaskQueueBadge({ quiet: true });
+  }
+});
+
 async function runYouTubeWatch() {
   const accountId = Number($("yt-watch-account")?.value || 0);
   const videoUrl = $("yt-watch-url")?.value.trim() || "";
@@ -1062,40 +1121,44 @@ async function runYouTubeWatch() {
 
   const status = $("yt-watch-status");
   const resultBox = $("yt-watch-result");
-  if (status) status.textContent = "正在隔离浏览器中真实播放视频，请勿提前关闭窗口…";
+  if (status) status.textContent = "正在启动后台真实观看任务…";
   if (resultBox) { resultBox.classList.add("hidden"); resultBox.innerHTML = ""; }
 
-  await withBusy(evtBtn(), "观看中", async () => {
-    try {
-      const res = await api("/api/youtube/watch", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_id: accountId, video_url: videoUrl,
-          duration_seconds: durationSeconds, use_percentage: usePercentage,
-          percentage, percentage_limit: percentageLimit,
-          like_video: likeVideo, subscribe_channel: subscribeChannel,
-          comment_text: commentText, skip_ads: skipAds, channel_name: channelName,
-        }),
-      });
-      const st = res.stats || {};
-      const pctText = st.view_percentage != null ? `${st.view_percentage}%` : "—";
-      const durText = st.video_duration ? `${st.video_duration}s` : "未知";
-      if (status) status.textContent = `观看完成：已看 ${st.view_time || 0} 秒（约 ${pctText}）`;
-      if (resultBox) {
-        resultBox.classList.remove("hidden");
-        resultBox.innerHTML =
-          `<div class="platform-callout" role="status"><svg aria-hidden="true"><use href="#i-check"/></svg>`
-          + `<div><b>真实观看完成 · ${esc(res.video_id || "")}</b>`
-          + `<p>实际观看 <b>${esc(String(st.view_time || 0))} 秒</b>（完播占比 ${esc(pctText)} / 视频总长 ${esc(durText)}）`
-          + ` · 点赞：${st.liked ? "已赞" : "未执行"} · 订阅：${st.subscribed ? "已订阅" : "未执行"} · 评论：${st.commented ? "已发布" : "未执行"}</p></div></div>`;
-      }
-      toast("YouTube 视频观看完成", "ok", 6000);
-      refreshTaskQueueBadge();
-    } catch (e) {
-      if (status) status.textContent = "观看失败：" + e.message;
-      toast("YouTube 视频观看失败：" + e.message, "err", 7000);
+  const restore = btnLoading(evtBtn(), "启动中");
+  try {
+    const res = await api("/api/youtube/watch?async_mode=true", {
+      method: "POST",
+      quiet: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        account_id: accountId, video_url: videoUrl,
+        duration_seconds: durationSeconds, use_percentage: usePercentage,
+        percentage, percentage_limit: percentageLimit,
+        like_video: likeVideo, subscribe_channel: subscribeChannel,
+        comment_text: commentText, skip_ads: skipAds, channel_name: channelName,
+      }),
+    });
+    if (res && res.async && res.queued) {
+      if (res.task_key) _WATCHED_YT_TASKS.add(res.task_key);
+      if (status) status.textContent = "已在后台隔离浏览器中开始真实播放视频，可切往其他页面，在顶栏「活动中心」查看实时进度…";
+      toast(
+        res.already_running
+          ? "该账号正在后台执行 YouTube 真实观看，可在顶栏「活动中心」查看进度"
+          : "已启动后台 YouTube 真实观看，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4500,
+      );
+      return;
     }
-  });
+    _renderYouTubeWatchCompletion(res);
+    toast("YouTube 视频观看完成", "ok", 6000);
+    refreshTaskQueueBadge({ quiet: true });
+  } catch (e) {
+    if (status) status.textContent = "观看失败：" + e.message;
+    toast("YouTube 视频观看失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
 }
 
 function renderYouTubeWarmupResults() {
@@ -1126,29 +1189,44 @@ async function runYouTubeWarmup() {
   if (!valid) return;
 
   const status = $("yt-warmup-status");
-  if (status) status.textContent = `正在搜索「${keyword}」并模拟浏览观看（共 ${maxVideos} 条）…`;
+  if (status) status.textContent = `正在启动后台养号浏览任务（搜索「${keyword}」，共 ${maxVideos} 条）…`;
 
-  await withBusy(evtBtn(), "养号中", async () => {
-    try {
-      const res = await api("/api/youtube/warmup", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          account_id: accountId, keyword,
-          max_videos: maxVideos, watch_seconds: watchSeconds, like_probability: likeProbability,
-        }),
-      });
-      const sum = res.summary || {};
-      YT_WARMUP_ITEMS = Array.isArray(sum.videos) ? sum.videos : [];
-      renderYouTubeWarmupResults();
-      const likedN = sum.liked_count != null ? sum.liked_count : YT_WARMUP_ITEMS.filter(v => v.liked).length;
-      if (status) status.textContent = `养号完成：观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条视频，随机点赞 ${likedN} 条`;
-      toast(`YouTube 养号完成（观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条 / 点赞 ${likedN} 条）`, "ok", 6000);
-      refreshTaskQueueBadge();
-    } catch (e) {
-      if (status) status.textContent = "养号失败：" + e.message;
-      toast("YouTube 养号失败：" + e.message, "err", 7000);
+  const restore = btnLoading(evtBtn(), "启动中");
+  try {
+    const res = await api("/api/youtube/warmup?async_mode=true", {
+      method: "POST",
+      quiet: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        account_id: accountId, keyword,
+        max_videos: maxVideos, watch_seconds: watchSeconds, like_probability: likeProbability,
+      }),
+    });
+    if (res && res.async && res.queued) {
+      if (res.task_key) _WATCHED_YT_TASKS.add(res.task_key);
+      if (status) status.textContent = `已在后台搜索「${keyword}」并模拟浏览观看（共 ${maxVideos} 条），可切往其他页面，在顶栏「活动中心」查看进度…`;
+      toast(
+        res.already_running
+          ? "该账号正在后台执行 YouTube 养号浏览，可在顶栏「活动中心」查看进度"
+          : "已启动后台 YouTube 养号浏览，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4500,
+      );
+      return;
     }
-  });
+    const sum = res.summary || {};
+    YT_WARMUP_ITEMS = Array.isArray(sum.videos) ? sum.videos : [];
+    renderYouTubeWarmupResults();
+    const likedN = sum.liked_count != null ? sum.liked_count : YT_WARMUP_ITEMS.filter(v => v.liked).length;
+    if (status) status.textContent = `养号完成：观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条视频，随机点赞 ${likedN} 条`;
+    toast(`YouTube 养号完成（观看 ${sum.watched_count || YT_WARMUP_ITEMS.length} 条 / 点赞 ${likedN} 条）`, "ok", 6000);
+    refreshTaskQueueBadge({ quiet: true });
+  } catch (e) {
+    if (status) status.textContent = "养号失败：" + e.message;
+    toast("YouTube 养号失败：" + e.message, "err", 7000);
+  } finally {
+    restore();
+  }
 }
 
 function renderYouTubeSearchResults() {

@@ -69,8 +69,11 @@ function syncDmPlatformUI() {
     hint.innerHTML = `<span class="ic-text"><svg aria-hidden="true"><use href="#i-msg"/></svg><b>网页私信</b></span>：${esc(text)}`;
   }
   if (syncBtn) {
-    syncBtn.disabled = !!unsupported;
-    syncBtn.title = unsupported || "同步当前账号的私信会话";
+    const liveDm = HUB_ACC ? window.CreatorHubProgress?.getTask?.("dm_sync:" + HUB_ACC) : null;
+    const dmSyncing = Boolean(HUB_ACC && (_WATCHED_DM_SYNCS.has("dm_sync:" + HUB_ACC) || (liveDm && ["queued", "running"].includes(liveDm.status))));
+    syncBtn.disabled = !!unsupported || dmSyncing;
+    syncBtn.title = unsupported || (dmSyncing ? "正在后台同步当前账号私信…" : "同步当前账号的私信会话");
+    syncBtn.innerHTML = dmSyncing ? `<span class="spin"></span>后台同步中` : `${ic("i-refresh")}同步私信`;
   }
 }
 
@@ -103,21 +106,64 @@ function convRow(c) {
     ${c.unread_count ? `<span class="unread">${c.unread_count}</span>` : ""}
   </div>`;
 }
+const _WATCHED_DM_SYNCS = new Set();
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "dm_sync") return;
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub") {
+    syncDmPlatformUI();
+  }
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+  if (_WATCHED_DM_SYNCS.has(task.task_key)) {
+    _WATCHED_DM_SYNCS.delete(task.task_key);
+    const r = task.extra?.result;
+    if (task.status === "failed") {
+      toast("私信同步失败:" + (task.error || "未知错误"), "err", 7000);
+    } else if (task.status === "skipped" || r?.skipped) {
+      if (r?.cached) toast(`检查间隔保护中，已展示 ${r.fetched} 个现有会话`, "ok");
+      else toast(`检查间隔保护中：${r?.reason || task.error || "请稍后再试"}`, "info");
+    } else if (r) {
+      toast(`同步完成：${r.fetched} 个会话，新增消息 ${r.added}`, "ok");
+    }
+  }
+  if (typeof CURRENT_TAB !== "undefined" && CURRENT_TAB === "hub" && String(HUB_ACC) === String(task.account_id)) {
+    syncDmPlatformUI();
+    refreshDmConvs();
+    refreshDmAutomation();
+  }
+});
 async function syncDm() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
   const unsupported = dmUnsupportedReason(PLATFORM);
   if (unsupported) { toast(unsupported, "info", 6000); return; }
-  await withBusy(evtBtn(), "同步中", async () => {
-    try {
-      const r = await api("/api/accounts/" + HUB_ACC + "/dm/sync", { method: "POST" });
-      if (r.skipped && r.cached) toast(`检查间隔保护中，已展示 ${r.fetched} 个现有会话`, "ok");
-      else if (r.skipped) toast(`检查间隔保护中，请稍后再试`, "ok");
-      else toast(`同步完成：${r.fetched} 个会话，新增消息 ${r.added}`, "ok");
+  const btn = evtBtn() || $("dm-sync-btn");
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/accounts/" + HUB_ACC + "/dm/sync?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_DM_SYNCS.add(r.task_key);
+      restore();
+      syncDmPlatformUI();
+      toast(
+        r.already_running
+          ? "该账号私信正在后台同步中，可在顶栏「活动中心」查看进度"
+          : "已开始后台同步私信，可在顶栏「活动中心」查看进度",
+        "info",
+        4200,
+      );
+      return;
     }
-    catch (e) { toast("同步失败:" + e.message, "err"); }
-  });
-  refreshDmConvs();
-  refreshDmAutomation();
+    if (r.skipped && r.cached) toast(`检查间隔保护中，已展示 ${r.fetched} 个现有会话`, "ok");
+    else if (r.skipped) toast(`检查间隔保护中，请稍后再试`, "ok");
+    else toast(`同步完成：${r.fetched} 个会话，新增消息 ${r.added}`, "ok");
+    refreshDmConvs();
+    refreshDmAutomation();
+  } catch (e) {
+    toast("同步失败:" + e.message, "err");
+  } finally {
+    restore();
+    syncDmPlatformUI();
+  }
 }
 async function openDmConv(convId) {
   DM_CONV = convId;
@@ -498,32 +544,67 @@ function applyDanmakuForm(resetFeedback = false) {
   if (probeWrap) probeWrap.hidden = mode === "creator" || isBili;
   populateDanmakuAccount();
 }
+const _WATCHED_PROFILE_REFRESHES = new Set();
+function _toastProfileRefreshResult(r) {
+  if (!r) return;
+  if (r.skipped) {
+    toast("本次未执行资料刷新:" + (r.reason || "账号当前不可探测"), "info");
+    return;
+  }
+  if (["xhs", "rednote"].includes(r.platform || PLATFORM) && r.login_scope === "creator" && !r.has_read_login) {
+    toast("创作平台登录有效，资料已更新；主站读取登录尚未配置", "info", 8000);
+    return;
+  }
+  const refreshedPlatform = r.platform || PLATFORM;
+  const idLbl = refreshedPlatform === "xhs" ? " · 小红书号 "
+    : refreshedPlatform === "kuaishou" ? " · 快手号 "
+    : refreshedPlatform === "shipinhao" ? " · 视频号 "
+    : refreshedPlatform === "tiktok" ? " · TikTok号 "
+    : refreshedPlatform === "rednote" ? " · Rednote号 " : refreshedPlatform === "bilibili" ? " · UID " : " · 抖音号 ";
+  toast("资料已更新，登录状态已恢复:" + (r.nickname || "") + (r.douyin_id ? idLbl + r.douyin_id : ""), "ok");
+}
+window.addEventListener("creatorhub:progress:update", e => {
+  const task = e?.detail?.task;
+  if (!task || task.category !== "account_probe" || task.extra?.kind !== "account_refresh") return;
+  if (!["completed", "failed", "canceled", "skipped"].includes(task.status)) return;
+  if (_WATCHED_PROFILE_REFRESHES.has(task.task_key)) {
+    _WATCHED_PROFILE_REFRESHES.delete(task.task_key);
+    const r = task.extra?.result;
+    if (task.status === "failed") {
+      toast("刷新失败:" + (task.error || "未知错误"), "err", 7000);
+    } else if (task.status === "skipped") {
+      toast("本次未执行资料刷新:" + (r?.reason || task.error || "账号当前不可探测"), "info");
+    } else {
+      _toastProfileRefreshResult(r);
+    }
+  }
+  refreshAccounts({ quiet: true });
+  window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+});
 async function refreshProfile(id) {
   const btn = evtBtn();
-  await withBusy(btn, "\u83b7\u53d6\u4e2d", async () => {
-    try {
-      const r = await api("/api/accounts/" + id + "/refresh-profile", { method: "POST" });
-      if (r.skipped) {
-        toast("\u672c\u6b21\u672a\u6267\u884c\u8d44\u6599\u5237\u65b0:" + (r.reason || "\u8d26\u53f7\u5f53\u524d\u4e0d\u53ef\u63a2\u6d4b"), "info");
-        return;
-      }
-      if (["xhs", "rednote"].includes(r.platform || PLATFORM) && r.login_scope === "creator" && !r.has_read_login) {
-        toast("创作平台登录有效，资料已更新；主站读取登录尚未配置", "info", 8000);
-        return;
-      }
-      const refreshedPlatform = r.platform || PLATFORM;
-      const idLbl = refreshedPlatform === "xhs" ? " · 小红书号 "
-        : refreshedPlatform === "kuaishou" ? " · 快手号 "
-        : refreshedPlatform === "shipinhao" ? " · 视频号 "
-        : refreshedPlatform === "tiktok" ? " · TikTok号 "
-        : refreshedPlatform === "rednote" ? " · Rednote号 " : refreshedPlatform === "bilibili" ? " · UID " : " · 抖音号 ";
-      toast("\u8d44\u6599\u5df2\u66f4\u65b0\uff0c\u767b\u5f55\u72b6\u6001\u5df2\u6062\u590d:" + (r.nickname || "") + (r.douyin_id ? idLbl + r.douyin_id : ""), "ok");
-    } catch (e) {
-      toast("\u5237\u65b0\u5931\u8d25:" + e.message, "err");
+  const restore = btnLoading(btn, "提交中");
+  try {
+    const r = await api("/api/accounts/" + id + "/refresh-profile?async_mode=true", { method: "POST", quiet: true });
+    if (r && r.async && r.queued) {
+      if (r.task_key) _WATCHED_PROFILE_REFRESHES.add(r.task_key);
+      toast(
+        r.already_running
+          ? "该账号正在后台刷新资料，可在顶栏「活动中心」查看进度"
+          : "已开始后台刷新账号资料，可在顶栏「活动中心」查看实时进度",
+        "info",
+        4200,
+      );
+      return;
     }
-  });
-  await refreshAccounts();
-  window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    _toastProfileRefreshResult(r);
+    await refreshAccounts({ quiet: true });
+    window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+  } catch (e) {
+    toast("刷新失败:" + e.message, "err");
+  } finally {
+    restore();
+  }
 }
 async function setProxy(id) {
   const a = findAnyAccount(id);

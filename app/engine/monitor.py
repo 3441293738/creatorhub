@@ -135,6 +135,39 @@ class MonitorEngine(
                 return True
         return False
 
+    def _xhs_effective_read_mode(self, identity_or_account=None) -> str:
+        """解析小红书实际读取模式(hybrid/api/browser)；发布主号与 AdsPower 账号强制走浏览器。"""
+        if self._xhs_browser_reads_enabled(identity_or_account):
+            return "browser"
+        configured = str(getattr(self.cfg.engine, "xhs_read_mode", "hybrid") or "hybrid").strip().lower()
+        if configured not in {"hybrid", "api", "browser"}:
+            configured = "hybrid"
+        if configured == "browser":
+            return "browser" if callable(getattr(self.browser, "visible_page", None)) else "api"
+        return configured
+
+    def _rednote_effective_read_mode(self, identity_or_account=None) -> str:
+        """解析海外小红书实际读取模式(hybrid/api/browser)；发布主号与 AdsPower 账号强制走浏览器。"""
+        configured = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").strip().lower()
+        if configured not in {"hybrid", "api", "browser"}:
+            configured = "hybrid"
+        if identity_or_account is not None and callable(getattr(self.browser, "visible_page", None)):
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    if resolver(identity_or_account) == "adspower":
+                        return "browser"
+                except Exception:
+                    pass
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+                return "browser"
+            if (
+                bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
+                and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+            ):
+                return "browser"
+        return configured
+
     def _twitter_effective_read_mode(self, identity_or_account=None) -> str:
         """解析 X (Twitter) 实际读取模式；发布主号与 AdsPower 账号默认走隔离浏览器，避免与裸 HTTP 混跑。"""
         configured = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").strip().lower()

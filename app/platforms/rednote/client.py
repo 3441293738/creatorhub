@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Literal, Optional
 
 from ...netfp import impersonate_for_ua
-from ..xhs.client import _coherent_direct_headers
+from ..xhs.client import _apply_set_cookie_to_map, _coherent_direct_headers, _parse_cookie_pairs
 from ..xhs.responses import XhsApiError as RednoteApiError, parse_response
 from .cookies import cookie_str_from_state, has_a1, has_creator_cookies
 from .domains import CREATOR_URL, FRONT_HOME_PAGE_URL, WEBAPI_URL, WWW_URL, is_rednote_url
@@ -56,6 +56,7 @@ class RednoteApiClient:
         storage_state: str = "",
         sign_context: RednoteSignContext | None = None,
         user_id: str = "",
+        account_seed: str = "",
     ):
         from curl_cffi.requests import AsyncSession
         from xhshow import Xhshow
@@ -67,7 +68,11 @@ class RednoteApiClient:
         self._session_owner = None
         self.storage_state = storage_state or ""
         self._captured_set_cookies: list[tuple[str, str]] = []
-        self.cookie_str = cookie_str or ""
+        self.cookie_str = cookie_str or (
+            cookie_str_from_state(self.storage_state) if self.storage_state else ""
+        )
+        self._cookie_map = _parse_cookie_pairs(self.cookie_str)
+        self.account_seed = str(account_seed or "").strip()
         self.timeout = timeout
         self.proxy = curl_proxy_url(proxy) or None
         self.impersonate = impersonate_for_ua(user_agent)
@@ -85,14 +90,16 @@ class RednoteApiClient:
             user_agent=self.user_agent,
             locale=locale,
             timezone=timezone,
+            account_seed=self.account_seed,
         )
         self.accept_language = _accept_language_for_locale(locale)
+        # 浏览器发起 GET 时不携带 content-type: application/json；仅在 POST 中附带。
+        # 跨域 www.rednote.com -> webapi.rednote.com 在 Chrome strict-origin-when-cross-origin 下发送根源 Referer。
         self.base_headers = {
             "accept": "application/json, text/plain, */*",
             "accept-language": self.accept_language,
-            "content-type": "application/json;charset=UTF-8",
             "origin": WWW_URL,
-            "referer": f"{FRONT_HOME_PAGE_URL}",
+            "referer": f"{WWW_URL}/",
             "sec-fetch-dest": "empty",
             "sec-fetch-mode": "cors",
             "sec-fetch-site": "same-site",
@@ -137,8 +144,15 @@ class RednoteApiClient:
             )
             try:
                 from ...services.session_keepalive import extract_set_cookie_lines
+                changed = False
                 for line in extract_set_cookie_lines(resp):
                     self._captured_set_cookies.append((url, line))
+                    if _apply_set_cookie_to_map(self._cookie_map, line):
+                        changed = True
+                if changed:
+                    self.cookie_str = "; ".join(
+                        f"{k}={v}" for k, v in self._cookie_map.items()
+                    )
             except Exception:
                 pass
             return resp
@@ -257,7 +271,12 @@ class RednoteApiClient:
             sign_count=self.sign_context.next_sign_count(),
             user_agent=self.user_agent,
         )
-        headers = {**base_hdrs, **sign, "Cookie": self.cookie_str}
+        headers = {
+            **base_hdrs,
+            "content-type": "application/json;charset=UTF-8",
+            **sign,
+            "Cookie": self.cookie_str,
+        }
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
         resp = await self._request(
             "post", f"{host}{uri}", data=body.encode("utf-8"), headers=headers
@@ -416,6 +435,7 @@ class RednoteApiClient:
                 status_code=461,
                 signal="comment_page_requires_browser",
             )
+        eff_source = xsec_source or ("pc_feed" if xsec_token else "")
         params: Dict[str, Any] = {
             "note_id": note_id,
             "cursor": cursor,
@@ -424,8 +444,8 @@ class RednoteApiClient:
             "xsec_token": xsec_token,
             "need_translation": "1",
         }
-        if xsec_source:
-            params["xsec_source"] = xsec_source
+        if eff_source:
+            params["xsec_source"] = eff_source
         try:
             return await self._get("/api/sns/web/v2/comment/page", params, sign_format="xys")
         except RednoteApiError as exc:
@@ -440,21 +460,26 @@ class RednoteApiClient:
         xsec_token: str = "",
         cursor: str = "",
         page_size: int = 10,
+        xsec_source: str = "",
     ) -> dict:
         if not note_id or not root_comment_id:
             raise ValueError("读取回复需要笔记 ID 和根评论 ID")
+        eff_source = xsec_source or ("pc_feed" if xsec_token else "")
+        sub_params: Dict[str, Any] = {
+            "note_id": note_id,
+            "root_comment_id": root_comment_id,
+            "num": max(1, min(30, int(page_size))),
+            "cursor": cursor,
+            "image_formats": "jpg,webp,avif",
+            "top_comment_id": "",
+            "xsec_token": xsec_token,
+        }
+        if eff_source:
+            sub_params["xsec_source"] = eff_source
         try:
             return await self._get(
                 "/api/sns/web/v2/comment/sub/page",
-                {
-                    "note_id": note_id,
-                    "root_comment_id": root_comment_id,
-                    "num": max(1, min(30, int(page_size))),
-                    "cursor": cursor,
-                    "image_formats": "jpg,webp,avif",
-                    "top_comment_id": "",
-                    "xsec_token": xsec_token,
-                },
+                sub_params,
                 sign_format="xys",
             )
         except RednoteApiError as exc:
@@ -471,7 +496,8 @@ class RednoteApiClient:
         max_comments: int = 200,
         max_requests: int = 20,
         include_replies: bool = True,
-        request_interval: float = 0.5,
+        request_interval: float = 1.6,
+        stop_cids: set[str] | None = None,
     ) -> dict:
         from ..xhs.comments import collect_note_comments
 
@@ -484,6 +510,7 @@ class RednoteApiClient:
             max_requests=max_requests,
             include_replies=include_replies,
             request_interval=request_interval,
+            stop_cids=stop_cids,
         )
 
     # ── Creator Helper & Work Management Contracts (Recovered from Rednote Worker) ──

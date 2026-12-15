@@ -235,22 +235,45 @@ async def _enrich_account_profile(account_id: int, state: str, *,
         tk_seed = (a0.fp_seed or str(a0.id or "creatorhub")) if platform == "tiktok" else ""
         dy_transport = (resolve_transport(app_runtime.cfg, "douyin", "account_profile", a0)
                         if platform == "douyin" else None)
+        is_adspower = str(getattr(a0, "browser_backend", "") or "").strip().lower() == "adspower"
+        if not is_adspower and app_runtime.browser is not None:
+            resolver = getattr(app_runtime.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    is_adspower = resolver(a0) == "adspower"
+                except Exception:
+                    pass
+        # AdsPower 账号的代理与指纹均托管在外部 SunBrowser 进程内（本地 proxy 字段为空），
+        # 必须强制走账号浏览器通道，严禁从本机裸直连发起 Python HTTP 请求导致双端出口 IP 撕裂。
+        adspower_force_browser = bool(is_adspower and not proxy)
+        rn_force_browser = (
+            platform == "rednote"
+            and (
+                adspower_force_browser
+                or (
+                    bool(getattr(app_runtime.cfg.engine, "xhs_publish_role_force_browser", True))
+                    and str(getattr(a0, "account_role", "") or "").strip().lower() == "publish"
+                )
+            )
+        )
         tw_force_browser = (
             platform == "twitter"
             and (
-                str(getattr(a0, "browser_backend", "") or "").strip().lower() == "adspower"
+                is_adspower
                 or (
                     bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
                     and str(getattr(a0, "account_role", "") or "").strip().lower() == "publish"
                 )
             )
         )
-        identity = (None if (dy_transport and dy_transport["effective_mode"] == "api")
+        identity = (None if (not adspower_force_browser and (
+                    (dy_transport and dy_transport["effective_mode"] == "api")
                     or (platform == "bilibili" and str(getattr(app_runtime.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "instagram" and str(getattr(app_runtime.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "twitter" and not tw_force_browser and str(getattr(app_runtime.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "facebook" and str(getattr(app_runtime.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower() == "api")
                     or (platform == "youtube" and str(getattr(app_runtime.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower() == "api")
+                    ))
                     else (app_runtime.browser.identity_for(a0)
                           if callable(getattr(app_runtime.browser, "identity_for", None))
                           else None))
@@ -501,7 +524,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "视频号会话 Cookie 已同步"
         elif platform == "tiktok":
-            tk_mode = str(getattr(app_runtime.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+            tk_mode = (
+                "browser"
+                if adspower_force_browser
+                else str(getattr(app_runtime.cfg.engine, "tiktok_read_mode", "native") or "native").lower()
+            )
             u, err = None, ""
             used_browser = False
             native_category = ""
@@ -576,7 +603,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     cookie_refreshed = True
                     keepalive_note = "TikTok Cookie 已同步"
         elif platform == "bilibili":
-            bmode = str(getattr(app_runtime.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
+            bmode = (
+                "browser"
+                if adspower_force_browser
+                else str(getattr(app_runtime.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
+            )
             u, err = None, ""
             used_browser = False
             if bmode in {"api", "hybrid"} and state:
@@ -646,7 +677,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = keepalive_note or "B站浏览器登录态已同步"
         elif platform == "rednote":
-            rmode = str(getattr(app_runtime.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").lower()
+            rmode = (
+                "browser"
+                if rn_force_browser
+                else str(getattr(app_runtime.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").lower()
+            )
             u, err = None, ""
             used_browser = False
             rn_state = state or creator_state
@@ -722,7 +757,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "Rednote 浏览器登录态已同步"
         elif platform == "instagram":
-            imode = str(getattr(app_runtime.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
+            imode = (
+                "browser"
+                if adspower_force_browser
+                else str(getattr(app_runtime.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
+            )
             u, err = None, ""
             used_browser = False
             if imode in {"api", "hybrid"} and state:
@@ -811,7 +850,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "X 浏览器登录态已同步"
         elif platform == "facebook":
-            fmode = str(getattr(app_runtime.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower()
+            fmode = (
+                "browser"
+                if adspower_force_browser
+                else str(getattr(app_runtime.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower()
+            )
             u, err = None, ""
             used_browser = False
             fb_enriched_state = ""
@@ -844,7 +887,11 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "Facebook 浏览器登录态已同步"
         elif platform == "youtube":
-            ymode = str(getattr(app_runtime.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower()
+            ymode = (
+                "browser"
+                if adspower_force_browser
+                else str(getattr(app_runtime.cfg.engine, "youtube_read_mode", "hybrid") or "hybrid").lower()
+            )
             u, err = None, ""
             used_browser = False
             if ymode in {"api", "hybrid"} and state:
@@ -876,7 +923,7 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 cookie_refreshed = True
                 keepalive_note = "YouTube 浏览器登录态已同步"
         else:
-            mode = dy_transport["effective_mode"]
+            mode = "browser" if adspower_force_browser else dy_transport["effective_mode"]
             u, err = None, ""
             used_browser = False
             if mode in {"api", "hybrid"}:

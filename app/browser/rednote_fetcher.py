@@ -130,6 +130,8 @@ async def _rednote_page_failure(page) -> str:
         return "captcha:海外小红书要求完成安全验证"
     if "passport" in current_url or "/login" in current_url:
         return "logged_out:海外小红书登录态已失效"
+    if "/404" in current_url:
+        return "not_found:当前笔记无法直接访问（若仅填写纯笔记 ID，请改用带 xsec_token 的完整海外小红书笔记链接）"
 
     diag: dict = {}
     try:
@@ -165,6 +167,16 @@ async def _rednote_page_failure(page) -> str:
 
     if diag.get("loginModal"):
         return "logged_out:海外小红书登录态已失效"
+
+    if not diag.get("hasContent") and risk_surface:
+        if any(
+            marker in risk_surface
+            for marker in ("当前笔记暂时无法浏览", "你访问的页面不见了", "笔记不存在", "该笔记因违规无法查看")
+        ) or any(
+            marker in risk_low
+            for marker in ("note is unavailable", "page not found", "content unavailable", "cannot be viewed")
+        ):
+            return "not_found:当前笔记无法访问或已不可见（若仅填纯笔记 ID，请粘贴带 xsec_token 的完整笔记链接）"
 
     if not diag and not diag.get("hasContent"):
         for login_label in ("登录", "Log in", "Sign in"):
@@ -694,9 +706,12 @@ async def fetch_rednote_comments(
     block_media: bool = True,
     keep_context: bool = False,
     include_replies: bool = True,
+    meta_out: Optional[dict] = None,
 ) -> Tuple[List[dict], str]:
     _ = block_media
     collected: Dict[str, dict] = {}
+    page_batches: List[List[str]] = []
+    note_card_meta: dict = {}
     error = ""
     page_failure = ""
     saw_comment_response = False
@@ -706,6 +721,18 @@ async def fetch_rednote_comments(
     async def on_response(resp):
         nonlocal saw_comment_response, has_more_comments
         if not _is_rednote_api_url(resp.url):
+            return
+        if FEED_API in resp.url:
+            try:
+                fdata = (await resp.json()).get("data") or {}
+                for it in fdata.get("items") or []:
+                    card = it.get("note_card") or {}
+                    if str(card.get("note_id") or it.get("id") or "") == note_id or not note_card_meta:
+                        note_card_meta.update(card)
+                        if it.get("xsec_token") and not note_card_meta.get("xsec_token"):
+                            note_card_meta["xsec_token"] = it["xsec_token"]
+            except Exception:
+                pass
             return
         is_root = COMMENT_API in resp.url
         is_sub = sub_comment_api in resp.url
@@ -723,13 +750,17 @@ async def fetch_rednote_comments(
                 saw_comment_response = True
                 if "has_more" in data:
                     has_more_comments = bool(data.get("has_more"))
+            batch_ids: List[str] = []
             for c in data.get("comments") or []:
                 cid = str(c.get("id") or "")
                 if cid:
+                    batch_ids.append(cid)
                     prev = collected.get(cid)
                     if prev and prev.get("sub_comments") and not c.get("sub_comments"):
                         c = {**c, "sub_comments": prev["sub_comments"]}
                     collected[cid] = c
+            if batch_ids:
+                page_batches.append(batch_ids)
         elif is_sub:
             parsed_q = urllib.parse.parse_qs(urlsplit(resp.url).query)
             root_id = (parsed_q.get("root_comment_id") or [""])[0]
@@ -762,6 +793,15 @@ async def fetch_rednote_comments(
                 timeout=30_000,
             )
             try:
+                ssr_card = _decamel(
+                    json.loads(await page.evaluate(_SSR_NOTE_DETAIL_JS, note_id) or "{}")
+                )
+                if ssr_card:
+                    for k, v in ssr_card.items():
+                        note_card_meta.setdefault(k, v)
+            except Exception:
+                pass
+            try:
                 ssr_comments = _decamel(
                     json.loads(await page.evaluate(_SSR_NOTE_COMMENTS_JS, note_id) or "[]")
                 )
@@ -772,31 +812,67 @@ async def fetch_rednote_comments(
             except Exception:
                 pass
 
-            initial_wait_ms = max(5000, min(10_000, int(settle_ms or 1600) * 4))
-            if not collected and not saw_comment_response:
-                await responses.wait(initial_wait_ms, on_response)
+            ssr_comment_total: Optional[int] = None
+            if note_card_meta:
+                s_interact = note_card_meta.get("interact_info") or note_card_meta.get("interactInfo") or {}
+                if isinstance(s_interact, dict) and ("comment_count" in s_interact or "commentCount" in s_interact):
+                    s_raw_cnt = str(s_interact.get("comment_count") if s_interact.get("comment_count") is not None else s_interact.get("commentCount") or "").strip()
+                    if s_raw_cnt in {"0", "评论", "Comment", "Comments"}:
+                        ssr_comment_total = 0
+                    elif s_raw_cnt.isdigit():
+                        ssr_comment_total = int(s_raw_cnt)
 
-            await _focus_note_comment_pane(page)
-            if not collected and not saw_comment_response:
-                # Tall captions can keep `.comments-container` below the fold until scrolled.
-                if await _nudge_note_scroller_js(page):
-                    await responses.wait(3000, on_response)
-
-            if not collected and not saw_comment_response:
+            if not note_card_meta and not collected and not saw_comment_response:
                 page_failure = await _rednote_page_failure(page)
 
+            ssr_satisfied = (
+                ssr_comment_total is not None
+                and (ssr_comment_total == 0 or (ssr_comment_total > 0 and len(collected) >= ssr_comment_total))
+            )
+
+            initial_wait_ms = max(4000, min(8500, int(settle_ms or 1600) * 3))
+            if not page_failure and not ssr_satisfied and not collected and not saw_comment_response:
+                await responses.wait(initial_wait_ms, on_response)
+
             if not page_failure:
+                await _focus_note_comment_pane(page)
+                if note_card_meta:
+                    caption_len = sum(
+                        len(str(note_card_meta.get(k) or ""))
+                        for k in ("title", "display_title", "desc")
+                    )
+                    await _xhs_reading_pause(
+                        mgr,
+                        content_length=(80 if ssr_satisfied else min(900, max(100, caption_len))),
+                    )
+                if not ssr_satisfied and not collected and not saw_comment_response:
+                    # Tall captions can keep `.comments-container` below the fold until scrolled.
+                    if await _nudge_note_scroller_js(page):
+                        await responses.wait(2600, on_response)
+
+                if not ssr_satisfied and not collected and not saw_comment_response:
+                    page_failure = await _rednote_page_failure(page)
+
+            if not page_failure and not ssr_satisfied:
                 stagnant = 0
-                for _ in range(max(0, int(max_scrolls))):
-                    if known_cids and (known_cids & set(collected)):
-                        break
+                for step_idx in range(max(0, int(max_scrolls))):
                     if saw_comment_response and not has_more_comments:
                         break
                     before = len(collected)
+                    batches_before = len(page_batches)
                     await _focus_note_comment_pane(page)
                     await mgr.xhs_interaction.scroll_step(page)
-                    await _nudge_note_scroller_js(page)
+                    if len(collected) == before:
+                        await _nudge_note_scroller_js(page)
                     await responses.wait(1800, on_response)
+                    fresh_batches = page_batches[batches_before:]
+                    if (
+                        known_cids
+                        and step_idx >= 1
+                        and fresh_batches
+                        and all(batch and all(cid in known_cids for cid in batch) for batch in fresh_batches)
+                    ):
+                        break
                     if len(collected) == before:
                         stagnant += 1
                         if stagnant >= 2:
@@ -807,7 +883,7 @@ async def fetch_rednote_comments(
                 if include_replies and collected:
                     for _ in range(min(3, max(1, max_scrolls // 2))):
                         try:
-                            more_btns = page.locator(".show-more")
+                            more_btns = page.locator('.show-more, [class*="show-more"]')
                             cnt = await more_btns.count()
                             if cnt <= 0:
                                 break
@@ -817,22 +893,35 @@ async def fetch_rednote_comments(
                                 if await btn.is_visible(timeout=300):
                                     await DEFAULT_HUMAN_ENGINE.click_locator(btn, page=page, timeout=2000)
                                     clicked_any = True
-                                    await mgr.xhs_interaction.pause(0.35, 0.65)
+                                    await mgr.xhs_interaction.pause(0.42, 0.85)
                             if not clicked_any:
                                 break
+                            await responses.wait(1600, on_response)
                         except Exception:
                             break
 
             if not collected and not saw_comment_response:
                 page_failure = page_failure or await _rednote_page_failure(page)
-                if not page_failure:
-                    error = (
-                        "未读取到该笔记评论区响应（如仅填写纯笔记 ID，建议改填带 xsec_token 的完整海外小红书笔记链接）"
-                        if not xsec_token
-                        else "未读取到海外小红书评论接口响应，请稍后重试"
-                    )
-        if not collected and page_failure:
-            error = page_failure
+        if isinstance(meta_out, dict) and note_card_meta:
+            meta_out["note_card"] = note_card_meta
+        expected_total = 0
+        if note_card_meta:
+            interact = note_card_meta.get("interact_info") or note_card_meta.get("interactInfo") or {}
+            if isinstance(interact, dict):
+                raw_cnt = str(interact.get("comment_count") or interact.get("commentCount") or "0").strip()
+                if raw_cnt.isdigit():
+                    expected_total = int(raw_cnt)
+                elif raw_cnt and raw_cnt != "0":
+                    expected_total = 1
+        if not collected and not error:
+            if page_failure:
+                error = page_failure
+            elif not saw_comment_response and (not note_card_meta or expected_total > 0):
+                error = (
+                    "未读取到该笔记评论区响应（如仅填写纯笔记 ID，建议改填带 xsec_token 的完整海外小红书笔记链接）"
+                    if not xsec_token
+                    else "未读取到海外小红书评论接口响应，请稍后重试"
+                )
     except Exception as exc:
         error = f"打开海外小红书评论区失败: {exc!r}"
 

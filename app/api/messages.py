@@ -17,6 +17,7 @@ from app.models import DmAutoReplyRule, DmConversation, DmMessage, DmMonitorStat
 from app.platforms.douyin import DouyinClient, cookie_from_state as douyin_cookie_from_state
 from app.platforms.instagram import InstagramClient
 from app.platforms.twitter import TwitterClient
+from app.progress_hub import progress_hub
 from app.risk import OperationKind
 from app.services import account_profiles as account_profiles_service
 from app.submissions import submit_once
@@ -66,14 +67,18 @@ async def list_dm_messages(account_id: int, conv_id: str, limit: int = 200):
                 for m in s.exec(q).all()]
 
 
+_BG_DM_SYNCS: set[int] = set()
+
+
 @router.post("/api/accounts/{account_id}/dm/sync")
-async def sync_dm(account_id: int):
+async def sync_dm(account_id: int, async_mode: bool = False):
     with get_session() as s:
         acc = s.get(DouyinAccount, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
         if acc.status != "active":
             raise HTTPException(400, "账号登录态已失效，请重新登录后再同步私信")
+        acc_label = str(acc.nickname or acc.douyin_id or f"账号 #{account_id}")
         platform = acc.platform
         dm_transport = (
             resolve_transport(app_runtime.cfg, platform, "dm_sync", acc)
@@ -101,169 +106,304 @@ async def sync_dm(account_id: int):
         direct_environment = douyin_client_environment(acc)
     if app_runtime.engine is None:
         raise HTTPException(503, "引擎未就绪")
-    if platform == "xhs":
-        result = await app_runtime.engine.poll_xhs_dm_now(account_id)
-        if not result.get("ok"):
-            raise HTTPException(400, result.get("error") or "私信同步失败")
-        cached_conversations = 0
-        if result.get("skipped"):
-            with get_session() as session:
-                cached_conversations = len(session.exec(select(DmConversation.id).where(
-                    DmConversation.account_id == account_id)).all())
-        return {
-            "ok": True,
-            "fetched": int(result.get("conversations") or cached_conversations),
-            "added": int(result.get("messages") or 0),
-            "messages": int(result.get("messages") or 0),
-            "queued": int(result.get("queued") or 0),
-            "drafts": int(result.get("drafts") or 0),
-            "skipped": bool(result.get("skipped")),
-            "cached": bool(result.get("skipped") and cached_conversations),
-            "reason": result.get("reason") or "",
-        }
-    source = "api" if effective_mode == "api" else "browser"
 
-    async def _fetch_conversations():
-        nonlocal source
-        mode = effective_mode
-        api_error = ""
-        if platform == "douyin" and mode in {"api", "hybrid"}:
-            cookie = douyin_cookie_from_state(state)
-            if not cookie:
-                api_error = "api_missing_cookie"
-            else:
-                client = DouyinClient(
-                    cookie, ua, timeout=app_runtime.cfg.engine.request_timeout_seconds,
-                    proxy=proxy, **direct_environment)
-                async with client.session_scope():
-                    direct = await client.fetch_dm_conversations()
-                api_error = client.last_error or ""
-                if direct or not api_error:
+    async def _execute_dm_sync() -> dict:
+        if platform == "xhs":
+            result = await app_runtime.engine.poll_xhs_dm_now(account_id)
+            if not result.get("ok"):
+                raise HTTPException(400, result.get("error") or "私信同步失败")
+            cached_conversations = 0
+            if result.get("skipped"):
+                with get_session() as session:
+                    cached_conversations = len(session.exec(select(DmConversation.id).where(
+                        DmConversation.account_id == account_id)).all())
+            return {
+                "ok": True,
+                "fetched": int(result.get("conversations") or cached_conversations),
+                "added": int(result.get("messages") or 0),
+                "messages": int(result.get("messages") or 0),
+                "queued": int(result.get("queued") or 0),
+                "drafts": int(result.get("drafts") or 0),
+                "skipped": bool(result.get("skipped")),
+                "cached": bool(result.get("skipped") and cached_conversations),
+                "reason": result.get("reason") or "",
+            }
+        source = "api" if effective_mode == "api" else "browser"
+
+        async def _fetch_conversations():
+            nonlocal source
+            mode = effective_mode
+            api_error = ""
+            if platform == "douyin" and mode in {"api", "hybrid"}:
+                cookie = douyin_cookie_from_state(state)
+                if not cookie:
+                    api_error = "api_missing_cookie"
+                else:
+                    client = DouyinClient(
+                        cookie, ua, timeout=app_runtime.cfg.engine.request_timeout_seconds,
+                        proxy=proxy, **direct_environment)
+                    async with client.session_scope():
+                        direct = await client.fetch_dm_conversations()
+                    api_error = client.last_error or ""
+                    if direct or not api_error:
+                        source = "api"
+                        return direct, ""
+                if mode == "api":
                     source = "api"
-                    return direct, ""
-            if mode == "api":
-                source = "api"
-                return [], api_error or "empty_response"
-        elif platform == "instagram" and mode in {"api", "hybrid"}:
-            if not state:
-                api_error = "logged_out:缺少 Instagram 登录态"
-            else:
-                icli = InstagramClient(
-                    state,
-                    ua,
-                    proxy=proxy,
-                    timeout=app_runtime.cfg.engine.request_timeout_seconds,
-                    account_seed=ig_seed,
-                    timezone_id=ig_tz,
-                )
-                async with icli.session_scope():
-                    direct_ig, api_error = await icli.fetch_dm_conversations()
-                if direct_ig or not api_error:
+                    return [], api_error or "empty_response"
+            elif platform == "instagram" and mode in {"api", "hybrid"}:
+                if not state:
+                    api_error = "logged_out:缺少 Instagram 登录态"
+                else:
+                    icli = InstagramClient(
+                        state,
+                        ua,
+                        proxy=proxy,
+                        timeout=app_runtime.cfg.engine.request_timeout_seconds,
+                        account_seed=ig_seed,
+                        timezone_id=ig_tz,
+                    )
+                    async with icli.session_scope():
+                        direct_ig, api_error = await icli.fetch_dm_conversations()
+                    if direct_ig or not api_error:
+                        source = "api"
+                        return direct_ig, ""
+                if mode == "api" or api_error.startswith(("logged_out:", "verification_required:")):
                     source = "api"
-                    return direct_ig, ""
-            if mode == "api" or api_error.startswith(("logged_out:", "verification_required:")):
-                source = "api"
-                return [], api_error or "empty_response"
-        elif platform == "twitter" and mode in {"api", "hybrid"}:
-            tw_force_browser = (
-                identity is not None
-                and (
-                    str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
-                    or (
-                        bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
-                        and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+                    return [], api_error or "empty_response"
+            elif platform == "twitter" and mode in {"api", "hybrid"}:
+                tw_force_browser = (
+                    identity is not None
+                    and (
+                        str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+                        or (
+                            bool(getattr(app_runtime.cfg.engine, "twitter_publish_role_force_browser", True))
+                            and str(getattr(identity, "account_role", "") or "").strip().lower() == "publish"
+                        )
                     )
                 )
-            )
-            if tw_force_browser:
-                mode = "browser"
-            elif not state:
-                api_error = "logged_out:缺少 Twitter 登录态"
-            else:
-                tcli = TwitterClient(
-                    state,
-                    ua,
-                    proxy=proxy,
-                    locale=(getattr(identity, "locale", "") if identity is not None else "") or "en-US",
-                    timeout=app_runtime.cfg.engine.request_timeout_seconds,
-                )
-                async with tcli.session_scope():
-                    direct_tw, api_error = await tcli.fetch_dm_inbox()
-                if direct_tw or not api_error:
+                if tw_force_browser:
+                    mode = "browser"
+                elif not state:
+                    api_error = "logged_out:缺少 Twitter 登录态"
+                else:
+                    tcli = TwitterClient(
+                        state,
+                        ua,
+                        proxy=proxy,
+                        locale=(getattr(identity, "locale", "") if identity is not None else "") or "en-US",
+                        timeout=app_runtime.cfg.engine.request_timeout_seconds,
+                    )
+                    async with tcli.session_scope():
+                        direct_tw, api_error = await tcli.fetch_dm_inbox()
+                    if direct_tw or not api_error:
+                        source = "api"
+                        return direct_tw, ""
+                if mode == "api" or api_error.startswith(("logged_out:", "verification_required:")):
                     source = "api"
-                    return direct_tw, ""
-            if mode == "api" or api_error.startswith(("logged_out:", "verification_required:")):
-                source = "api"
-                return [], api_error or "empty_response"
-        if app_runtime.browser is None or identity is None:
-            return [], api_error or "browser_unavailable"
-        source = "browser_fallback" if mode == "hybrid" else "browser"
-        conversations, browser_error = await fetch_dm_conversations(
-            app_runtime.browser, identity, platform)
-        return conversations, browser_error or api_error
+                    return [], api_error or "empty_response"
+            if app_runtime.browser is None or identity is None:
+                return [], api_error or "browser_unavailable"
+            source = "browser_fallback" if mode == "hybrid" else "browser"
+            conversations, browser_error = await fetch_dm_conversations(
+                app_runtime.browser, identity, platform)
+            return conversations, browser_error or api_error
 
-    convs, err = await app_runtime.engine.guarded_read_pair(
-        account_id, OperationKind.READ_HEAVY, f"dm:{account_id}",
-        _fetch_conversations, empty_result=[])
-    if err.startswith("risk_deferred:"):
-        return {"ok": True, "fetched": 0, "added": 0, "skipped": True,
-                "reason": err.split(":", 1)[-1]}
-    if err and err.startswith("logged_out"):
-        raise HTTPException(400, "登录态已失效,请点「重新登录」")
-    # 小红书网页端私信未开放(entry visible=false)等硬限制:直接把原因回给前端
-    if not convs and err:
-        raise HTTPException(400, err)
-    now = datetime.utcnow()
-    with get_session() as s:
-        # 快照式替换:清掉旧会话(含历史误抓的 JS 模块垃圾),写入本次抓到的
-        for old in s.exec(select(DmConversation).where(
-                DmConversation.account_id == account_id)).all():
-            s.delete(old)
-        # 会话最后一条消息也快照式重写(仅 last:<conv> 这条,历史记录由按需抓取补)
-        for old in s.exec(select(DmMessage).where(
-                DmMessage.account_id == account_id,
-                DmMessage.msg_id.like("last:%"))).all():
-            s.delete(old)
-        msgs = 0
-        for c in convs:
-            s.add(DmConversation(platform=platform, account_id=account_id,
-                                 fetched_at=now, **c))
-            # get_message_by_init 已带每会话最后一条消息:落成 thread 里的一条,
-            # 让「点开会话」不再空。方向由 last_sender_uid==self_uid 判定。
-            meta = {}
-            try:
-                meta = json.loads(c.get("raw_json") or "{}")
-            except Exception:
+        convs, err = await app_runtime.engine.guarded_read_pair(
+            account_id, OperationKind.READ_HEAVY, f"dm:{account_id}",
+            _fetch_conversations, empty_result=[])
+        if err.startswith("risk_deferred:"):
+            return {"ok": True, "fetched": 0, "added": 0, "skipped": True,
+                    "reason": err.split(":", 1)[-1]}
+        if err and err.startswith("logged_out"):
+            raise HTTPException(400, "登录态已失效,请点「重新登录」")
+        # 小红书网页端私信未开放(entry visible=false)等硬限制:直接把原因回给前端
+        if not convs and err:
+            raise HTTPException(400, err)
+        now = datetime.utcnow()
+        with get_session() as s:
+            # 快照式替换:清掉旧会话(含历史误抓的 JS 模块垃圾),写入本次抓到的
+            for old in s.exec(select(DmConversation).where(
+                    DmConversation.account_id == account_id)).all():
+                s.delete(old)
+            # 会话最后一条消息也快照式重写(仅 last:<conv> 这条,历史记录由按需抓取补)
+            for old in s.exec(select(DmMessage).where(
+                    DmMessage.account_id == account_id,
+                    DmMessage.msg_id.like("last:%"))).all():
+                s.delete(old)
+            msgs = 0
+            for c in convs:
+                s.add(DmConversation(platform=platform, account_id=account_id,
+                                     fetched_at=now, **c))
+                # get_message_by_init 已带每会话最后一条消息:落成 thread 里的一条,
+                # 让「点开会话」不再空。方向由 last_sender_uid==self_uid 判定。
                 meta = {}
-            if c.get("last_text"):
-                direction = ("out" if meta.get("last_sender_uid")
-                             and meta.get("last_sender_uid") == meta.get("self_uid")
-                             else "in")
-                s.add(DmMessage(
-                    platform=platform, account_id=account_id, conv_id=c["conv_id"],
-                    msg_id="last:" + c["conv_id"], direction=direction,
-                    msg_type="text", text=c["last_text"],
-                    create_time=c.get("last_time") or 0))
-                msgs += 1
-        # 顺带存账号自身 uid(= IM device_id,实时接收 WS 要用);从任一会话的 self_uid 取
-        self_uid = ""
-        for c in convs:
-            try:
-                self_uid = (json.loads(c.get("raw_json") or "{}")).get("self_uid", "")
-            except Exception:
-                self_uid = ""
+                try:
+                    meta = json.loads(c.get("raw_json") or "{}")
+                except Exception:
+                    meta = {}
+                if c.get("last_text"):
+                    direction = ("out" if meta.get("last_sender_uid")
+                                 and meta.get("last_sender_uid") == meta.get("self_uid")
+                                 else "in")
+                    s.add(DmMessage(
+                        platform=platform, account_id=account_id, conv_id=c["conv_id"],
+                        msg_id="last:" + c["conv_id"], direction=direction,
+                        msg_type="text", text=c["last_text"],
+                        create_time=c.get("last_time") or 0))
+                    msgs += 1
+            # 顺带存账号自身 uid(= IM device_id,实时接收 WS 要用);从任一会话的 self_uid 取
+            self_uid = ""
+            for c in convs:
+                try:
+                    self_uid = (json.loads(c.get("raw_json") or "{}")).get("self_uid", "")
+                except Exception:
+                    self_uid = ""
+                if self_uid:
+                    break
             if self_uid:
-                break
-        if self_uid:
-            acc2 = s.get(DouyinAccount, account_id)
-            if acc2 and acc2.uid != self_uid:
-                acc2.uid = self_uid
-                s.add(acc2)
-        s.commit()
-    return {"ok": True, "fetched": len(convs), "added": len(convs),
-            "messages": msgs, "source": source,
-            "configured_mode": (dm_transport["configured_mode"]
-                                if dm_transport else "browser")}
+                acc2 = s.get(DouyinAccount, account_id)
+                if acc2 and acc2.uid != self_uid:
+                    acc2.uid = self_uid
+                    s.add(acc2)
+            s.commit()
+        return {"ok": True, "fetched": len(convs), "added": len(convs),
+                "messages": msgs, "source": source,
+                "configured_mode": (dm_transport["configured_mode"]
+                                    if dm_transport else "browser")}
+
+    if not async_mode:
+        return await _execute_dm_sync()
+
+    task_key = f"dm_sync:{account_id}"
+    if account_id in _BG_DM_SYNCS:
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+    _BG_DM_SYNCS.add(account_id)
+    title = f"同步私信 · {acc_label}"[:120]
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="dm_sync",
+        title=title,
+        platform=str(platform or ""),
+        account_id=account_id,
+        source_tab="dm",
+        status="running",
+        phase="syncing",
+        phase_label="正在后台同步私信会话…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"account_id": account_id},
+    )
+
+    async def _runner():
+        try:
+            res = await _execute_dm_sync()
+            if res.get("skipped"):
+                reason = str(res.get("reason") or "检查间隔保护中")
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="dm_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="dm",
+                    status="skipped",
+                    phase="deferred",
+                    phase_label="同步暂缓",
+                    error=reason[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"account_id": account_id, "result": res},
+                )
+            else:
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="dm_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="dm",
+                    status="completed",
+                    phase="done",
+                    phase_label=f"同步完成 · {res.get('fetched', 0)} 个会话，消息 {res.get('messages', res.get('added', 0))} 条",
+                    error="",
+                    determinate=True,
+                    percent=100.0,
+                    cancelable=False,
+                    extra={"account_id": account_id, "result": res},
+                )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="dm_sync",
+                title=title,
+                platform=str(platform or ""),
+                account_id=account_id,
+                source_tab="dm",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"account_id": account_id},
+            )
+            raise
+        except HTTPException as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="dm_sync",
+                title=title,
+                platform=str(platform or ""),
+                account_id=account_id,
+                source_tab="dm",
+                status="failed",
+                phase="failed",
+                phase_label="私信同步失败",
+                error=str(exc.detail or "私信同步失败")[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"account_id": account_id},
+            )
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="dm_sync",
+                title=title,
+                platform=str(platform or ""),
+                account_id=account_id,
+                source_tab="dm",
+                status="failed",
+                phase="failed",
+                phase_label="私信同步失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"account_id": account_id},
+            )
+        finally:
+            _BG_DM_SYNCS.discard(account_id)
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 _MAX_DM_STREAMS_PER_CLIENT = 2

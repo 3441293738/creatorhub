@@ -429,8 +429,67 @@ function XsCommon(a1, xs, xt) {
  * @param {string} method - 请求方法，默认POST
  * @returns {object} 包含xs, xt, xs_common的对象
  */
-function get_request_headers_params(api, data, a1, method) {
+var _ACCOUNT_LOADTS = Object.create(null);
+
+function _syncAccountRuntimeEnv(a1, env) {
+    env = (env && typeof env === "object") ? env : {};
+    var cleanA1 = String(a1 || "").trim();
+    var nowMs = Date.now();
+    var loadts = String(env.loadts || "");
+    if (!loadts) {
+        var key = cleanA1 || "__anon__";
+        var cached = _ACCOUNT_LOADTS[key];
+        if (!cached || (nowMs - cached) > 7200000 || cached > nowMs) {
+            var hash = 0;
+            for (var i = 0; i < key.length; i++) {
+                hash = ((hash * 31) + key.charCodeAt(i)) >>> 0;
+            }
+            cached = nowMs - (18000 + (hash % 160000));
+            _ACCOUNT_LOADTS[key] = cached;
+        }
+        loadts = String(cached);
+    }
+    globalThis.loadts = loadts;
+
+    if (env.userAgent && typeof env.userAgent === "string") {
+        var ua = env.userAgent.trim();
+        if (ua) {
+            Navigator.prototype.userAgent = ua;
+            Navigator.prototype.appVersion = ua.indexOf("Mozilla/") === 0 ? ua.slice(8) : ua;
+        }
+    }
+    if (env.b1 && typeof env.b1 === "string" && env.b1.trim()) {
+        Storage.prototype.b1 = env.b1.trim();
+    }
+
+    var rawCookie = (env.cookieStr && typeof env.cookieStr === "string") ? env.cookieStr.trim() : "";
+    if (rawCookie) {
+        if (rawCookie.indexOf("xsecappid=") < 0) {
+            rawCookie = "xsecappid=xhs-pc-web; " + rawCookie;
+        }
+        if (rawCookie.indexOf("loadts=") < 0) {
+            rawCookie = rawCookie + "; loadts=" + loadts;
+        }
+        HTMLDocument.prototype.cookie = rawCookie;
+    } else if (cleanA1) {
+        var tpl = String(HTMLDocument.prototype.cookie || "");
+        if (/(\b)a1=[^;]*/.test(tpl)) {
+            tpl = tpl.replace(/(\b)a1=[^;]*/, "$1a1=" + cleanA1);
+        } else {
+            tpl = "xsecappid=xhs-pc-web; a1=" + cleanA1 + (tpl ? "; " + tpl : "");
+        }
+        if (/(\b)loadts=[^;]*/.test(tpl)) {
+            tpl = tpl.replace(/(\b)loadts=[^;]*/, "$1loadts=" + loadts);
+        } else {
+            tpl = tpl + "; loadts=" + loadts;
+        }
+        HTMLDocument.prototype.cookie = tpl;
+    }
+}
+
+function get_request_headers_params(api, data, a1, method, env) {
     method = method || "POST";
+    _syncAccountRuntimeEnv(a1, env);
     
     // 处理data参数
     var payload = data;

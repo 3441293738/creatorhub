@@ -1,6 +1,7 @@
 """弹幕监控目标管理与已采集弹幕查询清理接口。"""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
@@ -14,6 +15,7 @@ from app.engine.cadence import row_deadline
 from app.models import DanmakuRecord, DanmakuWatch, DouyinAccount
 from app.platforms.bilibili import looks_like_bili_work, resolve_bili_mid, resolve_bili_work
 from app.platforms.douyin import resolve_aweme_id, resolve_sec_uid
+from app.progress_hub import progress_hub
 from app.scheduling import utc_iso
 from app.services import contents as contents_service
 from app.services import metadata as metadata_service
@@ -418,7 +420,8 @@ async def delete_danmaku_watch(wid: int, with_records: bool = False):
             deleted = len(rows)
         s.delete(watch)
         s.commit()
-        return {"ok": True, "records_deleted": deleted}
+    progress_hub.remove(f"danmaku_watch_scan:{wid}")
+    return {"ok": True, "records_deleted": deleted}
 
 
 @router.post("/api/danmaku-watches/batch-delete")
@@ -431,6 +434,7 @@ async def batch_delete_danmaku_watches(body: DanmakuWatchBatchDeleteIn):
             for wid in watch_ids:
                 watch = s.get(DanmakuWatch, wid)
                 if not watch:
+                    progress_hub.remove(f"danmaku_watch_scan:{wid}")
                     continue
                 if body.with_records:
                     rows = s.exec(select(DanmakuRecord).where(
@@ -441,11 +445,13 @@ async def batch_delete_danmaku_watches(body: DanmakuWatchBatchDeleteIn):
                 s.delete(watch)
                 deleted += 1
             s.commit()
+        for wid in watch_ids:
+            progress_hub.remove(f"danmaku_watch_scan:{wid}")
     return {"ok": True, "deleted": deleted, "records_deleted": records_deleted}
 
 
 @router.post("/api/danmaku-watches/{wid}/scan-now")
-async def scan_danmaku_watch_now(wid: int):
+async def scan_danmaku_watch_now(wid: int, async_mode: bool = False):
     if app_runtime.engine is None:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
@@ -453,13 +459,126 @@ async def scan_danmaku_watch_now(wid: int):
         if not watch:
             raise HTTPException(404, "弹幕监控不存在")
         _ensure_danmaku_account_active(s, watch, action="立即抓取")
-    result = await app_runtime.engine.scan_danmaku_watch(wid)
-    if isinstance(result, dict):
-        if result.get("skipped") and not result.get("new_danmaku"):
-            raise HTTPException(400, str(result.get("reason") or result.get("error") or "本轮抓取已跳过"))
-        if not result.get("ok") and not result.get("new_danmaku"):
-            raise HTTPException(400, str(result.get("error") or "弹幕抓取失败"))
-    return result
+        label = (
+            watch.alias
+            or watch.title
+            or watch.aweme_id
+            or (watch.sec_uid[:12] if watch.sec_uid else "")
+            or f"弹幕监控 #{wid}"
+        )
+        platform = str(watch.platform or "")
+        account_id = watch.account_id
+
+    if not async_mode:
+        result = await app_runtime.engine.scan_danmaku_watch(wid)
+        if isinstance(result, dict):
+            if result.get("skipped") and not result.get("new_danmaku"):
+                raise HTTPException(400, str(result.get("reason") or result.get("error") or "本轮抓取已跳过"))
+            if not result.get("ok") and not result.get("new_danmaku"):
+                raise HTTPException(400, str(result.get("error") or "弹幕抓取失败"))
+        return result
+
+    task_key = f"danmaku_watch_scan:{wid}"
+    if f"dw:{wid}" in getattr(app_runtime.engine, "_inflight", set()):
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="danmaku_watch_scan",
+        title=f"抓取弹幕 · {label}"[:120],
+        platform=platform,
+        account_id=account_id,
+        source_tab="danmaku",
+        status="running",
+        phase="scanning",
+        phase_label="正在后台加载视频弹幕…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"watch_id": wid},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.scan_danmaku_watch(wid)
+            if not isinstance(res, dict):
+                res = {"ok": True, "new_danmaku": 0}
+            err = str(res.get("error") or "")
+            added = int(res.get("new_danmaku") or 0)
+            if res.get("skipped") and not added:
+                skip_note = res.get("skipped") if isinstance(res.get("skipped"), str) else ""
+                phase_label = str(res.get("reason") or err or skip_note or "本轮抓取已跳过")
+                st = "skipped"
+            elif (not res.get("ok") or err) and not added:
+                phase_label = "弹幕抓取未成功"
+                st = "failed"
+            else:
+                phase_label = f"完成 · 新增 {added} 条弹幕"
+                st = "completed"
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="danmaku_watch_scan",
+                title=f"抓取弹幕 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="danmaku",
+                status=st,
+                phase=st,
+                phase_label=phase_label,
+                error=err[:400],
+                determinate=(st == "completed"),
+                percent=100.0 if st == "completed" else None,
+                cancelable=False,
+                extra={"watch_id": wid, "result": res},
+            )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="danmaku_watch_scan",
+                title=f"抓取弹幕 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="danmaku",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="danmaku_watch_scan",
+                title=f"抓取弹幕 · {label}"[:120],
+                platform=platform,
+                account_id=account_id,
+                source_tab="danmaku",
+                status="failed",
+                phase="failed",
+                phase_label="弹幕抓取失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"watch_id": wid},
+            )
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 @router.get("/api/danmaku")

@@ -341,9 +341,12 @@ async def reveal_content_file(cid: int, request: Request):
 
 
 @router.post("/api/contents/{cid}/retry-download")
-async def retry_download(cid: int):
+async def retry_download(cid: int, async_mode: bool = False):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
+    if async_mode:
+        res = app_runtime.engine.enqueue_batch_content_downloads([cid])
+        return {"ok": True, "async": True, "task_key": f"download:content:{cid}", **res}
     return await app_runtime.engine.retry_download(cid)
 
 

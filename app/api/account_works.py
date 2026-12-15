@@ -664,8 +664,12 @@ async def list_work_comments(work_id: int, limit: int = 300,
         }
 
 
+_BG_WORK_COMMENT_SYNCS: set[int] = set()
+_BG_WORK_DANMAKU_SYNCS: set[int] = set()
+
+
 @router.post("/api/account-works/{work_id}/comments/sync")
-async def sync_work_comments(work_id: int):
+async def sync_work_comments(work_id: int, async_mode: bool = False):
     if app_runtime.engine is None:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
@@ -674,11 +678,144 @@ async def sync_work_comments(work_id: int):
             raise HTTPException(404, "作品不存在")
         platform, item_id = w.platform, w.item_id
         account_id, xsec_token = w.account_id, w.xsec_token
-    res = await app_runtime.engine.sync_work_comments(account_id, platform, item_id, xsec_token)
-    if not res.get("ok") and not res.get("added"):
-        raise HTTPException(400, f"抓评论失败:{res.get('error') or '未知'}"
-                                 "(详情见服务端控制台日志)")
-    return res
+        work_title = str((w.desc or "").strip() or w.item_id or f"作品 #{work_id}")[:36]
+
+    if not async_mode:
+        res = await app_runtime.engine.sync_work_comments(account_id, platform, item_id, xsec_token)
+        if not res.get("ok") and not res.get("added"):
+            raise HTTPException(400, f"抓评论失败:{res.get('error') or '未知'}"
+                                     "(详情见服务端控制台日志)")
+        return res
+
+    task_key = f"work_comments_sync:{work_id}"
+    if work_id in _BG_WORK_COMMENT_SYNCS:
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+    _BG_WORK_COMMENT_SYNCS.add(work_id)
+    title = f"作品评论抓取 · {work_title}"[:120]
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="works_sync",
+        title=title,
+        platform=str(platform or ""),
+        account_id=account_id,
+        source_tab="hub",
+        status="running",
+        phase="syncing",
+        phase_label="正在后台抓取作品最新评论…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"work_id": work_id, "kind": "work_comments"},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.sync_work_comments(account_id, platform, item_id, xsec_token)
+            if res.get("skipped"):
+                reason = str(res.get("reason") or "操作间隔尚未结束")
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="works_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="hub",
+                    status="skipped",
+                    phase="deferred",
+                    phase_label="抓取暂缓",
+                    error=reason[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"work_id": work_id, "kind": "work_comments", "result": res},
+                )
+            elif not res.get("ok") and not res.get("added"):
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="works_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="hub",
+                    status="failed",
+                    phase="failed",
+                    phase_label="抓评论失败",
+                    error=f"抓评论失败：{res.get('error') or '未知'}"[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"work_id": work_id, "kind": "work_comments", "result": res},
+                )
+            else:
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="works_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="hub",
+                    status="completed",
+                    phase="done",
+                    phase_label=f"抓取完成 · 读取 {res.get('fetched', 0)} 条，新增 {res.get('added', 0)} 条",
+                    error="",
+                    determinate=True,
+                    percent=100.0,
+                    cancelable=False,
+                    extra={"work_id": work_id, "kind": "work_comments", "result": res},
+                )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="works_sync",
+                title=title,
+                platform=str(platform or ""),
+                account_id=account_id,
+                source_tab="hub",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"work_id": work_id, "kind": "work_comments"},
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="works_sync",
+                title=title,
+                platform=str(platform or ""),
+                account_id=account_id,
+                source_tab="hub",
+                status="failed",
+                phase="failed",
+                phase_label="抓评论失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"work_id": work_id, "kind": "work_comments"},
+            )
+        finally:
+            _BG_WORK_COMMENT_SYNCS.discard(work_id)
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 # ─────────── 本账号管理:作品弹幕(抖音创作者中心)───────────
@@ -696,7 +833,7 @@ async def list_work_danmaku(work_id: int, limit: int = 300):
 
 
 @router.post("/api/account-works/{work_id}/danmaku/sync")
-async def sync_work_danmaku(work_id: int):
+async def sync_work_danmaku(work_id: int, async_mode: bool = False):
     if app_runtime.engine is None:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
@@ -704,11 +841,144 @@ async def sync_work_danmaku(work_id: int):
         if not w:
             raise HTTPException(404, "作品不存在")
         platform, item_id, account_id = w.platform, w.item_id, w.account_id
-    res = await app_runtime.engine.sync_work_danmaku(account_id, platform, item_id)
-    if not res.get("ok") and not res.get("added"):
-        raise HTTPException(400, f"抓弹幕失败:{res.get('error') or '未知'}"
-                                 "(详情见服务端控制台日志)")
-    return res
+        work_title = str((w.desc or "").strip() or w.item_id or f"作品 #{work_id}")[:36]
+
+    if not async_mode:
+        res = await app_runtime.engine.sync_work_danmaku(account_id, platform, item_id)
+        if not res.get("ok") and not res.get("added"):
+            raise HTTPException(400, f"抓弹幕失败:{res.get('error') or '未知'}"
+                                     "(详情见服务端控制台日志)")
+        return res
+
+    task_key = f"work_danmaku_sync:{work_id}"
+    if work_id in _BG_WORK_DANMAKU_SYNCS:
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+    _BG_WORK_DANMAKU_SYNCS.add(work_id)
+    title = f"作品弹幕抓取 · {work_title}"[:120]
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="works_sync",
+        title=title,
+        platform=str(platform or ""),
+        account_id=account_id,
+        source_tab="hub",
+        status="running",
+        phase="syncing",
+        phase_label="正在后台抓取作品弹幕…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"work_id": work_id, "kind": "work_danmaku"},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.sync_work_danmaku(account_id, platform, item_id)
+            if res.get("skipped"):
+                reason = str(res.get("reason") or "操作间隔尚未结束")
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="works_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="hub",
+                    status="skipped",
+                    phase="deferred",
+                    phase_label="抓取暂缓",
+                    error=reason[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"work_id": work_id, "kind": "work_danmaku", "result": res},
+                )
+            elif not res.get("ok") and not res.get("added"):
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="works_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="hub",
+                    status="failed",
+                    phase="failed",
+                    phase_label="抓弹幕失败",
+                    error=f"抓弹幕失败：{res.get('error') or '未知'}"[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"work_id": work_id, "kind": "work_danmaku", "result": res},
+                )
+            else:
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="works_sync",
+                    title=title,
+                    platform=str(platform or ""),
+                    account_id=account_id,
+                    source_tab="hub",
+                    status="completed",
+                    phase="done",
+                    phase_label=f"抓取完成 · 读取 {res.get('fetched', 0)} 条，新增 {res.get('added', 0)} 条",
+                    error="",
+                    determinate=True,
+                    percent=100.0,
+                    cancelable=False,
+                    extra={"work_id": work_id, "kind": "work_danmaku", "result": res},
+                )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="works_sync",
+                title=title,
+                platform=str(platform or ""),
+                account_id=account_id,
+                source_tab="hub",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"work_id": work_id, "kind": "work_danmaku"},
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="works_sync",
+                title=title,
+                platform=str(platform or ""),
+                account_id=account_id,
+                source_tab="hub",
+                status="failed",
+                phase="failed",
+                phase_label="抓弹幕失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"work_id": work_id, "kind": "work_danmaku"},
+            )
+        finally:
+            _BG_WORK_DANMAKU_SYNCS.discard(work_id)
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 class RednoteVisibilityIn(BaseModel):

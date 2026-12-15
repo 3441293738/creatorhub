@@ -26,18 +26,78 @@ from app.browser.manager import BrowserManager
 from app.browser.storage_state import capture_context_storage_state
 
 
-async def _close_login_context(mgr: BrowserManager, identity: Identity, ctx) -> None:
-    """Close a headed login context through BrowserManager so locks and relays are released."""
+def _is_adspower_identity(mgr: BrowserManager, identity: Identity) -> bool:
+    resolver = getattr(mgr, "effective_browser_backend", None)
+    if callable(resolver):
+        try:
+            return str(resolver(identity) or "").strip().lower() == "adspower"
+        except Exception:
+            pass
+    return str(getattr(identity, "browser_backend", "") or "").strip().lower() == "adspower"
+
+
+async def _acquire_login_page(mgr: BrowserManager, identity: Identity, ctx):
+    """获取登录工作标签页：优先复用空白起始页并保护 AdsPower 用户原有标签页。"""
+    acquirer = getattr(mgr, "acquire_headed_page", None)
+    if callable(acquirer):
+        return await acquirer(ctx, identity, reuse_task_page=True)
+    return await ctx.new_page()
+
+
+async def _close_login_context(
+    mgr: BrowserManager,
+    identity: Identity,
+    ctx,
+    *,
+    logged: bool = False,
+) -> None:
+    """Close a headed login context through BrowserManager so locks and relays are released.
+
+    AdsPower 登录成功时保留当前常驻 CDP 会话交给后续 ``rebind_context`` 与浏览器资料补全无缝接管，
+    避免刚调用 ``/browser/stop`` 关窗 50ms 后又立即 ``/browser/start`` 引发“环境正在关闭中”冲突或窗口闪退重开；
+    且对 AdsPower 永不直接调用裸 ``ctx.close()``，防止误关用户手动打开环境中的原有标签页。
+    """
+    is_adspower = _is_adspower_identity(mgr, identity)
+    if is_adspower and logged:
+        return
     closer = getattr(mgr, "close_context", None)
     if callable(closer):
         try:
             await closer(identity.key)
         except Exception:
             pass
+    if not is_adspower:
+        try:
+            await ctx.close()
+        except Exception:
+            pass
+
+
+async def _page_has_auth_form_or_loading(page, selectors: tuple[str, ...]) -> bool:
+    """判断页面是否尚在初始加载中或仍展示可见的账号密码/2FA 登录输入框。
+
+    用于防止慢代理 ``commit`` 阶段或 AdsPower 残留旧失效 Cookie 在首屏尚未完成跳转前误触发登录成功。
+    """
     try:
-        await ctx.close()
+        return bool(
+            await page.evaluate(
+                """(sels) => {
+                    if (document.readyState === 'loading') return true;
+                    for (const sel of sels) {
+                        for (const el of document.querySelectorAll(sel)) {
+                            const st = window.getComputedStyle(el);
+                            if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 16 && r.height > 10) return true;
+                        }
+                    }
+                    return false;
+                }""",
+                list(selectors),
+            )
+        )
     except Exception:
-        pass
+        return False
 
 
 async def interactive_login(mgr: BrowserManager, identity: Identity,
@@ -57,7 +117,7 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
         # 轮询会在窗口刚打开时把旧 Cookie 误判为扫码成功。
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged = False
     nickname = ""
@@ -103,7 +163,7 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
             state_json = json.dumps(state, ensure_ascii=False)
             nickname = await _read_nickname(page)
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
 
     return logged, state_json, nickname
 
@@ -184,20 +244,67 @@ def _ks_cookie_matches_host(domain: str, host: str) -> bool:
     return target == clean
 
 
-def _ks_has_active_web_st(active_cookies) -> bool:
-    """判断 www.kuaishou.com 主站会话令牌（webday7_st / web_st）是否已就绪。"""
+def _ks_web_st_tokens(active_cookies) -> set[str]:
+    """提取 www.kuaishou.com 主站当前生效的 webday7_st / web_st 令牌集合。"""
+    tokens: set[str] = set()
     for cookie in active_cookies:
         if not _ks_cookie_matches_host(cookie.get("domain", ""), "www.kuaishou.com"):
             continue
         name = str(cookie.get("name") or "").strip()
-        if (
+        val = str(cookie.get("value") or "").strip()
+        if val and (
             name in {"web_st", "kuaishou.server.web_st"}
             or (name.startswith("kuaishou.server.") and name.endswith("_st"))
             or name.endswith(".webday7_st")
             or name.endswith(".web_st")
         ):
-            return True
-    return False
+            tokens.add(val)
+    return tokens
+
+
+def _ks_has_active_web_st(active_cookies) -> bool:
+    """判断 www.kuaishou.com 主站会话令牌（webday7_st / web_st）是否已就绪。"""
+    return bool(_ks_web_st_tokens(active_cookies))
+
+
+async def _ks_login_modal_visible(page) -> bool:
+    """检测快手登录弹窗或未登录侧栏按钮是否仍处于可见态，防止 AdsPower 旧失效 Cookie 导致刚弹窗就秒关。"""
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const isVis = el => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 40 && r.height > 28;
+                    };
+                    const modalSels = [
+                        'iframe[src*="passport.kuaishou.com"]',
+                        '.ks-login-container',
+                        '[class*="login-modal"]',
+                        '[class*="login-dialog"]',
+                        '[class*="loginModal"]'
+                    ];
+                    for (const sel of modalSels) {
+                        for (const el of document.querySelectorAll(sel)) {
+                            if (isVis(el)) return true;
+                        }
+                    }
+                    for (const dlg of document.querySelectorAll('div[role="dialog"]')) {
+                        if (!isVis(dlg)) continue;
+                        const t = dlg.innerText || '';
+                        if (t.includes('扫码登录') || t.includes('手机号登录') || t.includes('验证码登录') || t.includes('立即登录')) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }"""
+            )
+        )
+    except Exception:
+        return False
 
 
 def _ks_has_active_creator_st(active_cookies) -> bool:
@@ -260,13 +367,14 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged = False
     nickname = ""
     state_json = ""
     try:
         initial_pass_token = ""
+        initial_web_st: set[str] = set()
         if not force_reauth:
             try:
                 initial_active = _ks_active_cookies(await ctx.cookies())
@@ -274,15 +382,17 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
                     (str(c.get("value") or "") for c in initial_active if c.get("name") == "passToken"),
                     "",
                 )
+                initial_web_st = _ks_web_st_tokens(initial_active)
             except Exception:
                 initial_pass_token = ""
+                initial_web_st = set()
         nav_state = await _goto_login_page(page, start_url, identity=identity)
         if nav_state == "closed":
             return False, "", ""
         await _focus(page)
         # 新版按钮是 ``span[role=button].sidebar-login-button``，文案被拆成
         # “立即”+“登录”，旧的 text=登录 / [class*=login] 会点不中或点到容器。
-        await _click_ks_login_button(page, _KS_WEB_LOGIN_BUTTONS)
+        clicked_login_btn = await _click_ks_login_button(page, _KS_WEB_LOGIN_BUTTONS)
         waited = 0.0
         pass_token_seen_at: float | None = None
         while waited < timeout_seconds:
@@ -293,19 +403,28 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
             except Exception:
                 break
             active = _ks_active_cookies(cookies)
-            if _ks_has_active_web_st(active):
-                logged = True
-                break
+            cur_web_st = _ks_web_st_tokens(active)
             cur_pass_token = next(
                 (str(c.get("value") or "") for c in active if c.get("name") == "passToken"),
                 "",
             )
+            # 若页面存在“登录”按钮并刚被点击唤起弹窗，说明此前的 web_st / passToken 已被服务端注销，
+            # 必须等新令牌写入且登录弹窗关闭后才判定登录完成，避免 AdsPower 旧 Cookie 导致刚弹窗就秒关。
+            web_st_fresh = bool(cur_web_st) and (
+                force_reauth
+                or not clicked_login_btn
+                or bool(cur_web_st - initial_web_st)
+                or bool(cur_pass_token and cur_pass_token != initial_pass_token)
+            )
+            if web_st_fresh and not await _ks_login_modal_visible(page):
+                logged = True
+                break
             if cur_pass_token and (force_reauth or cur_pass_token != initial_pass_token):
                 if pass_token_seen_at is None:
                     pass_token_seen_at = waited
                 elif waited - pass_token_seen_at >= 6.0:
                     on_web = "www.kuaishou.com" in (page.url or "") and "/login" not in (page.url or "")
-                    if on_web:
+                    if on_web and not await _ks_login_modal_visible(page):
                         logged = True
                         break
             await asyncio.sleep(0.5)
@@ -318,7 +437,7 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
             )
             nickname = await _read_ks_nickname(page)
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -332,7 +451,7 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged = False
     nickname = ""
@@ -372,7 +491,7 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
             await asyncio.sleep(0.5)
             waited += 0.5
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -384,47 +503,124 @@ async def interactive_tiktok_login(
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged, nickname, state_json = False, "", ""
     try:
+        initial_tk_sessions: set[str] = set()
+        if not force_reauth:
+            try:
+                initial_tk_sessions = {
+                    str(c.get("value") or "").strip()
+                    for c in await ctx.cookies(["https://www.tiktok.com"])
+                    if c.get("name") in {"sessionid", "sessionid_ss", "sid_tt"}
+                    and str(c.get("value") or "").strip()
+                }
+            except Exception:
+                initial_tk_sessions = set()
         nav_state = await _goto_login_page(
             page, "https://www.tiktok.com/", identity=identity
         )
         if nav_state == "closed":
             return False, "", ""
         await _focus(page)
-        await human_click_first(
-            page,
-            (
-                '[data-e2e="top-login-button"]',
-                'button[data-e2e="login-button"]',
-                'button:has-text("Log in")',
-            ),
-            timeout=2000,
+        clicked_tk_login = bool(
+            await human_click_first(
+                page,
+                (
+                    '[data-e2e="top-login-button"]',
+                    'button[data-e2e="login-button"]',
+                    'button:has-text("Log in")',
+                ),
+                timeout=2000,
+            )
         )
         waited = 0.0
+        spa_cookie_hits = 0
         while waited < timeout_seconds:
             if page.is_closed():
                 break
-            try:
-                context = await page.evaluate("""() => {
-                  const el = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
-                  if (!el || !el.textContent) return null;
-                  try { return JSON.parse(el.textContent).__DEFAULT_SCOPE__?.['webapp.app-context'] || null; }
-                  catch (_) { return null; }
-                }""")
-            except Exception:
-                context = None
-            user = context.get("user") if isinstance(context, dict) else None
-            if isinstance(user, dict) and (user.get("uniqueId") or user.get("uid")):
-                logged = True
+            candidate_pages = [page]
+            for extra in list(getattr(ctx, "pages", ()) or ()):
                 try:
-                    identity.observed_login_profile = dict(context)
+                    if (
+                        extra is not page
+                        and not extra.is_closed()
+                        and "tiktok.com" in str(getattr(extra, "url", "") or "").lower()
+                    ):
+                        candidate_pages.append(extra)
                 except Exception:
-                    pass
-                nickname = str(user.get("nickname") or user.get("uniqueId") or "")
+                    continue
+            for tk_page in candidate_pages:
+                try:
+                    context = await tk_page.evaluate("""() => {
+                      const el = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+                      if (!el || !el.textContent) return null;
+                      try { return JSON.parse(el.textContent).__DEFAULT_SCOPE__?.['webapp.app-context'] || null; }
+                      catch (_) { return null; }
+                    }""")
+                except Exception:
+                    context = None
+                user = context.get("user") if isinstance(context, dict) else None
+                if isinstance(user, dict) and (user.get("uniqueId") or user.get("uid")):
+                    logged = True
+                    try:
+                        identity.observed_login_profile = dict(context)
+                    except Exception:
+                        pass
+                    nickname = str(user.get("nickname") or user.get("uniqueId") or "")
+                    break
+            if logged:
                 break
+            # 兼容 TikTok 弹窗/Google·Apple OAuth 登录后走 SPA 局部状态更新而未重写 SSR script 标签的场景
+            try:
+                tk_cookies = await ctx.cookies(["https://www.tiktok.com"])
+                cur_tk_sessions = {
+                    str(c.get("value") or "").strip()
+                    for c in tk_cookies
+                    if c.get("name") in {"sessionid", "sessionid_ss", "sid_tt"}
+                    and str(c.get("value") or "").strip()
+                }
+            except Exception:
+                cur_tk_sessions = set()
+            session_ready = bool(cur_tk_sessions) and (
+                force_reauth
+                or not clicked_tk_login
+                or bool(cur_tk_sessions - initial_tk_sessions)
+            )
+            if session_ready:
+                try:
+                    dom_authenticated = bool(
+                        await page.evaluate(
+                            """() => {
+                                if (document.readyState === 'loading') return false;
+                                const isVis = el => {
+                                    if (!el) return false;
+                                    const st = window.getComputedStyle(el);
+                                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                                    const r = el.getBoundingClientRect();
+                                    return r.width > 12 && r.height > 12;
+                                };
+                                for (const sel of ['#loginContainer', '[data-e2e="login-modal"]', '[data-e2e="top-login-button"]']) {
+                                    for (const el of document.querySelectorAll(sel)) {
+                                        if (isVis(el)) return false;
+                                    }
+                                }
+                                return Array.from(document.querySelectorAll('[data-e2e="profile-icon"], [data-e2e="nav-profile"]')).some(isVis);
+                            }"""
+                        )
+                    )
+                except Exception:
+                    dom_authenticated = False
+                if dom_authenticated:
+                    spa_cookie_hits += 1
+                    if spa_cookie_hits >= 3:
+                        logged = True
+                        break
+                else:
+                    spa_cookie_hits = 0
+            else:
+                spa_cookie_hits = 0
             await asyncio.sleep(0.5)
             waited += 0.5
         if logged:
@@ -434,7 +630,7 @@ async def interactive_tiktok_login(
                 ensure_ascii=False,
             )
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -500,7 +696,7 @@ async def interactive_channels_login(mgr: BrowserManager, identity: Identity,
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged = False
     nickname = ""
@@ -566,7 +762,7 @@ async def interactive_channels_login(mgr: BrowserManager, identity: Identity,
                     ensure_ascii=False,
                 )
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -597,7 +793,7 @@ async def interactive_bilibili_login(
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged, nickname, state_json = False, "", ""
     nav_user: dict = {}
@@ -701,7 +897,7 @@ async def interactive_bilibili_login(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -743,9 +939,14 @@ async def interactive_instagram_login(
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged, nickname, state_json = False, "", ""
+    ig_form_selectors = (
+        'input[name="username"]',
+        'input[name="password"]',
+        'input[name="verificationCode"]',
+    )
 
     try:
         # Instagram 对 /accounts/login/ 的出口 IP 限流更严，共享/代理出口常直接返回 429 空响应
@@ -776,7 +977,13 @@ async def interactive_instagram_login(
             cmap = {c.get("name"): c.get("value") for c in cookies if c.get("name")}
             cur_url = str(page.url or "").lower()
             on_blocked = any(p in cur_url for p in _IG_AUTH_BLOCKED_PATHS)
-            if cmap.get("sessionid") and cmap.get("ds_user_id") and "instagram.com" in cur_url and not on_blocked:
+            if (
+                cmap.get("sessionid")
+                and cmap.get("ds_user_id")
+                and "instagram.com" in cur_url
+                and not on_blocked
+                and not await _page_has_auth_form_or_loading(page, ig_form_selectors)
+            ):
                 stable_hits += 1
                 if stable_hits >= 2:
                     logged = True
@@ -791,7 +998,11 @@ async def interactive_instagram_login(
             cur_url = str(page.url or "").lower()
             cookies = await ctx.cookies(["https://www.instagram.com", "https://i.instagram.com"])
             cmap = {c.get("name"): c.get("value") for c in cookies if c.get("name")}
-            if cmap.get("sessionid") and not any(p in cur_url for p in _IG_AUTH_BLOCKED_PATHS):
+            if (
+                cmap.get("sessionid")
+                and not any(p in cur_url for p in _IG_AUTH_BLOCKED_PATHS)
+                and not await _page_has_auth_form_or_loading(page, ig_form_selectors)
+            ):
                 try:
                     probe = await page.evaluate(
                         """async () => {
@@ -824,7 +1035,7 @@ async def interactive_instagram_login(
             else:
                 logged = False
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -866,9 +1077,15 @@ async def interactive_twitter_login(
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged, nickname, state_json = False, "", ""
+    tw_form_selectors = (
+        'input[autocomplete="username"]',
+        'input[name="text"]',
+        'input[name="password"]',
+        '[data-testid="ocfEnterTextTextInput"]',
+    )
 
     try:
         nav_state = await _goto_login_page(
@@ -890,7 +1107,12 @@ async def interactive_twitter_login(
             cur_url = str(page.url or "").lower()
             on_x = ("x.com" in cur_url) or ("twitter.com" in cur_url)
             on_blocked = any(p in cur_url for p in _TWITTER_AUTH_BLOCKED_PATHS)
-            if cmap.get("auth_token") and on_x and not on_blocked:
+            if (
+                cmap.get("auth_token")
+                and on_x
+                and not on_blocked
+                and not await _page_has_auth_form_or_loading(page, tw_form_selectors)
+            ):
                 stable_hits += 1
                 if stable_hits >= 2:
                     logged = True
@@ -905,7 +1127,11 @@ async def interactive_twitter_login(
             cur_url = str(page.url or "").lower()
             cookies = await ctx.cookies(["https://x.com", "https://twitter.com"])
             cmap = {c.get("name"): c.get("value") for c in cookies if c.get("name")}
-            if cmap.get("auth_token") and not any(p in cur_url for p in _TWITTER_AUTH_BLOCKED_PATHS):
+            if (
+                cmap.get("auth_token")
+                and not any(p in cur_url for p in _TWITTER_AUTH_BLOCKED_PATHS)
+                and not await _page_has_auth_form_or_loading(page, tw_form_selectors)
+            ):
                 try:
                     nav_info = await page.evaluate(
                         """() => {
@@ -934,7 +1160,7 @@ async def interactive_twitter_login(
             else:
                 logged = False
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -976,9 +1202,14 @@ async def interactive_facebook_login(
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged, nickname, state_json = False, "", ""
+    fb_form_selectors = (
+        'input[name="email"]',
+        'input[name="pass"]',
+        'input[name="approvals_code"]',
+    )
 
     try:
         nav_state = await _goto_login_page(
@@ -1001,7 +1232,13 @@ async def interactive_facebook_login(
             on_fb = "facebook.com" in cur_url
             on_blocked = any(p in cur_url for p in _FACEBOOK_AUTH_BLOCKED_PATHS)
             c_user = str(cmap.get("c_user") or "").strip()
-            if c_user.isdigit() and cmap.get("xs") and on_fb and not on_blocked:
+            if (
+                c_user.isdigit()
+                and cmap.get("xs")
+                and on_fb
+                and not on_blocked
+                and not await _page_has_auth_form_or_loading(page, fb_form_selectors)
+            ):
                 stable_hits += 1
                 if stable_hits >= 2:
                     logged = True
@@ -1017,7 +1254,12 @@ async def interactive_facebook_login(
             cookies = await ctx.cookies(["https://www.facebook.com", "https://web.facebook.com", "https://m.facebook.com"])
             cmap = {c.get("name"): c.get("value") for c in cookies if c.get("name")}
             c_user = str(cmap.get("c_user") or "").strip()
-            if c_user.isdigit() and cmap.get("xs") and not any(p in cur_url for p in _FACEBOOK_AUTH_BLOCKED_PATHS):
+            if (
+                c_user.isdigit()
+                and cmap.get("xs")
+                and not any(p in cur_url for p in _FACEBOOK_AUTH_BLOCKED_PATHS)
+                and not await _page_has_auth_form_or_loading(page, fb_form_selectors)
+            ):
                 try:
                     nav_name = await page.evaluate(
                         """() => {
@@ -1045,7 +1287,7 @@ async def interactive_facebook_login(
             else:
                 logged = False
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 
@@ -1088,7 +1330,7 @@ async def interactive_youtube_login(
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
-    page = await ctx.new_page()
+    page = await _acquire_login_page(mgr, identity, ctx)
     await _focus(page)
     logged, nickname, state_json = False, "", ""
 
@@ -1185,7 +1427,7 @@ async def interactive_youtube_login(
                 ensure_ascii=False,
             )
     finally:
-        await _close_login_context(mgr, identity, ctx)
+        await _close_login_context(mgr, identity, ctx, logged=logged)
     return logged, state_json, nickname
 
 

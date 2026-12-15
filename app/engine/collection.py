@@ -79,9 +79,25 @@ class KeywordCollector(
                 return True
         return False
 
-    def _rednote_read_mode(self) -> str:
+    def _rednote_read_mode(self, identity_or_account=None) -> str:
         mode = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").lower()
-        return mode if mode in {"browser", "hybrid", "api"} else "hybrid"
+        mode = mode if mode in {"browser", "hybrid", "api"} else "hybrid"
+        if identity_or_account is not None and callable(getattr(self.browser, "visible_page", None)):
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    if resolver(identity_or_account) == "adspower":
+                        return "browser"
+                except Exception:
+                    pass
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+                return "browser"
+            if (
+                bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
+                and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+            ):
+                return "browser"
+        return mode
 
     def _twitter_effective_read_mode(self, identity_or_account=None) -> str:
         configured = str(getattr(self.cfg.engine, "twitter_read_mode", "hybrid") or "hybrid").strip().lower()
@@ -353,15 +369,23 @@ class KeywordCollector(
                     **douyin_client_environment(identity))
         elif job.platform == "xhs" and not self._xhs_browser_reads_enabled(account or identity):
             cookie = cookie_str_from_state(account.storage_state)
-            if not has_a1(cookie):
+            xhs_rmode = str(getattr(self.cfg.engine, "xhs_read_mode", "hybrid") or "hybrid").strip().lower()
+            if has_a1(cookie):
+                xhs_client = XhsApiClient(
+                    cookie,
+                    self._direct_request_ua(identity),
+                    timeout=self.cfg.engine.request_timeout_seconds,
+                    proxy=proxy,
+                    storage_state=account.storage_state,
+                    account_seed=(
+                        (getattr(identity, "fp_seed", "") or getattr(identity, "profile_dir", ""))
+                        if identity is not None else ""
+                    ),
+                    locale=(getattr(identity, "locale", "zh-CN") if identity is not None else "zh-CN"),
+                    timezone=(getattr(identity, "timezone_id", "Asia/Shanghai") if identity is not None else "Asia/Shanghai"),
+                )
+            elif xhs_rmode == "api" or not callable(getattr(self.browser, "visible_page", None)):
                 raise RuntimeError("小红书登录态缺少 a1，请重新扫码登录")
-            xhs_client = XhsApiClient(
-                cookie,
-                self._direct_request_ua(identity),
-                timeout=self.cfg.engine.request_timeout_seconds,
-                proxy=proxy,
-                storage_state=account.storage_state,
-            )
 
         if job.platform == "douyin":
             mode = str(getattr(
@@ -434,7 +458,7 @@ class KeywordCollector(
                     job_id, job, account, keywords, proxy,
                     identity=identity, bili_client=bili_client)
         if job.platform == "rednote":
-            rn_mode = self._rednote_read_mode()
+            rn_mode = self._rednote_read_mode(account or identity)
             rn_state = (
                 (getattr(account, "storage_state", "") or getattr(account, "creator_storage_state", ""))
                 if account is not None
@@ -450,6 +474,12 @@ class KeywordCollector(
                         timeout=self.cfg.engine.request_timeout_seconds,
                         proxy=proxy,
                         storage_state=rn_state,
+                        locale=(getattr(identity, "locale", "en-US") if identity is not None else "en-US"),
+                        timezone=(getattr(identity, "timezone_id", "UTC") if identity is not None else "UTC"),
+                        account_seed=(
+                            (getattr(identity, "fp_seed", "") or getattr(identity, "profile_dir", ""))
+                            if identity is not None else ""
+                        ),
                     )
                 elif rn_mode == "api":
                     raise RuntimeError("海外小红书登录态缺少 a1，请重新扫码登录或切换为浏览器读取模式")
@@ -569,7 +599,9 @@ class KeywordCollector(
                              yt_client: YouTubeClient | None = None,
                              context=None, identity=None) -> dict:
 
-        browser_reads = self._xhs_browser_reads_enabled(account or identity)
+        browser_reads = self._xhs_browser_reads_enabled(account or identity) or (
+            job.platform == "xhs" and xhs_client is None
+        )
         title_label = (
             ("、".join(keywords[:3]) + (f" 等 {len(keywords)} 词" if len(keywords) > 3 else ""))
             if job.source_type == "keyword"

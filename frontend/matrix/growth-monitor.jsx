@@ -810,6 +810,7 @@ export function WorkGrowthMonitor({ ctx }) {
   const segRef = useRef(null);
   const contentRef = useRef(null);
   const prevSubTab = useRef(subTab);
+  const watchedScansRef = useRef(new Set());
 
   const effectivePf = ctx.globalMode ? (pfFilter === "auto" ? "all" : pfFilter) : ctx.platform;
 
@@ -1100,23 +1101,91 @@ export function WorkGrowthMonitor({ ctx }) {
   }, [ctx.tab, ctx.globalMode, ctx.platform]);
 
   useEffect(() => {
+    const syncLiveScanning = () => {
+      const list = window.CreatorHubProgress?.getTasks?.() || [];
+      const activeIds = list
+        .filter(t => t?.category === "growth_scan" && ["queued", "running"].includes(t.status))
+        .map(t => Number(t.extra?.watch_id || String(t.task_key || "").split(":")[1] || 0))
+        .filter(Boolean);
+      if (activeIds.length) {
+        setScanningIds(prev => {
+          let changed = false;
+          const next = { ...prev };
+          activeIds.forEach(id => {
+            if (!next[id]) {
+              next[id] = true;
+              changed = true;
+            }
+          });
+          return changed ? next : prev;
+        });
+      }
+    };
+    syncLiveScanning();
+
     const onRefresh = () => {
+      if (ctx.tab !== "growth-monitor") return;
       loadMeta();
       loadWatches();
       loadAlerts();
       loadHealthSummary();
-      if (selectedWatchId) loadWatchDetail(selectedWatchId);
+      if (selectedWatchId) {
+        loadWatchDetail(selectedWatchId);
+        if (subTab === "trend" && trendViewMode === "single" && selectedItemId) {
+          loadTrend(selectedWatchId, selectedItemId, trendDays);
+        }
+        if (subTab === "trend" && trendViewMode === "compare" && compareIds.length >= 2) {
+          loadCompare(selectedWatchId, compareIds, trendDays);
+        }
+      }
     };
     const onCreate = e => {
       const preset = (e && e.detail && typeof e.detail === "object") ? e.detail : (window.__chGrowthPreset || null);
       if (window.__chGrowthPreset) window.__chGrowthPreset = null;
       openCreateSheet(preset);
     };
+    const onProgress = e => {
+      if (e?.detail?.kind === "snapshot") {
+        syncLiveScanning();
+        return;
+      }
+      const t = e?.detail?.task;
+      if (!t || t.category !== "growth_scan") return;
+      const wid = Number(t.extra?.watch_id || String(t.task_key || "").split(":")[1] || 0);
+      if (["queued", "running"].includes(t.status)) {
+        if (wid) setScanningIds(prev => (prev[wid] ? prev : { ...prev, [wid]: true }));
+        return;
+      }
+      if (["completed", "failed", "canceled", "skipped"].includes(t.status)) {
+        if (wid) {
+          setScanningIds(prev => {
+            if (!prev[wid]) return prev;
+            const next = { ...prev };
+            delete next[wid];
+            return next;
+          });
+        }
+        if (watchedScansRef.current.has(t.task_key)) {
+          watchedScansRef.current.delete(t.task_key);
+          const res = t.extra?.result;
+          if (t.status === "failed") {
+            matrixToast(`采集未完成：${t.error || res?.error || "未知错误"}（未写入脏数据）`, "err", 5200);
+          } else if (t.status === "skipped" || res?.skipped) {
+            matrixToast(`采集已延后：${res?.reason || res?.skipped || t.error || "风控暂缓"}`, "info", 5000);
+          } else if (res) {
+            const alertNote = res.alerts_triggered ? `，命中 ${res.alerts_triggered} 条预警` : "";
+            matrixToast(`采集完成：已记录 ${res.saved ?? 0} 条作品快照${alertNote}`, "ok", 4500);
+          }
+        }
+      }
+    };
     window.addEventListener("creatorhub:growth:refresh", onRefresh);
     window.addEventListener("creatorhub:growth:create", onCreate);
+    window.addEventListener("creatorhub:progress:update", onProgress);
     return () => {
       window.removeEventListener("creatorhub:growth:refresh", onRefresh);
       window.removeEventListener("creatorhub:growth:create", onCreate);
+      window.removeEventListener("creatorhub:progress:update", onProgress);
     };
   });
 
@@ -1351,8 +1420,21 @@ export function WorkGrowthMonitor({ ctx }) {
   const handleScanNow = async w => {
     if (scanningIds[w.id]) return;
     setScanningIds(prev => ({ ...prev, [w.id]: true }));
+    let queuedInBg = false;
     try {
-      const res = await matrixApi(`/api/growth-watches/${w.id}/scan`, { method: "POST" });
+      const res = await matrixApi(`/api/growth-watches/${w.id}/scan?async_mode=true`, { method: "POST", quiet: true });
+      if (res?.async && res?.queued) {
+        queuedInBg = true;
+        if (res.task_key) watchedScansRef.current.add(res.task_key);
+        matrixToast(
+          res.already_running
+            ? `「${w.display_title}」正在后台采集中，可在顶栏「活动中心」查看进度`
+            : `已开始后台采集「${w.display_title}」，可在顶栏「活动中心」查看实时进度`,
+          "info",
+          4200
+        );
+        return;
+      }
       if (res?.skipped) {
         matrixToast(`采集已延后：${res.reason || res.skipped}`, "info");
       } else if (!res?.ok) {
@@ -1370,11 +1452,13 @@ export function WorkGrowthMonitor({ ctx }) {
     } catch (err) {
       matrixToast(`采集失败: ${err.message}`, "err");
     } finally {
-      setScanningIds(prev => {
-        const next = { ...prev };
-        delete next[w.id];
-        return next;
-      });
+      if (!queuedInBg) {
+        setScanningIds(prev => {
+          const next = { ...prev };
+          delete next[w.id];
+          return next;
+        });
+      }
     }
   };
 

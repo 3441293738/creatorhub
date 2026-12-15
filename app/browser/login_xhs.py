@@ -130,6 +130,76 @@ async def _xhs_page_identity(page) -> dict:
     return value
 
 
+_XHS_LOGIN_MODAL_OPEN_JS = """() => {
+  try {
+    const isVis = el => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 80 && r.height > 80;
+    };
+    const sels = [
+      '.login-container',
+      '.login-modal',
+      '.login-box-container',
+      '[class*="login-modal"]',
+      '[class*="login-container"]',
+      '[class*="loginModal"]',
+      '[class*="loginBox"]',
+      '.reds-modal-open .reds-modal'
+    ];
+    for (const sel of sels) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isVis(el)) return true;
+      }
+    }
+    for (const dlg of document.querySelectorAll('div[role="dialog"]')) {
+      if (!isVis(dlg)) continue;
+      const t = dlg.innerText || '';
+      if (
+        t.includes('手机号登录') ||
+        t.includes('扫码登录') ||
+        t.includes('获取验证码') ||
+        t.includes('使用手机号或扫码登录') ||
+        t.includes('小红书如何扫码')
+      ) {
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}"""
+
+
+async def _is_xhs_login_modal_open(target_page) -> bool:
+    try:
+        return bool(await target_page.evaluate(_XHS_LOGIN_MODAL_OPEN_JS))
+    except Exception:
+        return False
+
+
+def _has_oauth_flow_page(pages: list) -> bool:
+    """第三方 OAuth 授权弹窗（微信/QQ/Apple/Google 等）打开期间，禁止刷新主站登录页。"""
+    oauth_markers = (
+        "open.weixin.qq.com",
+        "graph.qq.com",
+        "api.weibo.com",
+        "appleid.apple.com",
+        "accounts.google.com",
+    )
+    for p in pages or ():
+        try:
+            if p is None or p.is_closed():
+                continue
+            host = (urlparse(str(getattr(p, "url", "") or "")).hostname or "").lower()
+            if host and any(host == m or host.endswith("." + m) for m in oauth_markers):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def _xhs_login_response_handler(
         authenticated_user: dict, login_signals: dict | None = None):
     async def on_response(response):
@@ -161,7 +231,11 @@ def _xhs_login_response_handler(
             if path != _XHS_USER_ME_API:
                 return
             data = payload.get("data") if isinstance(payload, dict) else None
-            if not isinstance(data, dict) or data.get("guest") is True:
+            if not isinstance(data, dict):
+                return
+            if data.get("guest") is True:
+                if login_signals is not None:
+                    login_signals["guest_me_seq"] = int(login_signals.get("guest_me_seq") or 0) + 1
                 return
             if not (data.get("user_id") or data.get("red_id")):
                 return
@@ -267,12 +341,20 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
         )
         if nav_state == "closed":
             return False, "", ""
+        # 等待首屏 SSR hydration 与初始游客 user/me Cookie 落定，把初始游客 web_session 记入忽略集合，
+        # 严防刚弹出登录窗口就被误判成“新登录会话”而触发 page.reload() 把弹窗刷没。
+        await mgr.xhs_interaction.pause(0.8, 1.2)
+        if not authenticated_user:
+            init_page_user = await _xhs_page_identity(page)
+            if init_page_user:
+                authenticated_user.update(init_page_user)
         security_verification_seen = _is_xhs_security_verification_url(page.url)
-        # 记录首页初始游客 web_session；仅当会话切实变化并静置数秒后才兜底刷新，
-        # 避免游客 Cookie 刚写入或扫码刚完成时被强制 reload() 打断 b1/风控脚本初始化。
         initial_ws = await _xhs_web_session(ctx)
-        if initial_ws:
+        known_guest_sessions: set[str] = set()
+        if initial_ws and not authenticated_user:
+            known_guest_sessions.add(initial_ws)
             last_rechecked_session = initial_ws
+        last_handled_guest_seq = int(login_signals.get("guest_me_seq") or 0)
         pending_ws_value = ""
         pending_ws_changed_at = 0.0
         loop = asyncio.get_running_loop()
@@ -280,7 +362,8 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
         while loop.time() < deadline:
             if page.is_closed():                  # 没登录就关了窗口 -> 视为未登录
                 break
-            for candidate in context_pages(page):
+            all_pages = context_pages(page)
+            for candidate in all_pages:
                 observe(candidate)
             security_verification_seen = (
                 security_verification_seen
@@ -302,32 +385,46 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
                 security_cleared_notified = True
                 await report_status(active_url)
             ws = await _xhs_web_session(ctx)
-            if ws and len(ws) >= 20 and ws != last_rechecked_session:
+            cur_guest_seq = int(login_signals.get("guest_me_seq") or 0)
+            if cur_guest_seq != last_handled_guest_seq:
+                last_handled_guest_seq = cur_guest_seq
+                if ws and not authenticated_user and not login_signals.get("qr_confirmed"):
+                    known_guest_sessions.add(ws)
+                    last_rechecked_session = ws
+                    pending_ws_value = ""
+            if ws and len(ws) >= 20 and ws not in known_guest_sessions and ws != last_rechecked_session:
                 if ws != pending_ws_value:
                     pending_ws_value = ws
                     pending_ws_changed_at = loop.time()
-            # 仅在 web_session 变化并稳定超过 6.5s 且仍未拿到非游客身份时，才执行一次兜底刷新，
-            # 优先让小红书前端自行完成扫码回调与 b1/websectiga/sec_poison_id 初始化。
+            # 仅当全新非游客 web_session 稳定超过 8s、且当前没有打开登录弹窗或第三方 OAuth 弹窗时，
+            # 才允许执行单次兜底刷新，优先让小红书前端自行完成扫码回调与 b1/websectiga/sec_poison_id 初始化，
+            # 并彻底杜绝用户正在扫码或输入验证码时登录弹窗被自动刷新消失。
             if (pending_ws_value and ws == pending_ws_value
                     and not authenticated_user
                     and not login_signals.get("qr_confirmed")
-                    and (loop.time() - pending_ws_changed_at) >= _XHS_IDENTITY_RECHECK_DELAY_SECONDS
+                    and (loop.time() - pending_ws_changed_at) >= max(8.0, _XHS_IDENTITY_RECHECK_DELAY_SECONDS)
                     and loop.time() >= next_identity_recheck_at
                     and "xiaohongshu.com" in active_url.lower()
                     and "passport" not in active_url.lower()
-                    and not _is_xhs_security_verification_url(active_url)):
-                last_rechecked_session = ws
-                pending_ws_value = ""
-                next_identity_recheck_at = (
-                    loop.time() + _XHS_IDENTITY_RECHECK_DELAY_SECONDS)
-                try:
-                    _LOG.info(
-                        "XHS web_session changed and settled; reloading once to verify identity")
-                    await active_page.reload(
-                        wait_until="domcontentloaded", timeout=30000)
-                    active_url = str(active_page.url or "")
-                except Exception as exc:
-                    _LOG.warning("XHS identity recheck reload failed: %r", exc)
+                    and not _is_xhs_security_verification_url(active_url)
+                    and not _has_oauth_flow_page(all_pages)):
+                if await _is_xhs_login_modal_open(active_page):
+                    known_guest_sessions.add(ws)
+                    last_rechecked_session = ws
+                    pending_ws_value = ""
+                else:
+                    last_rechecked_session = ws
+                    pending_ws_value = ""
+                    next_identity_recheck_at = (
+                        loop.time() + max(8.0, _XHS_IDENTITY_RECHECK_DELAY_SECONDS))
+                    try:
+                        _LOG.info(
+                            "XHS web_session changed after modal closed; reloading once to verify identity")
+                        await active_page.reload(
+                            wait_until="domcontentloaded", timeout=30000)
+                        active_url = str(active_page.url or "")
+                    except Exception as exc:
+                        _LOG.warning("XHS identity recheck reload failed: %r", exc)
             # Some successful QR flows update the page's reactive current-user
             # state but neither rotate web_session nor emit another user/me
             # request.  Read only the dedicated current-user branch from the

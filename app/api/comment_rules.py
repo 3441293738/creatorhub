@@ -1,6 +1,7 @@
 """自动评论规则配置、试跑预览与评论任务队列审核、重写、编辑及执行接口。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
@@ -21,6 +22,7 @@ from app.engine.comment_rules_runner import (
     parse_keyword_list,
 )
 from app.models import CommentRule, CommentTask, DouyinAccount
+from app.progress_hub import progress_hub
 from app.platforms.bilibili import resolve_bili_mid, resolve_bili_work
 from app.platforms.douyin import resolve_aweme_id, resolve_sec_uid
 from app.platforms.facebook import looks_like_facebook_post, resolve_facebook_post_ref, resolve_facebook_short_url, resolve_facebook_user_target
@@ -685,8 +687,12 @@ async def preview_comment_rule_now(rid: int, limit: int = 8):
     return await app_runtime.engine.preview_comment_rule(rid, limit=limit)
 
 
+_BG_COMMENT_RULES: set[int] = set()
+_BG_COMMENT_TASKS: set[int] = set()
+
+
 @router.post("/api/comment-rules/{rid}/run-now")
-async def run_comment_rule_now(rid: int, as_draft: bool = False):
+async def run_comment_rule_now(rid: int, as_draft: bool = False, async_mode: bool = False):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
@@ -696,7 +702,132 @@ async def run_comment_rule_now(rid: int, as_draft: bool = False):
         acc = s.get(DouyinAccount, r.account_id) if r.account_id else None
         if not acc or acc.platform != r.platform or acc.status != "active":
             raise HTTPException(400, "绑定账号不存在或登录态已失效，无法执行规则；请先重新登录或更换账号")
-    return await app_runtime.engine.run_comment_rule(rid, force_draft=as_draft)
+        rule_name = str(r.name or f"规则 #{rid}")
+        platform = str(r.platform or "")
+        account_id = r.account_id
+
+    if not async_mode:
+        return await app_runtime.engine.run_comment_rule(rid, force_draft=as_draft)
+
+    task_key = f"comment_rule_run:{rid}"
+    if rid in _BG_COMMENT_RULES:
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+    _BG_COMMENT_RULES.add(rid)
+    title = f"{'生成评论草稿' if as_draft else '执行评论规则'} · {rule_name}"[:120]
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="comment_rule",
+        title=title,
+        platform=platform,
+        account_id=account_id,
+        source_tab="autocomment",
+        status="running",
+        phase="scanning",
+        phase_label="正在后台扫描目标并生成评论任务…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"rule_id": rid, "as_draft": as_draft, "kind": "rule_run"},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.run_comment_rule(rid, force_draft=as_draft)
+            if not res.get("ok"):
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="comment_rule",
+                    title=title,
+                    platform=platform,
+                    account_id=account_id,
+                    source_tab="autocomment",
+                    status="failed",
+                    phase="failed",
+                    phase_label="规则未生成任务",
+                    error=str(res.get("error") or "执行未成功")[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"rule_id": rid, "as_draft": as_draft, "kind": "rule_run", "result": res},
+                )
+            else:
+                created = int(res.get("created") or 0)
+                cands = int(res.get("candidates") or 0)
+                kind_lbl = "人工草稿" if res.get("manual_only") else ("待审草稿" if res.get("review") else "待发任务")
+                note = str(res.get("note") or "")
+                label = (
+                    f"已生成 {created} 条{kind_lbl}（发现 {cands} 个目标）"
+                    if created > 0
+                    else f"发现 {cands} 个目标，生成 0 条" + (f" · {note[:48]}" if note else "")
+                )
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="comment_rule",
+                    title=title,
+                    platform=platform,
+                    account_id=account_id,
+                    source_tab="autocomment",
+                    status="completed",
+                    phase="done",
+                    phase_label=label,
+                    error="",
+                    determinate=True,
+                    percent=100.0,
+                    cancelable=False,
+                    extra={"rule_id": rid, "as_draft": as_draft, "kind": "rule_run", "result": res},
+                )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="comment_rule",
+                title=title,
+                platform=platform,
+                account_id=account_id,
+                source_tab="autocomment",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"rule_id": rid, "kind": "rule_run"},
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="comment_rule",
+                title=title,
+                platform=platform,
+                account_id=account_id,
+                source_tab="autocomment",
+                status="failed",
+                phase="failed",
+                phase_label="规则执行失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"rule_id": rid, "kind": "rule_run"},
+            )
+        finally:
+            _BG_COMMENT_RULES.discard(rid)
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 _VALID_COMMENT_PLATFORMS = {
@@ -800,7 +931,7 @@ async def regenerate_comment_task_now(tid: int):
 
 
 @router.post("/api/comment-tasks/{tid}/run-now")
-async def run_comment_task_now(tid: int):
+async def run_comment_task_now(tid: int, async_mode: bool = False):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
@@ -811,9 +942,144 @@ async def run_comment_task_now(tid: int):
             raise HTTPException(400, f"任务状态为 {t.status}")
         if not (t.content or "").strip():
             raise HTTPException(400, "评论文案为空，请先编辑文案或使用 AI 重写")
+        platform = str(t.platform or "")
+        account_id = t.account_id
+        target_label = str((t.work_desc or t.target_nick or t.aweme_id or f"任务 #{tid}")).strip()[:36]
         t.status = "pending"; t.scheduled_at = None; t.error = ""
         s.add(t); s.commit()
-    return await app_runtime.engine.execute_comment_task(tid)
+
+    if not async_mode:
+        return await app_runtime.engine.execute_comment_task(tid)
+
+    task_key = f"comment_task_send:{tid}"
+    if tid in _BG_COMMENT_TASKS:
+        return {
+            "ok": True,
+            "queued": True,
+            "async": True,
+            "already_running": True,
+            "task_key": task_key,
+        }
+    _BG_COMMENT_TASKS.add(tid)
+    title = f"发送评论 · {target_label}"[:120]
+    progress_hub.upsert(
+        task_key,
+        immediate=True,
+        category="comment_rule",
+        title=title,
+        platform=platform,
+        account_id=account_id,
+        source_tab="autocomment",
+        status="running",
+        phase="sending",
+        phase_label="正在后台通过账号隔离环境发送评论…",
+        determinate=False,
+        percent=None,
+        cancelable=False,
+        extra={"task_id": tid, "kind": "task_send"},
+    )
+
+    async def _runner():
+        try:
+            res = await app_runtime.engine.execute_comment_task(tid)
+            err_text = str(res.get("error") or "")
+            if res.get("ok"):
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="comment_rule",
+                    title=title,
+                    platform=platform,
+                    account_id=account_id,
+                    source_tab="autocomment",
+                    status="completed",
+                    phase="done",
+                    phase_label="评论已发送 ✓",
+                    error="",
+                    determinate=True,
+                    percent=100.0,
+                    cancelable=False,
+                    extra={"task_id": tid, "kind": "task_send", "result": res},
+                )
+            elif err_text.startswith("write_uncertain:") or res.get("status") == "uncertain":
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="comment_rule",
+                    title=title,
+                    platform=platform,
+                    account_id=account_id,
+                    source_tab="autocomment",
+                    status="waiting_user",
+                    phase="uncertain",
+                    phase_label="发送结果待人工核对",
+                    error=err_text[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"task_id": tid, "kind": "task_send", "result": res},
+                )
+            else:
+                progress_hub.upsert(
+                    task_key,
+                    immediate=True,
+                    category="comment_rule",
+                    title=title,
+                    platform=platform,
+                    account_id=account_id,
+                    source_tab="autocomment",
+                    status="failed",
+                    phase="failed",
+                    phase_label="评论发送未成功",
+                    error=(err_text or "发送未成功")[:400],
+                    determinate=False,
+                    percent=None,
+                    cancelable=False,
+                    extra={"task_id": tid, "kind": "task_send", "result": res},
+                )
+        except asyncio.CancelledError:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="comment_rule",
+                title=title,
+                platform=platform,
+                account_id=account_id,
+                source_tab="autocomment",
+                status="canceled",
+                phase="canceled",
+                phase_label="已取消",
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"task_id": tid, "kind": "task_send"},
+            )
+            raise
+        except Exception as exc:
+            progress_hub.upsert(
+                task_key,
+                immediate=True,
+                category="comment_rule",
+                title=title,
+                platform=platform,
+                account_id=account_id,
+                source_tab="autocomment",
+                status="failed",
+                phase="failed",
+                phase_label="评论发送失败",
+                error=str(exc)[:400],
+                determinate=False,
+                percent=None,
+                cancelable=False,
+                extra={"task_id": tid, "kind": "task_send"},
+            )
+        finally:
+            _BG_COMMENT_TASKS.discard(tid)
+
+    bg_task = asyncio.create_task(_runner())
+    app_runtime._background_tasks.add(bg_task)
+    bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
 
 
 @router.post("/api/comment-tasks/{tid}/cancel")

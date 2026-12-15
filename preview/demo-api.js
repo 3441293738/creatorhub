@@ -11,7 +11,7 @@
   const engineDefaults = {
     worker_pool_size: 2, scan_concurrency: 2, collection_concurrency: 2, active_accounts: 3, max_live_contexts: 6,
     resident_browser_sessions: true, browser_session_idle_seconds: 1800, browser_force_headed: false,
-    xhs_read_mode: "api", xhs_publish_role_force_browser: true, rednote_read_mode: "hybrid", douyin_read_mode: "hybrid", douyin_write_mode: "browser",
+    xhs_read_mode: "hybrid", xhs_publish_role_force_browser: true, rednote_read_mode: "hybrid", douyin_read_mode: "hybrid", douyin_write_mode: "browser",
     tiktok_read_mode: "native", channels_read_mode: "auto",
     bilibili_read_mode: "hybrid", bilibili_write_mode: "hybrid",
     instagram_read_mode: "hybrid", instagram_write_mode: "hybrid",
