@@ -35,7 +35,8 @@ class WorkSyncMixin:
             result = await self._guarded_read_dict(
                 account_id, OperationKind.READ_HEAVY, key,
                 lambda: self._sync_work_comments_locked(
-                    account_id, platform, item_id, xsec_token))
+                    account_id, platform, item_id, xsec_token),
+                interactive_read=True)
             # A risk-deferred read used to return only ok/skipped/reason.  The
             # work-comments UI then rendered "undefined" as a successful count.
             # Keep one stable response contract for completed and deferred runs.

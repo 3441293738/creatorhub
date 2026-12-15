@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -732,6 +733,30 @@ class RequestLoggingMiddleware:
         parsed = urlsplit(cleaned)
         return f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
 
+    @staticmethod
+    def _extract_error_detail(raw_bytes: bytes) -> str:
+        if not raw_bytes:
+            return ""
+        try:
+            payload = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        except Exception:
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        raw_detail = payload.get("detail")
+        if raw_detail is None:
+            raw_detail = payload.get("error")
+        if raw_detail is None:
+            raw_detail = payload.get("message")
+        if raw_detail is None:
+            return ""
+        if isinstance(raw_detail, (dict, list)):
+            text = json.dumps(raw_detail, ensure_ascii=False)
+        else:
+            text = str(raw_detail)
+        text = " ".join(sanitize_log_text(text).split()).strip()
+        return text[:180]
+
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
@@ -751,16 +776,29 @@ class RequestLoggingMiddleware:
         started = time.monotonic()
         status_code = 500
         response_started = False
+        capture_error_json = False
+        error_body = bytearray()
 
         async def wrapped_send(message: dict[str, Any]) -> None:
-            nonlocal status_code, response_started
-            if message.get("type") == "http.response.start":
+            nonlocal status_code, response_started, capture_error_json
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
                 response_started = True
                 status_code = int(message.get("status", 200))
                 headers = list(message.get("headers") or [])
+                if status_code >= 400:
+                    for hk, hv in headers:
+                        if hk.lower() == b"content-type" and b"application/json" in hv.lower():
+                            capture_error_json = True
+                            break
                 if not any(k.lower() == b"x-request-id" for k, _ in headers):
                     headers.append((b"x-request-id", req_id.encode("ascii", errors="ignore")))
                 message = {**message, "headers": headers}
+            elif msg_type == "http.response.body" and capture_error_json and len(error_body) < 1024:
+                chunk = message.get("body") or b""
+                if chunk:
+                    remain = 1024 - len(error_body)
+                    error_body.extend(chunk[:remain])
             await send(message)
 
         try:
@@ -780,16 +818,18 @@ class RequestLoggingMiddleware:
             is_stream = any(h in path for h in _STREAMING_PATH_HINTS)
             if response_started:
                 is_Slow = bool(slow_ms > 0 and duration_ms >= slow_ms and not is_stream)
+                err_detail = self._extract_error_detail(bytes(error_body)) if capture_error_json else ""
+                err_suffix = f" | {err_detail}" if err_detail else ""
 
                 if status_code >= 500:
                     self._http_log.error(
-                        "%s %s -> %d (%dms)",
-                        method, self._display_target(scope), status_code, duration_ms,
+                        "%s %s -> %d (%dms)%s",
+                        method, self._display_target(scope), status_code, duration_ms, err_suffix,
                     )
                 elif status_code >= 400 and not (status_code == 404 and path == "/favicon.ico"):
                     self._http_log.warning(
-                        "%s %s -> %d (%dms)",
-                        method, self._display_target(scope), status_code, duration_ms,
+                        "%s %s -> %d (%dms)%s",
+                        method, self._display_target(scope), status_code, duration_ms, err_suffix,
                     )
                 elif is_Slow:
                     self._http_log.warning(

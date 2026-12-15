@@ -36,6 +36,26 @@ class CommentWatchPlatformsMixin:
         until = float(store.get(self._xhs_family_account_key(platform, identity)) or 0.0)
         return until > time.time()
 
+    @staticmethod
+    def _annotate_xhs_family_api_risk_error(exc, platform: str):
+        """纯 API 直连命中 406/461 或风控时补充明确的模式切换建议，并保留原始风控分类与信号。"""
+        if getattr(exc, "category", "") != "risk" and getattr(exc, "status_code", None) not in (406, 461):
+            return exc
+        msg = str(exc or "").strip()
+        if "混合读取" in msg or "浏览器" in msg:
+            return exc
+        pname = "海外小红书" if platform == "rednote" else "小红书"
+        hint = f"{msg}（当前{pname}为纯 API 直连模式，建议在「系统设置 → 平台策略」切换为「混合读取」或「浏览器页面」以自动兜底）"
+        cls = RednoteApiError if platform == "rednote" else XhsApiError
+        return cls(
+            hint,
+            category=getattr(exc, "category", "risk") or "risk",
+            status_code=getattr(exc, "status_code", None),
+            signal=getattr(exc, "signal", "") or "risk",
+            payload=getattr(exc, "payload", None),
+            code=getattr(exc, "code", None),
+        )
+
     def _mark_xhs_family_api_cooldown(self, platform: str, identity) -> None:
         if not hasattr(self, "_xhs_family_api_cooldown_until") or not isinstance(
             getattr(self, "_xhs_family_api_cooldown_until", None), dict
@@ -352,7 +372,7 @@ class CommentWatchPlatformsMixin:
                         if det_exc.status_code in (406, 461):
                             self._mark_xhs_family_api_cooldown("xhs", identity)
                         if rmode == "api" and det_exc.category == "risk":
-                            raise
+                            raise self._annotate_xhs_family_api_risk_error(det_exc, "xhs") from det_exc
                     fresh = await self._xhs_fetch_comments(
                         client,
                         note_id,
@@ -373,8 +393,15 @@ class CommentWatchPlatformsMixin:
                 self._sync_xhs_family_client_cookies("xhs", settings.get("account_id"), client, state)
                 if exc.status_code in (406, 461) or exc.category == "risk":
                     self._mark_xhs_family_api_cooldown("xhs", identity)
-                if rmode == "api" or exc.category == "auth":
+                if rmode == "api":
+                    raise self._annotate_xhs_family_api_risk_error(exc, "xhs") from exc
+                if exc.category == "auth":
                     raise
+                log.info(
+                    "评论监控(小红书)%s: 直连命中异常(%s)，已自动切换浏览器兜底",
+                    note_id,
+                    exc.signal or exc.status_code or exc,
+                )
                 need_browser = True
             except Exception as exc:
                 if rmode == "api" or classify_platform_error(exc)[0] == RiskCategory.AUTH:
@@ -492,8 +519,15 @@ class CommentWatchPlatformsMixin:
                 self._sync_xhs_family_client_cookies("xhs", settings.get("account_id"), client, state)
                 if exc.status_code in (406, 461) or exc.category == "risk":
                     self._mark_xhs_family_api_cooldown("xhs", identity)
-                if rmode == "api" or exc.category == "auth" or not can_use_browser:
+                if rmode == "api":
+                    raise self._annotate_xhs_family_api_risk_error(exc, "xhs") from exc
+                if exc.category == "auth" or not can_use_browser:
                     raise
+                log.info(
+                    "评论监控(小红书创作者)%s: 直连命中异常(%s)，已自动切换浏览器主页读取",
+                    user_id,
+                    exc.signal or exc.status_code or exc,
+                )
                 use_browser = True
             except Exception as exc:
                 cat, _ = classify_platform_error(exc)
@@ -584,8 +618,15 @@ class CommentWatchPlatformsMixin:
                     except XhsApiError as exc:
                         if exc.status_code in (406, 461) or exc.category == "risk":
                             self._mark_xhs_family_api_cooldown("xhs", identity)
-                        if rmode == "api" or exc.category == "auth" or not can_use_browser:
+                        if rmode == "api":
+                            raise self._annotate_xhs_family_api_risk_error(exc, "xhs") from exc
+                        if exc.category == "auth" or not can_use_browser:
                             raise
+                        log.info(
+                            "评论监控(小红书)%s: 创作者笔记评论直连命中异常(%s)，本轮切换浏览器兜底",
+                            nid,
+                            exc.signal or exc.status_code or exc,
+                        )
                         browser_flag = True
                         need_b = True
                     except Exception as exc:
@@ -764,7 +805,7 @@ class CommentWatchPlatformsMixin:
                         if det_exc.status_code in (406, 461):
                             self._mark_xhs_family_api_cooldown("rednote", identity)
                         if rmode == "api" and det_exc.category == "risk":
-                            raise
+                            raise self._annotate_xhs_family_api_risk_error(det_exc, "rednote") from det_exc
                     fresh = await self._rednote_fetch_comments(
                         client,
                         note_id,
@@ -785,8 +826,15 @@ class CommentWatchPlatformsMixin:
                 self._sync_xhs_family_client_cookies("rednote", settings.get("account_id"), client, state)
                 if exc.status_code in (406, 461) or exc.category == "risk":
                     self._mark_xhs_family_api_cooldown("rednote", identity)
-                if rmode == "api" or exc.category == "auth":
+                if rmode == "api":
+                    raise self._annotate_xhs_family_api_risk_error(exc, "rednote") from exc
+                if exc.category == "auth":
                     raise
+                log.info(
+                    "评论监控(海外小红书)%s: 直连命中异常(%s)，已自动切换浏览器兜底",
+                    note_id,
+                    exc.signal or exc.status_code or exc,
+                )
                 need_browser = True
             except Exception as e:
                 if rmode == "api" or classify_platform_error(e)[0] == RiskCategory.AUTH:
@@ -903,8 +951,15 @@ class CommentWatchPlatformsMixin:
                 self._sync_xhs_family_client_cookies("rednote", settings.get("account_id"), client, state)
                 if e.status_code in (406, 461) or e.category == "risk":
                     self._mark_xhs_family_api_cooldown("rednote", identity)
-                if rmode == "api" or e.category == "auth" or not can_use_browser:
+                if rmode == "api":
+                    raise self._annotate_xhs_family_api_risk_error(e, "rednote") from e
+                if e.category == "auth" or not can_use_browser:
                     raise
+                log.info(
+                    "评论监控(海外小红书创作者)%s: 直连命中异常(%s)，已自动切换浏览器主页读取",
+                    user_id,
+                    e.signal or e.status_code or e,
+                )
                 use_browser = True
             except Exception as e:
                 if rmode == "api" or classify_platform_error(e)[0] in {
@@ -995,8 +1050,15 @@ class CommentWatchPlatformsMixin:
                     except RednoteApiError as exc:
                         if exc.status_code in (406, 461) or exc.category == "risk":
                             self._mark_xhs_family_api_cooldown("rednote", identity)
-                        if rmode == "api" or exc.category == "auth" or not can_use_browser:
+                        if rmode == "api":
+                            raise self._annotate_xhs_family_api_risk_error(exc, "rednote") from exc
+                        if exc.category == "auth" or not can_use_browser:
                             raise
+                        log.info(
+                            "评论监控(海外小红书)%s: 创作者笔记评论直连命中异常(%s)，本轮切换浏览器兜底",
+                            nid,
+                            exc.signal or exc.status_code or exc,
+                        )
                         browser_flag = True
                         need_browser_comments = True
                     except Exception as e:

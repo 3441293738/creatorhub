@@ -450,14 +450,17 @@ class MonitorEngine(
             yield account
 
     async def _guarded_read_dict(self, account_id, kind: OperationKind,
-                                 fallback_key: str, operation) -> dict:
+                                 fallback_key: str, operation, *,
+                                 interactive_read: bool = False) -> dict:
         """Run one read through its budget and persist the logical outcome."""
-        decision = self.risk.preflight(account_id, kind)
+        decision = self.risk.preflight(
+            account_id, kind, interactive_read=interactive_read)
         if not decision.allowed:
             return {
                 "ok": True,
                 "skipped": True,
                 "reason": decision.reason,
+                "signal": decision.signal,
                 "next_allowed_at": (
                     decision.next_allowed_at.isoformat()
                     if decision.next_allowed_at else None),
@@ -465,12 +468,14 @@ class MonitorEngine(
         try:
             async with self._operation_guard(
                     account_id, kind, fallback_key=fallback_key):
-                decision = self.risk.preflight(account_id, kind)
+                decision = self.risk.preflight(
+                    account_id, kind, interactive_read=interactive_read)
                 if not decision.allowed:
                     return {
                         "ok": True,
                         "skipped": True,
                         "reason": decision.reason,
+                        "signal": decision.signal,
                         "next_allowed_at": (
                             decision.next_allowed_at.isoformat()
                             if decision.next_allowed_at else None),

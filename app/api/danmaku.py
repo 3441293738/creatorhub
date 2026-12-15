@@ -470,7 +470,7 @@ async def scan_danmaku_watch_now(wid: int, async_mode: bool = False):
         account_id = watch.account_id
 
     if not async_mode:
-        result = await app_runtime.engine.scan_danmaku_watch(wid)
+        result = await app_runtime.engine.scan_danmaku_watch(wid, interactive_read=True)
         if isinstance(result, dict):
             if result.get("skipped") and not result.get("new_danmaku"):
                 raise HTTPException(400, str(result.get("reason") or result.get("error") or "本轮抓取已跳过"))
@@ -507,7 +507,7 @@ async def scan_danmaku_watch_now(wid: int, async_mode: bool = False):
 
     async def _runner():
         try:
-            res = await app_runtime.engine.scan_danmaku_watch(wid)
+            res = await app_runtime.engine.scan_danmaku_watch(wid, interactive_read=True)
             if not isinstance(res, dict):
                 res = {"ok": True, "new_danmaku": 0}
             err = str(res.get("error") or "")

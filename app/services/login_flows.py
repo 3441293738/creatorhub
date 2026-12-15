@@ -21,7 +21,7 @@ from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND
 from app.browser.manager import format_browser_launch_error
 from app.browser.ip_fingerprint import derive_ip_fingerprint
 from app.db import get_session
-from app.models import DouyinAccount
+from app.models import AccountRiskState, DouyinAccount
 from app.platforms.rednote import parse_rednote_self_user
 from app.platforms.tiktok import parse_tiktok_app_context
 from app.platforms.xhs import parse_self_user as parse_xhs_self_user
@@ -575,6 +575,25 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     exclude_account_id=acc_id,
                     candidate_exit_ip=(acc.exit_ip or "") if acc else "",
                 )
+                rc = getattr(app_runtime.cfg, "risk_control", None)
+                cooldown_active = bool(rc and rc.enabled and getattr(rc, "cooldown_enabled", True))
+                risk_state = s.get(AccountRiskState, acc_id) if (acc_id is not None and cooldown_active) else None
+                if risk_state is not None:
+                    now_utc = datetime.utcnow()
+                    if risk_state.manual_review_required:
+                        mode_tip = ""
+                        eff_pf = (acc.platform if acc else platform) or ""
+                        if eff_pf == "xhs" and str(getattr(app_runtime.cfg.engine, "xhs_read_mode", "") or "").lower() == "api":
+                            mode_tip = "（建议先将小红书读取模式切换为混合/浏览器）"
+                        elif eff_pf == "rednote" and str(getattr(app_runtime.cfg.engine, "rednote_read_mode", "") or "").lower() == "api":
+                            mode_tip = "（建议先将海外小红书读取模式切换为混合/浏览器）"
+                        final_warnings.append(
+                            f"该账号仍处于风控「待人工验证」锁定状态；重新登录不会自动解锁{mode_tip}，请前往「风控中心」解除锁定后再继续任务"
+                        )
+                    elif risk_state.cooldown_until and risk_state.cooldown_until > now_utc:
+                        final_warnings.append(
+                            "该账号仍处于平台风险冷却期；如需提前恢复采集或监控，请前往「风控中心」查看并解除"
+                        )
                 final_warning = "；".join(final_warnings) or proxy_warning
                 app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
                     status="confirmed", platform=platform, creator=creator,

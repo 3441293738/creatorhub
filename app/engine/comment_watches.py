@@ -181,7 +181,8 @@ class CommentWatchMixin:
                 continue
             await self.scan_comment_watch(wid)
 
-    async def scan_comment_watch(self, watch_id: int) -> dict:
+    async def scan_comment_watch(self, watch_id: int, *,
+                                 interactive_read: bool = False) -> dict:
         key = f"cw:{watch_id}"
         if key in self._inflight:
             return {"ok": True, "new_comments": 0, "skipped": "正在抓取中"}
@@ -192,7 +193,8 @@ class CommentWatchMixin:
                 account_id = w.account_id if w else None
             return await self._guarded_read_dict(
                 account_id, OperationKind.READ_HEAVY, key,
-                lambda: self._scan_comment_watch_locked(watch_id))
+                lambda: self._scan_comment_watch_locked(watch_id),
+                interactive_read=interactive_read)
         finally:
             self._inflight.discard(key)
 
@@ -429,6 +431,16 @@ class CommentWatchMixin:
                     resolve_meta=need_meta)
         except (XhsApiError, RednoteApiError) as e:
             error = e
+            log.warning(
+                "评论监控 %s (%s/%s, account=%s) 失败 [%s/%s]: %s",
+                watch_id,
+                platform,
+                kind,
+                account_id or "-",
+                getattr(e, "category", "") or "api",
+                getattr(e, "signal", "") or "-",
+                e,
+            )
         except Exception as e:
             category, _signal = classify_platform_error(e)
             error = (
@@ -436,7 +448,14 @@ class CommentWatchMixin:
                 if category in {RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}
                 else (str(e) if isinstance(e, RuntimeError) and str(e) else repr(e))
             )
-            log.warning("评论监控 %s 失败: %s", watch_id, e)
+            log.warning(
+                "评论监控 %s (%s/%s, account=%s) 失败: %s",
+                watch_id,
+                platform,
+                kind,
+                account_id or "-",
+                e,
+            )
 
         scan_hint = str(getattr(self, "_watch_scan_hints", {}).pop(watch_id, "") or "")
         with get_session() as s:

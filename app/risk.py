@@ -964,6 +964,9 @@ class RiskController:
                 state.manual_review_required = False
                 state.manual_review_reason = ""
                 state.retry_not_before = None
+                state.operation_not_before = None
+                state.session_rest_until = None
+                state.session_operation_count = 0
                 state.risk_level = 0
                 state.cooldown_until = None
                 state.probe_only_until = None
