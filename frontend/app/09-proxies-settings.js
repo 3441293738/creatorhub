@@ -1023,6 +1023,239 @@ async function refreshAiSharedChannels() {
     toast("已刷新共享模型渠道列表", "ok", 2200);
   } catch (e) { toast("刷新渠道失败：" + e.message, "err"); }
 }
+let DL_DIR_SAVED_STATE = { configuredDir: "", effectiveDir: "", defaultDir: "", info: null };
+let DL_DIR_INSPECT_TIMER = null;
+let DL_DIR_INSPECT_SEQ = 0;
+
+function clearWorkbenchDirty(...ids) {
+  for (const id of ids) {
+    const el = $(id);
+    if (el && el.dataset) delete el.dataset.wbEdited;
+  }
+}
+
+function renderDownloadDirStatus(info, { unsaved = false, loading = false } = {}) {
+  const box = $("dl-dir-status");
+  const badge = $("dl-dir-badge");
+  const pill = $("dl-dir-state-pill");
+  const freeEl = $("dl-dir-free");
+  const resolvedEl = $("dl-dir-resolved");
+  const fbEl = $("dl-dir-feedback");
+  const resetBtn = $("dl-dir-reset-btn");
+  const subList = $("dl-subdirs-list");
+  const input = $("dl-dir");
+
+  if (!box) return;
+  if (loading) {
+    box.dataset.state = "loading";
+    if (pill) pill.textContent = "正在检测目录…";
+    return;
+  }
+
+  const effectiveDir = (info && info.effective_dir) || DL_DIR_SAVED_STATE.effectiveDir || "./data/media";
+  const defaultDir = (info && info.default_dir) || DL_DIR_SAVED_STATE.defaultDir || "./data/media";
+  const isCustom = info ? Boolean(info.is_custom) : Boolean(input && input.value.trim());
+
+  if (input) {
+    input.placeholder = "留空使用默认目录，或粘贴路径 / 点击右侧选择外部文件夹";
+  }
+  if (badge) {
+    badge.dataset.mode = isCustom ? "custom" : "default";
+    badge.textContent = isCustom ? "外部自定义" : "默认目录";
+  }
+  if (resetBtn) {
+    resetBtn.hidden = !(isCustom || (input && input.value.trim()));
+  }
+  if (resolvedEl) {
+    resolvedEl.textContent = effectiveDir;
+    resolvedEl.title = effectiveDir;
+  }
+  if (freeEl) {
+    freeEl.textContent = info && info.free_label ? `磁盘剩余 ${info.free_label}` : "";
+    freeEl.hidden = !freeEl.textContent;
+  }
+  if (subList && info && Array.isArray(info.subdirs) && info.subdirs.length) {
+    subList.innerHTML = info.subdirs.map(item =>
+      `<li><span>${esc(item.module || "")}</span><code title="${esc(item.pattern || "")}">${esc(item.pattern || "")}</code></li>`
+    ).join("");
+  }
+  if (info && info.picker_supported === false) {
+    document.querySelectorAll(".dir-pick-btn").forEach(btn => {
+      btn.title = "当前运行环境不支持系统图形弹窗，请直接粘贴或输入目录路径";
+    });
+  }
+
+  let state = "ok";
+  let pillText = isCustom ? "外部目录可写入" : "默认目录可写入";
+  const lines = [];
+
+  if (info && info.ok === false) {
+    state = "err";
+    pillText = "目录不可用";
+    if (info.error) lines.push(info.error);
+  } else {
+    if (info && info.will_create) {
+      state = "warn";
+      pillText = "保存时将自动创建";
+    }
+    if (info && info.warning) {
+      state = "warn";
+      lines.push(info.warning);
+    }
+    if (info && Array.isArray(info.notices) && info.notices.length) {
+      lines.push(info.notices.join("；"));
+    }
+    if (unsaved) {
+      lines.push("尚未保存，点击下方「保存下载设置」后立即对新下载生效");
+    }
+  }
+
+  box.dataset.state = state;
+  if (pill) pill.textContent = pillText;
+  if (fbEl) {
+    fbEl.textContent = lines.join(" · ");
+    fbEl.hidden = !lines.length;
+  }
+}
+
+function isDownloadDirDraftUnsaved(rawValue) {
+  const cur = String(rawValue || "").trim();
+  const savedCfg = String(DL_DIR_SAVED_STATE.configuredDir || "").trim();
+  if (cur === savedCfg) return false;
+  if (!cur && !savedCfg) return false;
+  return true;
+}
+
+function scheduleDownloadDirInspect() {
+  if (DL_DIR_INSPECT_TIMER) clearTimeout(DL_DIR_INSPECT_TIMER);
+  DL_DIR_INSPECT_TIMER = setTimeout(() => {
+    DL_DIR_INSPECT_TIMER = null;
+    inspectDownloadDirNow({ quiet: true });
+  }, 380);
+}
+
+async function inspectDownloadDirNow({ quiet = true } = {}) {
+  if (DL_DIR_INSPECT_TIMER) {
+    clearTimeout(DL_DIR_INSPECT_TIMER);
+    DL_DIR_INSPECT_TIMER = null;
+  }
+  const input = $("dl-dir");
+  if (!input) return null;
+  const raw = input.value;
+  const seq = ++DL_DIR_INSPECT_SEQ;
+  renderDownloadDirStatus(DL_DIR_SAVED_STATE.info, { loading: true });
+  try {
+    const info = await api("/api/settings/download-dir/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: raw }),
+      quiet,
+    });
+    if (seq !== DL_DIR_INSPECT_SEQ) return null;
+    const unsaved = isDownloadDirDraftUnsaved(info.configured_dir || raw);
+    renderDownloadDirStatus(info, { unsaved });
+    return info;
+  } catch (e) {
+    if (seq !== DL_DIR_INSPECT_SEQ) return null;
+    renderDownloadDirStatus({ ok: false, error: e.message || "目录检测失败" }, { unsaved: true });
+    return null;
+  }
+}
+
+async function pickDownloadDirValue(initialDir = "", { title = "选择下载目录", btn = null } = {}) {
+  const targetBtn = btn || evtBtn();
+  let pickedResult = null;
+  await withBusy(targetBtn, "等待选择", async () => {
+    try {
+      const res = await api("/api/settings/download-dir/pick", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CreatorHub-Local-Action": "pick_dir",
+        },
+        body: JSON.stringify({
+          initial_dir: String(initialDir || "").trim(),
+          title: title || "选择下载目录",
+        }),
+      });
+      if (res && res.busy) {
+        toast(res.error || "文件夹选择窗口已打开，请先完成或取消选择", "info", 3500);
+        return;
+      }
+      if (res && res.supported === false) {
+        toast(res.error || "当前环境不支持系统文件夹选择弹窗，请直接粘贴路径", "info", 5000);
+        return;
+      }
+      if (res && res.canceled) return;
+      if (res && res.ok && res.path) {
+        pickedResult = res;
+        return;
+      }
+      if (res && res.error) {
+        toast(res.error, "err", 6000);
+      }
+    } catch (e) {
+      toast("打开系统文件夹选择器失败：" + e.message, "err", 6000);
+    }
+  });
+  return pickedResult;
+}
+window.pickDownloadDirValue = pickDownloadDirValue;
+
+async function pickDownloadDir(inputId, { title = "选择下载目录", inspect = false } = {}) {
+  const el = $(inputId);
+  if (!el) return;
+  const res = await pickDownloadDirValue(el.value.trim(), { title, btn: evtBtn() });
+  if (!res || !res.path) return;
+  el.value = res.path;
+  if (el.dataset) el.dataset.wbEdited = "true";
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  if (inspect && inputId === "dl-dir") {
+    if (DL_DIR_INSPECT_TIMER) {
+      clearTimeout(DL_DIR_INSPECT_TIMER);
+      DL_DIR_INSPECT_TIMER = null;
+    }
+    DL_DIR_INSPECT_SEQ += 1;
+    const unsaved = isDownloadDirDraftUnsaved(res.path);
+    renderDownloadDirStatus(res.info || null, { unsaved });
+    if ($("dl-msg")) {
+      $("dl-msg").textContent = unsaved ? "已选择新目录，请点击「保存下载设置」生效" : "已选中当前生效目录";
+    }
+  }
+}
+
+async function openDownloadDir(inputId = "dl-dir") {
+  const el = $(inputId);
+  const raw = el ? el.value.trim() : "";
+  await withBusy(evtBtn(), "打开中", async () => {
+    try {
+      await api("/api/settings/download-dir/open", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CreatorHub-Local-Action": "open_dir",
+        },
+        body: JSON.stringify({ path: raw }),
+      });
+    } catch (e) {
+      toast(e.message || "打开目录失败", "err", 5000);
+    }
+  });
+}
+
+function resetDownloadDirDefault() {
+  const el = $("dl-dir");
+  if (!el) return;
+  el.value = "";
+  if (el.dataset) el.dataset.wbEdited = "true";
+  if ($("dl-msg")) {
+    $("dl-msg").textContent = isDownloadDirDraftUnsaved("")
+      ? "已切换为软件默认目录，请点击「保存下载设置」生效"
+      : "";
+  }
+  inspectDownloadDirNow({ quiet: true });
+}
+
 async function loadSettings({ full = true, quiet = false } = {}) {
   if (full) {
     globalThis.CreatorHubEngineSettings?.load();
@@ -1037,7 +1270,21 @@ async function loadSettings({ full = true, quiet = false } = {}) {
     const assign = (id, property, value) => {
       if ($(id) && !globalThis.CreatorHubWorkbench?.isDirty?.(id)) $(id)[property] = value;
     };
-    assign("dl-dir", "value", s.download_dir || "");
+    const dlInfo = s.download_dir_info || null;
+    const configuredDir = typeof s.download_dir_configured === "string"
+      ? s.download_dir_configured
+      : (dlInfo ? (dlInfo.configured_dir || "") : (s.download_dir === "./data/media" ? "" : (s.download_dir || "")));
+    DL_DIR_SAVED_STATE = {
+      configuredDir,
+      effectiveDir: (dlInfo && dlInfo.effective_dir) || s.download_dir || "./data/media",
+      defaultDir: (dlInfo && dlInfo.default_dir) || "./data/media",
+      info: dlInfo,
+    };
+    const dlDirty = Boolean(globalThis.CreatorHubWorkbench?.isDirty?.("dl-dir"));
+    if (!dlDirty) {
+      if ($("dl-dir")) $("dl-dir").value = configuredDir;
+      renderDownloadDirStatus(dlInfo, { unsaved: false });
+    }
     assign("dl-quality", "value", s.video_quality || "highest");
     assign("dl-cover", "checked", s.download_cover !== false);
     applyAiSettingsData(s);
@@ -1242,23 +1489,52 @@ window.addEventListener("creatorhub:ai-channels:updated", () => {
   }).catch(() => {});
 });
 async function saveSettings() {
-  $("dl-msg").textContent = "保存中…";
+  if (DL_DIR_INSPECT_TIMER) {
+    clearTimeout(DL_DIR_INSPECT_TIMER);
+    DL_DIR_INSPECT_TIMER = null;
+  }
+  $("dl-msg").textContent = "校验目录并保存中…";
   await withBusy(evtBtn(), "保存中", async () => {
-  try {
-    const s = await api("/api/settings", {
-      method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        download_dir: $("dl-dir").value.trim(),
-        video_quality: $("dl-quality").value,
-        download_cover: $("dl-cover") ? Boolean($("dl-cover").checked) : true,
-      }),
-    });
-    $("dl-dir").value = s.download_dir || "";
-    $("dl-quality").value = s.video_quality || "highest";
-    if ($("dl-cover")) $("dl-cover").checked = s.download_cover !== false;
-    csSyncAll();
-    $("dl-msg").textContent = "已保存 ✓ 新作品将按此设置下载";
-    toast("下载设置已保存", "ok");
-  } catch (e) { $("dl-msg").textContent = "失败: " + e.message; toast("保存失败:" + e.message, "err"); }
+    try {
+      const s = await api("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          download_dir: $("dl-dir").value,
+          video_quality: $("dl-quality").value,
+          download_cover: $("dl-cover") ? Boolean($("dl-cover").checked) : true,
+        }),
+      });
+      const dlInfo = s.download_dir_info || null;
+      const configuredDir = typeof s.download_dir_configured === "string"
+        ? s.download_dir_configured
+        : (dlInfo ? (dlInfo.configured_dir || "") : (s.download_dir === "./data/media" ? "" : (s.download_dir || "")));
+      DL_DIR_SAVED_STATE = {
+        configuredDir,
+        effectiveDir: (dlInfo && dlInfo.effective_dir) || s.download_dir || "./data/media",
+        defaultDir: (dlInfo && dlInfo.default_dir) || "./data/media",
+        info: dlInfo,
+      };
+      $("dl-dir").value = configuredDir;
+      $("dl-quality").value = s.video_quality || "highest";
+      if ($("dl-cover")) $("dl-cover").checked = s.download_cover !== false;
+      clearWorkbenchDirty("dl-dir", "dl-quality", "dl-cover");
+      csSyncAll();
+      renderDownloadDirStatus(dlInfo, { unsaved: false });
+      const noticeSuffix = dlInfo && Array.isArray(dlInfo.notices) && dlInfo.notices.length
+        ? `（${dlInfo.notices.join("；")}）`
+        : "";
+      $("dl-msg").textContent = `已保存 ✓ 新作品将按此设置下载${noticeSuffix}`;
+      toast(dlInfo && dlInfo.is_custom ? `下载目录已保存：${dlInfo.effective_dir}` : "下载设置已保存 ✓", "ok", 4500);
+    } catch (e) {
+      $("dl-msg").textContent = "保存失败：" + e.message;
+      renderDownloadDirStatus({
+        ...(DL_DIR_SAVED_STATE.info || {}),
+        ok: false,
+        effective_dir: $("dl-dir").value.trim() || DL_DIR_SAVED_STATE.effectiveDir,
+        error: e.message,
+      }, { unsaved: true });
+      toast("保存失败：" + e.message, "err", 7000);
+    }
   });
 }

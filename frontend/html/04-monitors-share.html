@@ -80,7 +80,10 @@
               </select></div>
               <div class="form-field" id="t-dir-wrap">
                 <label class="field" for="t-dir">下载目录(可选)</label>
-                <input id="t-dir" placeholder="留空使用全局默认目录">
+                <div class="dir-picker-row is-compact">
+                  <input id="t-dir" placeholder="留空使用全局默认目录" autocomplete="off" spellcheck="false">
+                  <button type="button" class="ghost sm dir-pick-btn" onclick="pickDownloadDir('t-dir', { title: '选择主页监控下载目录' })" title="选择外部文件夹"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择</span></button>
+                </div>
               </div>
             </div>
             <div id="t-dl-keywords-wrap">
@@ -151,7 +154,10 @@
           </div>
           <div class="form-field">
             <label for="sd-dir">保存目录</label>
-            <input id="sd-dir" placeholder="留空使用全局目录 / share">
+            <div class="dir-picker-row is-compact">
+              <input id="sd-dir" placeholder="留空使用全局目录 / share" autocomplete="off" spellcheck="false">
+              <button type="button" class="ghost sm dir-pick-btn" onclick="pickDownloadDir('sd-dir', { title: '选择链接下载保存目录' })" title="选择外部文件夹"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择</span></button>
+            </div>
           </div>
           <div class="form-field">
             <label for="sd-max-size">文件上限</label>

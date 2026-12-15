@@ -292,6 +292,7 @@ def update_health_check() -> int:
             from app.browser.human_interaction import HumanInteractionEngine
             from app.services import (
                 collections as collections_service,
+                download_paths as download_paths_service,
                 lifecycle as lifecycle_service,
                 login_sessions,
                 session_keepalive,

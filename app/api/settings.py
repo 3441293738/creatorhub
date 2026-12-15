@@ -1,10 +1,11 @@
 """全局下载/AI/采集引擎配置读写、通道传输矩阵与 AI 连通性校验接口。"""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 from sqlmodel import select
 
@@ -27,7 +28,10 @@ from app.engine_settings import (
 )
 from app.models import DouyinAccount
 from app.risk_admin import sync_shared_schedule_to_risk_store
+from app.services import contents as contents_service
+from app.services import download_paths as download_paths_service
 from app.services import metadata as metadata_service
+from app.services import share_downloads as share_downloads_service
 from app.settings import get_setting, set_setting
 from app.transport_matrix import build_transport_matrix
 
@@ -49,13 +53,19 @@ class SettingsIn(BaseModel):
     ai_temperature: str | None = None
 
 
-def _settings_dict() -> dict:
+def _settings_dict(download_dir_info: dict[str, Any] | None = None) -> dict:
     ai_cfg = get_copywriting_config()
     ai_public = public_copywriting_config(ai_cfg)
     ai_channels = get_shared_channels_summary()
     raw_dl_cover = str(get_setting("download_cover", "true") or "true").strip().lower()
+    raw_configured = str(get_setting("download_dir", "") or "").strip()
+    dl_info = download_dir_info or download_paths_service.inspect_download_dir(
+        raw_configured, probe_write=False
+    )
     return {
-        "download_dir": get_setting("download_dir", app_runtime.cfg.engine.media_dir),
+        "download_dir": dl_info["configured_dir"] or app_runtime.cfg.engine.media_dir,
+        "download_dir_configured": dl_info["configured_dir"],
+        "download_dir_info": dl_info,
         "video_quality": get_setting("video_quality", "highest"),
         "download_cover": raw_dl_cover not in {"0", "false", "no", "off"},
         # 保留兼容字段
@@ -141,14 +151,17 @@ async def put_engine_settings(body: Any = Body(...)):
 
 @router.put("/api/settings")
 async def put_settings(body: SettingsIn):
+    saved_dl_info: dict[str, Any] | None = None
     if body.download_dir is not None:
-        path = body.download_dir.strip()
-        if path:
-            try:
-                Path(path).expanduser().mkdir(parents=True, exist_ok=True)
-            except Exception as e:
-                raise HTTPException(400, f"目录不可用: {e}")
-        set_setting("download_dir", path)
+        try:
+            stored_dir, saved_dl_info = download_paths_service.ensure_writable_download_dir(
+                body.download_dir,
+                allow_empty=True,
+                collapse_default=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        set_setting("download_dir", stored_dir)
     if body.video_quality is not None:
         q = body.video_quality.strip() or "highest"
         if q not in metadata_service.QUALITY_CHOICES:
@@ -202,7 +215,67 @@ async def put_settings(body: SettingsIn):
             raise HTTPException(422, details) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-    return _settings_dict()
+    return _settings_dict(download_dir_info=saved_dl_info)
+
+
+class DownloadDirInspectIn(BaseModel):
+    path: str = ""
+
+
+class DownloadDirPickIn(BaseModel):
+    initial_dir: str = ""
+    title: str = "选择下载目录"
+
+
+class DownloadDirOpenIn(BaseModel):
+    path: str = ""
+
+
+@router.post("/api/settings/download-dir/inspect")
+async def inspect_download_dir_endpoint(body: DownloadDirInspectIn):
+    """在不修改配置或新建目录的前提下，预检输入路径的有效性、绝对路径、剩余空间与写入权限。"""
+    return await asyncio.to_thread(
+        download_paths_service.inspect_download_dir,
+        body.path,
+        probe_write=True,
+    )
+
+
+@router.post("/api/settings/download-dir/pick")
+async def pick_download_dir_endpoint(body: DownloadDirPickIn, request: Request):
+    """调用操作系统原生文件夹选择器，让用户可视化挑选外部下载文件夹。"""
+    share_downloads_service._require_local_action(request, action="pick_dir")
+    title = (body.title or "选择下载目录").strip()[:80] or "选择下载目录"
+    return await asyncio.to_thread(
+        download_paths_service.pick_folder_dialog,
+        body.initial_dir or "",
+        title,
+    )
+
+
+@router.post("/api/settings/download-dir/open")
+async def open_download_dir_endpoint(body: DownloadDirOpenIn, request: Request):
+    """在系统文件管理器（资源管理器 / Finder）中打开目标下载目录。"""
+    share_downloads_service._require_local_action(request, action="open_dir")
+    raw = str(body.path or "").strip()
+    if raw:
+        info = download_paths_service.inspect_download_dir(raw, probe_write=False)
+        if not info["ok"]:
+            raise HTTPException(400, info["error"] or "目录不可用")
+        target = Path(info["effective_dir"])
+        if not target.is_dir():
+            raise HTTPException(400, "该目录尚未创建，请先点击「保存下载设置」后再打开")
+    else:
+        target = download_paths_service.get_effective_download_root()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(400, f"无法打开或创建目录：{exc}") from exc
+    try:
+        await asyncio.to_thread(contents_service._reveal_in_file_manager, target)
+    except OSError as exc:
+        raise HTTPException(500, f"打开文件夹失败：{exc}") from exc
+    return {"ok": True, "path": str(target)}
 
 
 class AiTestIn(BaseModel):

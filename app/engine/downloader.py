@@ -31,7 +31,16 @@ class Downloader:
         self._file_locks: WeakValueDictionary[Path, asyncio.Lock] = WeakValueDictionary()
 
     def _target_dir(self, author: str, base_dir: str = "") -> Path:
-        root = Path(base_dir).expanduser() if base_dir else self.media_dir
+        raw = str(base_dir or "").strip()
+        if raw:
+            try:
+                from ..services.download_paths import normalize_user_dir_input
+                cleaned, _ = normalize_user_dir_input(raw)
+                root = Path(cleaned).expanduser() if cleaned else self.media_dir
+            except ValueError:
+                root = Path(raw).expanduser()
+        else:
+            root = self.media_dir
         d = root / safe_title(author or "unknown")
         d.mkdir(parents=True, exist_ok=True)
         return d

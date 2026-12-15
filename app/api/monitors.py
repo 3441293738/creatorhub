@@ -27,6 +27,7 @@ from app.platforms.xhs import resolve_user as xhs_resolve_user
 from app.scheduling import utc_iso
 from app.services import collections as collections_service
 from app.services import contents as contents_service
+from app.services import download_paths as download_paths_service
 from app.services import metadata as metadata_service
 from app.services.task_rules import (
     TargetIn, monitor_account, validate_monitor_input,
@@ -186,18 +187,19 @@ async def add_monitor(body: TargetIn, request: Request = None):
         if not sec_uid:
             raise HTTPException(400, "无法解析 sec_uid,请粘贴完整分享文案、主页链接 / v.douyin.com 短链 / sec_uid")
 
-    dl = body.download_dir.strip()
+    dl_raw = body.download_dir
     with get_session() as s:
         def create():
             monitor_acc = monitor_account(s, platform, body.account_id, sec_uid=sec_uid, allow_own=True)
             _ensure_creator_monitor_available(
                 s, platform=platform, sec_uid=sec_uid, account_id=body.account_id)
             q = body.video_quality.strip()
-            if dl:
-                try:
-                    Path(dl).expanduser().mkdir(parents=True, exist_ok=True)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    raise HTTPException(400, f"下载目录不可用: {exc}") from exc
+            try:
+                dl, _ = download_paths_service.ensure_writable_download_dir(
+                    dl_raw, allow_empty=True, collapse_default=False
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
             t = MonitorTarget(platform=platform, target_kind="creator", keyword="",
                               sec_uid=sec_uid, xsec_token=xsec_token,
                               nickname=nickname,
@@ -238,12 +240,12 @@ async def update_monitor(tid: int, body: TargetUpdate):
         if (t.target_kind or "creator") != "creator":
             raise HTTPException(400, "历史关键词监控已下线，仅支持查看或删除；按关键词搜索请使用「关键词采集」")
         if body.download_dir is not None:
-            dl = body.download_dir.strip()
-            if dl:
-                try:
-                    Path(dl).expanduser().mkdir(parents=True, exist_ok=True)
-                except Exception as e:
-                    raise HTTPException(400, f"下载目录不可用: {e}")
+            try:
+                dl, _ = download_paths_service.ensure_writable_download_dir(
+                    body.download_dir, allow_empty=True, collapse_default=False
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
             t.download_dir = dl
         if body.interval_seconds is not None:
             if not 1 <= body.interval_seconds <= 86400:

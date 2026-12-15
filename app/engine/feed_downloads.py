@@ -90,10 +90,16 @@ def _serialize_medias(medias: Sequence[MediaItem]) -> str:
 
 
 def _feed_base_dir(engine, platform: str, custom_dir: str = "") -> str:
+    from app.services import download_paths as download_paths_service
+
     if custom_dir and custom_dir.strip():
-        return custom_dir.strip()
-    saved = str(get_setting("download_dir", "") or "").strip()
-    root = Path(saved).expanduser() if saved else Path(engine.cfg.engine.media_dir).expanduser()
+        try:
+            cleaned, _ = download_paths_service.normalize_user_dir_input(custom_dir)
+            if cleaned:
+                return str(Path(cleaned).expanduser())
+        except ValueError:
+            return custom_dir.strip()
+    root = download_paths_service.get_effective_download_root()
     return str(root / "feed_works" / (platform or "unknown"))
 
 

@@ -447,7 +447,10 @@
             </div>
             <div class="form-field" id="col-dir-wrap" style="display:none">
               <label for="col-download-dir">下载目录（可选）</label>
-              <input id="col-download-dir" placeholder="留空保存到 data/media/keyword-collections">
+              <div class="dir-picker-row is-compact">
+                <input id="col-download-dir" placeholder="留空跟随全局默认目录 / keyword-collections" autocomplete="off" spellcheck="false">
+                <button type="button" class="ghost sm dir-pick-btn" onclick="pickDownloadDir('col-download-dir', { title: '选择关键词采集下载目录' })" title="选择外部文件夹"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择</span></button>
+              </div>
             </div>
           </div>
         </details>

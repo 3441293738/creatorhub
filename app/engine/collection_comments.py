@@ -29,6 +29,7 @@ from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment
 from app.platforms.tiktok import parse_tiktok_comment
 from app.platforms.tiktok.client import TikTokNativeClient
 from app.platforms.xhs import XhsApiClient, flatten_comments as flatten_xhs_comments, parse_comment as parse_xhs_comment
+from app.services import download_paths as download_paths_service
 from app.services import thumb_cache
 
 
@@ -216,8 +217,11 @@ class CollectionCommentsMixin:
             cancelable=True,
             extra={"job_id": job.id, "content_id": content.id},
         )
-        root = Path(job.download_dir).expanduser() if job.download_dir else \
-            Path(self.cfg.engine.media_dir) / "keyword-collections"
+        root = (
+            Path(job.download_dir).expanduser()
+            if job.download_dir
+            else download_paths_service.get_effective_download_root() / "keyword-collections"
+        )
         base_dir = root / f"job_{job.id}" / safe_title(content.keyword)
         routed_proxy = proxy if self.cfg.engine.route_download_via_proxy else ""
         download_ua = str(getattr(identity, "ua", "") or "")

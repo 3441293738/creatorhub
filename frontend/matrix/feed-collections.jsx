@@ -2103,12 +2103,33 @@ export function FeedCollectionsCenter({ ctx }) {
                 </div>
                 <div className="fc-form-row">
                   <label>自定义下载目录（留空用全局默认）</label>
-                  <input
-                    type="text"
-                    value={formState.download_dir}
-                    onChange={e => setFormState(prev => ({ ...prev, download_dir: e.target.value }))}
-                    placeholder="例如 D:\Videos\FeedWorks"
-                  />
+                  <div className="dir-picker-row is-compact">
+                    <input
+                      type="text"
+                      value={formState.download_dir}
+                      onChange={e => setFormState(prev => ({ ...prev, download_dir: e.target.value }))}
+                      placeholder="例如 D:\Videos\FeedWorks"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <button
+                      type="button"
+                      className="ghost sm dir-pick-btn"
+                      title="选择外部文件夹"
+                      onClick={async e => {
+                        const res = await window.pickDownloadDirValue?.(formState.download_dir, {
+                          title: "选择推荐流下载目录",
+                          btn: e.currentTarget,
+                        });
+                        if (res && res.path) {
+                          setFormState(prev => ({ ...prev, download_dir: res.path }));
+                        }
+                      }}
+                    >
+                      <svg aria-hidden="true"><use href="#i-folder" /></svg>
+                      <span>选择</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </details>

@@ -21,6 +21,7 @@ from app.models import DouyinAccount, ShareDownloadRecord
 from app.platforms.channels import inspect_or_download_channels_share
 from app.progress_hub import progress_hub
 from app.services import contents as contents_service
+from app.services import download_paths as download_paths_service
 from app.services import share_downloads as share_downloads_service
 from app.services import share_native as share_native_service
 from app.services import share_native_social as share_native_social_service
@@ -368,13 +369,20 @@ def _prepare_share_context(body: ShareDownloadIn):
     if body.max_filesize_mb < 0 or body.max_filesize_mb > 1024 * 100:
         raise HTTPException(400, "max_filesize_mb 需为 0～102400")
 
-    default_root = get_setting("download_dir", app_runtime.cfg.engine.media_dir) or app_runtime.cfg.engine.media_dir
-    output_root = Path(body.output_dir.strip()).expanduser() if body.output_dir and body.output_dir.strip() \
-        else Path(default_root).expanduser() / "share"
-    try:
-        output_root.mkdir(parents=True, exist_ok=True)
-    except Exception as exc:
-        raise HTTPException(400, f"下载目录不可用：{exc}")
+    if body.output_dir and body.output_dir.strip():
+        try:
+            stored_out, _ = download_paths_service.ensure_writable_download_dir(
+                body.output_dir, allow_empty=False, collapse_default=False
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        output_root = Path(stored_out)
+    else:
+        output_root = download_paths_service.get_effective_download_root() / "share"
+        try:
+            output_root.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            raise HTTPException(400, f"下载目录不可用：{exc}") from exc
     return normalized, links, selected, output_root
 
 

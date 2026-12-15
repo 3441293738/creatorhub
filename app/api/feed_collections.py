@@ -38,6 +38,7 @@ from app.reporting import build_feed_works_report
 from app.risk import network_key
 from app.scheduling import utc_iso
 from app.services import contents as contents_service
+from app.services import download_paths as download_paths_service
 from app.services import metadata as metadata_service
 from app.services import share_downloads as share_downloads_service
 from app.services import thumb_cache
@@ -124,12 +125,12 @@ def _validate_feed_task_config(
     if quality not in metadata_service.QUALITY_CHOICES:
         raise HTTPException(400, f"画质取值无效: {quality}")
 
-    clean_dir = str(download_dir or "").strip()
-    if clean_dir:
-        try:
-            Path(clean_dir).expanduser().mkdir(parents=True, exist_ok=True)
-        except Exception as exc:
-            raise HTTPException(400, f"下载目录不可用: {exc}")
+    try:
+        clean_dir, _ = download_paths_service.ensure_writable_download_dir(
+            download_dir, allow_empty=True, collapse_default=False
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
     return {
         "platform": pf,
@@ -1084,9 +1085,15 @@ async def batch_download_feed_works(body: FeedBatchDownloadIn):
         raise HTTPException(400, "请先勾选至少一条推荐流作品")
     if len(ids) > 100:
         raise HTTPException(400, "为保护账号免受批量补拉风控，单次批量下载最多勾选 100 条作品")
+    try:
+        clean_dir, _ = download_paths_service.ensure_writable_download_dir(
+            body.download_dir, allow_empty=True, collapse_default=False
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return app_runtime.engine.enqueue_feed_work_downloads(
         ids,
-        download_dir=body.download_dir,
+        download_dir=clean_dir,
         video_quality=body.video_quality,
     )
 

@@ -16,6 +16,7 @@ from app.models import KeywordCollectionComment, KeywordCollectionContent, Keywo
 from app.platforms.channels import resolve_channels_creator
 from app.platforms.rednote import build_rednote_note_url
 from app.risk import RiskController
+from app.services import download_paths as download_paths_service
 from app.services import metadata as metadata_service
 from app.services import thumb_cache
 from app.services.task_rules import TASK_PLATFORMS, collection_keywords as _collection_keywords
@@ -88,12 +89,12 @@ def _validated_collection_input(body: KeywordCollectionIn) \
     quality = body.video_quality.strip() or "highest"
     if quality not in metadata_service.QUALITY_CHOICES:
         raise HTTPException(400, f"画质取值无效: {quality}")
-    download_dir = body.download_dir.strip()
-    if download_dir:
-        try:
-            Path(download_dir).expanduser().mkdir(parents=True, exist_ok=True)
-        except Exception as exc:
-            raise HTTPException(400, f"下载目录不可用: {exc}")
+    try:
+        download_dir, _ = download_paths_service.ensure_writable_download_dir(
+            body.download_dir, allow_empty=True, collapse_default=False
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     options = {
         "source_type": "keyword",
         "source_ref": "",

@@ -12972,7 +12972,10 @@
             </div>
             <div class="form-field" id="col-dir-wrap" style="display:none">
               <label for="col-download-dir">下载目录（可选）</label>
-              <input id="col-download-dir" placeholder="留空保存到 data/media/keyword-collections">
+              <div class="dir-picker-row is-compact">
+                <input id="col-download-dir" placeholder="留空跟随全局默认目录 / keyword-collections" autocomplete="off" spellcheck="false">
+                <button type="button" class="ghost sm dir-pick-btn" onclick="pickDownloadDir('col-download-dir', { title: '选择关键词采集下载目录' })" title="选择外部文件夹"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择</span></button>
+              </div>
             </div>
           </div>
         </details>
@@ -13124,7 +13127,10 @@
               </select></div>
               <div class="form-field" id="t-dir-wrap">
                 <label class="field" for="t-dir">下载目录(可选)</label>
-                <input id="t-dir" placeholder="留空使用全局默认目录">
+                <div class="dir-picker-row is-compact">
+                  <input id="t-dir" placeholder="留空使用全局默认目录" autocomplete="off" spellcheck="false">
+                  <button type="button" class="ghost sm dir-pick-btn" onclick="pickDownloadDir('t-dir', { title: '选择主页监控下载目录' })" title="选择外部文件夹"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择</span></button>
+                </div>
               </div>
             </div>
             <div id="t-dl-keywords-wrap">
@@ -13195,7 +13201,10 @@
           </div>
           <div class="form-field">
             <label for="sd-dir">保存目录</label>
-            <input id="sd-dir" placeholder="留空使用全局目录 / share">
+            <div class="dir-picker-row is-compact">
+              <input id="sd-dir" placeholder="留空使用全局目录 / share" autocomplete="off" spellcheck="false">
+              <button type="button" class="ghost sm dir-pick-btn" onclick="pickDownloadDir('sd-dir', { title: '选择链接下载保存目录' })" title="选择外部文件夹"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择</span></button>
+            </div>
           </div>
           <div class="form-field">
             <label for="sd-max-size">文件上限</label>
@@ -13343,13 +13352,21 @@
   <div class="card" data-section="downloads">
     <div class="card-head">
       <span class="card-ic"><svg><use href="#i-download"/></svg></span>
-      <h2>下载设置 <span class="sub">全局默认</span></h2>
+      <h2>下载设置 <span class="sub">全局默认 · 支持外部硬盘与自定义目录</span></h2>
     </div>
     <div class="form-grid download-grid">
       <div class="form-field">
-        <label for="dl-dir">默认下载目录</label>
-        <input id="dl-dir" placeholder="例如 D:\douyin\downloads；留空使用 ./data/media">
-        <div class="field-help">系统会在该目录下按作者昵称自动创建子文件夹</div>
+        <div class="dl-field-head">
+          <label for="dl-dir">默认下载目录</label>
+          <span class="dl-mode-pill" id="dl-dir-badge" data-mode="default">默认目录</span>
+        </div>
+        <div class="dir-picker-row">
+          <input id="dl-dir" placeholder="留空使用软件默认目录，或点击右侧选择外部文件夹" autocomplete="off" spellcheck="false" oninput="scheduleDownloadDirInspect()" onblur="inspectDownloadDirNow()">
+          <button type="button" class="ghost sm dir-pick-btn" id="dl-dir-pick-btn" onclick="pickDownloadDir('dl-dir', { title: '选择默认下载目录', inspect: true })" title="打开系统文件夹选择器"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择文件夹</span></button>
+          <button type="button" class="ghost sm dir-open-btn" id="dl-dir-open-btn" onclick="openDownloadDir('dl-dir')" title="在系统文件管理器中打开当前目录"><svg aria-hidden="true"><use href="#i-external"/></svg><span>打开目录</span></button>
+          <button type="button" class="ghost sm dir-reset-btn" id="dl-dir-reset-btn" onclick="resetDownloadDirDefault()" title="恢复为软件默认目录" hidden><span>恢复默认</span></button>
+        </div>
+        <div class="field-help">支持直接选择外部文件夹/移动硬盘，或粘贴路径（自动清理引号与不可见字符）。</div>
       </div>
       <div class="form-field">
         <label for="dl-quality">默认视频画质</label>
@@ -13360,19 +13377,50 @@
           <option value="540">540P</option>
           <option value="lowest">最低省流</option>
         </select>
-        <div class="field-help">单个监控目标可单独覆盖</div>
+        <div class="field-help">单个监控目标或采集任务可单独覆盖</div>
       </div>
     </div>
-    <label class="switch-row" style="margin-top:12px">
-      <input type="checkbox" id="dl-cover" checked>
-      <span class="switch-copy">
-        <b>下载视频时同时保存封面图（<code>.cover.jpg</code>）</b>
-        <span>关闭后监控与采集仅下载视频文件，保持下载目录整洁（软件内预览封面仍正常显示；可在单条详情按需单独下载原封面）。</span>
-      </span>
-    </label>
+
+    <div class="dl-dir-status" id="dl-dir-status" data-state="ok" role="status" aria-live="polite">
+      <div class="dl-dir-status-top">
+        <span class="dl-dir-state-pill" id="dl-dir-state-pill">可正常写入</span>
+        <span class="dl-dir-free" id="dl-dir-free"></span>
+      </div>
+      <div class="dl-dir-path-line">
+        <span class="dl-dir-path-label">实际生效路径</span>
+        <code id="dl-dir-resolved">./data/media</code>
+      </div>
+      <div class="dl-dir-feedback" id="dl-dir-feedback" hidden></div>
+    </div>
+
+    <div class="dl-inset-group">
+      <label class="switch-row dl-inset-row">
+        <input type="checkbox" id="dl-cover" checked>
+        <span class="switch-copy">
+          <b>下载视频时同时保存封面图（<code>.cover.jpg</code>）</b>
+          <span>关闭后监控与采集仅下载视频文件，保持下载目录整洁（软件内预览封面仍正常显示；可在单条详情按需单独下载原封面）。</span>
+        </span>
+      </label>
+      <details class="dl-subdirs-details dl-inset-row">
+        <summary>
+          <span>各模块目录落地规则与生效说明</span>
+          <svg class="dl-subdirs-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </summary>
+        <div class="dl-subdirs-body">
+          <ul class="dl-subdirs-list" id="dl-subdirs-list">
+            <li><span>主页作品监控</span><code>./data/media/&lt;作者昵称&gt;</code></li>
+            <li><span>通用链接下载</span><code>./data/media/share</code></li>
+            <li><span>关键词采集</span><code>./data/media/keyword-collections</code></li>
+            <li><span>推荐流采集</span><code>./data/media/feed_works/&lt;平台&gt;</code></li>
+          </ul>
+          <p class="dl-subdirs-note">更改默认下载目录<strong>仅对后续新下载生效</strong>，不会移动旧文件；历史已下载作品原地保留且仍可在软件内正常预览、定位与二创。若单个任务单独填写了目录，以单任务设置为准。</p>
+        </div>
+      </details>
+    </div>
+
     <div class="form-actions">
       <span class="status-text" id="dl-msg" role="status" aria-live="polite"></span>
-      <button onclick="saveSettings()"><svg><use href="#i-check"/></svg>保存下载设置</button>
+      <button id="dl-save-btn" onclick="saveSettings()"><svg><use href="#i-check"/></svg>保存下载设置</button>
     </div>
   </div>
 

@@ -568,7 +568,7 @@ async function editCollection(jobId, draft = null) {
         <label class="switch-row" id="ecol-replies-row"><input type="checkbox" id="ecol-replies"${initial.include_replies ? " checked" : ""}><span class="switch-copy"><b>包含二级评论</b><span>采集${platformName}当前可返回的回复</span></span></label>
       </div>
       <div class="form-field" id="ecol-dl-keywords-wrap" style="display:${initial.download_media ? "" : "none"}"><label for="ecol-dl-keywords">下载关键词过滤（可选） <span class="field-scope">留空下载全部</span></label><input id="ecol-dl-keywords" maxlength="600" value="${esc(initial.download_keywords || "")}" placeholder="多个词用逗号分隔，任一命中即下载，不区分大小写"></div>
-      <div class="form-field" id="ecol-dir-wrap" style="display:${initial.download_media ? "" : "none"}"><label for="ecol-download-dir">下载目录（可选）</label><input id="ecol-download-dir" value="${esc(initial.download_dir)}" placeholder="留空使用默认目录"></div>
+      <div class="form-field" id="ecol-dir-wrap" style="display:${initial.download_media ? "" : "none"}"><label for="ecol-download-dir">下载目录（可选）</label><div class="dir-picker-row is-compact"><input id="ecol-download-dir" value="${esc(initial.download_dir)}" placeholder="留空跟随全局默认目录 / keyword-collections" autocomplete="off" spellcheck="false"><button type="button" class="ghost sm dir-pick-btn" onclick="pickDownloadDir('ecol-download-dir', { title: '选择关键词采集下载目录' })" title="选择外部文件夹"><svg aria-hidden="true"><use href="#i-folder"/></svg><span>选择</span></button></div></div>
       </fieldset>`;
     if ($("ecol-account")) $("ecol-account").value = String(initial.account_id || "");
     if ($("ecol-quality")) $("ecol-quality").value = initial.video_quality || "highest";

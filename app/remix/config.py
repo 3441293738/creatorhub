@@ -20,6 +20,8 @@ from app.models import (
     AppSetting,
     ContentRecord,
     ContentTranscript,
+    FeedCollectionTask,
+    FeedWork,
     KeywordCollectionContent,
     KeywordCollectionJob,
     MonitorTarget,
@@ -1513,14 +1515,20 @@ def _collect_allowed_media_roots(cfg: RemixSettings | None = None) -> tuple[list
 
     try:
         with get_session() as session:
-            dl_setting = session.get(AppSetting, "default_download_dir")
-            if dl_setting and dl_setting.value.strip():
-                allowed_candidates.append(Path(dl_setting.value.strip()))
+            for key_name in ("download_dir", "default_download_dir"):
+                dl_setting = session.get(AppSetting, key_name)
+                if dl_setting and dl_setting.value.strip():
+                    allowed_candidates.append(Path(dl_setting.value.strip()))
             for d_str in session.exec(select(MonitorTarget.download_dir).where(MonitorTarget.download_dir != "")).all():
                 if d_str:
                     allowed_candidates.append(Path(d_str))
             for d_str in session.exec(
                 select(KeywordCollectionJob.download_dir).where(KeywordCollectionJob.download_dir != "")
+            ).all():
+                if d_str:
+                    allowed_candidates.append(Path(d_str))
+            for d_str in session.exec(
+                select(FeedCollectionTask.download_dir).where(FeedCollectionTask.download_dir != "")
             ).all():
                 if d_str:
                     allowed_candidates.append(Path(d_str))
@@ -1535,6 +1543,12 @@ def _collect_allowed_media_roots(cfg: RemixSettings | None = None) -> tuple[list
                     allowed_candidates.append(p_obj if p_obj.is_dir() else p_obj.parent)
             for p_str in session.exec(
                 select(KeywordCollectionContent.local_path).where(KeywordCollectionContent.local_path != "")
+            ).all():
+                if p_str:
+                    p_obj = Path(p_str)
+                    allowed_candidates.append(p_obj if p_obj.is_dir() else p_obj.parent)
+            for p_str in session.exec(
+                select(FeedWork.local_path).where(FeedWork.local_path != "")
             ).all():
                 if p_str:
                     p_obj = Path(p_str)
