@@ -65,10 +65,24 @@ _DESC_SEL = ['.editor-kit-editor-container [contenteditable="true"]',
              'div[data-placeholder*="简介"]', 'div[data-placeholder*="作品"]',
              'div[contenteditable="true"]', '.zone-container',
              'textarea[placeholder*="简介"]', 'textarea']
-# 最终提交按钮(优先表单底栏容器按钮,再按 enabled + 文本过滤)
+# 最终提交按钮(优先确认栏/表单底栏精确文案匹配，避免位置序号 .nth(i) 因动态挂载「继续添加」漂移)
 _PUBLISH_CONTAINER_BTN = 'div[class*="form-container"] div[class*="container-"] button'
-_PUBLISH_BTN = [_PUBLISH_CONTAINER_BTN, 'button:has-text("发布")', 'button:has-text("发布作品")',
-                'div[class*="content-confirm"] button', '.publish-btn button', '.button-publish']
+_PUBLISH_SCOPES = (
+    'div[class*="content-confirm"]',
+    'div[class*="form-container"] div[class*="container-"]',
+    'div[class*="form-container"]',
+    '',
+)
+_PUBLISH_LABELS = ("发布", "发布作品", "发布视频", "发布图文")
+_DRAFT_LABELS = ("暂存离开", "存草稿", "保存草稿", "存为草稿")
+_PUBLISH_BTN = [
+    'div[class*="content-confirm"] button:text-is("发布")',
+    'div[class*="form-container"] div[class*="container-"] button:text-is("发布")',
+    'button:text-is("发布")',
+    'button:text-is("发布作品")',
+    '.publish-btn button',
+    '.button-publish',
+]
 
 _DEBUG_DIR = Path("./data/debug")
 
@@ -136,9 +150,35 @@ _COVER_CONFIRM_SEL = (
     '[role="dialog"] button:has-text("保存")',
 )
 # 仅阻塞真正未完成上传/转码的状态，不等待封面推荐生成与发布助手检测
-_UPLOAD_BUSY_KW = ("正在上传", "转码中", "视频处理中")
+# 注意：不要放入泛化词「上传中」，否则会命中底栏静态提示「如作品还在上传中，请勿关闭页面」
+_UPLOAD_BUSY_KW = (
+    "正在上传",
+    "上传过程中请不要删除",
+    "取消上传",
+    "转码中",
+    "视频处理中",
+    "图片上传中",
+)
+_VIDEO_READY_KW = ("重新上传",)
+_IMAGE_READY_KW = ("清空并重新上传", "继续添加")
 _UPLOAD_ERR_KW = ("上传失败", "转码失败", "视频过大", "文件过大", "超过限制", "格式不支持", "不支持该格式")
-_BLOCKED_KW = ("请选择封面", "请上传封面", "请添加封面", "请等待视频上传", "视频上传中", "标题不能为空", "发布失败")
+_BLOCKED_KW = (
+    "请选择封面",
+    "请上传封面",
+    "请添加封面",
+    "没有选择封面",
+    "存在未上传完成的图片",
+    "未上传文件",
+    "请等待视频上传",
+    "视频上传中",
+    "标题不能为空",
+    "标题超出",
+    "描述超出",
+    "字数超出",
+    "超过字数",
+    "距离定时发布时间",
+    "发布失败",
+)
 # 抖音风控人工验证(短信验证码 / 扫码 / 滑块):需用户在弹出窗口里手动完成,不能自动化
 _VERIFY_KW = ("接收短信验证码", "短信验证码", "为确保是本人操作", "输入验证码",
               "安全验证", "完成验证", "拖动滑块", "使用原设备扫码", "身份验证")
@@ -222,48 +262,98 @@ async def _wait_editor(page, timeout_ms: int) -> bool:
 
 
 async def _read_upload_progress(page) -> str:
-    """读取预览区上传进度百分比文本。"""
+    """读取视频预览区与图文上传进度百分比文本。"""
     for sel in (
         'div[class*="phone-screen"] div[class*="upload-progress-"] span[class*="text-"]',
         'div[class*="phone-screen"] div[class*="upload-progress"]',
+        'div[class*="progress-container-"]',
     ):
         try:
             prog = page.locator(sel).first
             if await prog.count() and await prog.is_visible():
                 txt = (await prog.inner_text() or "").strip()
-                if txt:
+                if txt and "%" in txt:
                     return txt
         except Exception:
             continue
     return ""
 
 
+async def _is_upload_busy(page) -> tuple[str, str]:
+    """返回当前是否处于上传/转码忙碌态 -> ``(prog_txt_if_busy, busy_kw)``。"""
+    prog_txt = await _read_upload_progress(page)
+    prog_busy = prog_txt if (prog_txt and "%" in prog_txt and "100%" not in prog_txt) else ""
+    busy_kw = await _visible_any(page, _UPLOAD_BUSY_KW)
+    return prog_busy, busy_kw
+
+
+async def _is_media_ready(page, media_type: str) -> bool:
+    """检查视频/图文上传完成后应出现的就绪控件，避免在 100%→转码中 间隙提前放行。"""
+    ready_kw = _IMAGE_READY_KW if media_type == "images" else _VIDEO_READY_KW
+    if await _visible_any(page, ready_kw):
+        return True
+    if media_type == "video":
+        try:
+            has_video = await page.evaluate(
+                "() => { const v = document.querySelector('video'); return Boolean(v && (v.currentSrc || v.src)); }"
+            )
+            if has_video:
+                return True
+        except Exception:
+            pass
+    return False
+
+
 async def _wait_upload_complete(page, timeout_ms: int, on_stage=None,
-                                net_monitor=None, size_label: str = "") -> str:
-    """等待预览区真实上传进度与转码完成（进度推进自动续期）；忽略封面推荐生成及底部静态提示。"""
+                                net_monitor=None, size_label: str = "",
+                                media_type: str = "video") -> str:
+    """等待视频/图文真实上传进度与转码完成（进度推进自动续期）；忽略封面推荐生成及底部静态提示。"""
     tracker = UploadProgressTracker(max(30.0, timeout_ms / 1000.0))
     last_prog = ""
+    idle_since: float | None = None
+    media_label = "图片" if media_type == "images" else "视频"
     while True:
         err_kw = await _visible_any(page, _UPLOAD_ERR_KW)
         if err_kw:
             return f"抖音媒体上传失败({err_kw})"
-        prog_txt = await _read_upload_progress(page)
-        prog_busy = bool(prog_txt and "%" in prog_txt and "100%" not in prog_txt)
-        busy_kw = await _visible_any(page, _UPLOAD_BUSY_KW)
+        prog_busy, busy_kw = await _is_upload_busy(page)
         if prog_busy:
-            tracker.note_activity(f"uploading:{prog_txt}", phase="uploading", label=prog_txt)
-            if prog_txt != last_prog:
-                last_prog = prog_txt
-                await _notify_stage(on_stage, f"正在上传视频（{prog_txt}）…")
+            idle_since = None
+            tracker.note_activity(f"uploading:{prog_busy}", phase="uploading", label=prog_busy)
+            if prog_busy != last_prog:
+                last_prog = prog_busy
+                await _notify_stage(on_stage, f"正在上传{media_label}（{prog_busy}）…")
         elif busy_kw:
+            idle_since = None
             tracker.note_activity(f"busy:{busy_kw}", phase="processing", label=busy_kw)
             if last_prog != busy_kw:
                 last_prog = busy_kw
-                await _notify_stage(on_stage, f"正在{busy_kw}…")
+                stage_msg = (
+                    f"正在上传{media_label}…"
+                    if busy_kw in ("取消上传", "上传过程中请不要删除")
+                    else f"正在{busy_kw}…"
+                )
+                await _notify_stage(on_stage, stage_msg)
         if net_monitor is not None and net_monitor.consume_new():
             tracker.note_pulse(phase="uploading")
         if not prog_busy and not busy_kw:
-            return ""
+            now = asyncio.get_running_loop().time()
+            ready = await _is_media_ready(page, media_type)
+            if ready:
+                # 二次短稳态复核，防止刚从 100% 切换进入转码或按钮尚未稳定时抢点
+                await human_wait(page, 700)
+                prog_recheck, busy_recheck = await _is_upload_busy(page)
+                if not prog_recheck and not busy_recheck:
+                    return ""
+                idle_since = None
+                continue
+            if idle_since is None:
+                idle_since = now
+            elif now - idle_since >= 10.0:
+                # 兼容抖音未来改版文案变更：连续 10s 无任何上传/转码信号则放行
+                return ""
+            await human_wait(page, 800)
+            continue
         reason = tracker.timeout_reason()
         if reason:
             size_part = f"文件 {size_label}，" if size_label else ""
@@ -273,8 +363,19 @@ async def _wait_upload_complete(page, timeout_ms: int, on_stage=None,
                 if reason == "hard_cap"
                 else "长时间无进展，请检查网络或文件状态后重试"
             )
-            return f"抖音视频上传或转码超时（{size_part}{prog_part}已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
-        await human_wait(page, 1500)
+            return f"抖音{media_label}上传或转码超时（{size_part}{prog_part}已等待 {int(round(tracker.elapsed()))} 秒）；{hint}"
+        await human_wait(page, 1200)
+
+
+async def _dismiss_mention_suggest(page) -> None:
+    """输入含 # 话题后通过真实键盘 Escape 尝试收起联想浮层（不使用合成 JS blur）。"""
+    try:
+        sug = page.locator('div.mention-suggest-mount-dom, div[class*="mention-suggest"]').first
+        if await sug.count() and await sug.is_visible():
+            await page.keyboard.press("Escape")
+            await human_wait(page, 220)
+    except Exception:
+        pass
 
 
 async def _dismiss_guides(page) -> None:
@@ -296,41 +397,38 @@ async def _dismiss_guides(page) -> None:
                 continue
 
 
+async def _button_is_clickable(b, want_labels: tuple[str, ...]) -> bool:
+    try:
+        if not await b.is_visible():
+            return False
+        t = ((await b.inner_text()) or "").strip()
+        if t not in want_labels:
+            return False
+        disabled_attr = await b.get_attribute("disabled")
+        aria_disabled = await b.get_attribute("aria-disabled")
+        classes = str(await b.get_attribute("class") or "").lower()
+        if disabled_attr is not None or aria_disabled == "true" or "disabled" in classes:
+            return False
+        return bool(await b.is_enabled())
+    except Exception:
+        return False
+
+
 async def _primary_publish_button(page, *, save_as_draft: bool = False):
-    """挑最终「发布」或「暂存离开/存草稿」按钮(优先表单底栏容器按钮):仅取可见且非禁用态。"""
-    want_labels = (
-        ("暂存离开", "存草稿", "保存草稿", "存为草稿")
-        if save_as_draft
-        else ("发布", "发布作品", "发布视频", "发布图文")
-    )
-    for sel in (_PUBLISH_CONTAINER_BTN, 'button'):
-        try:
-            btns = page.locator(sel)
-            n = await btns.count()
-        except Exception:
-            continue
-        cand = None
-        for i in range(n):
-            b = btns.nth(i)
+    """挑最终「发布」或「暂存离开/存草稿」按钮(按精确文案绑定，防动态插拔按钮引发索引漂移)。"""
+    want_labels = _DRAFT_LABELS if save_as_draft else _PUBLISH_LABELS
+    for scope in _PUBLISH_SCOPES:
+        for label in want_labels:
+            sel = f'{scope} button:text-is("{label}")'.strip()
             try:
-                if not await b.is_visible():
-                    continue
-                t = ((await b.inner_text()) or "").strip()
-                if t not in want_labels:
-                    continue
-                disabled_attr = await b.get_attribute("disabled")
-                aria_disabled = await b.get_attribute("aria-disabled")
-                classes = str(await b.get_attribute("class") or "").lower()
-                if (disabled_attr is not None or aria_disabled == "true"
-                        or "disabled" in classes):
-                    continue
-                if not await b.is_enabled():
-                    continue
-                cand = b   # 页面里可能多个,取靠后的(底部提交)
+                btns = page.locator(sel)
+                n = await btns.count()
             except Exception:
                 continue
-        if cand is not None:
-            return cand
+            for idx in range(n - 1, -1, -1):
+                b = btns.first if n == 1 else btns.nth(idx)
+                if await _button_is_clickable(b, want_labels):
+                    return b
     return None
 
 
@@ -770,6 +868,30 @@ async def _apply_publish_settings(page, visibility: str, allow_save: bool) -> st
     return ""
 
 
+def _is_submit_api_path(path: str, *, save_as_draft: bool) -> bool:
+    if save_as_draft:
+        return any(seg in path for seg in (
+            "/web/api/media/draft/",
+            "/aweme/v1/creator/item/draft",
+            "/web/api/media/aweme/draft",
+            "/draft/save",
+        ))
+    return any(seg in path for seg in (
+        "/web/api/media/aweme/create",
+        "/aweme/v1/creator/item/create",
+        "/web/api/media/item/create",
+    ))
+
+
+def _is_publish_redirect_url(url: str, *, save_as_draft: bool) -> bool:
+    cur = str(url or "")
+    if "/content/manage" in cur or "/publish-result" in cur:
+        return True
+    if save_as_draft and "/content/draft" in cur:
+        return True
+    return False
+
+
 async def publish_douyin(mgr: BrowserManager, identity: Identity,
                          storage_state_json: str, media_type: str, title: str,
                          desc: str, media_paths: List[str], topics: str = "",
@@ -787,8 +909,8 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
     if not files:
         return False, "", "没有可用的本地媒体文件(路径不存在)"
     tags = [t.strip().lstrip("#") for t in (topics or "").split(",") if t.strip()]
-    # 抖音正文 = 简介 + 话题(话题写进正文,发布时自动识别 #)
-    body = ((desc or "") + ("\n" + " ".join(f"#{t}" for t in tags) if tags else "")).strip()[:2000]
+    # 抖音正文 = 简介 + 话题(话题写进正文,发布时自动识别 #; 抖音视频与图文作品描述上限均为 1000 字)
+    body = ((desc or "") + ("\n" + " ".join(f"#{t}" for t in tags) if tags else "")).strip()[:1000]
 
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
@@ -816,12 +938,26 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
 
     submitted = {"clicked": False}
     create_state = {
+        "request_seen": False,
+        "submitting_seen": False,
         "seen": False,
         "accepted": False,
         "post_id": "",
         "rejected": "",
         "verify_hint": "",
     }
+
+    def on_request(request):
+        try:
+            if not submitted["clicked"]:
+                return
+            if str(getattr(request, "method", "") or "").upper() != "POST":
+                return
+            path = urlparse(str(request.url or "")).path.lower()
+            if _is_submit_api_path(path, save_as_draft=save_as_draft):
+                create_state["request_seen"] = True
+        except Exception:
+            return
 
     async def on_response(response):
         try:
@@ -830,20 +966,9 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             if str(getattr(response.request, "method", "") or "").upper() != "POST":
                 return
             path = urlparse(str(response.url or "")).path.lower()
-            if save_as_draft:
-                if not any(seg in path for seg in (
-                    "/web/api/media/draft/",
-                    "/aweme/v1/creator/item/draft",
-                    "/web/api/media/aweme/draft",
-                    "/draft/save",
-                )):
-                    return
-            elif not any(seg in path for seg in (
-                "/web/api/media/aweme/create",
-                "/aweme/v1/creator/item/create",
-                "/web/api/media/item/create",
-            )):
+            if not _is_submit_api_path(path, save_as_draft=save_as_draft):
                 return
+            create_state["request_seen"] = True
         except Exception:
             return
         try:
@@ -877,6 +1002,10 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
         elif reject_msg:
             create_state["rejected"] = reject_msg
 
+    try:
+        page.on("request", on_request)
+    except Exception:
+        pass
     try:
         page.on("response", on_response)
     except Exception:
@@ -925,12 +1054,14 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             await _dismiss_guides(page)
 
             if title:
-                await _fill_first(page, _TITLE_SEL, title.strip()[:30])
+                title_cap = 20 if media_type == "images" else 30
+                await _fill_first(page, _TITLE_SEL, title.strip()[:title_cap])
                 await human_wait(page, 400)
             if body:
                 if not await _fill_first(page, _DESC_SEL, body):
                     await _dump(page, "nodesc")
                     return False, "", "已进入发布页，但未能填入作品简介(选择器可能改版)"
+                await _dismiss_mention_suggest(page)
             await human_wait(page, 800)
 
             # 发布设置:谁可以看 / 保存权限(非默认设置失败时阻止提交，防止隐私外泄)
@@ -947,7 +1078,8 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             )
             upload_err = await _wait_upload_complete(
                 page, upload_wait_ms, on_stage=on_stage,
-                net_monitor=net_monitor, size_label=size_label)
+                net_monitor=net_monitor, size_label=size_label,
+                media_type=media_type)
         finally:
             net_monitor.detach()
         if upload_err:
@@ -962,7 +1094,9 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             await human_wait(page, 600)
 
         await _dismiss_guides(page)
+        await _dismiss_mention_suggest(page)
         action_label = "暂存离开" if save_as_draft else "发布"
+        want_labels = _DRAFT_LABELS if save_as_draft else _PUBLISH_LABELS
         await _notify_stage(on_stage, f"正在准备自动点击「{action_label}」…")
         # 轮询等目标按钮真正可用(排除 Semi 禁用态),最多 ~90s
         btn = None
@@ -975,10 +1109,21 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
         if btn is None:
             await _dump(page, "nodraftbtn" if save_as_draft else "nobtn")
             return False, "", f"未找到可用的「{action_label}」按钮(可能仍在上传或发布页改版)。已存诊断截图到 data/debug/。"
-        try:
-            await btn.scroll_into_view_if_needed(timeout=3000)
-        except Exception:
-            pass
+        # 用自然滚轮脉冲将底栏滚入视口，避免 0ms 瞬移滚屏；滚轮未到位时再温和回退
+        scrolled = await DEFAULT_HUMAN_ENGINE.scroll_to_locator(btn, page=page, timeout=3000)
+        if not scrolled:
+            try:
+                await btn.scroll_into_view_if_needed(timeout=3000)
+            except Exception:
+                pass
+        # 模拟真人在点「发布」前扫一眼发布设置与底栏的审阅停顿
+        await DEFAULT_HUMAN_ENGINE.pause(0.95, 2.25)
+        # 滚动与停顿后若页面动态变化，再次核验目标按钮仍为预期文案且未失效
+        if not await _button_is_clickable(btn, want_labels):
+            btn = await _primary_publish_button(page, save_as_draft=save_as_draft)
+            if btn is None:
+                await _dump(page, "nodraftbtn" if save_as_draft else "nobtn")
+                return False, "", f"滚动后未找到可用的「{action_label}」按钮，已停止提交。已存诊断截图到 data/debug/。"
         await _notify_submit(on_submit)
         submitted["clicked"] = True
         try:
@@ -990,24 +1135,27 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             return False, "", (f"write_uncertain:{action_label}按钮点击状态未知(可能已被触发或被弹层遮挡)，"
                                "请先到抖音创作平台核对，系统不会自动重发。")
 
-        # 成功判定 + 风控验证等待:必须依赖服务端响应、页面真实跳转 /content/manage，
+        # 成功判定 + 风控验证等待:必须依赖服务端响应、页面真实跳转 /content/manage(/publish-result)，
         # 或严格成功文案+管理页实查，绝不单靠页面宽泛文本("已发布/审核中")假阳性结束。
         ok = False
         deadline = float(max(1, int(timeout_seconds)))
-        waited, verify_notified, toast_seen_at = 0.0, False, None
+        waited, verify_notified, toast_seen_at, retried_click = 0.0, False, None, False
+        retry_after = float(DEFAULT_HUMAN_ENGINE.rng.uniform(8.5, 12.5))
         success_kw = _DRAFT_SUCCESS_KW if save_as_draft else _SUCCESS_KW
         while waited < deadline:
             if create_state["accepted"] and (save_as_draft or create_state["post_id"]):
                 ok = True
                 _log(f"命中抖音{action_label}响应 postId={create_state['post_id']}")
                 break
-            if "/content/manage" in str(page.url or "") or (save_as_draft and "/content/draft" in str(page.url or "")):
+            if _is_publish_redirect_url(page.url, save_as_draft=save_as_draft):
                 # 留短窗口让同批 response.json() 完成读取，避免误判或丢失 postId
                 await human_wait(page, 500)
                 if not create_state["rejected"]:
                     ok = True
                     _log(f"页面已跳转管理页 url={page.url}")
                     break
+            if not create_state["submitting_seen"] and await _visible_any(page, ("正在发布",)):
+                create_state["submitting_seen"] = True
             if create_state["verify_hint"] and not verify_notified:
                 verify_notified = True
                 await _dump(page, "verify")
@@ -1057,11 +1205,39 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
                                  "请到抖音「作品管理」手动核对（系统不会自动重发）。"
                                  + (f"诊断截图: {png}" if png else ""))
                     break
-            waited += await human_wait(page, 2000)
+            # 若点击后 8.5~12.5s 既无提交 POST、也无「正在发布」/验证弹窗/成功提示/页面跳转，且页面仍停在编辑页且按钮可用，
+            # 说明初次点击可能因页面重排或轻弹层吞点未生效，安全重新定位并补点一次（绝不在已发请求时重发）。
+            if (
+                not retried_click
+                and waited >= retry_after
+                and not create_state["request_seen"]
+                and not create_state["seen"]
+                and not create_state["submitting_seen"]
+                and not verify_notified
+                and not create_state["verify_hint"]
+                and toast_seen_at is None
+                and "/content/post/" in str(page.url or "")
+            ):
+                prog_now, busy_now = await _is_upload_busy(page)
+                if not prog_now and not busy_now:
+                    retried_click = True
+                    await _dismiss_guides(page)
+                    await _dismiss_mention_suggest(page)
+                    retry_btn = await _primary_publish_button(page, save_as_draft=save_as_draft)
+                    if retry_btn is not None:
+                        try:
+                            await DEFAULT_HUMAN_ENGINE.pause(0.35, 0.85)
+                            await DEFAULT_HUMAN_ENGINE.click_locator(retry_btn, page=page, timeout=5000)
+                            _log(f"初次点击「{action_label}」后未收到提交请求或状态变化，已重新定位并补点一次")
+                            await _notify_stage(on_stage, f"未检测到提交响应，已重新点击「{action_label}」，等待抖音确认…")
+                        except Exception as exc:
+                            _log(f"补点「{action_label}」异常: {exc!r}")
+            poll_ms = 700 if waited < 12.0 else 2000
+            waited += await human_wait(page, poll_ms)
         if ok:
             if not save_as_draft and create_state["post_id"].isdigit() and visibility != "private":
                 result_url = f"https://www.douyin.com/video/{create_state['post_id']}"
-            elif "/content/manage" in str(page.url or "") or "/content/draft" in str(page.url or ""):
+            elif _is_publish_redirect_url(page.url, save_as_draft=save_as_draft):
                 result_url = str(page.url)
             else:
                 result_url = MANAGE_URL
@@ -1086,7 +1262,15 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
         error = f"{prefix}发布异常: {e!r}"
     finally:
         try:
+            page.remove_listener("request", on_request)
+        except Exception:
+            pass
+        try:
             page.remove_listener("response", on_response)
+        except Exception:
+            pass
+        try:
+            page.remove_listener("filechooser", _fc_guard)
         except Exception:
             pass
         try:
