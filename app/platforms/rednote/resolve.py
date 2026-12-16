@@ -91,40 +91,26 @@ async def _follow_short(text: str, user_agent: str, proxy: str = "") -> Optional
     short = _SHORT_RE.search(text)
     if not short:
         return None
-    from ...netfp import curl_proxy_url
-    norm_proxy = curl_proxy_url(proxy) or None
-    try:
-        async with AsyncSession(
-            impersonate=impersonate_for_ua(user_agent),
-            proxy=norm_proxy,
-            trust_env=False,
-        ) as cli:
-            resp = await cli.get(
-                _clean_url_token(short.group(0)),
-                headers={"User-Agent": user_agent},
-                timeout=15,
-                proxy=norm_proxy,
-            )
-            return str(resp.url)
-    except Exception:
-        return None
+    from ...services.link_convert import expand_xhs_family_short_url
+
+    final_url, expanded, _err = await expand_xhs_family_short_url(
+        _clean_url_token(short.group(0)),
+        proxy=proxy,
+        user_agent=user_agent,
+    )
+    return final_url if (expanded and final_url) else None
 
 
-def _match_rednote_url(candidate: str, pattern: re.Pattern[str]) -> Optional[re.Match[str]]:
-    cleaned = _clean_url_token(candidate)
-    try:
-        parsed = urlsplit(cleaned)
-    except ValueError:
-        return None
-    if parsed.hostname and not is_rednote_host(parsed.hostname):
-        return None
-    return pattern.search(parsed.path or "")
+def _match_xhs_family_url(candidate: str):
+    from ...services.link_convert import parse_xhs_family_url
+
+    return parse_xhs_family_url(_clean_url_token(candidate))
 
 
 async def resolve_rednote_note(
     text: str, user_agent: str = "", proxy: str = ""
 ) -> Optional[RednoteNoteRef]:
-    """Resolve a Rednote explore/discovery URL, share text, short link, or bare 24-hex note ID."""
+    """Resolve a Rednote/XHS explore/discovery URL, share text, short link, or bare 24-hex note ID."""
     raw = str(text or "").strip()
     if not raw:
         return None
@@ -133,34 +119,31 @@ async def resolve_rednote_note(
 
     candidates = _URL_CANDIDATE_RE.findall(raw)
     for url_candidate in candidates:
-        matched = _match_rednote_url(url_candidate, _NOTE_PATH_RE)
-        if matched:
-            tok, src = _extract_tokens(url_candidate)
+        parsed = _match_xhs_family_url(url_candidate)
+        if parsed and parsed.kind == "video":
             return RednoteNoteRef(
-                note_id=matched.group(1),
-                xsec_token=tok,
-                xsec_source=src or "pc_feed",
+                note_id=parsed.item_id,
+                xsec_token=parsed.xsec_token,
+                xsec_source=parsed.xsec_source or "pc_feed",
             )
 
     if not candidates:
-        matched = _NOTE_PATH_RE.search(raw)
-        if matched and "xiaohongshu.com" not in raw.lower():
-            tok, src = _extract_tokens(raw)
+        parsed = _match_xhs_family_url(raw)
+        if parsed and parsed.kind == "video":
             return RednoteNoteRef(
-                note_id=matched.group(1),
-                xsec_token=tok,
-                xsec_source=src or "pc_feed",
+                note_id=parsed.item_id,
+                xsec_token=parsed.xsec_token,
+                xsec_source=parsed.xsec_source or "pc_feed",
             )
 
     final = await _follow_short(raw, user_agent, proxy=proxy)
     if final:
-        matched = _match_rednote_url(final, _NOTE_PATH_RE)
-        if matched:
-            tok, src = _extract_tokens(final)
+        parsed = _match_xhs_family_url(final)
+        if parsed and parsed.kind == "video":
             return RednoteNoteRef(
-                note_id=matched.group(1),
-                xsec_token=tok,
-                xsec_source=src or "pc_feed",
+                note_id=parsed.item_id,
+                xsec_token=parsed.xsec_token,
+                xsec_source=parsed.xsec_source or "pc_feed",
             )
     return None
 
@@ -168,7 +151,7 @@ async def resolve_rednote_note(
 async def resolve_rednote_user(
     text: str, user_agent: str = "", proxy: str = ""
 ) -> Optional[RednoteUserRef]:
-    """Resolve a Rednote profile URL, share text, short link, or bare 24-hex user ID."""
+    """Resolve a Rednote/XHS profile URL, share text, short link, or bare 24-hex user ID."""
     raw = str(text or "").strip()
     if not raw:
         return None
@@ -177,40 +160,47 @@ async def resolve_rednote_user(
 
     candidates = _URL_CANDIDATE_RE.findall(raw)
     for url_candidate in candidates:
-        matched = _match_rednote_url(url_candidate, _USER_PATH_RE)
-        if matched:
-            tok, src = _extract_tokens(url_candidate)
+        parsed = _match_xhs_family_url(url_candidate)
+        if parsed and parsed.kind == "user":
             return RednoteUserRef(
-                user_id=matched.group(1),
-                xsec_token=tok,
-                xsec_source=src or "pc_search",
+                user_id=parsed.item_id,
+                xsec_token=parsed.xsec_token,
+                xsec_source=parsed.xsec_source or "pc_search",
             )
 
     if not candidates:
-        matched = _USER_PATH_RE.search(raw)
-        if matched and "xiaohongshu.com" not in raw.lower():
-            tok, src = _extract_tokens(raw)
+        parsed = _match_xhs_family_url(raw)
+        if parsed and parsed.kind == "user":
             return RednoteUserRef(
-                user_id=matched.group(1),
-                xsec_token=tok,
-                xsec_source=src or "pc_search",
+                user_id=parsed.item_id,
+                xsec_token=parsed.xsec_token,
+                xsec_source=parsed.xsec_source or "pc_search",
             )
 
     final = await _follow_short(raw, user_agent, proxy=proxy)
     if final:
-        matched = _match_rednote_url(final, _USER_PATH_RE)
-        if matched:
-            tok, src = _extract_tokens(final)
+        parsed = _match_xhs_family_url(final)
+        if parsed and parsed.kind == "user":
             return RednoteUserRef(
-                user_id=matched.group(1),
-                xsec_token=tok,
-                xsec_source=src or "pc_search",
+                user_id=parsed.item_id,
+                xsec_token=parsed.xsec_token,
+                xsec_source=parsed.xsec_source or "pc_search",
             )
     return None
 
 
 def looks_like_rednote_note(text: str) -> bool:
     raw = str(text or "").strip()
-    if "xiaohongshu.com" in raw.lower():
+    if not raw:
         return False
-    return bool(_NOTE_PATH_RE.search(raw)) and not _USER_PATH_RE.search(raw)
+    from ...services.link_convert import parse_xhs_family_url
+
+    candidates = _URL_CANDIDATE_RE.findall(raw)
+    for url_candidate in candidates:
+        parsed = parse_xhs_family_url(_clean_url_token(url_candidate))
+        if parsed is not None:
+            return parsed.kind == "video"
+    parsed = parse_xhs_family_url(raw)
+    if parsed is not None:
+        return parsed.kind == "video"
+    return False

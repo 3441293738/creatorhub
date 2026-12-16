@@ -2196,7 +2196,7 @@ GLOBAL_MODE = (() => { try { const g = localStorage.getItem("dym-global"); retur
 if ($("queue-platform") && GLOBAL_MODE) $("queue-platform").value = "all";
 
 // restore last-selected section (default: 总览);旧版四个独立页已并入「账号管理」
-const VALID_TABS = ["overview", "agent", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "feed-collections", "collections", "monitors", "comments", "danmaku", "hub", "growth-monitor", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "notifications", "settings"];
+const VALID_TABS = ["overview", "agent", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "feed-collections", "collections", "monitors", "comments", "danmaku", "hub", "growth-monitor", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "link-convert", "notifications", "settings"];
 const LEGACY_HUB_TABS = ["myworks", "following", "fans", "dm"];
 switchTab((() => {
   try {
@@ -2209,6 +2209,7 @@ switchTab((() => {
           return VALID_TABS.includes(t) ? t : "overview";
         })();
     if (GLOBAL_MODE && SINGLE_PF_ONLY_TABS.includes(candidate)) return "overview";
+    if (candidate === "link-convert" && !["xhs", "rednote"].includes(PLATFORM)) return "overview";
     return candidate;
   } catch (e) { return "overview"; }
 })());

@@ -22,6 +22,7 @@ from app.platforms.channels import inspect_or_download_channels_share
 from app.progress_hub import progress_hub
 from app.services import contents as contents_service
 from app.services import download_paths as download_paths_service
+from app.services import link_convert as link_convert_service
 from app.services import share_downloads as share_downloads_service
 from app.services import share_native as share_native_service
 from app.services import share_native_social as share_native_social_service
@@ -44,6 +45,15 @@ class TargetDetectIn(BaseModel):
     expand_short_links: bool = True
 
 
+class LinkConvertIn(BaseModel):
+    raw_input: str
+    target_platform: str = "auto"  # auto | rednote | xhs | expand
+    keep_xsec_token: bool = True
+    rednote_locale: str = "zh"     # zh | en
+    account_id: int | None = None
+    limit: int = 30
+
+
 _DETECT_PLATFORM_NAMES = {
     "douyin": "抖音",
     "xhs": "小红书",
@@ -63,6 +73,7 @@ _DETECT_PLATFORM_NAMES = {
 _SHORT_LINK_HOSTS = {
     "douyin": ("v.douyin.com",),
     "xhs": ("xhslink.com",),
+    "rednote": ("rednote.link", "xhslink.com"),
     "kuaishou": ("v.kuaishou.com",),
     "bilibili": ("b23.tv", "bili2233.cn"),
     "tiktok": ("vm.tiktok.com", "vt.tiktok.com"),
@@ -147,7 +158,13 @@ def _classify_target_kind(platform: str, text: str) -> tuple[str, str, bool]:
 
     if platform in ("xhs", "rednote"):
         if is_url:
-            if _re.search(r"/(explore|discovery/item|note)/", path_low):
+            xhs_parsed = link_convert_service.parse_xhs_family_url(raw)
+            if xhs_parsed is not None:
+                if xhs_parsed.kind == "video":
+                    return "video", "单条笔记", False
+                if xhs_parsed.kind == "user":
+                    return "user", "创作者主页", False
+            if _re.search(r"/(explore|discovery/item|item|note)/", path_low):
                 return "video", "单条笔记", False
             if "/user/profile/" in path_low:
                 return "user", "创作者主页", False
@@ -249,7 +266,9 @@ def _classify_target_kind(platform: str, text: str) -> tuple[str, str, bool]:
 
 @router.post("/api/targets/detect")
 async def detect_target_input(body: TargetDetectIn):
-    """清洗粘贴文本、按需展开短链，并自动判断是单条作品链接还是创作者主页链接。"""
+    """清洗粘贴文本、按需展开短链、自动转化小红书 ↔ 海外小红书互通链接，并判断单条作品/创作者主页。"""
+    from app.services import metadata as metadata_service
+
     text = str(body.raw_input or "").strip()
     if not text:
         return {"ok": False, "error": "请输入链接、分享文案或目标 ID"}
@@ -264,6 +283,59 @@ async def detect_target_input(body: TargetDetectIn):
         expected_share_pf = "wechat" if req_platform == "shipinhao" else req_platform
         matched = [item for item in links if item.platform == expected_share_pf]
         if not matched:
+            sibling = next(
+                (
+                    item
+                    for item in links
+                    if link_convert_service.is_convertible_platform_pair(item.platform, req_platform)
+                ),
+                None,
+            )
+            if sibling is not None:
+                eff_proxy = metadata_service._resolve_ephemeral_proxy(req_platform, body.account_id)
+                conv = await link_convert_service.convert_single_link(
+                    sibling.url,
+                    target_platform=req_platform,
+                    keep_xsec_token=True,
+                    proxy=eff_proxy,
+                    user_agent=app_runtime.cfg.engine.user_agent,
+                )
+                if conv.get("ok") and conv.get("converted_url"):
+                    converted_url = str(conv["converted_url"])
+                    return {
+                        "ok": True,
+                        "mismatch": False,
+                        "platform": req_platform,
+                        "platform_name": _DETECT_PLATFORM_NAMES.get(req_platform, req_platform),
+                        "cleaned": converted_url,
+                        "resolved_url": converted_url,
+                        "original_url": conv.get("original_url") or sibling.url,
+                        "short_expanded": bool(conv.get("short_expanded")),
+                        "converted": True,
+                        "converted_cross_platform": bool(conv.get("source_platform") != req_platform),
+                        "converted_from_platform": str(conv.get("source_platform") or sibling.platform),
+                        "converted_from_label": str(conv.get("source_label") or ""),
+                        "conversion_summary": str(conv.get("summary") or ""),
+                        "has_xsec_token": bool(conv.get("has_xsec_token")),
+                        "item_id": str(conv.get("item_id") or ""),
+                        "target_kind": str(conv.get("target_kind") or "unknown"),
+                        "kind_label": str(conv.get("kind_label") or ""),
+                        "can_extract_creator": False,
+                        "is_bili_opus": False,
+                        "links": [item.to_dict() for item in links],
+                    }
+                return {
+                    "ok": False,
+                    "mismatch": False,
+                    "convert_failed": True,
+                    "platform": req_platform,
+                    "platform_name": _DETECT_PLATFORM_NAMES.get(req_platform, req_platform),
+                    "target_kind": "unknown",
+                    "cleaned": sibling.url,
+                    "links": [item.to_dict() for item in links],
+                    "error": conv.get("error") or "链接自动转化失败，请粘贴展开后的完整链接重试",
+                }
+
             found_names = "、".join(
                 dict.fromkeys(_DETECT_PLATFORM_NAMES.get(item.platform, item.platform) for item in links)
             )
@@ -280,6 +352,43 @@ async def detect_target_input(body: TargetDetectIn):
             }
         cleaned = matched[0].url
         detected_pf = req_platform
+        # 同平台下的 xhslink/rednote.link 短链，或缺少 /zh/ 前缀的 rednote.com 链接也一并规范化
+        if req_platform in link_convert_service.XHS_FAMILY_PLATFORMS and (
+            link_convert_service.is_xhs_family_short_url(cleaned)
+            or (req_platform == "rednote" and link_convert_service._rednote_needs_locale_fix(cleaned))
+        ):
+            eff_proxy = metadata_service._resolve_ephemeral_proxy(req_platform, body.account_id)
+            conv = await link_convert_service.convert_single_link(
+                cleaned,
+                target_platform=req_platform,
+                keep_xsec_token=True,
+                proxy=eff_proxy,
+                user_agent=app_runtime.cfg.engine.user_agent,
+            )
+            if conv.get("ok") and conv.get("converted_url"):
+                converted_url = str(conv["converted_url"])
+                return {
+                    "ok": True,
+                    "mismatch": False,
+                    "platform": req_platform,
+                    "platform_name": _DETECT_PLATFORM_NAMES.get(req_platform, req_platform),
+                    "cleaned": converted_url,
+                    "resolved_url": converted_url,
+                    "original_url": conv.get("original_url") or cleaned,
+                    "short_expanded": bool(conv.get("short_expanded")),
+                    "converted": bool(conv.get("changed")),
+                    "converted_cross_platform": False,
+                    "converted_from_platform": str(conv.get("source_platform") or req_platform),
+                    "converted_from_label": str(conv.get("source_label") or ""),
+                    "conversion_summary": str(conv.get("summary") or ""),
+                    "has_xsec_token": bool(conv.get("has_xsec_token")),
+                    "item_id": str(conv.get("item_id") or ""),
+                    "target_kind": str(conv.get("target_kind") or "unknown"),
+                    "kind_label": str(conv.get("kind_label") or ""),
+                    "can_extract_creator": False,
+                    "is_bili_opus": False,
+                    "links": [item.to_dict() for item in links],
+                }
     elif links:
         cleaned = links[0].url
         detected_pf = _canon_pf(links[0].platform)
@@ -311,6 +420,8 @@ async def detect_target_input(body: TargetDetectIn):
         "cleaned": cleaned,
         "resolved_url": inspect_target if short_expanded else cleaned,
         "short_expanded": short_expanded,
+        "converted": False,
+        "converted_cross_platform": False,
         "target_kind": target_kind,
         "kind_label": kind_label,
         "can_extract_creator": can_extract_creator,
@@ -320,6 +431,31 @@ async def detect_target_input(body: TargetDetectIn):
         ),
         "links": [item.to_dict() for item in links],
     }
+
+
+@router.post("/api/links/convert")
+async def convert_links_endpoint(body: LinkConvertIn):
+    """独立链接转化接口：支持小红书 ↔ 海外小红书双向互转、短链展开与多条批量处理。"""
+    from app.services import metadata as metadata_service
+
+    target_pf = str(body.target_platform or "auto").strip().lower()
+    if target_pf not in {"auto", "rednote", "xhs", "expand"}:
+        raise HTTPException(400, "target_platform 须为 auto / rednote / xhs / expand")
+    locale = "en" if str(body.rednote_locale or "zh").strip().lower() == "en" else "zh"
+
+    def _pick_proxy(link_platform: str) -> str:
+        pf_hint = target_pf if target_pf in {"xhs", "rednote"} else link_platform
+        return metadata_service._resolve_ephemeral_proxy(pf_hint, body.account_id)
+
+    return await link_convert_service.convert_links_batch(
+        body.raw_input,
+        target_platform=target_pf,
+        keep_xsec_token=bool(body.keep_xsec_token),
+        rednote_locale=locale,
+        proxy_resolver=_pick_proxy,
+        user_agent=app_runtime.cfg.engine.user_agent,
+        limit=body.limit,
+    )
 
 
 class ShareDownloadIn(BaseModel):
@@ -416,10 +552,16 @@ async def _process_one_share_link(
                 pass
 
     fallback_error = ""
+    effective_platform = link.platform
+    if link.platform in {"xhs", "rednote"} and body.account_id:
+        with get_session() as s_acc_pf:
+            sel_acc = s_acc_pf.get(DouyinAccount, body.account_id)
+            if sel_acc and sel_acc.platform in {"xhs", "rednote"}:
+                effective_platform = sel_acc.platform
     try:
         item = None
         report_stage("resolving", "正在解析链接与作品信息")
-        if link.platform == "douyin":
+        if effective_platform == "douyin":
             try:
                 item = await share_native_service._douyin_native_share(
                     link.url,
@@ -435,7 +577,7 @@ async def _process_one_share_link(
                 )
             except ShareDownloadFallback as exc:
                 fallback_error = str(exc)
-        elif link.platform == "xhs":
+        elif effective_platform == "xhs":
             item = await share_native_social_service._xhs_native_share(
                 link.url,
                 account_id=body.account_id,
@@ -447,7 +589,7 @@ async def _process_one_share_link(
                 proxy=proxy,
                 on_progress=on_progress,
             )
-        elif link.platform == "rednote":
+        elif effective_platform == "rednote":
             item = await share_native_social_service._rednote_native_share(
                 link.url,
                 account_id=body.account_id,
@@ -575,11 +717,11 @@ async def _process_one_share_link(
             item = await downloader.inspect(
                 link.url, proxy=proxy, cookie_file=safe_ytdlp_cookie
             )
-        item["input_platform"] = link.platform
+        item["input_platform"] = effective_platform
         item_warnings = list(item.get("warnings") or [])
         if proxy_override_warning and proxy_override_warning not in item_warnings:
             item_warnings.append(proxy_override_warning)
-        if not proxy and link.platform in {"tiktok", "rednote", "instagram", "twitter", "facebook", "youtube"}:
+        if not proxy and effective_platform in {"tiktok", "rednote", "instagram", "twitter", "facebook", "youtube"}:
             direct_warn = "提醒：当前未配置代理（走本机直连），海外平台若遇到连接超时建议配置代理"
             if direct_warn not in item_warnings:
                 item_warnings.append(direct_warn)
@@ -616,7 +758,7 @@ async def _process_one_share_link(
         try:
             item["history_id"] = share_downloads_service._save_share_download_history(
                 source_url=link.url,
-                platform=link.platform,
+                platform=effective_platform,
                 account_id=body.account_id,
                 item=item,
             )

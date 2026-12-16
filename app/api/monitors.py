@@ -110,7 +110,7 @@ async def add_monitor(body: TargetIn, request: Request = None):
             resolve_rednote_user, target_input, app_runtime.cfg.engine.user_agent, proxy=eff_proxy
         )
         if not ref:
-            raise HTTPException(400, "无法解析海外小红书 user_id,请粘贴 www.rednote.com/zh/user/profile/... 主页链接或 24 位 user_id")
+            raise HTTPException(400, "无法解析海外小红书 user_id，请粘贴 rednote.com / xiaohongshu.com 主页链接、xhslink 短链或 24 位 user_id")
         sec_uid, xsec_token = ref.user_id, ref.xsec_token
     elif platform == "kuaishou":
         sec_uid = await metadata_service._call_resolver(

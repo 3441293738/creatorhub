@@ -280,7 +280,7 @@ async def add_watch(body: WatchIn):
                     resolve_rednote_note, target_input, app_runtime.cfg.engine.user_agent, proxy=eff_proxy
                 )
                 if not ref:
-                    raise HTTPException(400, "无法解析海外小红书笔记,请粘贴 www.rednote.com/zh/discovery/item/... 笔记链接或 24 位 note_id")
+                    raise HTTPException(400, "无法解析海外小红书笔记，请粘贴 rednote.com / xiaohongshu.com 笔记链接、xhslink 短链或 24 位 note_id")
                 aweme_id, xsec_token = ref.note_id, ref.xsec_token
             title = "笔记 " + aweme_id
         else:
@@ -288,7 +288,7 @@ async def add_watch(body: WatchIn):
                 resolve_rednote_user, target_input, app_runtime.cfg.engine.user_agent, proxy=eff_proxy
             )
             if not ref:
-                raise HTTPException(400, "无法解析海外小红书创作者,请粘贴 www.rednote.com/zh/user/profile/... 主页链接或 24 位 user_id")
+                raise HTTPException(400, "无法解析海外小红书创作者，请粘贴 rednote.com / xiaohongshu.com 主页链接、xhslink 短链或 24 位 user_id")
             sec_uid, xsec_token = ref.user_id, ref.xsec_token
         mode = "public"
     elif platform == "kuaishou":

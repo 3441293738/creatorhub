@@ -1256,12 +1256,14 @@ export function WorkGrowthMonitor({ ctx }) {
     if (!form?.url_or_id?.trim() || parsingLink) return;
     setParsingLink(true);
     try {
+      const preferredPf = form.platform || (!ctx.globalMode ? ctx.platform : "");
       const res = await matrixApi("/api/growth-watches/parse-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: form.url_or_id.trim(),
           platform: "",
+          preferred_platform: preferredPf,
           account_id: form.account_id ? Number(form.account_id) : null,
         }),
       });
@@ -1276,10 +1278,12 @@ export function WorkGrowthMonitor({ ctx }) {
           ...prev,
           platform: nextPf,
           scope_kind: res.scope_kind || prev.scope_kind,
+          url_or_id: res.converted && res.target_url ? res.target_url : prev.url_or_id,
           account_id: keepAcc ? prev.account_id : (safeAcc ? String(safeAcc.id) : ""),
         }));
+        const verb = res.converted ? "已自动转化并识别" : "已识别";
         matrixToast(
-          `已识别：${res.platform_label} · ${SCOPE_META[res.scope_kind]?.label || res.scope_kind}（${res.title || res.target_id_ref}）`,
+          `${verb}：${res.platform_label} · ${SCOPE_META[res.scope_kind]?.label || res.scope_kind}（${res.title || res.target_id_ref}）`,
           "ok"
         );
       }

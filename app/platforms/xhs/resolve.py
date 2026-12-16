@@ -18,7 +18,8 @@ _NOTE_PATH_RE = re.compile(rf"/(?:explore|discovery/item)/({_ID_RE})")
 _USER_PATH_RE = re.compile(rf"/user/profile/({_ID_RE})")
 _XSEC_TOKEN_RE = re.compile(r"xsec_token=([A-Za-z0-9_\-=+%]+)")
 _XSEC_SOURCE_RE = re.compile(r"xsec_source=([A-Za-z0-9_\-]+)")
-_SHORT_RE = re.compile(r"https?://xhslink\.com/[\w/\-]+")
+_SHORT_RE = re.compile(r"https?://(?:xhslink\.com|rednote\.link)/[\w/\-]+", re.IGNORECASE)
+_URL_CANDIDATE_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _BARE_ID_RE = re.compile(rf"^{_ID_RE}$")
 
 
@@ -46,61 +47,76 @@ def _tok(text: str) -> tuple[str, str]:
 
 
 async def _follow_short(text: str, user_agent: str, proxy: str = "") -> Optional[str]:
-    """跟随 xhslink.com 短链拿到最终 xiaohongshu.com URL。"""
+    """逐跳安全跟随 xhslink.com / rednote.link 短链拿到最终完整 URL。"""
     short = _SHORT_RE.search(text)
     if not short:
         return None
-    from ...netfp import curl_proxy_url
-    norm_proxy = curl_proxy_url(proxy) or None
-    try:
-        async with AsyncSession(
-            impersonate=impersonate_for_ua(user_agent),
-            proxy=norm_proxy,
-            trust_env=False,
-        ) as cli:
-            r = await cli.get(short.group(0), headers={"User-Agent": user_agent},
-                              timeout=15, proxy=norm_proxy)
-            return str(r.url)
-    except Exception:
-        return None
+    from ...services.link_convert import expand_xhs_family_short_url
+
+    final_url, expanded, _err = await expand_xhs_family_short_url(
+        short.group(0).rstrip(".,，。!！?？)）]】>\"'"),
+        proxy=proxy,
+        user_agent=user_agent,
+    )
+    return final_url if (expanded and final_url) else None
 
 
 async def resolve_note(text: str, user_agent: str, proxy: str = "") -> Optional[NoteRef]:
-    """支持:explore/discovery 链接、xhslink 短链、纯 24 位 note_id。"""
+    """支持:explore/discovery 链接、海外小红书 rednote.com 笔记链接、xhslink/rednote.link 短链、纯 24 位 note_id。"""
+    from ...services.link_convert import parse_xhs_family_url
+
     text = text.strip()
     if _BARE_ID_RE.match(text):
         return NoteRef(note_id=text)
-    m = _NOTE_PATH_RE.search(text)
-    if m:
-        tok, src = _tok(text)
-        return NoteRef(note_id=m.group(1), xsec_token=tok, xsec_source=src or "pc_feed")
+    for cand in _URL_CANDIDATE_RE.findall(text):
+        parsed = parse_xhs_family_url(cand.rstrip(".,，。!！?？)）]】>\"'"))
+        if parsed and parsed.kind == "video":
+            return NoteRef(note_id=parsed.item_id, xsec_token=parsed.xsec_token, xsec_source=parsed.xsec_source or "pc_feed")
+    parsed = parse_xhs_family_url(text)
+    if parsed and parsed.kind == "video":
+        return NoteRef(note_id=parsed.item_id, xsec_token=parsed.xsec_token, xsec_source=parsed.xsec_source or "pc_feed")
     final = await _follow_short(text, user_agent, proxy=proxy)
     if final:
-        m = _NOTE_PATH_RE.search(final)
-        if m:
-            tok, src = _tok(final)
-            return NoteRef(note_id=m.group(1), xsec_token=tok, xsec_source=src or "pc_feed")
+        parsed = parse_xhs_family_url(final)
+        if parsed and parsed.kind == "video":
+            return NoteRef(note_id=parsed.item_id, xsec_token=parsed.xsec_token, xsec_source=parsed.xsec_source or "pc_feed")
     return None
 
 
 async def resolve_user(text: str, user_agent: str, proxy: str = "") -> Optional[UserRef]:
-    """支持:user/profile 链接、xhslink 短链、纯 24 位 user_id。"""
+    """支持:user/profile 链接、海外小红书 rednote.com 主页链接、xhslink/rednote.link 短链、纯 24 位 user_id。"""
+    from ...services.link_convert import parse_xhs_family_url
+
     text = text.strip()
     if _BARE_ID_RE.match(text):
         return UserRef(user_id=text)
-    m = _USER_PATH_RE.search(text)
-    if m:
-        tok, src = _tok(text)
-        return UserRef(user_id=m.group(1), xsec_token=tok, xsec_source=src or "pc_search")
+    for cand in _URL_CANDIDATE_RE.findall(text):
+        parsed = parse_xhs_family_url(cand.rstrip(".,，。!！?？)）]】>\"'"))
+        if parsed and parsed.kind == "user":
+            return UserRef(user_id=parsed.item_id, xsec_token=parsed.xsec_token, xsec_source=parsed.xsec_source or "pc_search")
+    parsed = parse_xhs_family_url(text)
+    if parsed and parsed.kind == "user":
+        return UserRef(user_id=parsed.item_id, xsec_token=parsed.xsec_token, xsec_source=parsed.xsec_source or "pc_search")
     final = await _follow_short(text, user_agent, proxy=proxy)
     if final:
-        m = _USER_PATH_RE.search(final)
-        if m:
-            tok, src = _tok(final)
-            return UserRef(user_id=m.group(1), xsec_token=tok, xsec_source=src or "pc_search")
+        parsed = parse_xhs_family_url(final)
+        if parsed and parsed.kind == "user":
+            return UserRef(user_id=parsed.item_id, xsec_token=parsed.xsec_token, xsec_source=parsed.xsec_source or "pc_search")
     return None
 
 
 def looks_like_note(text: str) -> bool:
     """判断输入更像「笔记链接」还是「创作者主页」。"""
-    return bool(_NOTE_PATH_RE.search(text)) and not _USER_PATH_RE.search(text)
+    from ...services.link_convert import parse_xhs_family_url
+
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    for cand in _URL_CANDIDATE_RE.findall(raw):
+        parsed = parse_xhs_family_url(cand.rstrip(".,，。!！?？)）]】>\"'"))
+        if parsed is not None:
+            return parsed.kind == "video"
+    parsed = parse_xhs_family_url(raw)
+    if parsed is not None:
+        return parsed.kind == "video"
+    return False

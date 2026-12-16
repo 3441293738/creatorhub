@@ -62,7 +62,7 @@ class ShareURL:
 _PLATFORM_DOMAINS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("douyin", ("douyin.com", "iesdouyin.com")),
     ("xhs", ("xiaohongshu.com", "xhslink.com")),
-    ("rednote", ("rednote.com",)),
+    ("rednote", ("rednote.com", "rednote.link")),
     ("kuaishou", ("kuaishou.com", "kwai.com", "gifshow.com")),
     ("bilibili", ("bilibili.com", "b23.tv")),
     ("weibo", ("weibo.com", "weibo.cn")),
@@ -285,6 +285,7 @@ def extract_share_urls(value: str | bytes, limit: int = 10) -> list[ShareURL]:
     text = normalize_share_text(value)
     found: list[ShareURL] = []
     seen: set[str] = set()
+    seen_unquoted: set[str] = set()
 
     for variant in _decoded_variants(text):
         matches: list[tuple[int, str]] = [
@@ -327,9 +328,11 @@ def extract_share_urls(value: str | bytes, limit: int = 10) -> list[ShareURL]:
                 else [primary] + nested_items
             )
             for item in ordered:
-                if item.url in seen:
+                unq = unquote(item.url)
+                if item.url in seen or unq in seen_unquoted:
                     continue
                 seen.add(item.url)
+                seen_unquoted.add(unq)
                 found.append(item)
                 if len(found) >= limit:
                     return found

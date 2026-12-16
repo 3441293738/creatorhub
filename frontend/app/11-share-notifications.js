@@ -31,8 +31,12 @@ function filterShareAccounts() {
   const platform = shareAccountPlatform();
   const hasDetectedLink = !!SHARE_LINKS.length;
   const knownAccountPlatform = ["douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(platform);
+  const siblingXhsPf = platform === "xhs" ? "rednote" : platform === "rednote" ? "xhs" : "";
   const rows = knownAccountPlatform
-    ? SHARE_ACCOUNTS.filter(a => a.platform === platform)
+    ? [
+        ...SHARE_ACCOUNTS.filter(a => a.platform === platform),
+        ...(siblingXhsPf ? SHARE_ACCOUNTS.filter(a => a.platform === siblingXhsPf) : []),
+      ]
     : [];
   const platformLabel = PF_NAME[platform] || platform || "";
   const emptyLabel = !hasDetectedLink
@@ -49,11 +53,47 @@ function filterShareAccounts() {
   if (rows.some(a => String(a.id) === old)) {
     sel.value = old;
   } else {
-    // 已识别为具体平台且只有一个可用账号时直接选中，图文下载无需用户再手选。
-    const active = rows.filter(a => a.status !== "invalid");
+    // 已识别为具体平台且只有一个可用账号时直接选中，图文下载无需用户再手选；小红书/海外小红书互通时优先当前匹配平台。
+    const primaryActive = rows.filter(a => a.platform === platform && a.status !== "invalid");
+    const active = primaryActive.length ? primaryActive : rows.filter(a => a.status !== "invalid");
     if (knownAccountPlatform && active.length === 1) sel.value = String(active[0].id);
   }
   csSyncAll();
+}
+
+async function convertShareCandidateLink(index, targetPlatform, button = null) {
+  const link = SHARE_LINKS[index];
+  if (!link || !link.url) return;
+  const work = async () => {
+    try {
+      const res = await api("/api/links/convert", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raw_input: link.url,
+          target_platform: targetPlatform,
+          keep_xsec_token: true,
+          account_id: Number($("sd-account")?.value || 0) || null,
+          limit: 1,
+        }),
+      });
+      const item = Array.isArray(res?.items) ? res.items[0] : null;
+      if (!item || !item.ok || !item.converted_url) {
+        throw new Error(item?.error || res?.error || "链接转化失败");
+      }
+      const ta = $("sd-text");
+      if (ta) {
+        const cur = ta.value;
+        ta.value = cur.includes(link.url) ? cur.replace(link.url, item.converted_url) : item.converted_url;
+      }
+      await parseShareLinks(null, { quiet: true, skipAutoConvert: true });
+      $("sd-msg").textContent = `${item.summary || "链接已转化"} ✓`;
+      toast(item.summary || "链接已转化", "ok", 2200);
+    } catch (e) {
+      toast("转化失败：" + e.message, "err");
+    }
+  };
+  return button ? await withBusy(button, "转化中", work) : await work();
 }
 
 function renderShareLinks(links) {
@@ -66,13 +106,24 @@ function renderShareLinks(links) {
     box.innerHTML = `<b>未识别到链接。</b> 请检查是否粘贴了完整分享内容。`;
     return;
   }
-  const labels = SHARE_LINKS.map((link, i) => `
+  const labels = SHARE_LINKS.map((link, i) => {
+    const canSwap = link.platform === "xhs" || link.platform === "rednote";
+    const swapTarget = link.platform === "rednote" ? "xhs" : "rednote";
+    const swapLabel = swapTarget === "rednote" ? "转为海外小红书" : "转为国内小红书";
+    return `
     <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;cursor:pointer">
       <input type="radio" name="sd-link" value="${i}" ${i === SHARE_LINK_INDEX ? "checked" : ""}
         onchange="setShareLinkIndex(this.value)" style="width:auto;margin-top:3px">
-      <span><b>${esc(link.platform === "generic" ? "通用站点" : (PF_NAME[link.platform] || link.platform))}</b>
-      · ${esc(link.host)}<br><code style="word-break:break-all">${esc(link.url)}</code></span>
-    </label>`).join("");
+      <span style="flex:1;min-width:0">
+        <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>${esc(link.platform === "generic" ? "通用站点" : (PF_NAME[link.platform] || link.platform))}</b>
+          <span>· ${esc(link.host)}</span>
+          ${canSwap ? `<button type="button" class="ghost sm sd-convert-btn" onclick="event.preventDefault();event.stopPropagation();convertShareCandidateLink(${i}, '${swapTarget}', this)">${swapLabel}</button>` : ""}
+        </span>
+        <br><code style="word-break:break-all">${esc(link.url)}</code>
+      </span>
+    </label>`;
+  }).join("");
   box.style.display = "block";
   const multiHint = SHARE_LINKS.length > 1
     ? ` <span class="mut" style="font-weight:400;font-size:12px">（当前仅下载选中的 1 条；若要全下请开启「全部链接」，或点右上角「清空」重新粘贴）</span>`
@@ -113,19 +164,59 @@ function handleShareTextPaste() {
 
 async function parseShareLinks(button = null, options = {}) {
   const quiet = !!options.quiet;
+  const skipAutoConvert = !!options.skipAutoConvert;
   const text = $("sd-text").value.trim();
   if (!text) { if (!quiet) toast("请粘贴分享链接或完整分享文案", "err"); return null; }
   const btn = button || (quiet ? null : evtBtn());
   $("sd-msg").textContent = "正在清洗文案并识别链接…";
   const work = async () => {
     try {
-      const result = await api("/api/share-download/links", {
+      let result = await api("/api/share-download/links", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ share_text: text }),
       });
-      SHARE_SOURCE = text;
+      let convertedNote = "";
+      const activePf = !GLOBAL_MODE && (PLATFORM === "rednote" || PLATFORM === "xhs") ? PLATFORM : "";
+      if (!skipAutoConvert && activePf && Array.isArray(result.links) && result.links.length) {
+        const siblingPf = activePf === "rednote" ? "xhs" : "rednote";
+        const convertible = result.links.filter(item => item.platform === siblingPf);
+        if (convertible.length) {
+          $("sd-msg").textContent = `正在将链接自动转化为${PF_NAME[activePf]}标准链接…`;
+          try {
+            const convRes = await api("/api/links/convert", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                raw_input: convertible.map(item => item.url).join("\n"),
+                target_platform: activePf,
+                keep_xsec_token: true,
+                limit: convertible.length,
+              }),
+            });
+            const okItems = (convRes?.items || []).filter(it => it.ok && it.converted_url);
+            if (okItems.length) {
+              let updated = $("sd-text").value;
+              for (const it of okItems) {
+                if (it.original_url && updated.includes(it.original_url)) {
+                  updated = updated.replace(it.original_url, it.converted_url);
+                } else if (okItems.length === 1 && result.links.length === 1) {
+                  updated = it.converted_url;
+                }
+              }
+              $("sd-text").value = updated;
+              result = await api("/api/share-download/links", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ share_text: updated }),
+              });
+              convertedNote = okItems.length === 1
+                ? `${okItems[0].summary} ✓`
+                : `已自动转化 ${okItems.length} 条链接为${PF_NAME[activePf]}标准链接 ✓`;
+            }
+          } catch (convErr) {}
+        }
+      }
+      SHARE_SOURCE = $("sd-text").value.trim();
       renderShareLinks(result.links);
-      $("sd-msg").textContent = result.count ? `已自动识别 ${result.count} 条链接 ✓` : "未识别到链接";
+      $("sd-msg").textContent = convertedNote || (result.count ? `已自动识别 ${result.count} 条链接 ✓` : "未识别到链接");
       if (!result.count && !quiet) toast("没有识别到 http(s) 链接", "err");
       return result;
     } catch (e) {

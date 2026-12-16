@@ -66,6 +66,8 @@ from app.platforms.kuaishou import (
     resolve_ks_user_id,
 )
 from app.platforms.rednote import (
+    build_rednote_note_url,
+    build_rednote_profile_url,
     looks_like_rednote_note,
     resolve_rednote_note,
     resolve_rednote_user,
@@ -167,6 +169,7 @@ class AdoptAccountIn(BaseModel):
 class ParseLinkIn(BaseModel):
     text: str
     platform: str = ""
+    preferred_platform: str = ""
     account_id: int | None = None
 
 
@@ -326,13 +329,16 @@ async def _resolve_target(
             title = f"抖音创作者 {sec_uid[:12]}"
 
     elif platform == "xhs":
+        from app.services.link_convert import build_xhs_note_url, build_xhs_profile_url
+
+        xsec_source = ""
         if kind == "auto":
             nref = None
             if xhs_looks_like_note(target_input) or "://" in target_input:
                 nref = await metadata_service._call_resolver(xhs_resolve_note, target_input, ua, proxy=eff_proxy)
             if nref:
                 kind = "work"
-                item_id, xsec_token = nref.note_id, nref.xsec_token
+                item_id, xsec_token, xsec_source = nref.note_id, nref.xsec_token, nref.xsec_source
             else:
                 kind = "creator"
         if kind == "work":
@@ -340,41 +346,42 @@ async def _resolve_target(
                 nref = await metadata_service._call_resolver(xhs_resolve_note, target_input, ua, proxy=eff_proxy)
                 if not nref:
                     raise HTTPException(400, "无法解析小红书笔记链接，请粘贴完整笔记链接、xhslink 短链或 24 位 note_id")
-                item_id, xsec_token = nref.note_id, nref.xsec_token
-            canonical_url = canonical_url or f"https://www.xiaohongshu.com/explore/{item_id}"
+                item_id, xsec_token, xsec_source = nref.note_id, nref.xsec_token, nref.xsec_source
+            canonical_url = build_xhs_note_url(item_id, xsec_token, xsec_source) or f"https://www.xiaohongshu.com/explore/{item_id}"
             title = f"小红书笔记 {item_id}"
         else:
             uref = await metadata_service._call_resolver(xhs_resolve_user, target_input, ua, proxy=eff_proxy)
             if not uref:
                 raise HTTPException(400, "无法解析小红书创作者主页，请粘贴主页链接、短链或 24 位 user_id")
             sec_uid, xsec_token = uref.user_id, uref.xsec_token
-            canonical_url = canonical_url or f"https://www.xiaohongshu.com/user/profile/{sec_uid}"
+            canonical_url = build_xhs_profile_url(sec_uid, xsec_token, uref.xsec_source) or f"https://www.xiaohongshu.com/user/profile/{sec_uid}"
             title = f"小红书博主 {sec_uid[:12]}"
 
     elif platform == "rednote":
+        xsec_source = ""
         if kind == "auto":
             nref = None
             if looks_like_rednote_note(target_input) or "://" in target_input:
                 nref = await metadata_service._call_resolver(resolve_rednote_note, target_input, ua, proxy=eff_proxy)
             if nref:
                 kind = "work"
-                item_id, xsec_token = nref.note_id, nref.xsec_token
+                item_id, xsec_token, xsec_source = nref.note_id, nref.xsec_token, nref.xsec_source
             else:
                 kind = "creator"
         if kind == "work":
             if not item_id:
                 nref = await metadata_service._call_resolver(resolve_rednote_note, target_input, ua, proxy=eff_proxy)
                 if not nref:
-                    raise HTTPException(400, "无法解析海外小红书笔记，请粘贴 rednote.com 笔记链接或 24 位 note_id")
-                item_id, xsec_token = nref.note_id, nref.xsec_token
-            canonical_url = canonical_url or f"https://www.rednote.com/explore/{item_id}"
+                    raise HTTPException(400, "无法解析海外小红书笔记，请粘贴 rednote.com / xiaohongshu.com 笔记链接、xhslink 短链或 24 位 note_id")
+                item_id, xsec_token, xsec_source = nref.note_id, nref.xsec_token, nref.xsec_source
+            canonical_url = build_rednote_note_url(item_id, xsec_token, xsec_source) or f"https://www.rednote.com/zh/discovery/item/{item_id}"
             title = f"Rednote 笔记 {item_id}"
         else:
             uref = await metadata_service._call_resolver(resolve_rednote_user, target_input, ua, proxy=eff_proxy)
             if not uref:
-                raise HTTPException(400, "无法解析海外小红书创作者主页")
+                raise HTTPException(400, "无法解析海外小红书创作者主页，请粘贴 rednote.com / xiaohongshu.com 主页链接、xhslink 短链或 24 位 user_id")
             sec_uid, xsec_token = uref.user_id, uref.xsec_token
-            canonical_url = canonical_url or f"https://www.rednote.com/user/profile/{sec_uid}"
+            canonical_url = build_rednote_profile_url(sec_uid, xsec_token, uref.xsec_source) or f"https://www.rednote.com/zh/user/profile/{sec_uid}"
             title = f"Rednote 博主 {sec_uid[:12]}"
 
     elif platform == "kuaishou":
@@ -736,14 +743,23 @@ async def get_growth_capabilities():
 
 @router.post("/api/growth-watches/parse-link")
 async def parse_growth_link(body: ParseLinkIn):
+    from app.services.link_convert import is_convertible_platform_pair
+
     raw_text = str(body.text or "").strip()
     if not raw_text:
         raise HTTPException(400, "请输入作品链接或创作者主页链接")
-    platform = (
-        body.platform.strip().lower()
-        if body.platform and body.platform.strip().lower() in SUPPORTED_PLATFORMS
-        else _detect_platform_hint(raw_text, fallback="douyin")
-    )
+    detected_hint = _detect_platform_hint(raw_text, fallback="douyin")
+    pref_pf = str(body.preferred_platform or "").strip().lower()
+    explicit_pf = str(body.platform or "").strip().lower()
+    converted = False
+    if explicit_pf and explicit_pf in SUPPORTED_PLATFORMS:
+        platform = explicit_pf
+        converted = is_convertible_platform_pair(detected_hint, platform) and detected_hint != platform
+    elif pref_pf in {"xhs", "rednote"} and is_convertible_platform_pair(detected_hint, pref_pf):
+        platform = pref_pf
+        converted = detected_hint != platform
+    else:
+        platform = detected_hint
     resolved = await _resolve_target(
         platform=platform,
         scope_kind="auto",
@@ -754,6 +770,12 @@ async def parse_growth_link(body: ParseLinkIn):
         "ok": True,
         "platform": platform,
         "platform_label": PLATFORM_LABELS.get(platform, platform),
+        "converted": converted or (
+            platform in {"xhs", "rednote"}
+            and bool(resolved.get("target_url"))
+            and resolved.get("target_url") != raw_text
+        ),
+        "source_platform": detected_hint,
         **resolved,
         "capabilities": (PLATFORM_METRIC_CAPS.get(platform) or {}).get(resolved["scope_kind"], {}),
     }

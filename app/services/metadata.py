@@ -183,11 +183,27 @@ def _meta_matches(item: MonitorTarget | CommentWatch, group_name: str, tag: str)
 
 
 def _clean_platform_target_input(value: str, platform: str) -> str:
-    """复用分享链接下载的清洗器，返回当前平台的第一条有效链接或原始 ID。"""
+    """复用分享链接下载的清洗器，返回当前平台的第一条有效链接或原始 ID。
+
+    小红书（``xhs``）与海外小红书（``rednote``）共享笔记/创作者 ID 与 ``xsec_token``，
+    此处自动接纳对方平台链接与 ``xhslink.com`` / ``rednote.link`` 短链并就地转为目标平台标准链接。
+    """
+    from app.services.link_convert import (
+        convert_xhs_family_url_sync,
+        is_convertible_platform_pair,
+    )
+
     target_input, detected_links = clean_platform_share_target(value, platform)
     expected_share_platform = "wechat" if platform == "shipinhao" else platform
-    if detected_links and not any(
-            item.platform == expected_share_platform for item in detected_links):
+    has_direct = any(item.platform == expected_share_platform for item in detected_links)
+    if detected_links and not has_direct:
+        sibling = next(
+            (item for item in detected_links if is_convertible_platform_pair(item.platform, platform)),
+            None,
+        )
+        if sibling is not None:
+            converted = convert_xhs_family_url_sync(sibling.url, platform)
+            return converted or sibling.url
         platform_name = {
             "douyin": "抖音", "xhs": "小红书", "rednote": "海外小红书", "kuaishou": "快手",
             "shipinhao": "视频号", "tiktok": "TikTok", "bilibili": "哔哩哔哩",
@@ -208,6 +224,10 @@ def _clean_platform_target_input(value: str, platform: str) -> str:
             f"分享文案中识别到{names}链接，但当前页面是{platform_name}；"
             f"请粘贴{platform_name}链接或完整分享文案",
         )
+    if platform == "rednote" and "://" in target_input:
+        normalized_rn = convert_xhs_family_url_sync(target_input, "rednote")
+        if normalized_rn:
+            return normalized_rn
     return target_input
 
 

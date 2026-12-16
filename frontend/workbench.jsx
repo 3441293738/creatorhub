@@ -14,6 +14,7 @@ import { HubMatrixDashboard } from "./matrix/hub-matrix";
 import { WorkGrowthMonitor } from "./matrix/growth-monitor";
 import { FeedCollectionsCenter } from "./matrix/feed-collections";
 import { MatrixBatchPublisher } from "./matrix/matrix-publish";
+import { LinkConverterStudio } from "./matrix/link-converter";
 import { PF_MAP } from "./matrix/constants";
 
 const $ = id => document.getElementById(id);
@@ -132,6 +133,7 @@ const hubMatrixTarget = $("wb-hub-matrix-root");
 const growthMonitorTarget = $("wb-growth-monitor-root");
 const feedCollectionsTarget = $("wb-feed-collections-root");
 const matrixPublishTarget = $("wb-matrix-publish-root");
+const linkConvertTarget = $("wb-link-convert-root");
 
 // Existing account actions stay authoritative, including platform conditions.
 const accountToolbar = document.createElement("div");
@@ -513,6 +515,7 @@ function App() {
     {growthMonitorTarget && createPortal(<WorkGrowthMonitor ctx={ctx} />, growthMonitorTarget)}
     {feedCollectionsTarget && createPortal(<FeedCollectionsCenter ctx={ctx} />, feedCollectionsTarget)}
     {matrixPublishTarget && createPortal(<MatrixBatchPublisher ctx={ctx} />, matrixPublishTarget)}
+    {linkConvertTarget && createPortal(<LinkConverterStudio ctx={ctx} />, linkConvertTarget)}
     {createPortal(<AgentAssistant page={ctx} pageTarget={agentPageTarget} />, $("agent-root"))}
     {createPortal(<PublishPreview revision={previewVersion} contextVersion={`${ctx.platform}/${accountsVersion}`} />, previewTarget)}
     {rows.map(row => { const slot = row.querySelector("[data-account-menu]");
