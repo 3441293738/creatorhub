@@ -6,6 +6,7 @@ package (the module's top level is stdlib-only).
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -52,7 +53,18 @@ class ListImagesInRootsTextTest(unittest.TestCase):
 
     def test_preview_is_truncated(self) -> None:
         items = self._kinds("text")
-        self.assertEqual(len(items["long.md"]["preview"]), media.TEXT_PREVIEW_CHARS)
+        self.assertLessEqual(len(items["long.md"]["preview"]), media.TEXT_PREVIEW_CHARS)
+        self.assertTrue(items["long.md"]["preview_truncated"])
+        self.assertFalse(items["copy.txt"]["preview_truncated"])
+
+    def test_preview_exactly_at_limit_is_not_truncated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "exact.txt").write_text("文" * media.TEXT_PREVIEW_CHARS, encoding="utf-8")
+            result = media.list_images_in_roots(allowed_roots=[root], media_type="text")
+            (item,) = result["files"]
+            self.assertEqual(len(item["preview"]), media.TEXT_PREVIEW_CHARS)
+            self.assertFalse(item["preview_truncated"])
 
     def test_oversized_text_is_skipped(self) -> None:
         self.assertNotIn("big.txt", self._kinds("all"))
@@ -68,6 +80,51 @@ class ListImagesInRootsTextTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as outside:
             with self.assertRaises(ValueError):
                 media.list_images_in_roots(outside, allowed_roots=[self.root], media_type="text")
+
+    def test_symlink_to_outside_roots_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as outside:
+            secret = Path(outside) / "secret.txt"
+            secret.write_text("授权目录外的文案", encoding="utf-8")
+            try:
+                (self.root / "link.txt").symlink_to(secret)
+            except OSError:
+                self.skipTest("symlink creation not permitted on this platform")
+            self.assertNotIn("link.txt", self._kinds("text"))
+            self.assertNotIn("link.txt", self._kinds("all"))
+
+    def test_previews_read_only_for_selected_items(self) -> None:
+        calls = []
+        original = media._read_text_preview
+
+        def counting(path, max_chars=media.TEXT_PREVIEW_CHARS):
+            calls.append(path)
+            return original(path, max_chars)
+
+        media._read_text_preview = counting
+        self.addCleanup(setattr, media, "_read_text_preview", original)
+        result = media.list_images_in_roots(allowed_roots=[self.root], media_type="text", limit=2)
+        self.assertEqual(len(result["files"]), 2)
+        self.assertEqual(len(calls), 2)
+
+    def test_many_text_files_stay_within_tool_result_limit(self) -> None:
+        # runtime.bounded() replaces results over 8000 chars with a plain
+        # excerpt, losing the structured fields. Importing runtime here
+        # would pull in FastAPI/DB deps, so assert the size invariant it
+        # enforces instead.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for index in range(20):
+                (root / f"copy{index:02d}.txt").write_text("文案内容" * 500, encoding="utf-8")
+            result = media.list_images_in_roots(allowed_roots=[root], media_type="text", limit=20)
+            self.assertEqual(len(result["files"]), 20)
+            self.assertLessEqual(len(json.dumps(result, ensure_ascii=False)), 8000)
+            self.assertLessEqual(
+                sum(len(item["preview"]) for item in result["files"]),
+                media.TEXT_PREVIEW_TOTAL_CHARS,
+            )
+            self.assertTrue(all(item["preview"] for item in result["files"]))
+            # Previews are carried once (in "files"), not duplicated.
+            self.assertTrue(all("preview" not in item for item in result["images"]))
 
     def test_subdirectory_within_roots_is_scanned(self) -> None:
         sub = self.root / "素材包"
