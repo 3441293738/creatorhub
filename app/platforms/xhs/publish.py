@@ -14,9 +14,10 @@ from typing import List, Optional, Tuple
 
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
+from ...browser.xhs_interaction import truncate_utf16
 from .._submit import notify_stage as _notify_stage
 from .._upload_wait import DEFAULT_UPLOAD_TIMEOUT_SECONDS
-from .browser_writes import XhsWriteOutcome, publish_xhs_browser
+from .browser_writes import XhsWriteOutcome, normalize_xhs_title, publish_xhs_browser
 from .client import XhsApiError, cookie_str_from_state, extract_b1_from_state, has_a1
 from .deadline import PublishCancelEvent, deadline_after, remaining_seconds, timeout_error
 from .media import snapshot_publish_files, validate_publish_files
@@ -172,8 +173,10 @@ async def publish_xhs(mgr: BrowserManager, identity: Identity, storage_state_jso
     cookie_str = cookie_str_from_state(storage_state_json)
     proxy = identity.proxy if identity else ""
     effective_ua = str(user_agent or (getattr(identity, "ua", "") if identity else "") or "").strip()
-    title = (title or "").strip()[:20]
-    desc = (desc or "")[:1000]
+    title = normalize_xhs_title(title)
+    desc = truncate_utf16(
+        str(desc or "").replace("\r\n", "\n").replace("\r", "\n"), 1000
+    )
     tags = [t.strip().lstrip("#") for t in (topics or "").split(",") if t.strip()]
 
     if mode == "browser":

@@ -21,6 +21,7 @@ from contextlib import ExitStack, suppress
 import contextvars
 from functools import partial
 import inspect
+import re
 import threading
 from typing import Any, List, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -33,6 +34,7 @@ from ...browser.human_interaction import (
 )
 from ...browser.identity import Identity
 from ...browser.manager import BrowserManager
+from ...browser.xhs_interaction import truncate_utf16
 from ...media_tools import prepared_cover_file
 from ...browser.xhs_selectors import (
     SelectorCandidate,
@@ -93,7 +95,15 @@ _DRAFT_SUCCESS_TEXTS = (
     "暂存成功",
     "已暂存",
     "草稿保存成功",
+    "草稿已保存",
+    "已存草稿",
+    "暂存草稿成功",
     "已保存到草稿箱",
+    "已保存至草稿箱",
+    "保存至草稿箱",
+    "已存入草稿箱",
+    "保存草稿成功",
+    "笔记已暂存",
     "Saved to drafts",
     "Draft saved",
     "Saved as draft",
@@ -632,11 +642,21 @@ def _publish_response_handler(evidence: dict, submitted: dict, *, save_as_draft:
             method = str(getattr(request, "method", "") or "").upper()
             status = int(response.status)
             markers = (
-                ("/draft", "/save_draft", "/note/draft", "/web_api/sns/v2/note")
+                (
+                    "/draft",
+                    "/save_draft",
+                    "/note/draft",
+                    "/temp_note",
+                    "/note/temp",
+                    "/save_temp",
+                    "/creator/note/save",
+                    "/web_api/sns/v2/note",
+                    "/web_api/sns/v1/note",
+                )
                 if save_as_draft
                 else ("/publish", "/note/create", "/web_api/sns/v2/note")
             )
-            if submitted["clicked"] and method == "POST" and any(
+            if submitted["clicked"] and method in {"POST", "PUT"} and any(
                 marker in url.lower()
                 for marker in markers
             ):
@@ -1040,8 +1060,9 @@ async def publish_rednote_browser(
     except ValueError as exc:
         return RednoteWriteOutcome("failed", error=str(exc))
 
-    normalized_title = weighted_truncate((title or "").strip(), MAX_TITLE_WEIGHT)
-    raw_desc = str(desc or "")
+    clean_title = re.sub(r"[\r\n]+", " ", str(title or "")).strip()
+    normalized_title = weighted_truncate(clean_title, MAX_TITLE_WEIGHT).strip()
+    raw_desc = str(desc or "").replace("\r\n", "\n").replace("\r", "\n")
     if str(media_type or "").lower() in {"image", "images"} and utf16_code_units(raw_desc) > MAX_IMAGE_DESC_UTF16:
         return RednoteWriteOutcome(
             "failed",
@@ -1054,9 +1075,8 @@ async def publish_rednote_browser(
     ).strip()
     body = weighted_truncate(combined, MAX_DESC_WEIGHT)
     if str(media_type or "").lower() in {"image", "images"} and utf16_code_units(body) > MAX_IMAGE_DESC_UTF16:
-        # Keep UTF-16 code units within the 900-unit image-mode ceiling
-        encoded = body.encode("utf-16-le")[: MAX_IMAGE_DESC_UTF16 * 2]
-        body = encoded.decode("utf-16-le", errors="ignore").strip()
+        # Keep UTF-16 code units within the 900-unit image-mode ceiling on grapheme boundaries
+        body = truncate_utf16(body, MAX_IMAGE_DESC_UTF16).strip()
 
     interaction = mgr.xhs_interaction
     eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
@@ -1118,6 +1138,7 @@ async def publish_rednote_browser(
                 )
 
             await _notify_stage(on_stage, "正在填写海外小红书标题、正文与可见范围…")
+            await interaction.dismiss_guide_popovers(page)
             if normalized_title:
                 title_input, _ = await _wait_visible(page, "publish.title", interaction)
                 if title_input is None:
@@ -1125,7 +1146,8 @@ async def publish_rednote_browser(
                     return RednoteWriteOutcome(
                         "failed", error=f"未找到标题输入框(发布页可能改版)；{diagnostic}"
                     )
-                await interaction.type_short(title_input, normalized_title)
+                await interaction.type_short(
+                    title_input, normalized_title, page=page, field_name="标题")
             if body:
                 body_input, _ = await _wait_visible(page, "publish.body", interaction)
                 if body_input is None:
@@ -1133,7 +1155,13 @@ async def publish_rednote_browser(
                     return RednoteWriteOutcome(
                         "failed", error=f"未找到正文输入框(发布页可能改版)；{diagnostic}"
                     )
-                await interaction.insert_long(body_input, body, page=page)
+                await interaction.insert_long(
+                    body_input,
+                    body,
+                    page=page,
+                    field_name="正文",
+                    enter_for_newline=True,
+                )
 
             if cover_path and str(media_type or "").lower() == "video":
                 cover_err = await _apply_rednote_cover(page, cover_path, interaction, on_stage=on_stage)

@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import math
 import random
+import re
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +30,7 @@ from .._upload_wait import (
     format_media_size,
 )
 from .media import validate_publish_files
+from ...browser.xhs_interaction import truncate_utf16
 from ...browser.xhs_selectors import (
     candidate_locator,
     find_present,
@@ -38,8 +42,23 @@ from ...browser.xhs_selectors import (
 
 PUBLISH_URL = "https://creator.xiaohongshu.com/publish/publish?source=official"
 PUBLISH_MANAGER_URL = "https://creator.xiaohongshu.com/new/note-manager"
+_log = logging.getLogger("creatorhub.browser.xhs")
 _SUCCESS_TEXTS = ("发布成功", "发布完成")
-_DRAFT_SUCCESS_TEXTS = ("暂存成功", "已暂存", "草稿保存成功", "已保存到草稿箱", "已存入草稿箱", "保存草稿成功")
+_DRAFT_SUCCESS_TEXTS = (
+    "暂存成功",
+    "已暂存",
+    "草稿保存成功",
+    "草稿已保存",
+    "已存草稿",
+    "暂存草稿成功",
+    "已保存到草稿箱",
+    "已保存至草稿箱",
+    "保存至草稿箱",
+    "已存入草稿箱",
+    "保存草稿成功",
+    "笔记已暂存",
+    "已为你暂存",
+)
 
 
 def _publish_url(media_type: str) -> str:
@@ -474,20 +493,45 @@ class _SubmitLocator:
         return await self._locator.click(*args, **kwargs)
 
 
+_XHS_TELEMETRY_HOST_PREFIXES = ("t2.", "apm-fe.", "spider-tracker.", "log.", "sentry.")
+
+
 def _publish_response_handler(evidence: dict, submitted: dict, *, save_as_draft: bool = False):
     def on_response(response):
         try:
             url = str(response.url or "")
+            parsed = urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            path = (parsed.path or "/").lower()
             request = response.request
             method = str(getattr(request, "method", "") or "").upper()
             status = int(response.status)
+            if (
+                submitted["clicked"]
+                and method in {"POST", "PUT"}
+                and host.endswith("xiaohongshu.com")
+                and not host.startswith(_XHS_TELEMETRY_HOST_PREFIXES)
+                and isinstance(evidence.get("seen_requests"), list)
+                and len(evidence["seen_requests"]) < 12
+            ):
+                evidence["seen_requests"].append((method, f"{host}{path}", status))
             markers = (
-                ("/draft", "/save_draft", "/note/draft", "/web_api/sns/v2/note")
+                (
+                    "/draft",
+                    "/save_draft",
+                    "/note/draft",
+                    "/temp_note",
+                    "/note/temp",
+                    "/save_temp",
+                    "/creator/note/save",
+                    "/web_api/sns/v2/note",
+                    "/web_api/sns/v1/note",
+                )
                 if save_as_draft
                 else ("/publish", "/note/create", "/web_api/sns/v2/note")
             )
-            if submitted["clicked"] and method == "POST" and any(
-                    marker in url.lower() for marker in markers):
+            if submitted["clicked"] and method in {"POST", "PUT"} and any(
+                    marker in path for marker in markers):
                 if 200 <= status < 300:
                     evidence["responses"].append(response)
                 else:
@@ -1111,6 +1155,134 @@ async def _visible_success(page: Any, *, save_as_draft: bool = False) -> bool:
     return False
 
 
+_DRAFT_MODAL_SELECTORS = (
+    ".d-modal",
+    ".reds-modal",
+    '[role="dialog"]',
+)
+_DRAFT_MODAL_CONFIRM_TEXTS = (
+    "暂存离开",
+    "暂存并离开",
+    "保存并离开",
+    "保存草稿",
+    "存草稿",
+    "确定",
+    "确认",
+)
+_DRAFT_MODAL_FORBIDDEN_TEXTS = ("发布", "不保存", "放弃", "丢弃", "取消", "删除")
+
+
+async def _confirm_draft_leave_modal(page: Any, interaction: Any) -> bool:
+    """Confirm a secondary 'save draft & leave?' modal if Xiaohongshu opens one."""
+    for modal_sel in _DRAFT_MODAL_SELECTORS:
+        try:
+            modals = page.locator(modal_sel)
+            count = min(int(await modals.count()), 4)
+        except Exception:
+            continue
+        for idx in range(count):
+            modal = modals.nth(idx)
+            try:
+                if not await modal.is_visible():
+                    continue
+                modal_text = str(await modal.inner_text() or "").strip()
+                if not any(kw in modal_text for kw in ("暂存", "草稿", "离开")):
+                    continue
+                if any(kw in modal_text for kw in _XHS_VERIFY_KW):
+                    continue
+                buttons = modal.locator("button")
+                btn_count = min(int(await buttons.count()), 8)
+                for b_idx in range(btn_count):
+                    btn = buttons.nth(b_idx)
+                    if not await btn.is_visible():
+                        continue
+                    label = re.sub(r"\s+", "", str(await btn.inner_text() or ""))
+                    if not label or any(bad in label for bad in _DRAFT_MODAL_FORBIDDEN_TEXTS):
+                        continue
+                    if any(ok == label or ok in label for ok in _DRAFT_MODAL_CONFIRM_TEXTS):
+                        await interaction.pause(0.45, 0.95)
+                        await interaction.click_visible(btn, timeout=5000)
+                        _log.info("小红书暂存离开二次确认弹窗已点击: %s", label)
+                        return True
+            except Exception:
+                continue
+    return False
+
+
+async def _draft_editor_dismissed(page: Any) -> bool:
+    """Return True when '暂存离开' closed the publish editor back to the upload landing screen."""
+    raw_url = str(getattr(page, "url", "") or "")
+    lower_url = raw_url.lower()
+    if any(marker in lower_url for marker in ("login", "passport", "verify", "captcha", "error")):
+        return False
+    parsed = urlsplit(raw_url)
+    if (parsed.hostname or "").lower() != "creator.xiaohongshu.com":
+        return False
+    title_loc, _ = await find_visible(page, "publish.title")
+    body_loc, _ = await find_visible(page, "publish.body")
+    if title_loc is not None or body_loc is not None:
+        return False
+    draft_loc, _ = await find_visible(page, "publish.draft")
+    if draft_loc is not None:
+        return False
+    # Confirm upload landing state is mounted (not a blank crash or verification screen).
+    file_loc, _ = await find_present(page, "publish.file")
+    return file_loc is not None
+
+
+async def _collect_post_submit_diagnostic(page: Any, evidence: dict) -> str:
+    """Collect a short secret-free diagnostic snapshot when submit confirmation is uncertain."""
+    try:
+        parsed = urlsplit(str(getattr(page, "url", "") or ""))
+        loc = f"{parsed.hostname or ''}{parsed.path or '/'}"
+    except Exception:
+        loc = "?"
+    reqs = [
+        f"{m} {u}->{st}"
+        for m, u, st in (evidence.get("seen_requests") or [])[:8]
+    ]
+    editor_vis = False
+    try:
+        t_loc, _ = await find_visible(page, "publish.title")
+        b_loc, _ = await find_visible(page, "publish.body")
+        editor_vis = (t_loc is not None) or (b_loc is not None)
+    except Exception:
+        pass
+    modal_snippet = ""
+    toast_snippet = ""
+    try:
+        info = await page.evaluate(
+            """() => {
+                const pick = sels => {
+                    const out = [];
+                    for (const sel of sels) {
+                        for (const el of document.querySelectorAll(sel)) {
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                const t = String(el.innerText || '').replace(/\\s+/g, ' ').trim();
+                                if (t) out.push(t.slice(0, 80));
+                            }
+                        }
+                    }
+                    return out.slice(0, 3).join(' | ');
+                };
+                return {
+                    modal: pick(['.d-modal', '.reds-modal', '[role="dialog"]']),
+                    toast: pick(['.d-toast', '.d-message', '[role="alert"]', '[class*="toast"]']),
+                };
+            }"""
+        )
+        if isinstance(info, dict):
+            modal_snippet = str(info.get("modal") or "")[:120]
+            toast_snippet = str(info.get("toast") or "")[:120]
+    except Exception:
+        pass
+    return (
+        f"url={loc}, editor_visible={editor_vis}, "
+        f"reqs=[{', '.join(reqs)}], modal={modal_snippet!r}, toast={toast_snippet!r}"
+    )
+
+
 async def _confirm_published_title(page: Any, title: str, interaction: Any,
                                    *, attempts: int = 40,
                                    reload_every: int = 10) -> bool:
@@ -1147,6 +1319,30 @@ async def _confirm_published_title(page: Any, title: str, interaction: Any,
     return False
 
 
+_TITLE_BREAK_RE = re.compile(r"[\r\n]+")
+
+
+def normalize_xhs_title(title: str, *, max_utf16: int = 20) -> str:
+    """Normalize a domestic Xiaohongshu title to single-line UTF-16 budget."""
+    clean = _TITLE_BREAK_RE.sub(" ", str(title or "")).strip()
+    return truncate_utf16(clean, max_utf16).strip()
+
+
+def normalize_xhs_body(
+    desc: str,
+    topics: Sequence[str],
+    *,
+    max_utf16: int = 1000,
+) -> str:
+    """Normalize Xiaohongshu body + appended topics within UTF-16 budget."""
+    clean_desc = str(desc or "").replace("\r\n", "\n").replace("\r", "\n")
+    tags = [str(topic).strip().lstrip("#") for topic in topics if str(topic).strip()]
+    combined = (
+        clean_desc + ("\n" + " ".join(f"#{tag}" for tag in tags) if tags else "")
+    ).strip()
+    return truncate_utf16(combined, max_utf16).strip()
+
+
 async def publish_xhs_browser(
         mgr: BrowserManager, identity: Identity, media_type: str,
         title: str, desc: str, topics: Sequence[str], files: Sequence[str],
@@ -1162,11 +1358,8 @@ async def publish_xhs_browser(
         paths = validate_publish_files(media_type, files)
     except ValueError as exc:
         return XhsWriteOutcome("failed", error=str(exc))
-    title = (title or "").strip()[:20]
-    tags = [str(topic).strip().lstrip("#") for topic in topics if str(topic).strip()]
-    body = ((desc or "") + (
-        "\n" + " ".join(f"#{tag}" for tag in tags) if tags else ""
-    )).strip()[:1000]
+    title = normalize_xhs_title(title)
+    body = normalize_xhs_body(desc, topics)
     interaction = mgr.xhs_interaction
     eff_upload_timeout = max(60, int(upload_timeout_seconds or DEFAULT_UPLOAD_TIMEOUT_SECONDS))
     size_label = format_media_size(paths)
@@ -1176,6 +1369,7 @@ async def publish_xhs_browser(
         "url": "",
         "note_id": "",
         "responses": [],
+        "seen_requests": [],
         "business_rejected": False,
         "reject_msg": "",
         "verify_hint": "",
@@ -1237,6 +1431,7 @@ async def publish_xhs_browser(
                 )
 
             await _notify_stage(on_stage, "正在填写小红书标题、正文与可见范围…")
+            await interaction.dismiss_guide_popovers(page)
             if title:
                 title_input, _ = await _wait_for_visible(
                     page, "publish.title", interaction)
@@ -1245,7 +1440,8 @@ async def publish_xhs_browser(
                         page, "publish.title")
                     return XhsWriteOutcome(
                         "failed", error=f"未找到标题输入框(发布页可能改版)；{diagnostic}")
-                await interaction.type_short(title_input, title)
+                await interaction.type_short(
+                    title_input, title, page=page, field_name="标题")
             if body:
                 body_input, _ = await _wait_for_visible(
                     page, "publish.body", interaction)
@@ -1254,7 +1450,13 @@ async def publish_xhs_browser(
                         page, "publish.body")
                     return XhsWriteOutcome(
                         "failed", error=f"未找到正文输入框(发布页可能改版)；{diagnostic}")
-                await interaction.insert_long(body_input, body, page=page)
+                await interaction.insert_long(
+                    body_input,
+                    body,
+                    page=page,
+                    field_name="正文",
+                    enter_for_newline=True,
+                )
 
             if cover_path and media_type == "video":
                 cover_err = await _apply_xhs_cover(page, cover_path, interaction, on_stage=on_stage)
@@ -1302,7 +1504,10 @@ async def publish_xhs_browser(
 
             attempts = max(4, min(80, int(timeout_seconds * 2)))
             verify_notified = False
-            for _ in range(attempts):
+            draft_modal_confirmed = False
+            wait_started = time.monotonic()
+            draft_wait_cap = min(40.0, max(18.0, float(timeout_seconds)))
+            for attempt_idx in range(attempts):
                 await _consume_publish_responses(evidence)
                 accepted_note_id = str(evidence.get("note_id") or "").strip()
                 if save_as_draft and evidence["accepted"] and not evidence["business_rejected"]:
@@ -1315,6 +1520,11 @@ async def publish_xhs_browser(
                         "success",
                         result=f"https://www.xiaohongshu.com/explore/{accepted_note_id}",
                     )
+                if save_as_draft and not draft_modal_confirmed and attempt_idx <= 16:
+                    if await _confirm_draft_leave_modal(page, interaction):
+                        draft_modal_confirmed = True
+                        await interaction.pause(0.35, 0.70)
+                        continue
                 if not verify_notified:
                     verify_detail = evidence["verify_hint"] or await _visible_verify_text(page)
                     if verify_detail:
@@ -1326,6 +1536,7 @@ async def publish_xhs_browser(
                 if await _visible_success(page, save_as_draft=save_as_draft):
                     await _consume_publish_responses(evidence)
                     if save_as_draft:
+                        await interaction.pause(0.8, 1.5)
                         return XhsWriteOutcome("success", result=PUBLISH_MANAGER_URL)
                     note_id = str(evidence.get("note_id") or "").strip()
                     result = (
@@ -1365,12 +1576,33 @@ async def publish_xhs_browser(
                         error=("平台进入了发布成功页，但笔记管理中未找到"
                                "本次标题，请到平台核对"),
                     )
+                if (
+                    save_as_draft
+                    and not evidence["business_rejected"]
+                    and not verify_notified
+                    and attempt_idx >= 3
+                    and await _draft_editor_dismissed(page)
+                ):
+                    _log.info(
+                        "小红书暂存离开后编辑页已关闭并返回上传页，判定草稿保存成功: reqs=%s",
+                        evidence.get("seen_requests"),
+                    )
+                    await interaction.pause(0.8, 1.5)
+                    return XhsWriteOutcome("success", result=PUBLISH_MANAGER_URL)
+                if save_as_draft and (time.monotonic() - wait_started) >= draft_wait_cap:
+                    break
                 try:
                     if page.is_closed():
                         break
                 except Exception:
                     break
                 await interaction.pause(0.25, 0.55)
+            post_diag = await _collect_post_submit_diagnostic(page, evidence)
+            _log.warning(
+                "小红书「%s」点击后未取得明确成功证据: %s",
+                action_label,
+                post_diag,
+            )
             reject_note = f"（{evidence['reject_msg']}）" if evidence.get("reject_msg") else ""
             detail = (
                 f"平台返回了业务拒绝结果{reject_note}，但提交状态仍需核对"
@@ -1901,9 +2133,11 @@ async def comment_xhs_browser(
 
             existing_rendered = await _rendered_comment_count(page, content)
             if len(content) <= 80:
-                await interaction.type_short(editor, content)
+                await interaction.type_short(
+                    editor, content, page=page, field_name="评论")
             else:
-                await interaction.insert_long(editor, content, page=page)
+                await interaction.insert_long(
+                    editor, content, page=page, field_name="评论")
 
             send, _ = await _wait_for_visible(
                 page, "comment.submit", interaction, attempts=12)

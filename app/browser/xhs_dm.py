@@ -182,9 +182,11 @@ async def send_xhs_dm_page(
 
         try:
             if len(text) <= 40:
-                await interaction.type_short(editor, text)
+                await interaction.type_short(
+                    editor, text, page=page, field_name="私信")
             else:
-                await interaction.insert_long(editor, text, page=page)
+                await interaction.insert_long(
+                    editor, text, page=page, field_name="私信")
         except Exception as exc:
             return False, f"私信内容输入失败: {exc!r}"
         existing_matches = await _exact_text_count(page, text)
