@@ -611,15 +611,7 @@ html[data-transparency="reduced"] .mx-gcard-cover .mx-mini-local,
 html[data-transparency="reduced"] .mx-gcard-cover .mx-mini-tr,
 html[data-transparency="reduced"] .mx-gcard-check,
 html[data-transparency="reduced"] .mx-gcard-del,
-html[data-transparency="reduced"] .ncard-type,
-html[data-transparency="reduced"] .rx-proj-aspect-tag,
-html[data-transparency="reduced"] .rx-proj-status-tag,
-html[data-transparency="reduced"] .rx-proj-del-btn,
-html[data-transparency="reduced"] .rx-compare-tag,
-html[data-transparency="reduced"] .rx-picker-tr,
-html[data-transparency="reduced"] .rx-sb-time-overlay,
-html[data-transparency="reduced"] .rx-cv-zoom-grp,
-html[data-transparency="reduced"] .rx-cv-hud-tip {
+html[data-transparency="reduced"] .ncard-type {
   backdrop-filter:none !important;
   -webkit-backdrop-filter:none !important;
 }

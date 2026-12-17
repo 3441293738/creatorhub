@@ -74,10 +74,9 @@ async function batchExtractFromModule(sourceKind, idsIterable) {
   const presets = TR_ALL_PRESETS.length
     ? TR_ALL_PRESETS
     : [
+        { id: "raw_verbatim", name: "纯原文逐字稿（不改写）" },
         { id: "clean_copy", name: "口播精校纯文案" },
         { id: "viral_breakdown", name: "爆款结构拆解" },
-        { id: "storyboard_script", name: "分镜逐字脚本表" },
-        { id: "cross_platform_rewrite", name: "跨平台二创改写" },
       ];
   const chosenPreset = await uiSelect({
     title: `批量提取文案与 AI 拆解（共 ${ids.length} 条）`,
@@ -860,7 +859,7 @@ async function manageTranscriptPresets() {
                 <button type="button" class="ghost sm" data-tp-edit="${idx}">编辑</button>
                 <button type="button" class="ghost sm danger" data-tp-del="${idx}">删除</button>
               </div>
-            </li>`).join("")}</ul>` : `<div class="mut" style="font-size:12px">还没有自定义预设；内置的 ${builtins.length} 套预设（精校文案 / 爆款拆解 / 分镜脚本 / 二创改写）可直接选用。</div>`}
+            </li>`).join("")}</ul>` : `<div class="mut" style="font-size:12px">还没有自定义预设；内置的 ${builtins.length} 套预设（纯原文逐字稿 / 精校文案 / 爆款拆解）可直接选用。</div>`}
         </div>
       </div>`;
     if (editingIndex >= 0 && working[editingIndex]) {

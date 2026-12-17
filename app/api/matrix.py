@@ -40,8 +40,6 @@ from app.models import (
     MatrixGroup,
     MonitorTarget,
     PublishTask,
-    RemixJob,
-    RemixProject,
     ShareDownloadRecord,
 )
 
@@ -1553,7 +1551,7 @@ async def list_media_hub(
 ):
     pf_filter = _norm_platform(platform)
     src = str(source_kind or "all").strip().lower()
-    if src not in {"all", "monitor", "collection", "own", "share", "local", "remix"}:
+    if src not in {"all", "monitor", "collection", "own", "share", "local"}:
         src = "all"
     m_type = str(media_type or "").strip().lower()
     query_text = str(q or "").strip().lower()
@@ -1562,7 +1560,7 @@ async def list_media_hub(
     page_size = max(1, min(120, int(page_size or 24)))
 
     unified: list[dict[str, Any]] = []
-    source_counts = {"monitor": 0, "collection": 0, "own": 0, "share": 0, "local": 0, "remix": 0}
+    source_counts = {"monitor": 0, "collection": 0, "own": 0, "share": 0, "local": 0}
 
     with get_session() as session:
         # 一次性加载最新文案状态索引，供卡片徽章、失败原因悬浮提示和「仅已提文案」快筛使用
@@ -1828,79 +1826,6 @@ async def list_media_hub(
                 "_captured_ts": r.created_at.timestamp() if r.created_at else 0,
             })
 
-        # 6) 视频二创工坊成片 / 图文集记录 (source_kind == 'remix')
-        rx_jobs = session.exec(
-            select(RemixJob).where(
-                RemixJob.status == "completed",
-                RemixJob.job_kind.in_(("render_video", "render_carousel")),
-            )
-        ).all()
-        rx_proj_ids = list({j.project_id for j in rx_jobs if j.project_id})
-        rx_proj_map = {
-            p.id: p
-            for p in (
-                session.exec(select(RemixProject).where(RemixProject.id.in_(rx_proj_ids))).all()
-                if rx_proj_ids
-                else []
-            )
-            if p.id is not None
-        }
-        for r in rx_jobs:
-            proj = rx_proj_map.get(r.project_id)
-            rx_pf = (proj.target_platform if proj else "douyin") or "douyin"
-            if rx_pf not in ALL_PLATFORMS:
-                rx_pf = "douyin"
-            if pf_filter and rx_pf != pf_filter:
-                continue
-            local_files = _resolve_record_local_files("remix", r)
-            if not local_files:
-                continue
-            source_counts["remix"] += 1
-            if src not in {"all", "remix"}:
-                continue
-            norm_mtype = "images" if r.job_kind == "render_carousel" else "video"
-            if m_type in {"video", "images"} and norm_mtype != m_type:
-                continue
-            if min_likes > 0:
-                continue
-            rx_title = (proj.title if proj else "") or f"二创成品 #{r.id}"
-            if query_text and query_text not in f"{rx_title} {rx_pf} {proj.recipe_id if proj else ''}".lower():
-                continue
-            has_rx_cov = bool(r.cover_path and Path(r.cover_path).is_file())
-            rx_cov_url = (
-                f"/api/remix/jobs/{r.id}/cover"
-                if has_rx_cov
-                else (
-                    f"/api/matrix/media-hub/local-file?source_kind=remix&id={r.id}&index=0"
-                    if norm_mtype == "images"
-                    else ""
-                )
-            )
-            ts_dt = r.finished_at or r.created_at
-            unified.append({
-                "uid": f"remix:{r.id}",
-                "source_kind": "remix",
-                "id": r.id,
-                "platform": rx_pf,
-                "aweme_id": f"remix_{r.id}",
-                "desc": rx_title,
-                "author_name": "二创工坊",
-                "group_name": (proj.recipe_id if proj else "") or "",
-                "source_label": "二创成品",
-                "media_type": norm_mtype,
-                "cover_url": rx_cov_url,
-                "duration": int(round(float(r.duration_seconds or 0))),
-                "like_count": 0,
-                "comment_count": 0,
-                "play_count": 0,
-                "download_status": "done",
-                "local_ready": True,
-                "local_path": str(local_files[0]),
-                "create_time": int(ts_dt.timestamp()) if ts_dt else 0,
-                "captured_at": utc_iso(ts_dt),
-                "_captured_ts": ts_dt.timestamp() if ts_dt else 0,
-            })
-
     # 附加文案提取状态标记并支持「仅已提文案」筛选
     filtered_unified: list[dict[str, Any]] = []
     for row in unified:
@@ -2053,33 +1978,6 @@ async def media_hub_detail(source_kind: str, id: int):
             can_repost = bool(local_files and rec.media_type in {"video", "images"})
             like_count = 0
             comment_count = 0
-        elif kind == "remix":
-            rec = session.get(RemixJob, id)
-            if not rec:
-                raise HTTPException(404, "二创成品记录不存在")
-            proj = session.get(RemixProject, rec.project_id) if rec.project_id else None
-            local_files = _resolve_record_local_files("remix", rec)
-            raw_pf = (proj.target_platform if proj else "douyin") or "douyin"
-            platform = raw_pf if raw_pf in ALL_PLATFORMS else "douyin"
-            aweme_id = f"remix_{rec.id}"
-            desc = (proj.title if proj else "") or f"二创成品 #{rec.id}"
-            has_rx_cov = bool(rec.cover_path and Path(rec.cover_path).is_file())
-            cover_url = (
-                f"/api/remix/jobs/{rec.id}/cover"
-                if has_rx_cov
-                else (
-                    f"/api/matrix/media-hub/local-file?source_kind=remix&id={rec.id}&index=0"
-                    if (local_files and rec.job_kind == "render_carousel")
-                    else ""
-                )
-            )
-            remote_medias = []
-            media_type = "images" if rec.job_kind == "render_carousel" else "video"
-            local_path = str(local_files[0]) if local_files else ""
-            source_url = ""
-            can_repost = bool(local_files)
-            like_count = 0
-            comment_count = 0
         else:
             raise HTTPException(400, "未知内容来源类型")
 
@@ -2198,8 +2096,6 @@ async def serve_media_hub_local_file(source_kind: str, id: int, index: int = 0):
             if kind == "share"
             else session.get(ContentTranscript, id)
             if kind == "local"
-            else session.get(RemixJob, id)
-            if kind == "remix"
             else None
         )
         if not rec:
@@ -2235,8 +2131,6 @@ async def reveal_media_hub_file(body: MediaRevealIn, request: Request):
             if kind == "share"
             else session.get(ContentTranscript, body.id)
             if kind == "local"
-            else session.get(RemixJob, body.id)
-            if kind == "remix"
             else None
         )
         if not rec:
@@ -2357,28 +2251,6 @@ def _delete_share_record_files(rec: ShareDownloadRecord) -> int:
     return removed
 
 
-def _delete_remix_job_files(rec: RemixJob) -> int:
-    removed = 0
-    paths: list[str] = []
-    try:
-        raw_out = json.loads(rec.output_paths_json or "[]")
-        if isinstance(raw_out, list):
-            paths.extend(str(x) for x in raw_out if x)
-    except Exception:
-        pass
-    if rec.cover_path:
-        paths.append(str(rec.cover_path))
-    for raw_p in paths:
-        try:
-            fp = Path(raw_p).expanduser().resolve()
-            if fp.is_file():
-                fp.unlink(missing_ok=True)
-                removed += 1
-        except OSError:
-            continue
-    return removed
-
-
 @router.post("/api/matrix/media-hub/delete")
 async def delete_media_hub_items(body: MediaHubDeleteIn):
     """统一删除汇总预览库中的单条或批量素材（支持同步清理对应本地媒体、封面与文案文件）。"""
@@ -2390,7 +2262,7 @@ async def delete_media_hub_items(body: MediaHubDeleteIn):
     for it in (body.items or []):
         sk = str(it.source_kind or "").strip().lower()
         sid = int(it.id or 0)
-        if sk in {"monitor", "collection", "share", "own", "local", "remix"} and sid > 0 and (sk, sid) not in seen:
+        if sk in {"monitor", "collection", "share", "own", "local"} and sid > 0 and (sk, sid) not in seen:
             seen.add((sk, sid))
             cleaned.append((sk, sid))
 
@@ -2481,14 +2353,6 @@ async def delete_media_hub_items(body: MediaHubDeleteIn):
                     continue
                 if with_files:
                     files_removed += _delete_share_record_files(rec)
-                session.delete(rec)
-                deleted += 1
-            elif sk == "remix":
-                rec = session.get(RemixJob, sid)
-                if not rec:
-                    continue
-                if with_files:
-                    files_removed += _delete_remix_job_files(rec)
                 session.delete(rec)
                 deleted += 1
             elif sk == "own":

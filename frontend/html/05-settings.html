@@ -104,7 +104,7 @@
             <li><span>关键词采集</span><code>./data/media/keyword-collections</code></li>
             <li><span>推荐流采集</span><code>./data/media/feed_works/&lt;平台&gt;</code></li>
           </ul>
-          <p class="dl-subdirs-note">更改默认下载目录<strong>仅对后续新下载生效</strong>，不会移动旧文件；历史已下载作品原地保留且仍可在软件内正常预览、定位与二创。若单个任务单独填写了目录，以单任务设置为准。</p>
+          <p class="dl-subdirs-note">更改默认下载目录<strong>仅对后续新下载生效</strong>，不会移动旧文件；历史已下载作品原地保留且仍可在软件内正常预览与定位。若单个任务单独填写了目录，以单任务设置为准。</p>
         </div>
       </details>
     </div>
@@ -561,7 +561,7 @@
           <div class="form-field">
             <label for="tr-default-preset">默认分析预设模板</label>
             <select id="tr-default-preset" onchange="onTrPresetSelectChange()"></select>
-            <div class="field-help" id="tr-preset-desc">提取时可随时切换「口播精校 / 爆款拆解 / 分镜脚本 / 二创改写」。</div>
+            <div class="field-help" id="tr-preset-desc">提取时可随时切换「纯原文逐字稿 / 口播精校 / 爆款拆解」或自定义预设。</div>
           </div>
           <div class="form-field">
             <label>常用联动开关</label>
@@ -576,7 +576,7 @@
               </label>
               <label class="switch-row" style="padding:7px 10px">
                 <input type="checkbox" id="tr-sidecar-srt" checked>
-                <span class="switch-copy"><b>自动生成 <code>.srt</code> 字幕文件（可直接拖入剪映）</b></span>
+                <span class="switch-copy"><b>自动生成 <code>.srt</code> 字幕文件</b></span>
               </label>
             </div>
           </div>
@@ -650,7 +650,7 @@
           </div>
           <div class="form-field">
             <label for="tr-custom-prompt">全局补充拆解要求（可选）</label>
-            <textarea id="tr-custom-prompt" rows="2" placeholder="例如：输出统一使用简体中文；二创改写保持干货口吻…"></textarea>
+            <textarea id="tr-custom-prompt" rows="2" placeholder="例如：输出统一使用简体中文；重点提炼核心观点与数据指标…"></textarea>
           </div>
         </div>
       </details>
@@ -663,9 +663,6 @@
         <button type="button" onclick="saveTranscriptSettings()"><svg><use href="#i-check"/></svg>保存设置</button>
       </div>
     </div>
-  </div>
-  <div class="card" data-section="remix">
-    <div id="wb-remix-settings-root"></div>
   </div>
   <div class="card eng-card" id="engine-settings-card" data-section="engine">
     <div class="card-head">

@@ -144,8 +144,8 @@ def render_transcript_markdown(rec: ContentTranscript) -> str:
     # 结构化 AI 拆解
     has_structured = any(
         bool(structured.get(k))
-        for k in ("summary", "hook", "pain_points", "sections", "storyboard", "comment_insights")
-    ) or bool((structured.get("rewrite") or {}).get("title") or (structured.get("rewrite") or {}).get("body"))
+        for k in ("summary", "hook", "pain_points", "sections", "comment_insights")
+    )
 
     if has_structured:
         lines.extend(["", f"## AI 深度拆解（{preset.name}）"])
@@ -165,36 +165,6 @@ def render_transcript_markdown(rec: ContentTranscript) -> str:
                 lines.extend(["", f"### {sec.get('title') or '分析要点'}", "", str(sec.get("content") or "")])
         if structured.get("comment_insights"):
             lines.extend(["", "### 评论区关注点洞察", "", str(structured["comment_insights"])])
-
-        sb = structured.get("storyboard") or []
-        if sb:
-            lines.extend([
-                "",
-                "### 分镜逐字脚本表",
-                "",
-                "| 时间段 | 画面 / 花字要点 | 口播台词 | 剪辑与节奏建议 |",
-                "| --- | --- | --- | --- |",
-            ])
-            for row in sb:
-                if not isinstance(row, dict):
-                    continue
-                c_time = str(row.get("time") or "").replace("|", "\\|").replace("\n", " ")
-                c_vis = str(row.get("visual") or "").replace("|", "\\|").replace("\n", " ")
-                c_line = str(row.get("lines") or "").replace("|", "\\|").replace("\n", " ")
-                c_note = str(row.get("notes") or "").replace("|", "\\|").replace("\n", " ")
-                lines.append(f"| {c_time} | {c_vis} | {c_line} | {c_note} |")
-
-        rw = structured.get("rewrite") if isinstance(structured.get("rewrite"), dict) else {}
-        if rw.get("title") or rw.get("body"):
-            lines.extend(["", "### 跨平台二创改写方案", ""])
-            if rw.get("title"):
-                lines.append(f"**推荐标题**：{rw['title']}")
-                lines.append("")
-            if rw.get("body"):
-                lines.append(str(rw["body"]))
-                lines.append("")
-            if rw.get("topics"):
-                lines.append("**推荐话题**：" + " ".join(f"#{t}" for t in rw["topics"]))
 
     if rec.visual_ocr_text.strip():
         lines.extend(["", "## 画面文字提取 (OCR / 图集)", "", rec.visual_ocr_text.strip()])
@@ -221,16 +191,6 @@ def render_transcript_txt(rec: ContentTranscript) -> str:
         parts.append(f"【原作品标题/描述】（{pf_label} · {rec.author_name or '未知作者'}）\n{rec.title.strip()}")
     if rec.polished_text.strip():
         parts.append(f"【精校文案】\n{rec.polished_text.strip()}")
-    rw = structured.get("rewrite") if isinstance(structured.get("rewrite"), dict) else {}
-    if rw.get("title") or rw.get("body"):
-        rw_lines = []
-        if rw.get("title"):
-            rw_lines.append(f"标题：{rw['title']}")
-        if rw.get("body"):
-            rw_lines.append(str(rw["body"]))
-        if rw.get("topics"):
-            rw_lines.append("话题：" + " ".join(f"#{t}" for t in rw["topics"]))
-        parts.append("【二创改写】\n" + "\n".join(rw_lines))
     if structured.get("summary"):
         parts.append(f"【核心摘要】\n{structured['summary']}")
     if rec.visual_ocr_text.strip() and rec.visual_ocr_text.strip() != rec.polished_text.strip():
@@ -325,8 +285,8 @@ def build_transcripts_workbook(rows: Sequence[ContentTranscript]) -> bytes:
         "分析预设",
         "原作品标题/描述",
         "精校文案 / 主正文",
-        "二创标题建议",
-        "推荐话题",
+        "核心关键词",
+        "评论区关注点",
         "核心摘要与爆款钩子",
         "原始口播逐字稿",
         "画面OCR文字",
@@ -371,7 +331,6 @@ def build_transcripts_workbook(rows: Sequence[ContentTranscript]) -> bytes:
 
     for r_idx, rec in enumerate(rows, start=2):
         structured: dict[str, Any] = _parse_json_safe(rec.structured_json, {})
-        rw = structured.get("rewrite") if isinstance(structured.get("rewrite"), dict) else {}
         summary_bits = []
         if structured.get("summary"):
             summary_bits.append(f"【摘要】{structured['summary']}")
@@ -380,7 +339,8 @@ def build_transcripts_workbook(rows: Sequence[ContentTranscript]) -> bytes:
         if structured.get("pain_points"):
             summary_bits.append("【要点】" + "；".join(str(x) for x in structured["pain_points"][:5]))
 
-        topics_str = ", ".join(str(t) for t in (rw.get("topics") or []))
+        keywords_str = ", ".join(str(k) for k in (structured.get("keywords") or []))
+        comment_insights_str = str(structured.get("comment_insights") or "")
         preset_obj = find_analysis_preset(rec.analysis_preset)
         media_p = _local_path_text(rec.local_media_path)
         md_p = _local_path_text(rec.sidecar_md_path)
@@ -399,8 +359,8 @@ def build_transcripts_workbook(rows: Sequence[ContentTranscript]) -> bytes:
             _text(preset_obj.name),
             _text(rec.title),
             _text(rec.polished_text),
-            _text(rw.get("title") or ""),
-            _text(topics_str),
+            _text(keywords_str),
+            _text(comment_insights_str),
             _text("\n".join(summary_bits)),
             _text(rec.raw_transcript),
             _text(rec.visual_ocr_text),

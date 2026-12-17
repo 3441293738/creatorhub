@@ -32,7 +32,7 @@ jobs:
           style: card
           curve: smooth
           title: CreatorHub
-          subtitle: "本地优先的 11 平台 AI 创作与矩阵工作台 · 采集监控 · AI 二创 · 矩阵群发 · MCP"
+          subtitle: "本地优先的 11 平台监控采集与矩阵工作台 · 采集监控 · 增长预警 · 矩阵群发 · MCP"
           show-growth: "true"
           animate: "true"
           branch: star-history

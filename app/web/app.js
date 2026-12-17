@@ -600,9 +600,6 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
     comment_rule: { label: "自动评论", tab: "autocomment" },
     transcript: { label: "文案提取", tab: "media-hub" },
     transcript_batch: { label: "批量提文案", tab: "media-hub" },
-    remix: { label: "视频二创", tab: "remix-studio" },
-    remix_gen: { label: "AI 生成画面", tab: "remix-studio" },
-    remix_variant: { label: "多号变体", tab: "publish" },
     runtime: { label: "系统组件", tab: "accounts" },
     task: { label: "后台任务", tab: "queue" },
   };
@@ -1053,7 +1050,7 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
     if (!task) return;
     const cat = CATEGORY_META[task.category] || CATEGORY_META.task;
     const targetTab = task.source_tab || cat.tab || "queue";
-    const globalCapableTabs = ["share-download", "accounts", "queue", "media-hub", "remix-studio", "feed-collections", "growth-monitor", "risk-control"];
+    const globalCapableTabs = ["share-download", "accounts", "queue", "media-hub", "feed-collections", "growth-monitor", "risk-control"];
     if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !globalCapableTabs.includes(targetTab)) {
       if (typeof switchPlatform === "function") switchPlatform(task.platform);
     }
@@ -1061,16 +1058,6 @@ function uiPrompt({ title, hint, value, placeholder, multiline, rows, secret = f
       if (task.account_id && typeof HUB_ACC !== "undefined") HUB_ACC = String(task.account_id);
       if (typeof switchTab === "function") switchTab("hub", true);
       if (typeof switchHub === "function") setTimeout(() => switchHub("dm"), 40);
-      toggleDrawer(false);
-      return;
-    }
-    if ((task.category === "remix" || task.category === "remix_gen") && task.extra?.project_id) {
-      const pid = Number(task.extra.project_id);
-      window.__chRemixProjectId = pid;
-      if (typeof switchTab === "function") switchTab("remix-studio", true);
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent("creatorhub:remix:open-project", { detail: { project_id: pid } }));
-      }, 60);
       toggleDrawer(false);
       return;
     }
@@ -2113,9 +2100,6 @@ const PAGE_META = {
   "media-hub": {
     title: "汇总预览库", desc: "跨平台统一画廊预览主页作品监控、关键词采集、自有作品与本地下载素材，支持右侧分栏快览。"
   },
-  "remix-studio": {
-    title: "视频二创工坊", desc: "一键横转竖标题框、安全区防遮挡字幕、AI 口播重制、出海多语种译制、剪映多轨草稿导出与矩阵防重变体。"
-  },
   accounts: {
     title: "账号矩阵", desc: "按跨平台人设组管理多账号，支持异常快筛、批量配代理与连续扫码补登。"
   },
@@ -2190,8 +2174,6 @@ function updatePageContext(name = CURRENT_TAB) {
       effectiveDesc = `聚焦 ${pfName} 或自由切换范围：拖图/贴路径写文案发布、规划采集监控与诊断任务。`;
     } else if (name === "media-hub") {
       effectiveDesc = `统一画廊预览 ${pfName} 主页作品监控、关键词采集、自有作品与本地下载素材，支持右侧分栏快览。`;
-    } else if (name === "remix-studio") {
-      effectiveDesc = `按照 ${pfName} 画幅与安全区标准，一键完成视频二创、动态字幕烧录、AI 配音重制并直通群发。`;
     } else if (name === "accounts") {
       effectiveDesc = `管理 ${pfName} 账号登录态、分组归类、独立代理与浏览器指纹环境。`;
     } else if (name === "hub") {
@@ -18696,10 +18678,9 @@ async function batchExtractFromModule(sourceKind, idsIterable) {
   const presets = TR_ALL_PRESETS.length
     ? TR_ALL_PRESETS
     : [
+        { id: "raw_verbatim", name: "纯原文逐字稿（不改写）" },
         { id: "clean_copy", name: "口播精校纯文案" },
         { id: "viral_breakdown", name: "爆款结构拆解" },
-        { id: "storyboard_script", name: "分镜逐字脚本表" },
-        { id: "cross_platform_rewrite", name: "跨平台二创改写" },
       ];
   const chosenPreset = await uiSelect({
     title: `批量提取文案与 AI 拆解（共 ${ids.length} 条）`,
@@ -19482,7 +19463,7 @@ async function manageTranscriptPresets() {
                 <button type="button" class="ghost sm" data-tp-edit="${idx}">编辑</button>
                 <button type="button" class="ghost sm danger" data-tp-del="${idx}">删除</button>
               </div>
-            </li>`).join("")}</ul>` : `<div class="mut" style="font-size:12px">还没有自定义预设；内置的 ${builtins.length} 套预设（精校文案 / 爆款拆解 / 分镜脚本 / 二创改写）可直接选用。</div>`}
+            </li>`).join("")}</ul>` : `<div class="mut" style="font-size:12px">还没有自定义预设；内置的 ${builtins.length} 套预设（纯原文逐字稿 / 精校文案 / 爆款拆解）可直接选用。</div>`}
         </div>
       </div>`;
     if (editingIndex >= 0 && working[editingIndex]) {
@@ -25149,7 +25130,7 @@ GLOBAL_MODE = (() => { try { const g = localStorage.getItem("dym-global"); retur
 if ($("queue-platform") && GLOBAL_MODE) $("queue-platform").value = "all";
 
 // restore last-selected section (default: 总览);旧版四个独立页已并入「账号管理」
-const VALID_TABS = ["overview", "agent", "media-hub", "remix-studio", "accounts", "risk-control", "queue", "feed-collections", "collections", "monitors", "comments", "danmaku", "hub", "growth-monitor", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "link-convert", "notifications", "settings"];
+const VALID_TABS = ["overview", "agent", "media-hub", "accounts", "risk-control", "queue", "feed-collections", "collections", "monitors", "comments", "danmaku", "hub", "growth-monitor", "tiktok-tools", "youtube-tools", "publish", "autocomment", "share-download", "link-convert", "notifications", "settings"];
 const LEGACY_HUB_TABS = ["myworks", "following", "fans", "dm"];
 switchTab((() => {
   try {
@@ -25299,7 +25280,6 @@ window.CreatorHubBridge = {
       overview: [refreshOverviewSummary, refreshOverviewChart, refreshTaskQueueBadge, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       agent: [() => window.dispatchEvent(new Event("creatorhub:assistant:refresh"))],
       "media-hub": [() => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
-      "remix-studio": [() => window.dispatchEvent(new Event("creatorhub:remix:refresh"))],
       accounts: [refreshAccounts, refreshBrowserRuntimes, refreshProxies, () => window.dispatchEvent(new Event("creatorhub:matrix:refresh"))],
       monitors: [refreshMonitors, refreshContents], comments: [refreshWatches, refreshComments],
       danmaku: [refreshDanmakuWatches, refreshDanmaku], collections: [refreshCollections],

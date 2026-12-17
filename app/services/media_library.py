@@ -17,7 +17,7 @@ from ..db import get_session
 from ..models import (
     AgentRun, ContentRecord, ContentTranscript, DouyinAccount, FeedDiscovery, FeedWork,
     KeywordCollectionContent, KeywordCollectionJob, MonitorTarget, PublishTask,
-    RemixJob, RemixProject, ShareDownloadRecord,
+    ShareDownloadRecord,
 )
 from ..transcript.media_prep import resolve_record_local_files
 from .contents import _content_local_media_paths
@@ -28,7 +28,7 @@ VIDEO_EXTS = frozenset({
     ".3gp", ".ts", ".mts", ".m2ts", ".vob", ".ogv", ".mxf",
 })
 UPLOAD_DIR = Path("./data/uploads")
-SOURCES = ("monitor", "collection", "feed", "share", "publish", "attachment", "local", "remix")
+SOURCES = ("monitor", "collection", "feed", "share", "publish", "attachment", "local")
 _KEY = secrets.token_bytes(32)
 
 
@@ -42,11 +42,10 @@ def _records(kind, *, platform="", account_id=None, source_id="", source_ids=(),
         "feed": (FeedWork, FeedWork.local_path, FeedWork.desc, [FeedWork.author_name, FeedWork.item_id]),
         "share": (ShareDownloadRecord, ShareDownloadRecord.files_json, ShareDownloadRecord.title, [ShareDownloadRecord.author]),
         "local": (ContentTranscript, ContentTranscript.media_paths_json, ContentTranscript.title, [ContentTranscript.local_media_path]),
-        "remix": (RemixJob, RemixJob.output_paths_json, RemixProject.title, []),
         "publish": (PublishTask, PublishTask.media_json, PublishTask.title, [PublishTask.desc]),
         "attachment": (AgentRun, AgentRun.attachments_json, literal(""), []),
     }[kind]
-    pf = RemixProject.target_platform if kind == "remix" else model.platform
+    pf = model.platform
     ts = FeedWork.first_seen_at if kind == "feed" else model.created_at
     key = FeedWork.item_id if kind == "feed" else getattr(model, "aweme_id", literal(""))
     stmt = select(
@@ -56,9 +55,6 @@ def _records(kind, *, platform="", account_id=None, source_id="", source_ids=(),
         getattr(model, "local_media_path", literal("")).label("fallback"),
         getattr(model, "like_count", literal(0)).label("likes"),
     ).select_from(model)
-    if kind == "remix":
-        stmt = stmt.join(RemixProject, RemixProject.id == RemixJob.project_id).where(
-            RemixJob.status == "completed", RemixJob.job_kind.in_(("render_video", "render_carousel")))
     if kind == "local":
         stmt = stmt.where(ContentTranscript.source_kind == "local",
                           or_(paths.notin_(("", "[]")), ContentTranscript.local_media_path != ""))
@@ -95,7 +91,7 @@ def _records(kind, *, platform="", account_id=None, source_id="", source_ids=(),
             stmt = stmt.where(KeywordCollectionContent.job_id.in_(select(KeywordCollectionJob.id).where(KeywordCollectionJob.account_id == account_id)))
         elif kind == "feed":
             stmt = stmt.where(FeedWork.id.in_(select(FeedDiscovery.work_id).where(FeedDiscovery.account_id == account_id)))
-        elif kind in {"local", "remix"}:
+        elif kind == "local":
             return None
         else:
             stmt = stmt.where(model.account_id == account_id)

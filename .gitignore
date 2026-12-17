@@ -38,7 +38,7 @@ dist/
 GEMINI.md
 AGENTS.md
 
-# Runtime data (login states, downloaded media, remix outputs/caches, sqlite db, uploads)
+# Runtime data (login states, downloaded media, sqlite db, uploads)
 data/
 media/
 logs/

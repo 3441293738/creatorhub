@@ -779,7 +779,7 @@ async def _execute_transcript_job(
                 with get_session() as s:
                     return s.get(ContentTranscript, transcript_id)
 
-            # ── 第 3 层：AI 文案精校、爆款拆解与二创改写 ──
+            # ── 第 3 层：AI 文案精校与爆款结构拆解 ──
             with get_session() as session:
                 rec = session.get(ContentTranscript, transcript_id)
                 if not rec:
@@ -881,8 +881,6 @@ async def _execute_transcript_job(
                     "pain_points": [],
                     "sections": [],
                     "comment_insights": "",
-                    "storyboard": [],
-                    "rewrite": {"title": "", "body": "", "topics": []},
                 }
 
             raw_len = len(re.sub(r"\s+", "", raw_transcript or ""))
@@ -893,8 +891,7 @@ async def _execute_transcript_job(
             diag["ocr_chars"] = ocr_len
             diag["polished_chars"] = pol_len
             if (
-                eff_preset_obj.output_kind != "cross_platform_rewrite"
-                and not is_raw_verbatim
+                not is_raw_verbatim
                 and raw_len >= 120
                 and 0 < pol_len < int(raw_len * 0.65)
             ):
@@ -910,7 +907,7 @@ async def _execute_transcript_job(
                     raise MediaPrepError("文案记录不存在")
                 rec.llm_provider = llm_provider_name
                 rec.llm_model = llm_model_name
-                rec.analysis_preset = preset_id or cfg.default_preset_id
+                rec.analysis_preset = eff_preset_obj.id
                 rec.polished_text = polished_text
                 rec.structured_json = json.dumps(structured, ensure_ascii=False)
                 prev_usage = _safe_json_loads(rec.usage_json, {})

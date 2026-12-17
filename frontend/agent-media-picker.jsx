@@ -6,7 +6,7 @@ import { PLATFORMS, PF_MAP } from "./matrix/constants";
 const SOURCES = {
   monitor: "主页监控", collection: "关键词采集", feed: "推荐流采集",
   share: "链接下载", publish: "发布与草稿", attachment: "AI 历史附件",
-  local: "本地导入", remix: "二创成品",
+  local: "本地导入",
 };
 const sourceOptions = [{ value: "", label: "全部来源" }, ...Object.entries(SOURCES).map(([value, label]) => ({ value, label }))];
 const platforms = [{ value: "", label: "全部平台" }, ...PLATFORMS.map(p => ({ value: p.id, label: p.name }))];

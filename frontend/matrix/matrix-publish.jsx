@@ -58,11 +58,6 @@ export function MatrixBatchPublisher({ ctx }) {
       };
     });
   };
-  const [autoVariants, setAutoVariants] = useState(false);
-  const [varSpeedJitter, setVarSpeedJitter] = useState(true);
-  const [varColorJitter, setVarColorJitter] = useState(true);
-  const [varAutoAspect, setVarAutoAspect] = useState(true);
-  const [variantBusyMsg, setVariantBusyMsg] = useState("");
 
   const accountRequest = useRef(0);
   const loadAccounts = useCallback(async () => {
@@ -95,9 +90,6 @@ export function MatrixBatchPublisher({ ctx }) {
       }
       if (preset.cover_path) {
         setCoverFile({ path: preset.cover_path, name: fileName(preset.cover_path), url: preset.cover_preview_url || "" });
-      }
-      if (preset.auto_variants !== undefined) {
-        setAutoVariants(Boolean(preset.auto_variants));
       }
       if (preset.title !== undefined) setTitle(preset.title);
       if (preset.desc !== undefined) setDesc(preset.desc);
@@ -277,7 +269,6 @@ export function MatrixBatchPublisher({ ctx }) {
   };
   const check = usePublishPreflight("/api/matrix/publish-preflight",
     ctx.tab === "publish" && selectedAccounts.length && !uploading ? batch : null);
-  useEffect(() => { setReviewed(null); }, [autoVariants, varSpeedJitter, varColorJitter, varAutoAspect]);
   const locked = submitting || uploading;
   const canSubmit = !locked && check.ready && (saveAsDraft || reviewed === check.data);
   const actionLabel = saveAsDraft ? "存为本地草稿" : publishAction === "draft" ? "推送平台草稿" : "确认入队发布";
@@ -288,34 +279,8 @@ export function MatrixBatchPublisher({ ctx }) {
     submitLock.current = true;
     setSubmitting(true);
     try {
-      const useVariants = autoVariants && !saveAsDraft && mediaType === "video" && uploadedFiles.length > 0;
-      // An unconfirmed retry must reuse both the submission key and the exact generated files.
-      const signature = JSON.stringify([batch, useVariants ? [varSpeedJitter, varColorJitter, varAutoAspect] : null]);
+      const signature = JSON.stringify(batch);
       const retry = pendingBatch.current?.signature === signature;
-      if (!retry && useVariants) {
-        setVariantBusyMsg(`正在为 ${selectedAccounts.length} 个账号派生专属防重变体视频（可在右上角活动中心查看实时进度）…`);
-        const varRes = await matrixApi("/api/remix/variants/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            account_ids: selectedAccounts.map(a => a.id),
-            source_path: uploadedFiles[0].path,
-            headline: title.trim(),
-            variant_policy: {
-              enabled: true,
-              speed_jitter_range: varSpeedJitter ? [1.01, 1.05] : [1.0, 1.0],
-              color_jitter: Boolean(varColorJitter),
-              auto_platform_aspect: Boolean(varAutoAspect),
-              strip_metadata: true,
-            },
-            wait: true,
-          }),
-        });
-        batch.account_media_overrides = varRes.account_media_map || {};
-        batch.account_cover_overrides = varRes.account_cover_map || {};
-        setVariantBusyMsg("");
-      }
-
       if (!retry) {
         const key = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, "0")).join("");
         pendingBatch.current = { signature, key, body: JSON.stringify(batch) };
@@ -355,7 +320,6 @@ export function MatrixBatchPublisher({ ctx }) {
       matrixToast((pendingBatch.current ? "提交结果待确认，请核对发布记录或原样重试：" : "矩阵群发提交失败：") + err.message, "err");
     } finally {
       submitLock.current = false;
-      setVariantBusyMsg("");
       setSubmitting(false);
     }
   };
@@ -466,46 +430,6 @@ export function MatrixBatchPublisher({ ctx }) {
 
           <PublishFields step={batch} onEdit={changeFields} disabled={locked} idPrefix="mx-pub" />
           <PublishDelivery step={batch} onEdit={changeFields} disabled={locked} idPrefix="mx-pub" />
-
-          {mediaType === "video" && (
-            <div className={`rx-variant-card ${autoVariants ? "is-on" : ""}`}>
-              <label className="rx-variant-head">
-                <input
-                  type="checkbox"
-                  checked={autoVariants}
-                  onChange={e => setAutoVariants(e.target.checked)}
-                />
-                <div>
-                  <b>按账号自动派生独立变体（防重 + 跨平台画幅自动适配）</b>
-                  <p className="mut">
-                    开启后，提交前会为每个勾选账号生成不同 MD5、微变速、微裁切且清除元数据的专属 MP4；横屏源视频发往抖音/TikTok/小红书时自动转 9:16 或 3:4 模糊质感卡。
-                  </p>
-                </div>
-              </label>
-              {autoVariants && (
-                <div className="rx-variant-opts">
-                  <label className="mx-inline-check">
-                    <input type="checkbox" checked={varAutoAspect} onChange={e => setVarAutoAspect(e.target.checked)} />
-                    <span>按目标平台自动适配画幅（9:16 / 3:4 / 原画幅）</span>
-                  </label>
-                  <label className="mx-inline-check">
-                    <input type="checkbox" checked={varSpeedJitter} onChange={e => setVarSpeedJitter(e.target.checked)} />
-                    <span>变速微扰（1.01x ~ 1.05x）</span>
-                  </label>
-                  <label className="mx-inline-check">
-                    <input type="checkbox" checked={varColorJitter} onChange={e => setVarColorJitter(e.target.checked)} />
-                    <span>色彩与对比度微扰</span>
-                  </label>
-                </div>
-              )}
-              {variantBusyMsg && (
-                <div className="rx-variant-busy" role="status">
-                  <Icon name="sparkles" />
-                  <span>{variantBusyMsg}</span>
-                </div>
-              )}
-            </div>
-          )}
         </div>
 
         <aside className="mx-pub-side">
@@ -519,7 +443,6 @@ export function MatrixBatchPublisher({ ctx }) {
         </aside>
       </div>
       <PublishPreflight check={check} disabled={locked}>
-        {autoVariants && mediaType === "video" && !saveAsDraft && <small>预检使用原视频，生成后的文件将在入队前再次校验。</small>}
         <div className="pub-check-actions">
           {!saveAsDraft && <label>
             <input type="checkbox" disabled={!check.ready || locked} checked={!!check.data && reviewed === check.data}

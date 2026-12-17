@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  A <strong>local-first AI creator studio &amp; multi-platform social media matrix workbench</strong> supporting <strong>11 platforms</strong>: <strong>Douyin, Xiaohongshu, RedNote, Kuaishou, WeChat Channels, Bilibili, TikTok, Instagram, X (Twitter), Facebook, and YouTube</strong>.
+  A <strong>local-first multi-platform monitoring, scraping &amp; social media matrix workbench</strong> supporting <strong>11 platforms</strong>: <strong>Douyin, Xiaohongshu, RedNote, Kuaishou, WeChat Channels, Bilibili, TikTok, Instagram, X (Twitter), Facebook, and YouTube</strong>.
 </p>
 
 <p align="center">
@@ -37,14 +37,14 @@
   <a href="https://3441293738.github.io/creatorhub/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
-      <img alt="CreatorHub Local-First 11-Platform AI Creator Studio and Matrix Workbench Preview" src="assets/hero-banner.svg" width="100%">
+      <img alt="CreatorHub Local-First 11-Platform Monitoring, Scraping and Matrix Workbench Preview" src="assets/hero-banner.svg" width="100%">
     </picture>
   </a>
 </p>
 
-CreatorHub unifies **multi-platform account matrix & AdsPower antidetect browser hosting**, **keyword & personalized home-feed discovery**, **creator profile / comment / danmaku monitoring with viral growth alerts**, **3-tier video/image transcript extraction & AI viral script breakdown**, **node-based AI image/video infinite canvas & video remix studio**, **staggered cross-platform matrix publishing & unified DM inbox**, and a **built-in streaming AI assistant + local read-only MCP Server**. All login sessions, SQLite databases, and media files stay 100% on your machine.
+CreatorHub unifies **multi-platform account matrix & AdsPower antidetect browser hosting**, **keyword & personalized home-feed discovery**, **creator profile / comment / danmaku monitoring with viral growth alerts**, **3-tier video/image transcript extraction & AI viral script breakdown**, **staggered cross-platform matrix publishing & unified DM inbox**, and a **built-in streaming AI assistant + local read-only MCP Server**. All login sessions, SQLite databases, and media files stay 100% on your machine.
 
-> The online preview uses sanitized sample data to showcase the UI and workflows. Real login, scraping, downloading, remixing, and publishing run strictly locally on your computer.
+> The online preview uses sanitized sample data to showcase the UI and workflows. Real login, scraping, downloading, and publishing run strictly locally on your computer.
 
 ## Core Capabilities
 
@@ -53,7 +53,6 @@ CreatorHub unifies **multi-platform account matrix & AdsPower antidetect browser
 | **Scraping & Feed Discovery** | 11-platform keyword search, **personalized home-feed collection & deduplicated topic discovery**, watermark-free media/cover downloads, and CLI downloader | [Keyword Collection](https://3441293738.github.io/creatorhub/guide/#collection) · [Feed Discovery](https://3441293738.github.io/creatorhub/guide/#feed-collections) |
 | **Monitoring & Growth Alerts** | Second-level creator profile / comment / danmaku watchers, **sliding-window view & like growth alerts**, and Feishu / DingTalk / Bark / Telegram / Webhook notifications | [Profile Monitor](https://3441293738.github.io/creatorhub/guide/#monitor) · [Growth Alerts](https://3441293738.github.io/creatorhub/guide/#growth-monitor) · [Notifications](https://3441293738.github.io/creatorhub/guide/#notifications) |
 | **Transcripts & AI Breakdown** | 3-tier pipeline (native subtitles → ASR transcription → visual OCR), top-comment context fusion, and export to TXT / SRT / Markdown / Excel + sidecar files | [Transcripts & AI Breakdown](https://3441293738.github.io/creatorhub/guide/#transcripts) |
-| **AI Remix & Infinite Canvas** | **Node-based AI image/video infinite canvas** (Jimeng Seedance / MiniMax Hailuo H3 / Kling / OpenAI-compatible relays), **persistent character/product/scene asset vault**, viral replication, FFmpeg GPU encoding & CapCut/Jianying draft export | [Video Remix & AI Canvas](https://3441293738.github.io/creatorhub/guide/#remix) |
 | **Matrix Publishing & Engagement** | 11-platform staggered batch cross-posting, local & platform draft boxes, custom video covers, unified DM inbox, and auto-comment rules with manual review | [Publishing](https://3441293738.github.io/creatorhub/guide/#publish) · [Matrix & DM](https://3441293738.github.io/creatorhub/guide/#matrix) |
 | **Isolation, Anti-Risk & MCP** | Isolated profiles & proxy pool, **AdsPower Local API browser hosting**, configurable risk control, streaming **AI Assistant**, and local read-only **MCP Server** | [Browsers & AdsPower](https://3441293738.github.io/creatorhub/guide/#browser-environment) · [AI Assistant & MCP](https://3441293738.github.io/creatorhub/guide/#ai-agent) |
 
@@ -73,7 +72,7 @@ CreatorHub unifies **multi-platform account matrix & AdsPower antidetect browser
 | **Facebook** | SSR + dynamic GraphQL protocol scraping with isolated browser fallback, keyword & feed collection, personal/Page/Group monitoring, post/Reels/Watch downloads, multi-target publishing (Feed / Profile+ Page via `i_user` / Groups / Story + first comment), reactions/group actions & Messenger DM |
 | **YouTube** | SSR `ytInitialData` + Innertube Web (`/youtubei/v1/*`) + `SAPISIDHASH` scraping with isolated browser fallback, filtered keyword & feed collection, channel videos & Shorts monitoring, `yt-dlp` + FFmpeg lossless MP4 muxing, YouTube Studio uploads (multi-channel / tags / playlists / thumbnails / premiere / first comment), engagement & organic watch warmup |
 
-> All 11 platforms integrate with **growth monitoring & alerts**, **Unified Media Hub**, **AI transcript breakdown**, **AI video remixing**, and **cross-platform matrix publishing**. For detailed platform notes and limitations, see the [User Guide](https://3441293738.github.io/creatorhub/guide/#welcome).
+> All 11 platforms integrate with **growth monitoring & alerts**, **Unified Media Hub**, **AI transcript breakdown**, and **cross-platform matrix publishing**. For detailed platform notes and limitations, see the [User Guide](https://3441293738.github.io/creatorhub/guide/#welcome).
 
 ## Quick Start
 

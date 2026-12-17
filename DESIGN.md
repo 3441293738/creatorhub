@@ -81,7 +81,7 @@ CreatorHub 前端为 **零 CDN 原生模块化 CSS + Vanilla JS + React 19 + Rad
 ## 4. 全站推广进度与待办清单
 
 ### 已完成（全站统一 Apple HIG + Liquid Glass）
-- [x] `frontend/ui/motion.js` & `app/web/workbench.css`：弹簧曲线 Token（`--spring-sheet` / `--spring-pop`）、FLIP 滑块（`.theme-switch` / `.pswitch` / `.tabbar` / `.wb-tablist` / `.mx-view-seg` / `#uimodal .fp-segment` / `.pxp-modes` / `.mx-studio-tabs` / `.rx-*` 分段控件）、顶部 Toast 物理方向修正。
+- [x] `frontend/ui/motion.js` & `app/web/workbench.css`：弹簧曲线 Token（`--spring-sheet` / `--spring-pop`）、FLIP 滑块（`.theme-switch` / `.pswitch` / `.tabbar` / `.wb-tablist` / `.mx-view-seg` / `#uimodal .fp-segment` / `.pxp-modes` / `.mx-studio-tabs` 分段控件）、顶部 Toast 物理方向修正。
 - [x] `[data-panel="overview"]`（矩阵指挥概览 + 经典回退概览）：深色去重框、Bento KPI 卡、Inset Grouped 排期与快捷操作列表、封面图悬停缓放大、圆顶柱状图生长动效与「作品 / 评论」色点图例。
 - [x] `frontend/agent.jsx` & `frontend/agent.css`：AI 助手浮窗双向弹簧开合（不丢草稿与流式输出）、顶栏安全留白、首屏快捷胶囊免滚动可见、历史对话 Inset Grouped 列表与左对齐、全平台视角 `对话选项` 摘要修正。
 - [x] 全局微修与基础控件（`app/web/appearance.css` / `app/web/workbench.css`）：`#busy-spinner` 灵动岛毛玻璃下移至顶栏下方；全站输入框/搜索框（`.wb-search-field` / `.mx-search-box`）iOS 轻填充与聚焦光环；`.switch-row` 与 `.ui-toggle` 统一 44×26px 胶囊开关；全站按钮圆角与弹簧按压。
@@ -90,7 +90,6 @@ CreatorHub 前端为 **零 CDN 原生模块化 CSS + Vanilla JS + React 19 + Rad
   - **账号矩阵（`accounts`）**：分组容器去重框、账号卡片悬停/选中弹簧微动效、健康筛选胶囊、吸顶毛玻璃批量操作条；
   - **汇总预览库（`media-hub`）与灯箱（`#preview` / `.mx-studio-dialog`）**：Apple Photos 封面缓放大、毛玻璃角标、灯箱与媒体工作台展开/切换手感；
   - **矩阵数据与私信（`hub` / `dm`）**、**发布与群发（`publish`）**、**任务队列与风控（`queue` / `risk-control`）**、**系统设置（`settings`）**、**通知渠道（`notifications`，补齐全平台视角添加入口与 Webhook 分区）**、**链接下载与实时进度卡（`share-download`）**；
-  - **视频二创工坊（`remix-studio`）**：顶栏、项目画廊卡片（缓放大 + 毛玻璃角标）、配方/分镜/对比/素材选择等卡片低噪边框，以及分段控件 FLIP 滑动指示块；
   - **桌面端壳层（`frontend/desktop/style.css`）**：同步 `--spring-sheet` / `--spring-pop` 曲线 Token 与 `prefers-reduced-transparency` 无障碍兜底。
 
 ### 后续收尾（按需执行）

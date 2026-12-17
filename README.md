@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  本地优先的 11 平台 AI 创作与矩阵运营工作台，支持 <strong>抖音 / 小红书 / 海外小红书 (RedNote) / 快手 / 视频号 / 哔哩哔哩 / TikTok / Instagram / X (Twitter) / Facebook / YouTube</strong>。
+  本地优先的 11 平台内容监控采集与矩阵运营工作台，支持 <strong>抖音 / 小红书 / 海外小红书 (RedNote) / 快手 / 视频号 / 哔哩哔哩 / TikTok / Instagram / X (Twitter) / Facebook / YouTube</strong>。
 </p>
 
 <p align="center">
@@ -38,14 +38,14 @@
   <a href="https://3441293738.github.io/creatorhub/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
-      <img alt="CreatorHub 本地优先 11 平台 AI 创作与矩阵运营工作台架构预览" src="assets/hero-banner.svg" width="100%">
+      <img alt="CreatorHub 本地优先 11 平台内容监控采集与矩阵运营工作台架构预览" src="assets/hero-banner.svg" width="100%">
     </picture>
   </a>
 </p>
 
-一站打通**多平台账号矩阵与 AdsPower 指纹托管**、**关键词与首页个性化推荐流采集**、**主页作品 / 评论 / 弹幕监控与爆款增长预警**、**三层视频图文文案提取与 AI 爆款拆解**、**节点式 AI 生图生视频无限画布与视频二创工坊**、**跨平台错峰矩阵群发与私信互动**，以及**内置流式 AI 助手与本地 MCP Server**。账号登录态、SQLite 数据库与媒体文件 100% 保存在本机，各平台详细能力以[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)为准。
+一站打通**多平台账号矩阵与 AdsPower 指纹托管**、**关键词与首页个性化推荐流采集**、**主页作品 / 评论 / 弹幕监控与爆款增长预警**、**三层视频图文文案提取与 AI 爆款拆解**、**跨平台错峰矩阵群发与私信互动**，以及**内置流式 AI 助手与本地 MCP Server**。账号登录态、SQLite 数据库与媒体文件 100% 保存在本机，各平台详细能力以[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)为准。
 
-> 在线预览使用脱敏示例数据，仅展示界面与交互；真实登录、采集、下载、二创和发布需要在本地运行。
+> 在线预览使用脱敏示例数据，仅展示界面与交互；真实登录、采集、下载和发布需要在本地运行。
 
 ## 核心能力
 
@@ -54,7 +54,6 @@
 | **采集与选题洞察** | 11 平台关键词采集、**首页个性化推荐流采集与选题去重**、无水印视频/图集/原图封面与命令行下载 | [关键词采集](https://3441293738.github.io/creatorhub/guide/#collection) · [推荐流采集](https://3441293738.github.io/creatorhub/guide/#feed-collections) |
 | **监控与增长预警** | 主页作品 / 评论 / 弹幕秒级监控、**作品播放量与点赞量滑动窗口增长监控与预警**、飞书 / 钉钉 / Bark / Telegram / Webhook 推送 | [主页监控](https://3441293738.github.io/creatorhub/guide/#monitor) · [增长预警](https://3441293738.github.io/creatorhub/guide/#growth-monitor) · [通知中心](https://3441293738.github.io/creatorhub/guide/#notifications) |
 | **文案提取与 AI 拆解** | 原生字幕直读 / ASR 语音转写 / 视觉 OCR 三层流水线，融合高赞评论输出结构化拆解，支持 TXT / SRT / Markdown / Excel 与旁路归档 | [文案提取与拆解](https://3441293738.github.io/creatorhub/guide/#transcripts) |
-| **AI 二创与无限画布** | **节点式 AI 生图生视频无限画布**（原生接入即梦 Seedance / 海螺 H3 / 可灵 / 中转网关）、**持久化角色/产品/场景资产库**、爆款结构复刻、FFmpeg GPU 编译与剪映草稿导出 | [视频二创与画布](https://3441293738.github.io/creatorhub/guide/#remix) |
 | **矩阵群发与互动** | 11 平台一键/错峰矩阵群发、本地与平台双草稿箱、自定义封面、全平台聚合私信、自动评论与先审后发 | [发布与群发](https://3441293738.github.io/creatorhub/guide/#publish) · [矩阵与私信](https://3441293738.github.io/creatorhub/guide/#matrix) |
 | **环境隔离与 AI / MCP** | 独立 Profile / 代理池 / **AdsPower 指纹浏览器免扫码托管**、可配置风控中心、全局流式 **AI 助手**与本地只读 **MCP Server** | [浏览器与 AdsPower](https://3441293738.github.io/creatorhub/guide/#browser-environment) · [AI 助手与 MCP](https://3441293738.github.io/creatorhub/guide/#ai-agent) |
 
@@ -74,7 +73,7 @@
 | Facebook | SSR + 动态 GraphQL 协议直采与隔离浏览器回退、关键词与推荐流动态采集、个人/公共主页/群组作品与评论监控、帖子/Reels/Watch 媒体下载、多目标发布（个人动态 / Profile+ 公共主页 `i_user` 切换 / 群组 / Story 与首评）、7 种表情赞/分享/加群/加好友与 Messenger 私信管理 |
 | YouTube | SSR `ytInitialData` + Innertube Web (`/youtubei/v1/*`) + `SAPISIDHASH` 协议直采与隔离浏览器回退、关键词筛选与推荐流采集、频道视频与 Shorts 主页监控及评论监控、`yt-dlp` + FFmpeg 无损合流下载、YouTube Studio 视频/Shorts 上传（多频道切换/标签/播单/缩略图/首映/首评）、点赞/点踩/订阅/评论互动与真实观看养号 |
 
-> 以上十一大平台均统一支持**作品播放量/点赞量增长监控预警**、**汇总预览库**、**文案提取与 AI 拆解**及**视频二创与跨平台矩阵群发**。视频号读取他人内容和下载视频需要先在「设置 → 视频号微信通道」连接本机已登录的桌面微信；TikTok 当前支持单视频发布，暂不支持图文发布与直播。详细能力与限制见[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)。
+> 以上十一大平台均统一支持**作品播放量/点赞量增长监控预警**、**汇总预览库**、**文案提取与 AI 拆解**及**跨平台矩阵群发**。视频号读取他人内容和下载视频需要先在「设置 → 视频号微信通道」连接本机已登录的桌面微信；TikTok 当前支持单视频发布，暂不支持图文发布与直播。详细能力与限制见[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)。
 
 ## 快速开始
 
@@ -115,7 +114,7 @@ chmod +x start.sh
 详细功能、平台差异、操作步骤和配置统一维护在 **[使用指南](https://3441293738.github.io/creatorhub/guide/)**：
 
 - 按平台上手：[抖音](https://3441293738.github.io/creatorhub/guide/douyin/) · [小红书](https://3441293738.github.io/creatorhub/guide/xhs/) · [海外小红书](https://3441293738.github.io/creatorhub/guide/rednote/) · [快手](https://3441293738.github.io/creatorhub/guide/kuaishou/) · [视频号](https://3441293738.github.io/creatorhub/guide/shipinhao/) · [TikTok](https://3441293738.github.io/creatorhub/guide/tiktok/) · [哔哩哔哩](https://3441293738.github.io/creatorhub/guide/bilibili/) · [Instagram](https://3441293738.github.io/creatorhub/guide/instagram/) · [Twitter](https://3441293738.github.io/creatorhub/guide/twitter/) · [Facebook](https://3441293738.github.io/creatorhub/guide/facebook/) · [YouTube](https://3441293738.github.io/creatorhub/guide/youtube/)
-- 日常使用：[全平台矩阵与汇总预览](https://3441293738.github.io/creatorhub/guide/#matrix) · [推荐流采集与选题](https://3441293738.github.io/creatorhub/guide/#feed-collections) · [作品增长监控与预警](https://3441293738.github.io/creatorhub/guide/#growth-monitor) · [文案提取与 AI 拆解](https://3441293738.github.io/creatorhub/guide/#transcripts) · [视频二创与 AI 无限画布](https://3441293738.github.io/creatorhub/guide/#remix) · [AI 助手与 MCP](https://3441293738.github.io/creatorhub/guide/#ai-agent) · [浏览器与 AdsPower 托管](https://3441293738.github.io/creatorhub/guide/#browser-environment) · [更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)
+- 日常使用：[全平台矩阵与汇总预览](https://3441293738.github.io/creatorhub/guide/#matrix) · [推荐流采集与选题](https://3441293738.github.io/creatorhub/guide/#feed-collections) · [作品增长监控与预警](https://3441293738.github.io/creatorhub/guide/#growth-monitor) · [文案提取与 AI 拆解](https://3441293738.github.io/creatorhub/guide/#transcripts) · [AI 助手与 MCP](https://3441293738.github.io/creatorhub/guide/#ai-agent) · [浏览器与 AdsPower 托管](https://3441293738.github.io/creatorhub/guide/#browser-environment) · [更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)
 - 故障排查：[在线 AI 故障诊断（CreatorHub AI Doctor）](https://creatorhub-help.chatgpt666.com/) — 遇到报错时，在工作台「系统设置 → 日志与诊断」导出脱敏诊断包（`.zip`）后上传，自动完成体检与源码级原因定位（详见[常见问题](https://3441293738.github.io/creatorhub/guide/#faq)与[问题反馈](https://3441293738.github.io/creatorhub/guide/#help)）
 - 开发参考：[配置示例](config.example.yaml) · [更新日志](CHANGELOG.md) · [文档维护](guide/README.md)
 

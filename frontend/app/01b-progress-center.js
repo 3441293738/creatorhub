@@ -22,9 +22,6 @@
     comment_rule: { label: "自动评论", tab: "autocomment" },
     transcript: { label: "文案提取", tab: "media-hub" },
     transcript_batch: { label: "批量提文案", tab: "media-hub" },
-    remix: { label: "视频二创", tab: "remix-studio" },
-    remix_gen: { label: "AI 生成画面", tab: "remix-studio" },
-    remix_variant: { label: "多号变体", tab: "publish" },
     runtime: { label: "系统组件", tab: "accounts" },
     task: { label: "后台任务", tab: "queue" },
   };
@@ -475,7 +472,7 @@
     if (!task) return;
     const cat = CATEGORY_META[task.category] || CATEGORY_META.task;
     const targetTab = task.source_tab || cat.tab || "queue";
-    const globalCapableTabs = ["share-download", "accounts", "queue", "media-hub", "remix-studio", "feed-collections", "growth-monitor", "risk-control"];
+    const globalCapableTabs = ["share-download", "accounts", "queue", "media-hub", "feed-collections", "growth-monitor", "risk-control"];
     if (task.platform && typeof PLATFORM !== "undefined" && task.platform !== PLATFORM && !globalCapableTabs.includes(targetTab)) {
       if (typeof switchPlatform === "function") switchPlatform(task.platform);
     }
@@ -483,16 +480,6 @@
       if (task.account_id && typeof HUB_ACC !== "undefined") HUB_ACC = String(task.account_id);
       if (typeof switchTab === "function") switchTab("hub", true);
       if (typeof switchHub === "function") setTimeout(() => switchHub("dm"), 40);
-      toggleDrawer(false);
-      return;
-    }
-    if ((task.category === "remix" || task.category === "remix_gen") && task.extra?.project_id) {
-      const pid = Number(task.extra.project_id);
-      window.__chRemixProjectId = pid;
-      if (typeof switchTab === "function") switchTab("remix-studio", true);
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent("creatorhub:remix:open-project", { detail: { project_id: pid } }));
-      }, 60);
       toggleDrawer(false);
       return;
     }

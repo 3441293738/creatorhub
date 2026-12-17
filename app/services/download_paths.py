@@ -298,7 +298,7 @@ def inspect_download_dir(
     using_default = not cleaned
     is_unc = os.name == "nt" and cleaned.startswith("\\\\")
     if is_unc:
-        warnings.append("检测到局域网共享路径（UNC），建议在资源管理器中「映射网络驱动器」为本地盘符（如 Z:\\），以确保二创工坊等全部模块稳定兼容")
+        warnings.append("检测到局域网共享路径（UNC），建议在资源管理器中「映射网络驱动器」为本地盘符（如 Z:\\），以确保全部模块稳定兼容")
 
     expanded = default_root if using_default else Path(cleaned).expanduser()
     is_relative = (not using_default) and (not expanded.is_absolute())

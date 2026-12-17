@@ -92,7 +92,7 @@ Windows 安装包的 AI 助手无新增 Python 依赖。MCP SDK 放在独立环�
 - `POST /models`：`{provider, base_url, api_key?, clear_api_key?, channel_id?}`，返回 `{models: [{id, name}], count, truncated, skipped}`。使用当前表单连接信息；不保存配置、不创建分析记录。`channel_id` 为空字符串表示未保存的新渠道，不复用任何旧密钥；省略时兼容旧版，读取当前渠道。
 - `POST /test`：使用已保存配置进行最小文本连通测试，不携带业务数据。
 - `GET /context?platform=...`：本地摘要、账号、最近任务，不调用模型。
-- 工作台共用 `GET /api/media-library`（旧地址 `/api/agent/media-library` 仍可用）。来源包括主页监控、关键词采集、推荐流、链接下载、发布与草稿、AI 历史附件、本地导入、二创成品。可按平台、账号、来源和类型筛选；监控/采集可用 `parent_id` 限定任务，单条用 `source_kind + source_id`。只读本地已保存的图片和视频，分页续取使用 `next_offset`。点“附到 AI”只添加到输入框，不会自动发送。
+- 工作台共用 `GET /api/media-library`（旧地址 `/api/agent/media-library` 仍可用）。来源包括主页监控、关键词采集、推荐流、链接下载、发布与草稿、AI 历史附件、本地导入。可按平台、账号、来源和类型筛选；监控/采集可用 `parent_id` 限定任务，单条用 `source_kind + source_id`。只读本地已保存的图片和视频，分页续取使用 `next_offset`。点“附到 AI”只添加到输入框，不会自动发送。
 - 待确认发布卡的 `step_overrides` 可传有序 `media_refs`（原素材的零基序号或素材库/本次上传返回的签名引用），以及 `cover_ref`（引用或 `null` 清除封面）。不要传路径。预检与确认时按对话范围和本地文件状态重新解析；重启服务或文件变动后请重新选择。替换只影响当前待确认步骤，不改动源记录或其他步骤。
 - `POST /runs`：`{request_id, prompt, mode, platform, account_id?, task_type?, task_id?, parent_run_id?, channel_id?, model?, attachments?}`，返回 202。省略新增字段保留旧版单轮行为；`model` 仅覆盖本次请求，`parent_run_id` 显式续接同范围、同渠道的历史。
 - `GET /runs`、`GET /runs/{id}`、`POST /runs/{id}/cancel`：历史、证据、停止。

@@ -31,8 +31,6 @@ from ..models import (
     MatrixGroup,
     MonitorTarget,
     PublishTask,
-    RemixJob,
-    RemixProject,
     RiskEvent,
     ShareDownloadRecord,
     WorkGrowthAlertLog,
@@ -80,7 +78,7 @@ TranscriptPlatform = Literal[
     "generic",
 ]
 TranscriptSourceKind = Literal["", "monitor", "collection", "share", "own", "local"]
-MediaHubSourceKind = Literal["", "all", "monitor", "collection", "own", "share", "local", "remix"]
+MediaHubSourceKind = Literal["", "all", "monitor", "collection", "own", "share", "local"]
 TaskType = Literal[
     "collections",
     "publishes",
@@ -740,45 +738,12 @@ def search_media_hub(args: SearchMediaHubArgs, **_) -> dict:
                     },
                 ))
 
-        if src in {"all", "remix"} and not source_ids and not args.min_likes:
-            q_stmt = select(RemixJob, RemixProject).join(RemixProject, RemixProject.id == RemixJob.project_id).where(
-                RemixJob.status == "completed", RemixJob.job_kind.in_(("render_video", "render_carousel"))
-            )
-            if args.platform:
-                q_stmt = q_stmt.where(RemixProject.target_platform == args.platform)
-            for r, project in s.exec(q_stmt.order_by(RemixJob.id.desc()).limit(80)):
-                mtype = "images" if getattr(r, "job_kind", "") == "render_carousel" else "video"
-                if args.media_type and mtype != args.media_type:
-                    continue
-                title = project.title or f"二创成片 #{r.id}"
-                if q_low and q_low not in f"{title} {r.output_paths_json}".lower():
-                    continue
-                local_files = local_paths("remix", r)
-                if args.local_only and not local_files:
-                    continue
-                ts = r.created_at.timestamp() if getattr(r, "created_at", None) else 0.0
-                items.append((
-                    ts,
-                    {
-                        "source_kind": "remix",
-                        "source_id": r.id,
-                        "platform": project.target_platform,
-                        "has_cover": bool(r.cover_path and Path(r.cover_path).is_file()),
-                        "media_type": mtype,
-                        "title": redact(title[:180]),
-                        "local_ready": bool(local_files),
-                        "local_files": local_files,
-                        "created_at": iso(getattr(r, "created_at", None)),
-                        "evidence_id": f"media:remix:{r.id}",
-                    },
-                ))
-
     items.sort(key=lambda pair: pair[0], reverse=True)
     out = [item for _, item in items[: args.limit]]
     return {
         "items": out,
         "truncated": len(items) > args.limit,
-        "note": "local_files 可用于发布；除二创成品 remix 外，source_kind + source_id 可用于 create_transcript",
+        "note": "local_files 可用于发布；source_kind + source_id 可用于 create_transcript",
     }
 
 
@@ -1027,7 +992,7 @@ READ_TOOLS = {
     "search_media_hub": (
         SearchMediaHubArgs,
         search_media_hub,
-        "检索汇总预览库中的监控/采集/下载/本地上传/二创成片素材，返回点赞数与可直接用于发布或提文案的本地文件路径。",
+        "检索汇总预览库中的监控/采集/下载/本地上传素材，返回点赞数与可直接用于发布或提文案的本地文件路径。",
     ),
     "list_copywriting_presets": (
         CopywritingPresetsArgs,

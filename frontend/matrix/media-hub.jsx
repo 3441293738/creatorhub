@@ -20,15 +20,12 @@ const SOURCE_TABS = [
   { key: "own", label: "自有已发" },
   { key: "share", label: "链接下载" },
   { key: "local", label: "本地提取" },
-  { key: "remix", label: "二创成品" },
 ];
 
 const FALLBACK_PRESETS = [
   { id: "raw_verbatim", name: "纯原文逐字稿（不改写）" },
   { id: "clean_copy", name: "口播精校纯文案" },
   { id: "viral_breakdown", name: "爆款结构拆解" },
-  { id: "storyboard_script", name: "分镜逐字脚本表" },
-  { id: "cross_platform_rewrite", name: "跨平台二创改写" },
 ];
 
 const ACTIVE_TR_STATES = new Set(["queued", "preparing", "transcribing", "analyzing"]);
@@ -102,13 +99,6 @@ function fmtClock(sec) {
   const h = Math.floor(m / 60);
   const pad = n => String(n).padStart(2, "0");
   return h > 0 ? `${pad(h)}:${pad(m % 60)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
-}
-
-function parseStartSecondsFromRange(raw) {
-  const m = String(raw || "").match(/(?:(\d{1,2}):)?(\d{1,2}):(\d{2})/);
-  if (!m) return null;
-  const h = m[1] ? Number(m[1]) : 0;
-  return h * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
 export function MediaHubGallery({ ctx }) {
@@ -268,9 +258,11 @@ export function MediaHubGallery({ ctx }) {
     if (tr) {
       setEditedPolished(tr.polished_text || tr.raw_transcript || "");
       setPolishedDirty(false);
-      if (tr.analysis_preset) setPresetId(tr.analysis_preset);
-      if (tr.analysis_preset === "viral_breakdown" || tr.analysis_preset === "storyboard_script") {
-        setTrTab(prev => (prev === "polished" && tr.structured && (tr.structured.hook || tr.structured.storyboard?.length) ? "breakdown" : prev));
+      if (tr.analysis_preset && !["storyboard_script", "cross_platform_rewrite"].includes(tr.analysis_preset)) {
+        setPresetId(tr.analysis_preset);
+      }
+      if (tr.analysis_preset === "viral_breakdown") {
+        setTrTab(prev => (prev === "polished" && tr.structured && tr.structured.hook ? "breakdown" : prev));
       }
     } else {
       setEditedPolished("");
@@ -362,22 +354,14 @@ export function MediaHubGallery({ ctx }) {
       }
     };
 
-    const onRemixDone = e => {
-      if (e.detail?.status === "completed" && ctx.tab === "media-hub") {
-        loadList({ silent: true });
-      }
-    };
-
     window.addEventListener("creatorhub:matrix:refresh", onRefresh);
     window.addEventListener("creatorhub:media-select", onSelect);
     window.addEventListener("creatorhub:sse:transcript_updated", onTrEvent);
-    window.addEventListener("creatorhub:sse:remix_updated", onRemixDone);
     window.addEventListener("creatorhub:progress:update", onProg);
     return () => {
       window.removeEventListener("creatorhub:matrix:refresh", onRefresh);
       window.removeEventListener("creatorhub:media-select", onSelect);
       window.removeEventListener("creatorhub:sse:transcript_updated", onTrEvent);
-      window.removeEventListener("creatorhub:sse:remix_updated", onRemixDone);
       window.removeEventListener("creatorhub:progress:update", onProg);
     };
   }, [loadList, ctx.tab, ctx.globalMode, selected?.source_kind, selected?.id, refreshSelectedTranscript]);
@@ -696,22 +680,17 @@ export function MediaHubGallery({ ctx }) {
   };
 
   const sendToMatrixPublish = (mode = "original") => {
-    const rw = transcript?.structured?.rewrite || {};
     let pubTitle = "";
     let pubDesc = "";
     let pubTopics = "";
 
-    if (mode === "rewrite" && (rw.title || rw.body)) {
-      pubTitle = (rw.title || "").slice(0, 40);
-      pubDesc = rw.body || editedPolished || "";
-      pubTopics = Array.isArray(rw.topics) ? rw.topics.join(", ") : "";
-    } else if (mode === "transcript" && (editedPolished || transcript?.polished_text || transcript?.raw_transcript)) {
+    if (mode === "transcript" && (editedPolished || transcript?.polished_text || transcript?.raw_transcript)) {
       const bodyTxt = editedPolished || transcript.polished_text || transcript.raw_transcript || "";
-      pubTitle = (rw.title || bodyTxt.split(/\r?\n/)[0] || detail?.desc || "").slice(0, 30);
+      pubTitle = (bodyTxt.split(/\r?\n/)[0] || detail?.desc || "").slice(0, 30);
       pubDesc = bodyTxt;
-      pubTopics = Array.isArray(rw.topics) && rw.topics.length
-        ? rw.topics.join(", ")
-        : (Array.isArray(transcript?.structured?.keywords) ? transcript.structured.keywords.slice(0, 5).join(", ") : "");
+      pubTopics = Array.isArray(transcript?.structured?.keywords)
+        ? transcript.structured.keywords.slice(0, 5).join(", ")
+        : "";
     } else {
       if (!detail?.local_file_paths?.length) {
         matrixToast("请先下载该素材到本地，或先提取文案后再转入矩阵群发", "info");
@@ -742,45 +721,6 @@ export function MediaHubGallery({ ctx }) {
         : `已将文案与素材带入「${pfName} 同平台多号群发」编辑器`,
       "ok"
     );
-  };
-
-  const sendToRemixStudio = () => {
-    if (!detail?.local_file_paths?.length) {
-      matrixToast("请先将该作品视频或图片下载到本地，再进入视频二创工坊", "info");
-      return;
-    }
-    const rw = transcript?.structured?.rewrite || {};
-    const preset = {
-      source_kind: detail.source_kind,
-      source_id: detail.id,
-      local_paths: detail.local_file_paths || [],
-      transcript_id: transcript?.id || null,
-      platform: detail.platform || (ctx.globalMode ? "douyin" : ctx.platform),
-      title: (rw.title || detail.desc || "").split(/\r?\n/)[0].slice(0, 64),
-    };
-    window.__chRemixPreset = preset;
-    window.dispatchEvent(new CustomEvent("creatorhub:remix:preset", { detail: preset }));
-    closeStudio();
-    bridge?.navigate?.("remix-studio", true);
-    matrixToast("已将素材与文案带入「视频二创工坊」", "ok");
-  };
-
-  const sendToReplicateWizard = () => {
-    if (!detail) return;
-    const refPayload = {
-      source_kind: detail.source_kind,
-      source_id: detail.id,
-      transcript_id: transcript?.id || null,
-      platform: detail.platform || (ctx.globalMode ? "douyin" : ctx.platform),
-      title: (detail.desc || "").split(/\r?\n/)[0].slice(0, 68),
-      desc: detail.desc || "",
-      author_name: detail.author_name || "",
-    };
-    window.__chReplicatePreset = refPayload;
-    window.dispatchEvent(new CustomEvent("creatorhub:remix:replicate", { detail: refPayload }));
-    closeStudio();
-    bridge?.navigate?.("remix-studio", true);
-    matrixToast("已提取对标爆款样本并打开「爆款复刻向导」", "ok");
   };
 
   // Batch check helpers
@@ -1113,7 +1053,6 @@ export function MediaHubGallery({ ctx }) {
   );
   const segments = useMemo(() => (Array.isArray(transcript?.segments) ? transcript.segments : []), [transcript]);
   const structured = transcript?.structured || {};
-  const rewriteObj = structured.rewrite || {};
   const presetOptions = useMemo(
     () => presets.map(p => ({ value: p.id, label: p.name, icon: "sparkles" })),
     [presets]
@@ -1130,10 +1069,7 @@ export function MediaHubGallery({ ctx }) {
     structured.hook ||
     structured.pain_points?.length ||
     structured.sections?.length ||
-    structured.comment_insights ||
-    structured.storyboard?.length ||
-    rewriteObj.title ||
-    rewriteObj.body
+    structured.comment_insights
   );
   const commentList = Array.isArray(detail?.comments) ? detail.comments : [];
   const detailMatchesSelected = Boolean(
@@ -2182,81 +2118,6 @@ export function MediaHubGallery({ ctx }) {
                           </div>
                         )}
 
-                        {Array.isArray(structured.storyboard) && structured.storyboard.length > 0 && (
-                          <div className="mx-tr-card mx-studio-card">
-                            <b>分镜逐字脚本表（点击时间联动左侧播放器）</b>
-                            <div className="mx-tr-sb-wrap">
-                              <table className="mx-tr-sb-table mx-studio-sb-table">
-                                <thead>
-                                  <tr>
-                                    <th style={{ width: "92px" }}>时间</th>
-                                    <th style={{ width: "24%" }}>画面 / 花字</th>
-                                    <th style={{ width: "44%" }}>口播台词</th>
-                                    <th>剪辑建议</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {structured.storyboard.map((row, idx) => {
-                                    const startSec = parseStartSecondsFromRange(row.time);
-                                    return (
-                                      <tr key={idx}>
-                                        <td>
-                                          {startSec !== null ? (
-                                            <button type="button" className="mx-tr-time-btn" onClick={() => seekVideoTo(startSec)}>
-                                              {row.time}
-                                            </button>
-                                          ) : (
-                                            <span>{row.time}</span>
-                                          )}
-                                        </td>
-                                        <td>{row.visual}</td>
-                                        <td>{row.lines}</td>
-                                        <td className="mut">{row.notes}</td>
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-                        )}
-
-                        {(rewriteObj.title || rewriteObj.body) && (
-                          <div className="mx-tr-card mx-studio-card mx-tr-rw-box">
-                            <div className="mx-tr-rw-head">
-                              <b>跨平台二创改写成品</b>
-                              <div style={{ display: "flex", gap: "6px" }}>
-                                <button
-                                  type="button"
-                                  className="ghost sm"
-                                  onClick={() => {
-                                    const full = [
-                                      rewriteObj.title,
-                                      rewriteObj.body,
-                                      Array.isArray(rewriteObj.topics) && rewriteObj.topics.length
-                                        ? rewriteObj.topics.map(t => `#${t}`).join(" ")
-                                        : "",
-                                    ].filter(Boolean).join("\n\n");
-                                    copyText(full, "二创标题+正文+话题已复制");
-                                  }}
-                                >
-                                  <Icon name="copy" />复制全套
-                                </button>
-                                <button type="button" className="sm" onClick={() => sendToMatrixPublish("rewrite")}>
-                                  <Icon name="send" />用此改写群发
-                                </button>
-                              </div>
-                            </div>
-                            {rewriteObj.title && <div className="mx-tr-rw-title">标题：{rewriteObj.title}</div>}
-                            {rewriteObj.body && <p style={{ whiteSpace: "pre-wrap" }}>{rewriteObj.body}</p>}
-                            {Array.isArray(rewriteObj.topics) && rewriteObj.topics.length > 0 && (
-                              <div className="mx-tr-kws">
-                                {rewriteObj.topics.map((t, i) => <span key={i}>#{t}</span>)}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
                         {!hasStructuredBreakdown && (
                           <div className="mx-studio-empty-cta">
                             <Icon name="sparkles" />
@@ -2300,24 +2161,6 @@ export function MediaHubGallery({ ctx }) {
                       )}
 
                       <div className="mx-tr-footer-cta">
-                        <button
-                          type="button"
-                          className="ghost sm rx-topbar-compare-btn"
-                          onClick={sendToReplicateWizard}
-                          title="拆解该作品的钩子与分镜节奏结构，结合新主题与自有素材生成原创作品"
-                        >
-                          <Icon name="sparkles" /><span>复刻爆款</span>
-                        </button>
-                        {detail.local_file_paths?.length > 0 && (
-                          <button
-                            type="button"
-                            className={hasTrContent ? "sm" : "ghost sm mx-act-remix-btn"}
-                            onClick={sendToRemixStudio}
-                            title="进入视频二创工坊：自由画布排版、动态双语字幕、AI 配音或高光切片"
-                          >
-                            <Icon name="film" /><span>去视频二创</span>
-                          </button>
-                        )}
                         {hasTrContent ? (
                           <button type="button" className="ghost sm" onClick={() => sendToMatrixPublish("transcript")}>
                             <Icon name="send" /><span>带入群发</span>

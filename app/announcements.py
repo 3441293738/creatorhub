@@ -33,7 +33,7 @@ _ALLOWED_CATEGORIES = {"notice", "update"}
 _ALLOWED_SEVERITIES = {"info", "warning", "danger", "success"}
 _ALLOWED_TONES = {"info", "warn", "danger", "success"}
 _ALLOWED_TABS = {
-    "overview", "media-hub", "remix-studio", "accounts", "monitors",
+    "overview", "media-hub", "accounts", "monitors",
     "collections", "comments", "danmaku", "hub", "publish",
     "autocomment", "queue", "share-download", "risk-control",
     "notifications", "settings", "tiktok-tools", "youtube-tools",
@@ -44,7 +44,7 @@ _ALLOWED_PLATFORMS = {
 }
 _ALLOWED_SECTIONS = {
     "accounts", "runtime", "proxies", "appearance", "downloads", "ai",
-    "transcript", "remix", "engine", "douyin-cli", "channels", "diagnostics",
+    "transcript", "engine", "douyin-cli", "channels", "diagnostics",
     "targets", "records", "rules", "tasks", "editor", "matrix", "published",
     "status", "webhooks",
 }

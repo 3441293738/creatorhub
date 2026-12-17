@@ -114,8 +114,16 @@ class AnalysisPreset(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     description: str = Field(default="", max_length=240)
     system_prompt: str = Field(default="", max_length=4000)
-    output_kind: Literal["raw_verbatim", "clean_copy", "viral_breakdown", "storyboard_script", "cross_platform_rewrite", "custom"] = "custom"
+    output_kind: Literal["raw_verbatim", "clean_copy", "viral_breakdown", "custom"] = "custom"
     builtin: bool = False
+
+    @field_validator("output_kind", mode="before")
+    @classmethod
+    def coerce_legacy_output_kind(cls, value: Any) -> str:
+        val = str(value or "custom").strip()
+        if val in {"storyboard_script", "cross_platform_rewrite"}:
+            return "custom"
+        return val or "custom"
 
     @field_validator("name", "description", "system_prompt")
     @classmethod
@@ -159,35 +167,7 @@ BUILTIN_ANALYSIS_PRESETS: tuple[AnalysisPreset, ...] = (
             "2. 核心痛点与价值点：提炼击中目标受众的核心需求、干货信息或情绪共鸣点；\n"
             "3. 叙事结构与情绪节奏：梳理起承转合、信息密度变化与留存转折设计；\n"
             "4. 互动与转化话术（CTA）：提取引导点赞、评论、收藏、关注或带货转化的关键句式；\n"
-            "5. 评论区关注点对照（如有评论数据）：总结真实观众最关心的提问、争议点或二次创作切入机会。"
-        ),
-        builtin=True,
-    ),
-    AnalysisPreset(
-        id="storyboard_script",
-        name="分镜逐字脚本表",
-        description="结合时间轴分段与画面信息，还原可直接用于拍摄复刻的「时间段 / 画面要点 / 口播台词 / 剪辑建议」脚本表。",
-        output_kind="storyboard_script",
-        system_prompt=(
-            "请结合带时间戳的逐字稿与画面文字信息，将作品拆解为一份结构清晰、可直接指导拍摄与剪辑的分镜逐字脚本表。\n"
-            "要求：\n"
-            "1. 按叙事节点划分为若干连续镜头段落（标注起止时间段，如 00:00-00:04）；\n"
-            "2. 每个分镜明确给出：画面/景别/花字要点、对应完整口播台词（不要删减省略）、剪辑节奏/音效/运镜建议；\n"
-            "3. 同时在 `polished_text` 中完整保留全部口播原稿以便提词器直接使用，严禁压缩删减。"
-        ),
-        builtin=True,
-    ),
-    AnalysisPreset(
-        id="cross_platform_rewrite",
-        name="跨平台二创改写",
-        description="提炼原作品核心观点与高光信息，去重重构为可直接用于矩阵发布的「吸睛标题 + 结构化正文 + 推荐话题标签」。",
-        output_kind="cross_platform_rewrite",
-        system_prompt=(
-            "请提炼原作品的核心干货、亮点论据与受众痛点，在不照搬原句的前提下进行高质量跨平台二创改写。\n"
-            "要求：\n"
-            "1. 输出一个高点击率、自然不标题党的二创主标题（控制在 18~28 字以内）；\n"
-            "2. 输出结构清晰、节奏紧凑、适合短视频口播或小红书/多平台图文发布的二创正文（去重改写，无洗稿痕迹、无 AI 腔）；\n"
-            "3. 提取 4~6 个精准高热度话题标签（不含 # 号）。"
+            "5. 评论区关注点对照（如有评论数据）：总结真实观众最关心的提问、争议点或延伸话题机会。"
         ),
         builtin=True,
     ),

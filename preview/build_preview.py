@@ -16,17 +16,17 @@ SITE_BASE = "https://3441293738.github.io/creatorhub"
 REPO_URL = "https://github.com/3441293738/creatorhub"
 OG_IMAGE_URL = f"{SITE_BASE}/social-preview.png"
 SOCIAL_PREVIEW_SRC = ROOT / "assets" / "social-preview.png"
-HOME_TITLE = "CreatorHub · 本地优先 11 平台 AI 创作与矩阵运营工作台（在线体验）"
+HOME_TITLE = "CreatorHub · 本地优先 11 平台内容监控采集与矩阵运营工作台（在线体验）"
 HOME_DESCRIPTION = (
-    "CreatorHub 本地优先 11 平台 AI 创作与矩阵运营工作台在线预览：支持抖音、小红书、海外小红书(RedNote)、"
+    "CreatorHub 本地优先 11 平台内容监控采集与矩阵运营工作台在线预览：支持抖音、小红书、海外小红书(RedNote)、"
     "快手、视频号、哔哩哔哩、TikTok、Instagram、X (Twitter)、Facebook、YouTube 的采集监控、推荐流选题、"
-    "作品增长预警、文案提取与 AI 拆解、AI 视频二创无限画布、矩阵群发、AdsPower 托管与 MCP。"
+    "作品增长预警、文案提取与 AI 拆解、矩阵群发、AdsPower 托管与 MCP。"
 )
-GUIDE_TITLE = "使用指南 · CreatorHub — 本地优先 11 平台 AI 创作与矩阵运营工作台"
+GUIDE_TITLE = "使用指南 · CreatorHub — 本地优先 11 平台内容监控采集与矩阵运营工作台"
 GUIDE_DESCRIPTION = (
     "CreatorHub 使用指南与功能手册：覆盖抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、"
     "Instagram、X (Twitter)、Facebook、YouTube 十一大平台的账号矩阵与 AdsPower 托管、关键词与推荐流采集、"
-    "作品增长监控预警、文案提取与 AI 拆解、AI 视频二创无限画布、矩阵群发、飞书/Webhook 通知及 MCP。"
+    "作品增长监控预警、文案提取与 AI 拆解、矩阵群发、飞书/Webhook 通知及 MCP。"
 )
 PLATFORM_SLUGS = (
     "douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok",
@@ -176,7 +176,7 @@ def build_guide(destination: Path) -> list[str]:
 {platform_seo}
 <link rel="stylesheet" href="../guide.css"></head><body>
 <a class="skip" href="#main">跳到正文</a><header class="topbar"><a class="brand" href="../">CreatorHub <span>使用指南</span></a><nav aria-label="平台指南">{links}</nav></header>
-<div class="layout"><aside><nav class="toc" aria-label="本页目录"><p>{name}入门</p><a href="#start">登录与第一个任务</a>{toc}<p>通用帮助</p><a href="../#matrix">全平台矩阵与汇总</a><a href="../#feed-collections">首页推荐流采集</a><a href="../#growth-monitor">作品增长监控预警</a><a href="../#transcripts">视频/图文文案提取</a><a href="../#remix">视频二创与 AI 无限画布</a><a href="../#install">安装与启动</a><a href="../#notifications">通知与 Webhook</a><a href="../#queue">任务队列与风控</a><a href="../#browser-environment">浏览器与 AdsPower</a><a href="../#ai-agent">AI 助手与 MCP</a><a href="../#backup">更新与备份</a><a href="../#faq">常见问题</a><a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">在线 AI 诊断 ↗</a><a href="../">全部功能手册</a></nav></aside>
+<div class="layout"><aside><nav class="toc" aria-label="本页目录"><p>{name}入门</p><a href="#start">登录与第一个任务</a>{toc}<p>通用帮助</p><a href="../#matrix">全平台矩阵与汇总</a><a href="../#feed-collections">首页推荐流采集</a><a href="../#growth-monitor">作品增长监控预警</a><a href="../#transcripts">视频/图文文案提取</a><a href="../#install">安装与启动</a><a href="../#notifications">通知与 Webhook</a><a href="../#queue">任务队列与风控</a><a href="../#browser-environment">浏览器与 AdsPower</a><a href="../#ai-agent">AI 助手与 MCP</a><a href="../#backup">更新与备份</a><a href="../#faq">常见问题</a><a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">在线 AI 诊断 ↗</a><a href="../">全部功能手册</a></nav></aside>
 <main id="main"><section id="start"><div class="eyebrow">PLATFORM GUIDE</div><h1>{name}使用指南</h1><p class="lead">{escape(platform['intro'])}</p>
 <div class="note">真实操作需要本地运行。还没装好？先看<a href="../#install">安装教程</a>。</div>
 <h2>第一步：登录账号</h2><p>{escape(platform['login'])}</p><h2>第二步：完成第一个任务</h2><p>{escape(platform['first'])}</p><a href="../#{escape(platform['firstAnchor'])}">查看图文步骤 →</a>
