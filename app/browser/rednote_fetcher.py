@@ -211,7 +211,6 @@ async def fetch_rednote_notes(
     keep_context: bool = False,
 ) -> Tuple[List[dict], Optional[dict], str]:
     """Open a Rednote creator profile on ``www.rednote.com`` and capture posted notes."""
-    _ = block_media
     collected: Dict[str, dict] = {}
     page_batches: List[List[str]] = []
     last_has_more: Optional[bool] = None
@@ -262,7 +261,7 @@ async def fetch_rednote_notes(
             pass
 
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,
@@ -323,7 +322,7 @@ async def fetch_rednote_search(
     content_type: str = "all",
 ) -> Tuple[List[dict], str]:
     """Search notes on ``www.rednote.com`` and intercept ``search/notes`` responses."""
-    _ = (settle_ms, block_media)
+    _ = settle_ms
     collected: Dict[str, dict] = {}
     error = ""
     page_failure = ""
@@ -344,7 +343,7 @@ async def fetch_rednote_search(
                 collected[nid] = it
 
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,
@@ -708,7 +707,6 @@ async def fetch_rednote_comments(
     include_replies: bool = True,
     meta_out: Optional[dict] = None,
 ) -> Tuple[List[dict], str]:
-    _ = block_media
     collected: Dict[str, dict] = {}
     page_batches: List[List[str]] = []
     note_card_meta: dict = {}
@@ -781,7 +779,7 @@ async def fetch_rednote_comments(
                         collected[sid] = sub
 
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,

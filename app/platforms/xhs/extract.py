@@ -91,6 +91,17 @@ def parse_note_brief(item: dict) -> Optional[dict]:
             pass
     user = _object(card.get("user"))
     interact = _object(_first(card, "interact_info", "interactInfo"))
+    has_cc_key = ("comment_count" in interact) or ("commentCount" in interact)
+    raw_cc = interact.get("comment_count") if "comment_count" in interact else interact.get("commentCount")
+    comment_count = _num(raw_cc) if has_cc_key else 0
+    comment_count_exact = False
+    if has_cc_key:
+        if isinstance(raw_cc, int) and not isinstance(raw_cc, bool) and 0 <= raw_cc < 10_000:
+            comment_count_exact = True
+        elif isinstance(raw_cc, str):
+            raw_cc_s = raw_cc.strip()
+            if raw_cc_s.isascii() and raw_cc_s.isdecimal() and int(raw_cc_s) < 10_000:
+                comment_count_exact = True
     is_top = bool(
         card.get("is_top")
         or card.get("isTop")
@@ -109,7 +120,8 @@ def parse_note_brief(item: dict) -> Optional[dict]:
         "cover": cov_url,
         "create_time": create_time,
         "is_top": is_top,
-        "comment_count": _num(_first(interact, "comment_count", "commentCount", default=0)),
+        "comment_count": comment_count,
+        "comment_count_exact": comment_count_exact,
         "author_id": str(_first(user, "user_id", "userId", "userid", "id", default="") or ""),
         "author_name": _text(_first(user, "nickname", "nick_name", "nickName", "name")),
         "avatar": _text(_first(user, "avatar", "images")),

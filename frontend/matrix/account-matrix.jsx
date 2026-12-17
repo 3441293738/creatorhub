@@ -998,6 +998,9 @@ export function AccountMatrixCenter({ ctx }) {
           </button>
         </div>
       </div>
+      <p className="field-help" style={{ margin: "-6px 0 2px", padding: "0 2px" }}>
+        支持同平台依次添加并保存多个独立账号（浏览器环境与会话彼此隔离、互不覆盖），便于分摊监控任务或在监控列表中一键「批量换号」。
+      </p>
 
       {/* Sequential Relogin Active Banner */}
       {reloginQueue && (

@@ -7,8 +7,11 @@
       </div>
       <div class="stack">
         <div>
-          <label class="field" for="t-url" id="t-url-label">创作者主页 / 完整分享文案 / sec_uid</label>
-          <div class="smart-target-input">
+          <div class="row-between" style="margin-bottom:6px;gap:8px">
+            <label class="field" for="t-url" id="t-url-label" style="margin:0">创作者主页 / 完整分享文案 / sec_uid</label>
+            <button type="button" class="ghost sm" id="t-batch-toggle" onclick="toggleMonitorBatchMode()"><svg aria-hidden="true"><use href="#i-list"/></svg><span>多行批量导入</span></button>
+          </div>
+          <div class="smart-target-input" id="t-single-wrap">
             <input id="t-url" maxlength="100000" autocomplete="off"
               placeholder="直接粘贴整段主页分享文案，将自动提取有效链接"
               onpaste="handleMonitorTargetPaste()" oninput="resetMonitorTargetState()"
@@ -17,6 +20,9 @@
               aria-label="识别并清洗分享文案" title="识别并清洗分享文案">
               <svg><use href="#i-bolt"/></svg><span>识别</span>
             </button>
+          </div>
+          <div id="t-batch-wrap" hidden>
+            <textarea id="t-urls-batch" rows="5" placeholder="每行粘贴一个创作者主页链接、完整分享文案、短链或 ID（单次最多 100 条，重复项将自动跳过）"></textarea>
           </div>
           <div class="smart-target-feedback" id="t-url-feedback" role="status" aria-live="polite">
             支持完整分享文案、主页长链、平台短链或用户 ID

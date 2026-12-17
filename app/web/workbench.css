@@ -12780,3 +12780,19 @@ html[data-motion="reduced"] .mn-section button.gm-pill.sm {
   transition:none !important;
   transform:none !important;
 }
+
+/* Batch target toggle button (Home Monitor & Comment Watch) */
+#w-batch-toggle.is-active,
+#t-batch-toggle.is-active {
+  background:var(--acc-soft);
+  color:var(--acc);
+  border-color:color-mix(in srgb, var(--acc) 36%, transparent);
+}
+#w-urls-batch,
+#t-urls-batch {
+  min-height:112px;
+  font-family:var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size:12.5px;
+  line-height:1.55;
+  resize:vertical;
+}

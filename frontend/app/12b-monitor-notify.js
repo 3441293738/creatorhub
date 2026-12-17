@@ -33,6 +33,7 @@ const _MN_FALLBACK_SCHEMAS = {
       { key: "work_desc", label: "所属作品标题", desc: "展示产生新评论的作品/笔记标题", default: true },
       { key: "work_id", label: "所属作品 ID", desc: "展示作品/笔记编号", default: true },
       { key: "user_nickname", label: "评论人昵称", desc: "发表评论的用户名称", default: true },
+      { key: "user_url", label: "评论人主页链接", desc: "附带评论发表者的主页直达链接（平台支持时显示）", default: false },
       { key: "comment_text", label: "评论正文", desc: "新评论具体内容", default: true },
       { key: "ip_label", label: "IP 属地", desc: "平台返回的评论用户地区标签", default: true },
       { key: "like_count", label: "评论点赞数", desc: "该条评论当前获赞数", default: false },
@@ -182,6 +183,19 @@ function _mnPreviewText(state) {
   }
 
   if (state.kind === "comment") {
+    const sampleUserUrl = ({
+      xhs: "https://www.xiaohongshu.com/user/profile/5f1a2b3c4d5e6f7a8b9c0d1e",
+      rednote: "https://www.rednote.com/user/profile/5f1a2b3c4d5e6f7a8b9c0d1e",
+      douyin: "https://www.douyin.com/user/MS4wLjABAAAAExampleUser",
+      kuaishou: "https://www.kuaishou.com/profile/3xuser123456",
+      bilibili: "https://space.bilibili.com/12345678",
+      tiktok: "https://www.tiktok.com/@sample_user",
+      instagram: "https://www.instagram.com/sample_user/",
+      twitter: "https://x.com/sample_user",
+      facebook: "https://www.facebook.com/sample.user",
+      youtube: "https://www.youtube.com/@sample_user",
+      shipinhao: "",
+    })[pf] ?? "https://example.com/user/sample";
     const samples = [
       { reply: "[主评]", nick: "林小姐", ip: "上海", likes: "18", ct: "12-17 10:35", text: "请问这个在哪里买呀？有团购链接或者价格表吗，想入手！" },
       { reply: "[回复]", nick: "陈先生", ip: "广东", likes: "", ct: "12-17 10:32", text: "实测版型和面料都很舒服，已经回购第二件了" },
@@ -206,10 +220,12 @@ function _mnPreviewText(state) {
       if (fset.has("comment_time") && s.ct) bits.push(s.ct);
       const metaHead = bits.join(" · ");
       const txt = fset.has("comment_text") ? trim(s.text, p.text_limit) : "";
-      if (metaHead && txt) sections.push(`▸ ${metaHead}\n${txt}`);
-      else if (txt) sections.push(`▸ ${txt}`);
-      else if (metaHead) sections.push(`▸ ${metaHead}`);
-      else sections.push("▸ 新评论");
+      let block = "▸ 新评论";
+      if (metaHead && txt) block = `▸ ${metaHead}\n${txt}`;
+      else if (txt) block = `▸ ${txt}`;
+      else if (metaHead) block = `▸ ${metaHead}`;
+      if (fset.has("user_url") && sampleUserUrl) block += `\n主页：${sampleUserUrl}`;
+      sections.push(block);
     }
     const remaining = Math.max(0, totalCount - shown.length);
     if (remaining > 0 && maxItems < totalCount) {

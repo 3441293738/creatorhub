@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
+import json
 import time
 
 from sqlmodel import select
@@ -12,7 +13,7 @@ from app.browser import fetch_channels_comments, fetch_channels_works, fetch_com
 from app.browser.tiktok_fetcher import fetch_tiktok_comments, fetch_tiktok_profile_works
 from app.db import get_session
 from app.engine.monitor_helpers import log
-from app.models import CommentRecord, CommentWatch, DouyinAccount
+from app.models import CommentRecord, CommentWatch, CommentWatchWorkCursor, DouyinAccount
 from app.platforms.channels import ChannelsProtocolClient, flatten_channels_comments, parse_channels_comment, parse_channels_feed, parse_self_user as parse_channels_self_user
 from app.platforms.douyin import (
     DouyinClient,
@@ -39,6 +40,120 @@ _DOUYIN_GENERIC_TITLES = frozenset({
     "抖音-记录美好生活的视频平台",
 })
 _DOUYIN_BLOCKED_TITLE_MARKERS = ("验证码", "安全验证", "人机验证")
+_CURSOR_MAX_SEEN_IDS = 600
+_VALID_COMMENT_SCOPES = frozenset({"all", "top_only", "reply_only"})
+
+
+def _parse_seen_ids_json(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        vals = json.loads(raw)
+        if not isinstance(vals, list):
+            return []
+        return [str(v).strip() for v in vals if str(v or "").strip()]
+    except Exception:
+        return []
+
+
+def _merge_seen_ids(existing: list[str], incoming: list[str], limit: int = _CURSOR_MAX_SEEN_IDS) -> list[str]:
+    """合并已见 comment_id 列表，保持最新见到的 ID 位于尾部以便超限时裁剪最早条目。"""
+    order: list[str] = []
+    seen: set[str] = set()
+    for cid in existing:
+        s = str(cid or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            order.append(s)
+    for cid in incoming:
+        s = str(cid or "").strip()
+        if not s:
+            continue
+        if s in seen:
+            continue
+        seen.add(s)
+        order.append(s)
+    if len(order) > limit:
+        order = order[-limit:]
+    return order
+
+
+def _parse_watch_keywords_json(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        vals = json.loads(raw)
+        if isinstance(vals, list):
+            return [str(x).strip() for x in vals if str(x or "").strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _utc_epoch(dt: datetime | None) -> int:
+    if dt is None:
+        return 0
+    try:
+        aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return max(0, int(aware.timestamp()))
+    except Exception:
+        return 0
+
+
+def preserve_comment_cursors(session, rows: list[CommentRecord]) -> None:
+    """在删除或清空评论记录前，将已抓 comment_id 与最大评论时间戳持久化至作品游标表，避免删后重抓或误推旧评。"""
+    if not rows:
+        return
+    grouped: dict[tuple[int, str], dict] = {}
+    for row in rows:
+        wid = int(row.watch_id or 0)
+        aid = str(row.aweme_id or "").strip()
+        if wid <= 0 or not aid:
+            continue
+        key = (wid, aid)
+        bucket = grouped.setdefault(
+            key,
+            {
+                "platform": str(row.platform or "douyin"),
+                "ids": [],
+                "max_ts": 0,
+            },
+        )
+        cid = str(row.comment_id or "").strip()
+        if cid:
+            bucket["ids"].append(cid)
+        ts = int(row.create_time or 0)
+        if ts > bucket["max_ts"]:
+            bucket["max_ts"] = ts
+    if not grouped:
+        return
+    now = datetime.utcnow()
+    for (wid, aid), info in grouped.items():
+        cursor = session.exec(
+            select(CommentWatchWorkCursor)
+            .where(CommentWatchWorkCursor.watch_id == wid)
+            .where(CommentWatchWorkCursor.aweme_id == aid)
+        ).first()
+        if cursor is None:
+            cursor = CommentWatchWorkCursor(
+                watch_id=wid,
+                platform=info["platform"],
+                aweme_id=aid,
+                max_comment_time=info["max_ts"],
+                seen_ids_json=json.dumps(_merge_seen_ids([], info["ids"]), ensure_ascii=False),
+                baseline_established=True,
+                last_checked_at=now,
+                updated_at=now,
+            )
+        else:
+            existing_ids = _parse_seen_ids_json(cursor.seen_ids_json)
+            merged = _merge_seen_ids(existing_ids, info["ids"])
+            cursor.seen_ids_json = json.dumps(merged, ensure_ascii=False)
+            if info["max_ts"] > int(cursor.max_comment_time or 0):
+                cursor.max_comment_time = info["max_ts"]
+            cursor.baseline_established = True
+            cursor.updated_at = now
+        session.add(cursor)
 
 
 def is_placeholder_watch_title(
@@ -436,7 +551,13 @@ class CommentWatchMixin:
         author = None
         if not hasattr(self, "_watch_scan_hints"):
             self._watch_scan_hints = {}
+        if not hasattr(self, "_watch_baseline_counts"):
+            self._watch_baseline_counts = {}
+        if not hasattr(self, "_watch_skipped_works"):
+            self._watch_skipped_works = {}
         self._watch_scan_hints.pop(watch_id, None)
+        self._watch_baseline_counts.pop(watch_id, None)
+        self._watch_skipped_works.pop(watch_id, None)
         if platform == "xhs" and not state:
             msg = "小红书评论监控需要绑定一个已登录的小红书账号(笔记页需登录)"
             with get_session() as s:
@@ -562,6 +683,13 @@ class CommentWatchMixin:
             )
 
         scan_hint = str(getattr(self, "_watch_scan_hints", {}).pop(watch_id, "") or "")
+        baseline_seen = int(getattr(self, "_watch_baseline_counts", {}).pop(watch_id, 0) or 0)
+        skipped_works = int(getattr(self, "_watch_skipped_works", {}).pop(watch_id, 0) or 0)
+        if not error and total_new == 0:
+            if first_scan and baseline_seen > 0:
+                scan_hint = f"已完成首次基线建立（跳过 {baseline_seen} 条历史评论，后续仅入库并推送新增评论）"
+            elif not scan_hint and skipped_works > 0:
+                scan_hint = f"已跳过 {skipped_works} 篇评论数无变化作品，暂无新增评论"
         with get_session() as s:
             w = s.get(CommentWatch, watch_id)
             if w:
@@ -583,6 +711,191 @@ class CommentWatchMixin:
             res["hint"] = scan_hint
         return res
 
+    def _load_work_known_and_watermark(self, watch_id: int, aweme_id: str) -> tuple[set[str], int, bool]:
+        """合并已存评论与持久化游标中的已见 comment_id 及时间水位线，删记录不破坏去重。"""
+        aid = str(aweme_id or "").strip()
+        with get_session() as s:
+            db_rows = s.exec(
+                select(CommentRecord.comment_id, CommentRecord.create_time)
+                .where(CommentRecord.watch_id == watch_id)
+                .where(CommentRecord.aweme_id == aid)
+            ).all()
+            cursor = s.exec(
+                select(CommentWatchWorkCursor)
+                .where(CommentWatchWorkCursor.watch_id == watch_id)
+                .where(CommentWatchWorkCursor.aweme_id == aid)
+            ).first()
+        known = {str(cid) for cid, _ in db_rows if cid}
+        prev_max = max((int(ts or 0) for _, ts in db_rows), default=0)
+        has_cursor = cursor is not None and bool(cursor.baseline_established)
+        if cursor is not None:
+            known.update(_parse_seen_ids_json(cursor.seen_ids_json))
+            prev_max = max(prev_max, int(cursor.max_comment_time or 0))
+        return known, prev_max, has_cursor
+
+    def _record_work_cursor(
+        self,
+        watch_id: int,
+        platform: str,
+        aweme_id: str,
+        *,
+        new_ids: list[str],
+        max_ts: int,
+        listed_comment_count: int | None = None,
+        comment_count_exact: bool = False,
+        reset_skip_counter: bool = True,
+    ) -> None:
+        aid = str(aweme_id or "").strip()
+        if not aid:
+            return
+        now = datetime.utcnow()
+        with get_session() as s:
+            cursor = s.exec(
+                select(CommentWatchWorkCursor)
+                .where(CommentWatchWorkCursor.watch_id == watch_id)
+                .where(CommentWatchWorkCursor.aweme_id == aid)
+            ).first()
+            if cursor is None:
+                cursor = CommentWatchWorkCursor(
+                    watch_id=watch_id,
+                    platform=str(platform or "douyin"),
+                    aweme_id=aid,
+                    max_comment_time=max(0, int(max_ts or 0)),
+                    seen_ids_json=json.dumps(_merge_seen_ids([], new_ids), ensure_ascii=False),
+                    last_comment_count=(
+                        int(listed_comment_count)
+                        if (comment_count_exact and listed_comment_count is not None and listed_comment_count >= 0)
+                        else None
+                    ),
+                    scans_since_full=0,
+                    baseline_established=True,
+                    last_checked_at=now,
+                    updated_at=now,
+                )
+            else:
+                existing_ids = _parse_seen_ids_json(cursor.seen_ids_json)
+                if new_ids:
+                    merged = _merge_seen_ids(existing_ids, new_ids)
+                    cursor.seen_ids_json = json.dumps(merged, ensure_ascii=False)
+                if int(max_ts or 0) > int(cursor.max_comment_time or 0):
+                    cursor.max_comment_time = int(max_ts)
+                if comment_count_exact and listed_comment_count is not None and listed_comment_count >= 0:
+                    cursor.last_comment_count = int(listed_comment_count)
+                if reset_skip_counter:
+                    cursor.scans_since_full = 0
+                cursor.baseline_established = True
+                cursor.last_checked_at = now
+                cursor.updated_at = now
+            s.add(cursor)
+            s.commit()
+
+    def _should_skip_work_by_comment_count(
+        self,
+        watch_id: int,
+        platform: str,
+        aweme_id: str,
+        listed_comment_count: int | None,
+        *,
+        is_exact: bool,
+        work_index: int,
+        first_scan: bool,
+    ) -> bool:
+        """基于作品列表已返回的精确评论数跳过无变化/零评论作品，显著减少无效请求与代理流量。"""
+        aid = str(aweme_id or "").strip()
+        if not aid or not is_exact or listed_comment_count is None or listed_comment_count < 0:
+            return False
+        if listed_comment_count == 0:
+            self._record_work_cursor(
+                watch_id,
+                platform,
+                aid,
+                new_ids=[],
+                max_ts=0,
+                listed_comment_count=0,
+                comment_count_exact=True,
+                reset_skip_counter=True,
+            )
+            if hasattr(self, "_watch_skipped_works"):
+                self._watch_skipped_works[watch_id] = int(self._watch_skipped_works.get(watch_id, 0)) + 1
+            return True
+        if first_scan:
+            return False
+        now = datetime.utcnow()
+        with get_session() as s:
+            cursor = s.exec(
+                select(CommentWatchWorkCursor)
+                .where(CommentWatchWorkCursor.watch_id == watch_id)
+                .where(CommentWatchWorkCursor.aweme_id == aid)
+            ).first()
+            if (
+                cursor is None
+                or not cursor.baseline_established
+                or cursor.last_comment_count is None
+                or int(cursor.last_comment_count) != int(listed_comment_count)
+            ):
+                return False
+            # 周期性兜底全检（前 2 条最新作品每 3 轮抽查一次，其余作品每 6 轮抽查一次），防“删 1 增 1 总数不变”漏评
+            full_every = 3 if work_index < 2 else 6
+            if int(cursor.scans_since_full or 0) + 1 < full_every:
+                cursor.scans_since_full = int(cursor.scans_since_full or 0) + 1
+                cursor.last_checked_at = now
+                cursor.updated_at = now
+                s.add(cursor)
+                s.commit()
+                if hasattr(self, "_watch_skipped_works"):
+                    self._watch_skipped_works[watch_id] = int(self._watch_skipped_works.get(watch_id, 0)) + 1
+                return True
+        return False
+
+    @staticmethod
+    def _filter_comments_for_watch(
+        settings: dict,
+        comments: list[dict],
+        *,
+        author_uid: str = "",
+        author_nickname: str = "",
+    ) -> list[dict]:
+        """按评论监控配置的通用条件筛选评论（时效 / 评论类型 / 排除作者自评 / 关键词）。"""
+        if not comments:
+            return []
+        scope = str(settings.get("comment_scope") or "all").strip().lower()
+        max_age_min = max(0, int(settings.get("max_comment_age_minutes") or 0))
+        exclude_author = bool(settings.get("exclude_author_self", False))
+        include_kws = [k.casefold() for k in (settings.get("include_keywords") or []) if k]
+        exclude_kws = [k.casefold() for k in (settings.get("exclude_keywords") or []) if k]
+
+        cutoff_ts = (int(time.time()) - max_age_min * 60) if max_age_min > 0 else 0
+        eff_author_uid = str(author_uid or settings.get("watch_sec_uid") or "").strip().casefold()
+        eff_author_nick = str(author_nickname or "").strip().casefold()
+
+        out: list[dict] = []
+        for c in comments:
+            if not isinstance(c, dict):
+                continue
+            is_reply = bool(str(c.get("reply_to") or "").strip())
+            if scope == "top_only" and is_reply:
+                continue
+            if scope == "reply_only" and not is_reply:
+                continue
+            if exclude_author:
+                c_uid = str(c.get("user_sec_uid") or "").strip().casefold()
+                c_nick = str(c.get("user_nickname") or "").strip().casefold()
+                if eff_author_uid and c_uid and c_uid == eff_author_uid:
+                    continue
+                if not c_uid and eff_author_nick and c_nick and c_nick == eff_author_nick:
+                    continue
+            if cutoff_ts > 0:
+                cts = int(c.get("create_time") or 0)
+                if cts > 0 and cts < cutoff_ts:
+                    continue
+            text_folded = str(c.get("text") or "").casefold()
+            if exclude_kws and any(kw in text_folded for kw in exclude_kws):
+                continue
+            if include_kws and not any(kw in text_folded for kw in include_kws):
+                continue
+            out.append(c)
+        return out
+
     async def _ingest(
         self,
         watch_id,
@@ -596,20 +909,95 @@ class CommentWatchMixin:
         xsec_token: str = "",
         author_unique_id: str = "",
         source_url: str = "",
+        listed_comment_count: int | None = None,
+        comment_count_exact: bool = False,
+        author_uid: str = "",
+        author_nickname: str = "",
     ) -> int:
-        """fresh: parse_comment 结果(无 aweme_id)。入库 + 按时间水位线推送。"""
-        if not fresh:
+        """fresh: parse_comment 结果(无 aweme_id)。持久化游标 + 首扫基线/通用过滤 + 入库 + 按水位线推送。"""
+        settings = self._comment_watch_settings(watch_id)
+        known_ids, prev_max, has_cursor = self._load_work_known_and_watermark(watch_id, str(aweme_id or ""))
+
+        unique_fresh: list[dict] = []
+        batch_seen: set[str] = set()
+        for c in (fresh or []):
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("comment_id") or "").strip()
+            if not cid or cid in known_ids or cid in batch_seen:
+                continue
+            batch_seen.add(cid)
+            unique_fresh.append(c)
+
+        all_new_ids = [str(c.get("comment_id") or "") for c in unique_fresh if c.get("comment_id")]
+        all_max_ts = max((int(c.get("create_time") or 0) for c in unique_fresh), default=0)
+
+        # 无论是否有新评论或是否被过滤，均先更新作品游标（持久化去重 ID、水位线与评论数快照）
+        self._record_work_cursor(
+            watch_id,
+            platform,
+            str(aweme_id or ""),
+            new_ids=all_new_ids,
+            max_ts=all_max_ts,
+            listed_comment_count=listed_comment_count,
+            comment_count_exact=comment_count_exact,
+            reset_skip_counter=True,
+        )
+
+        if not unique_fresh:
             return 0
+
+        baseline_only = bool(settings.get("baseline_only", False))
+        if baseline_only and first_scan:
+            if hasattr(self, "_watch_baseline_counts"):
+                self._watch_baseline_counts[watch_id] = int(self._watch_baseline_counts.get(watch_id, 0)) + len(unique_fresh)
+            return 0
+
+        candidates = unique_fresh
+        if baseline_only and not first_scan and not has_cursor:
+            watch_created_ts = int(settings.get("watch_created_ts") or 0)
+            if watch_created_ts > 0:
+                candidates = [
+                    c for c in unique_fresh
+                    if int(c.get("create_time") or 0) <= 0 or int(c.get("create_time") or 0) >= watch_created_ts
+                ]
+
+        kept = self._filter_comments_for_watch(
+            settings,
+            candidates,
+            author_uid=author_uid or (author_unique_id if platform in {"tiktok", "instagram", "twitter"} else ""),
+            author_nickname=author_nickname,
+        )
+        if not kept:
+            return 0
+
+        inserted: list[dict] = []
         with get_session() as s:
-            times = s.exec(select(CommentRecord.create_time)
-                           .where(CommentRecord.watch_id == watch_id)
-                           .where(CommentRecord.aweme_id == aweme_id)).all()
-            prev_max = max([t for t in times if t] or [0])
-            for c in fresh:
+            existing_db_ids = set(
+                s.exec(
+                    select(CommentRecord.comment_id)
+                    .where(CommentRecord.watch_id == watch_id)
+                    .where(CommentRecord.aweme_id == str(aweme_id or ""))
+                ).all()
+            )
+            for c in kept:
+                cid = str(c.get("comment_id") or "")
+                if cid and cid in existing_db_ids:
+                    continue
                 s.add(CommentRecord(platform=platform, watch_id=watch_id,
                                     aweme_id=aweme_id, **c))
-            s.commit()
-        newer = [c for c in fresh if c["create_time"] > prev_max]
+                inserted.append(c)
+            if inserted:
+                s.commit()
+
+        if not inserted:
+            return 0
+
+        newer = [
+            c for c in inserted
+            if int(c.get("create_time") or 0) > prev_max
+            or (int(c.get("create_time") or 0) == 0 and prev_max == 0)
+        ]
         if not first_scan and newer:
             await self._notify_comments(
                 name,
@@ -622,13 +1010,15 @@ class CommentWatchMixin:
                 author_unique_id=str(author_unique_id or ""),
                 source_url=str(source_url or ""),
             )
-        return len(fresh)
+        return len(inserted)
 
     def _comment_watch_settings(self, watch_id: int) -> dict:
         cfg = self.cfg.engine
         with get_session() as s:
             watch = s.get(CommentWatch, watch_id)
             explicit_days = int(watch.recent_days or 0) if watch else 0
+            raw_scope = str(getattr(watch, "comment_scope", "all") or "all").strip().lower() if watch else "all"
+            scope = raw_scope if raw_scope in _VALID_COMMENT_SCOPES else "all"
             return {
                 "account_id": watch.account_id if watch else None,
                 "explicit_recent_days": explicit_days,
@@ -637,17 +1027,37 @@ class CommentWatchMixin:
                 "recent_days": (explicit_days or cfg.comment_recent_days),
                 "max_scrolls": ((watch.max_scrolls if watch else 0)
                                 or cfg.comment_max_scrolls),
+                "baseline_only": bool(getattr(watch, "baseline_only", False)) if watch else False,
+                "max_comment_age_minutes": max(0, int(getattr(watch, "max_comment_age_minutes", 0) or 0)) if watch else 0,
+                "comment_scope": scope,
+                "exclude_author_self": bool(getattr(watch, "exclude_author_self", False)) if watch else False,
+                "include_keywords": _parse_watch_keywords_json(getattr(watch, "include_keywords", "[]")) if watch else [],
+                "exclude_keywords": _parse_watch_keywords_json(getattr(watch, "exclude_keywords", "[]")) if watch else [],
+                "watch_created_ts": _utc_epoch(getattr(watch, "created_at", None)) if watch else 0,
+                "watch_sec_uid": str(watch.sec_uid or "").strip() if (watch and watch.kind == "user") else "",
+                "watch_title": str(watch.title or "").strip() if watch else "",
             }
+
+    @staticmethod
+    def _effective_scan_depth(settings: dict, first_scan: bool) -> tuple[int, bool]:
+        """计算单轮评论抓取深度与是否拉取二级回复（首扫建基线或仅主评时自动省流）。"""
+        scrolls = max(1, int(settings.get("max_scrolls") or 6))
+        baseline_first = bool(first_scan and settings.get("baseline_only", False))
+        if baseline_first:
+            scrolls = min(scrolls, 2)
+        include_replies = (str(settings.get("comment_scope") or "all") != "top_only") and not baseline_first
+        return scrolls, include_replies
 
     async def _cw_video(self, watch_id, identity, aweme_id, name, first_scan,
                         api_client=None, work_desc="", watch_account_id: int | None = None,
-                        resolve_meta: bool = False):
+                        resolve_meta: bool = False,
+                        listed_comment_count: int | None = None,
+                        comment_count_exact: bool = False,
+                        author_uid: str = "", author_nickname: str = ""):
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(s.exec(select(CommentRecord.comment_id)
-                               .where(CommentRecord.watch_id == watch_id)
-                               .where(CommentRecord.aweme_id == aweme_id)).all())
+        eff_scrolls, _inc_replies = self._effective_scan_depth(settings, first_scan)
+        known, _prev_max, _has_cursor = self._load_work_known_and_watermark(watch_id, aweme_id)
 
         raw, err = [], ""
         author_meta = None
@@ -660,6 +1070,11 @@ class CommentWatchMixin:
                         try:
                             detail = await api_client.fetch_video_detail(aweme_id)
                             author_meta, detail_desc = douyin_video_author_payload(detail)
+                            if isinstance(detail, dict) and not author_uid:
+                                d_auth = detail.get("author") if isinstance(detail.get("author"), dict) else {}
+                                author_uid = str(d_auth.get("sec_uid") or "")
+                                if not author_nickname:
+                                    author_nickname = str(d_auth.get("nickname") or "")
                             if detail_desc and not work_desc:
                                 work_desc = detail_desc
                         except Exception as meta_exc:
@@ -670,7 +1085,10 @@ class CommentWatchMixin:
                 if raw or not comments_err:
                     return (await self._ingest(
                         watch_id, aweme_id, fresh, name, work_desc or name,
-                        first_scan), author_meta)
+                        first_scan,
+                        listed_comment_count=listed_comment_count,
+                        comment_count_exact=comment_count_exact,
+                        author_uid=author_uid, author_nickname=author_nickname), author_meta)
                 err = comments_err or "empty_response"
                 if cfg.douyin_read_mode == "api":
                     raise RuntimeError(f"douyin_api_comments:{err}")
@@ -685,20 +1103,29 @@ class CommentWatchMixin:
         meta_out = {} if resolve_meta else None
         raw, browser_err = await fetch_comments(
             self.browser, identity, aweme_id, known,
-            max_scrolls=settings["max_scrolls"],
+            max_scrolls=eff_scrolls,
             block_media=cfg.block_media_resources,
             meta_out=meta_out)
         if meta_out:
+            detail_obj = meta_out.get("detail")
+            if isinstance(detail_obj, dict) and not author_uid:
+                d_auth = detail_obj.get("author") if isinstance(detail_obj.get("author"), dict) else {}
+                author_uid = str(d_auth.get("sec_uid") or "")
+                if not author_nickname:
+                    author_nickname = str(d_auth.get("nickname") or "")
             author_meta, detail_desc = douyin_video_author_payload(
-                meta_out.get("detail"), dom_meta=meta_out.get("dom_meta"))
+                detail_obj, dom_meta=meta_out.get("dom_meta"))
             if detail_desc and not work_desc:
                 work_desc = detail_desc
         err = browser_err or err
         if err:
             log.info("评论监控(视频)%s: %s", aweme_id, err)
         fresh = [c for c in (parse_comment(rc) for rc in raw) if c]
-        n = await self._ingest(watch_id, aweme_id, fresh, name,
-                               work_desc or name, first_scan)
+        n = await self._ingest(
+            watch_id, aweme_id, fresh, name, work_desc or name, first_scan,
+            listed_comment_count=listed_comment_count,
+            comment_count_exact=comment_count_exact,
+            author_uid=author_uid, author_nickname=author_nickname)
         return n, author_meta
 
     async def _cw_user_public(self, watch_id, identity, sec_uid, name, first_scan,
@@ -731,25 +1158,33 @@ class CommentWatchMixin:
             log.info("评论监控(账号)%s: %s", sec_uid, err)
         cutoff = int(time.time()) - settings["recent_days"] * 86400
         works = []
+        author_nick = str((author or {}).get("nickname") or "") if isinstance(author, dict) else ""
         for it in items:
             aid = str(it.get("aweme_id") or "")
             ct = int(it.get("create_time") or 0)
             if aid and (not cutoff or not ct or ct >= cutoff):
-                works.append((aid, (it.get("desc") or "")))
+                stats = it.get("statistics") if isinstance(it.get("statistics"), dict) else {}
+                raw_cc = stats.get("comment_count")
+                cc_exact = isinstance(raw_cc, int) and not isinstance(raw_cc, bool) and raw_cc >= 0
+                works.append((aid, (it.get("desc") or ""), (raw_cc if cc_exact else None), cc_exact))
         from app.pacing import PagePacer
         works = works[:settings["recent_works"]]
         total = 0
         pacer = PagePacer(0.85)
-        for aid, desc in works:
+        for idx, (aid, desc, listed_cc, cc_exact) in enumerate(works):
+            if self._should_skip_work_by_comment_count(
+                watch_id, "douyin", aid, listed_cc,
+                is_exact=cc_exact, work_index=idx, first_scan=first_scan,
+            ):
+                continue
             await pacer.step()
-            with get_session() as s:
-                known = set(s.exec(select(CommentRecord.comment_id)
-                                   .where(CommentRecord.watch_id == watch_id)
-                                   .where(CommentRecord.aweme_id == aid)).all())
             n, _ = await self._cw_video(
                 watch_id, identity, aid, name, first_scan,
                 api_client=api_client, work_desc=desc,
-                watch_account_id=watch_account_id)
+                watch_account_id=watch_account_id,
+                listed_comment_count=listed_cc,
+                comment_count_exact=cc_exact,
+                author_uid=sec_uid, author_nickname=author_nick)
             total += n
         return total, author
 
@@ -757,12 +1192,10 @@ class CommentWatchMixin:
     async def _cw_ks_video(self, watch_id, identity, photo_id, name, first_scan):
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(s.exec(select(CommentRecord.comment_id)
-                               .where(CommentRecord.watch_id == watch_id)
-                               .where(CommentRecord.aweme_id == photo_id)).all())
+        eff_scrolls, _ = self._effective_scan_depth(settings, first_scan)
+        known, _, _ = self._load_work_known_and_watermark(watch_id, photo_id)
         raw, err = await fetch_ks_comments(self.browser, identity, photo_id, known,
-                                           max_scrolls=settings["max_scrolls"],
+                                           max_scrolls=eff_scrolls,
                                            block_media=cfg.block_media_resources)
         if err:
             log.info("评论监控(快手作品)%s: %s", photo_id, err)
@@ -774,6 +1207,7 @@ class CommentWatchMixin:
     async def _cw_ks_user(self, watch_id, identity, user_id, name, first_scan):
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, _ = self._effective_scan_depth(settings, first_scan)
         items, author, err = await fetch_ks_videos(self.browser, identity, user_id, set(),
                                                    max_scrolls=4,
                                                    block_media=cfg.block_media_resources)
@@ -784,25 +1218,32 @@ class CommentWatchMixin:
         for feed in items:
             aw = parse_ks_feed(feed)
             if aw and (not aw.create_time or aw.create_time >= cutoff):
-                works.append((aw.aweme_id, aw.desc))
+                cc_exact = isinstance(aw.comment_count, int) and 0 <= aw.comment_count < 10_000
+                works.append((aw.aweme_id, aw.desc, aw.comment_count if cc_exact else None, cc_exact))
                 if len(works) >= settings["recent_works"]:
                     break
+        author_dict = parse_ks_self_user(author) if author else None
+        author_nick = str((author_dict or {}).get("nickname") or "")
         from app.pacing import PagePacer
         total = 0
         pacer = PagePacer(0.95)
-        for pid, desc in works:
+        for idx, (pid, desc, listed_cc, cc_exact) in enumerate(works):
+            if self._should_skip_work_by_comment_count(
+                watch_id, "kuaishou", pid, listed_cc,
+                is_exact=cc_exact, work_index=idx, first_scan=first_scan,
+            ):
+                continue
             await pacer.step()
-            with get_session() as s:
-                known = set(s.exec(select(CommentRecord.comment_id)
-                                   .where(CommentRecord.watch_id == watch_id)
-                                   .where(CommentRecord.aweme_id == pid)).all())
+            known, _, _ = self._load_work_known_and_watermark(watch_id, pid)
             raw, _e = await fetch_ks_comments(self.browser, identity, pid, known,
-                                              max_scrolls=settings["max_scrolls"],
+                                              max_scrolls=eff_scrolls,
                                               block_media=cfg.block_media_resources)
             fresh = [c for c in (parse_ks_comment(rc) for rc in flatten_ks_comments(raw)) if c]
-            total += await self._ingest(watch_id, pid, fresh, name, desc, first_scan,
-                                        platform="kuaishou")
-        author_dict = parse_ks_self_user(author) if author else None
+            total += await self._ingest(
+                watch_id, pid, fresh, name, desc, first_scan,
+                platform="kuaishou",
+                listed_comment_count=listed_cc, comment_count_exact=cc_exact,
+                author_uid=user_id, author_nickname=author_nick)
         return total, ({"nickname": author_dict["nickname"],
                         "avatar_thumb": {"url_list": [author_dict["avatar"]]}}
                        if author_dict else None)
@@ -810,9 +1251,11 @@ class CommentWatchMixin:
     # ── 视频号评论监控(优先微信 Finder 原生 pc_findergetcommentlist 协议)──
     async def _cw_channels_video(
             self, watch_id, identity, state, object_id, object_nonce_id,
-            name, first_scan, work_desc="", proto_client=None):
+            name, first_scan, work_desc="", proto_client=None,
+            listed_comment_count: int | None = None, comment_count_exact: bool = False):
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         read_mode = str(getattr(cfg, "channels_read_mode", "auto") or "auto").lower()
         owns_client = False
         if proto_client is None and read_mode in {"auto", "protocol"}:
@@ -853,16 +1296,13 @@ class CommentWatchMixin:
                         raise RuntimeError(detail_err or "无法解析视频号作品详情(objectId/objectNonceId)")
 
                 if resolved_oid.isdecimal() and resolved_nid:
-                    with get_session() as s:
-                        known = set(s.exec(select(CommentRecord.comment_id).where(
-                            CommentRecord.watch_id == watch_id,
-                            CommentRecord.aweme_id == resolved_oid)).all())
+                    known, _, _ = self._load_work_known_and_watermark(watch_id, resolved_oid)
                     comments, _audit, proto_err = await proto_client.collect_comments(
                         resolved_oid,
                         resolved_nid,
-                        limit=max(100, settings["max_scrolls"] * 20),
-                        include_replies=True,
-                        max_pages=max(2, settings["max_scrolls"]),
+                        limit=max(100, eff_scrolls * 20),
+                        include_replies=inc_replies,
+                        max_pages=max(2, eff_scrolls),
                     )
                     if comments or not proto_err or read_mode == "protocol" or not state:
                         if proto_err and not comments:
@@ -871,7 +1311,9 @@ class CommentWatchMixin:
                         n = await self._ingest(
                             watch_id, resolved_oid, fresh, name,
                             work_desc or name, first_scan, platform="shipinhao",
-                            xsec_token=resolved_nid)
+                            xsec_token=resolved_nid,
+                            listed_comment_count=listed_comment_count,
+                            comment_count_exact=comment_count_exact)
                         return n, None
         finally:
             if owns_client and proto_client is not None:
@@ -881,13 +1323,10 @@ class CommentWatchMixin:
             raise RuntimeError(
                 "视频号评论监控需要连接本机已登录微信，请先在「设置 → 视频号微信通道」开启一键本地代理并在微信内打开一次视频号页面"
             )
-        with get_session() as s:
-            known = set(s.exec(select(CommentRecord.comment_id).where(
-                CommentRecord.watch_id == watch_id,
-                CommentRecord.aweme_id == resolved_oid)).all())
+        known, _, _ = self._load_work_known_and_watermark(watch_id, resolved_oid)
         raw, err = await fetch_channels_comments(
             self.browser, identity, resolved_oid, known,
-            max_scrolls=settings["max_scrolls"],
+            max_scrolls=eff_scrolls,
             block_media=cfg.block_media_resources)
         if err:
             log.info("评论监控(视频号作品)%s: %s", resolved_oid, err)
@@ -897,7 +1336,9 @@ class CommentWatchMixin:
         ]
         n = await self._ingest(
             watch_id, resolved_oid, fresh, name, work_desc or name,
-            first_scan, platform="shipinhao", xsec_token=resolved_nid)
+            first_scan, platform="shipinhao", xsec_token=resolved_nid,
+            listed_comment_count=listed_comment_count,
+            comment_count_exact=comment_count_exact)
         return n, None
 
     async def _cw_channels_user(self, watch_id, identity, state, user_id, name, first_scan):
@@ -939,18 +1380,25 @@ class CommentWatchMixin:
             for feed in items:
                 aw = parse_channels_feed(feed)
                 if aw and (not aw.create_time or aw.create_time >= cutoff):
-                    works.append((aw.aweme_id, aw.object_nonce_id, aw.desc))
+                    cc_exact = isinstance(aw.comment_count, int) and aw.comment_count >= 0
+                    works.append((aw.aweme_id, aw.object_nonce_id, aw.desc, aw.comment_count if cc_exact else None, cc_exact))
                     if len(works) >= settings["recent_works"]:
                         break
 
             from app.pacing import PagePacer
             total = 0
             pacer = PagePacer(0.75)
-            for oid, nid, desc in works:
+            for idx, (oid, nid, desc, listed_cc, cc_exact) in enumerate(works):
+                if self._should_skip_work_by_comment_count(
+                    watch_id, "shipinhao", oid, listed_cc,
+                    is_exact=cc_exact, work_index=idx, first_scan=first_scan,
+                ):
+                    continue
                 await pacer.step()
                 n, _ = await self._cw_channels_video(
                     watch_id, identity, state, oid, nid, name, first_scan,
-                    work_desc=desc, proto_client=proto_client)
+                    work_desc=desc, proto_client=proto_client,
+                    listed_comment_count=listed_cc, comment_count_exact=cc_exact)
                 total += n
             author_dict = parse_channels_self_user(author) if author else None
             return total, (
@@ -967,14 +1415,13 @@ class CommentWatchMixin:
 
     async def _cw_tiktok_video(self, watch_id, identity, state, aweme_id,
                                author_unique_id, name, first_scan, proxy,
-                               work_desc=""):
+                               work_desc="", listed_comment_count: int | None = None,
+                               comment_count_exact: bool = False, author_nickname: str = ""):
         if not author_unique_id:
             raise RuntimeError("TikTok 评论监控缺少作品作者 @username")
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(s.exec(select(CommentRecord.comment_id).where(
-                CommentRecord.watch_id == watch_id,
-                CommentRecord.aweme_id == aweme_id)).all())
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
+        known, _, _ = self._load_work_known_and_watermark(watch_id, aweme_id)
         is_adspower_tk = (
             identity is not None
             and not proxy
@@ -1003,7 +1450,7 @@ class CommentWatchMixin:
                 timeout=max(10, int(self.cfg.engine.request_timeout_seconds)))
             async with client.session_scope():
                 native = await client.comments(
-                    aweme_id, count=300, include_replies=True,
+                    aweme_id, count=300, include_replies=inc_replies,
                     author_unique_id=author_unique_id, target_url=target_url)
             if native.compatible:
                 raw = native.items
@@ -1015,7 +1462,7 @@ class CommentWatchMixin:
         if mode == "browser" or (mode == "auto" and not raw and native_error):
             raw, browser_error = await fetch_tiktok_comments(
                 self.browser, identity, aweme_id, known, max_comments=300,
-                max_scrolls=settings["max_scrolls"], include_replies=True,
+                max_scrolls=eff_scrolls, include_replies=inc_replies,
                 block_media=self.cfg.engine.block_media_resources,
                 author_unique_id=author_unique_id, target_url=target_url)
             if browser_error and not raw:
@@ -1024,7 +1471,9 @@ class CommentWatchMixin:
                  if c and c["comment_id"] not in known]
         count = await self._ingest(
             watch_id, aweme_id, fresh, name, work_desc or name, first_scan,
-            platform="tiktok", author_unique_id=author_unique_id, source_url=target_url)
+            platform="tiktok", author_unique_id=author_unique_id, source_url=target_url,
+            listed_comment_count=listed_comment_count, comment_count_exact=comment_count_exact,
+            author_nickname=author_nickname)
         return count, None
 
     async def _cw_tiktok_user(self, watch_id, identity, state, unique_id,
@@ -1082,11 +1531,20 @@ class CommentWatchMixin:
         works = works[:settings["recent_works"]]
         total = 0
         pacer = PagePacer(1.0)
-        for aw in works:
+        for idx, aw in enumerate(works):
+            cc_exact = isinstance(aw.comment_count, int) and aw.comment_count >= 0
+            if self._should_skip_work_by_comment_count(
+                watch_id, "tiktok", aw.aweme_id, aw.comment_count if cc_exact else None,
+                is_exact=cc_exact, work_index=idx, first_scan=first_scan,
+            ):
+                continue
             await pacer.step()
             count, _ = await self._cw_tiktok_video(
                 watch_id, identity, state, aw.aweme_id,
-                aw.author_unique_id or unique_id, name, first_scan, proxy, aw.desc)
+                aw.author_unique_id or unique_id, name, first_scan, proxy, aw.desc,
+                listed_comment_count=aw.comment_count if cc_exact else None,
+                comment_count_exact=cc_exact,
+                author_nickname=aw.author_name or "")
             total += count
         first = works[0] if works else None
         author = ({"nickname": first.author_name,
@@ -1100,26 +1558,57 @@ class CommentWatchMixin:
             return 0, None
         cfg = self.cfg.engine
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, _ = self._effective_scan_depth(settings, first_scan)
+        cursor_key = "__creator__"
         with get_session() as s:
-            known = set(s.exec(select(CommentRecord.comment_id)
-                               .where(CommentRecord.watch_id == watch_id)).all())
-            times = s.exec(select(CommentRecord.create_time)
-                           .where(CommentRecord.watch_id == watch_id)).all()
-            prev_max = max([t for t in times if t] or [0])
+            db_rows = s.exec(
+                select(CommentRecord.comment_id, CommentRecord.create_time)
+                .where(CommentRecord.watch_id == watch_id)
+            ).all()
+            cursor = s.exec(
+                select(CommentWatchWorkCursor)
+                .where(CommentWatchWorkCursor.watch_id == watch_id)
+                .where(CommentWatchWorkCursor.aweme_id == cursor_key)
+            ).first()
+        known = {str(cid) for cid, _ in db_rows if cid}
+        prev_max = max((int(ts or 0) for _, ts in db_rows), default=0)
+        if cursor is not None:
+            known.update(_parse_seen_ids_json(cursor.seen_ids_json))
+            prev_max = max(prev_max, int(cursor.max_comment_time or 0))
         raw, err = await fetch_creator_comments(self.browser, identity, known,
                                                 page_url=cfg.creator_comment_url,
-                                                max_scrolls=settings["max_scrolls"],
+                                                max_scrolls=eff_scrolls,
                                                 block_media=cfg.block_media_resources)
         if err:
             log.info("评论监控(创作中心): %s", err)
-        fresh = [c for c in (parse_creator_comment(rc) for rc in raw) if c]
+        fresh = [
+            c for c in (parse_creator_comment(rc) for rc in raw)
+            if c and c.get("comment_id") not in known
+        ]
+        all_new_ids = [str(c.get("comment_id") or "") for c in fresh if c.get("comment_id")]
+        all_max_ts = max((int(c.get("create_time") or 0) for c in fresh), default=0)
+        self._record_work_cursor(
+            watch_id, "douyin", cursor_key,
+            new_ids=all_new_ids, max_ts=all_max_ts,
+        )
         if not fresh:
             return 0, None
+        if settings.get("baseline_only") and first_scan:
+            if hasattr(self, "_watch_baseline_counts"):
+                self._watch_baseline_counts[watch_id] = int(self._watch_baseline_counts.get(watch_id, 0)) + len(fresh)
+            return 0, None
+        kept = self._filter_comments_for_watch(settings, fresh)
+        if not kept:
+            return 0, None
         with get_session() as s:
-            for c in fresh:
+            for c in kept:
                 s.add(CommentRecord(watch_id=watch_id, **c))   # c 自带 aweme_id
             s.commit()
-        newer = [c for c in fresh if c["create_time"] > prev_max]
+        newer = [
+            c for c in kept
+            if int(c.get("create_time") or 0) > prev_max
+            or (int(c.get("create_time") or 0) == 0 and prev_max == 0)
+        ]
         if not first_scan and newer:
             await self._notify_comments(
                 name,
@@ -1128,4 +1617,4 @@ class CommentWatchMixin:
                 platform="douyin",
                 watch_id=watch_id,
             )
-        return len(fresh), None
+        return len(kept), None

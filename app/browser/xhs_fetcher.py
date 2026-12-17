@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager, suppress
 import json
 import logging
 import re
@@ -368,17 +369,75 @@ async def _xhs_reading_pause(
         await pause(content_length=content_length)
 
 
-def _visible_page_scope(
-        mgr: BrowserManager, identity: Identity, keep_context: bool):
+_MEDIA_BLOCK_BYPASS_MARKERS = (
+    "captcha", "verify", "slider", "geetest", "recaptcha", "redcaptcha",
+    "passport", "login", "qrcode", "qr_code", "/qr", "sec-", "security",
+)
+_MEDIA_BLOCK_CDN_MARKERS = (
+    "xhscdn.com", "rednotecdn.com", "sns-webpic", "sns-img", "sns-avatar",
+    "sns-video", "ci.xiaohongshu.com", "spectrum.xhscdn",
+)
+
+
+@asynccontextmanager
+async def _scoped_media_block(page, enabled: bool):
+    """在复用的持久化标签页内按作用域屏蔽大体积视频/字体/内容图，退出时务必 unroute，且放行验证码与登录图。"""
+    if not enabled or page is None or not callable(getattr(page, "route", None)):
+        yield
+        return
+
+    async def _route(route):
+        try:
+            req = route.request
+            rtype = str(getattr(req, "resource_type", "") or "").lower()
+            url_low = str(getattr(req, "url", "") or "").lower()
+            if rtype in ("media", "font"):
+                if not any(m in url_low for m in _MEDIA_BLOCK_BYPASS_MARKERS):
+                    await route.abort()
+                    return
+            elif rtype == "image":
+                if (
+                    not any(m in url_low for m in _MEDIA_BLOCK_BYPASS_MARKERS)
+                    and any(c in url_low for c in _MEDIA_BLOCK_CDN_MARKERS)
+                ):
+                    await route.abort()
+                    return
+        except Exception:
+            pass
+        with suppress(Exception):
+            await route.continue_()
+
+    installed = False
+    try:
+        await page.route("**/*", _route)
+        installed = True
+    except Exception:
+        installed = False
+    try:
+        yield
+    finally:
+        if installed and callable(getattr(page, "unroute", None)):
+            with suppress(Exception):
+                await page.unroute("**/*", _route)
+
+
+@asynccontextmanager
+async def _visible_page_scope(
+        mgr: BrowserManager, identity: Identity, keep_context: bool, *,
+        block_media: bool = False):
     kwargs = {"foreground": False}
     if keep_context:
         kwargs["keep_context"] = True
     try:
-        return mgr.visible_page(identity, **kwargs)
+        cm = mgr.visible_page(identity, **kwargs)
     except TypeError:  # compatibility with compact manager stubs in integrations
         if keep_context:
-            return mgr.visible_page(identity, keep_context=True)
-        return mgr.visible_page(identity)
+            cm = mgr.visible_page(identity, keep_context=True)
+        else:
+            cm = mgr.visible_page(identity)
+    async with cm as page:
+        async with _scoped_media_block(page, block_media):
+            yield page
 
 
 async def _xhs_page_failure(page) -> str:
@@ -478,7 +537,7 @@ async def fetch_xhs_notes(mgr: BrowserManager, identity: Identity, user_id: str,
     final_url = ""
     page_failure = ""
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,
@@ -588,7 +647,7 @@ async def fetch_xhs_search(mgr: BrowserManager, identity: Identity, keyword: str
     direct_fallback = False
     page_failure = ""
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,
@@ -940,7 +999,6 @@ async def fetch_xhs_comments(mgr: BrowserManager, identity: Identity, note_id: s
                              meta_out: Optional[dict] = None,
                              ) -> Tuple[List[dict], str]:
     """打开笔记页，拟人聚焦右侧评论区滚动并拦截 comment/page 与 comment/sub/page。返回 (新评论原始列表, error)。"""
-    _ = block_media
     collected: Dict[str, dict] = {}
     page_batches: List[List[str]] = []
     saw_comment_response = False
@@ -1013,7 +1071,7 @@ async def fetch_xhs_comments(mgr: BrowserManager, identity: Identity, note_id: s
                         collected[sid] = sub
 
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page, lambda r: (COMMENT_API in r.url or SUB_COMMENT_API in r.url) and r.status == 200)

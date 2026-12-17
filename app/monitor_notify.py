@@ -61,6 +61,7 @@ MONITOR_NOTIFY_SCHEMAS: dict[str, dict[str, Any]] = {
             {"key": "work_desc", "label": "所属作品标题", "desc": "展示产生新评论的作品/笔记标题", "default": True},
             {"key": "work_id", "label": "所属作品 ID", "desc": "展示作品/笔记编号", "default": True},
             {"key": "user_nickname", "label": "评论人昵称", "desc": "发表评论的用户名称", "default": True},
+            {"key": "user_url", "label": "评论人主页链接", "desc": "附带评论发表者的主页直达链接（平台支持时显示）", "default": False},
             {"key": "comment_text", "label": "评论正文", "desc": "新评论具体内容", "default": True},
             {"key": "ip_label", "label": "IP 属地", "desc": "平台返回的评论用户地区标签", "default": True},
             {"key": "like_count", "label": "评论点赞数", "desc": "该条评论当前获赞数", "default": False},
@@ -502,6 +503,54 @@ def build_work_url(
     return ""
 
 
+def build_user_profile_url(platform: str, user_id: str) -> str:
+    """为支持的平台构造评论发表者的公开主页直达链接；无法安全拼接时返回空串。"""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return ""
+    if uid.startswith(("http://", "https://")):
+        return uid
+    pf = str(platform or "").strip().lower()
+    if pf == "douyin":
+        return f"https://www.douyin.com/user/{uid}"
+    if pf == "xhs":
+        return f"https://www.xiaohongshu.com/user/profile/{uid}"
+    if pf == "rednote":
+        return f"https://www.rednote.com/user/profile/{uid}"
+    if pf == "kuaishou":
+        return f"https://www.kuaishou.com/profile/{uid}"
+    if pf == "bilibili":
+        return f"https://space.bilibili.com/{uid}" if uid.isdigit() else ""
+    if pf == "tiktok":
+        handle = uid.lstrip("@")
+        if handle and not handle.isdigit() and not handle.startswith("MS4wLjAB") and "/" not in handle:
+            return f"https://www.tiktok.com/@{handle}"
+        return ""
+    if pf == "instagram":
+        handle = uid.lstrip("@")
+        if handle and not handle.isdigit() and "/" not in handle:
+            return f"https://www.instagram.com/{handle}/"
+        return ""
+    if pf == "twitter":
+        handle = uid.lstrip("@")
+        if handle and not handle.isdigit() and "/" not in handle:
+            return f"https://x.com/{handle}"
+        return ""
+    if pf == "youtube":
+        if uid.startswith("UC") and "/" not in uid:
+            return f"https://www.youtube.com/channel/{uid}"
+        if uid.startswith("@") and "/" not in uid:
+            return f"https://www.youtube.com/{uid}"
+        return ""
+    if pf == "facebook":
+        if "/" in uid:
+            return ""
+        if uid.isdigit():
+            return f"https://www.facebook.com/profile.php?id={uid}"
+        return f"https://www.facebook.com/{uid.lstrip('@')}"
+    return ""
+
+
 def _with_title_prefix(base_title: str, prefix: str) -> str:
     clean = str(prefix or "").strip()
     if not clean:
@@ -726,6 +775,8 @@ def format_new_comment_notification(
         if not isinstance(c, dict):
             continue
         nick = _clean_social_text(c.get("user_nickname") or "用户") or "用户"
+        user_sec_uid = str(c.get("user_sec_uid") or "").strip()
+        user_url = build_user_profile_url(platform, user_sec_uid)
         content = _trim_text(c.get("text") or "", text_limit)
         cid = str(c.get("aweme_id") or eff_wid).strip()
         ip_label = str(c.get("ip_label") or "").strip()
@@ -754,18 +805,23 @@ def format_new_comment_notification(
         meta_head = " · ".join(meta_bits)
         has_text = "comment_text" in fields and bool(content)
         if meta_head and has_text:
-            item_blocks.append(f"▸ {meta_head}\n{content}")
+            block = f"▸ {meta_head}\n{content}"
         elif has_text:
-            item_blocks.append(f"▸ {content}")
+            block = f"▸ {content}"
         elif meta_head:
-            item_blocks.append(f"▸ {meta_head}")
+            block = f"▸ {meta_head}"
         else:
-            item_blocks.append("▸ 新评论")
+            block = "▸ 新评论"
+        if "user_url" in fields and user_url:
+            block = f"{block}\n主页：{user_url}"
+        item_blocks.append(block)
 
         structured_items.append({
             "comment_id": str(c.get("comment_id") or ""),
             "aweme_id": cid,
             "user_nickname": nick,
+            "user_sec_uid": user_sec_uid,
+            "user_url": user_url,
             "text": _clean_social_text(c.get("text") or "")[:300],
             "ip_label": ip_label,
             "like_count": likes,

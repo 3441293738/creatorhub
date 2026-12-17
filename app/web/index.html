@@ -13055,8 +13055,11 @@
       </div>
       <div class="stack">
         <div>
-          <label class="field" for="t-url" id="t-url-label">创作者主页 / 完整分享文案 / sec_uid</label>
-          <div class="smart-target-input">
+          <div class="row-between" style="margin-bottom:6px;gap:8px">
+            <label class="field" for="t-url" id="t-url-label" style="margin:0">创作者主页 / 完整分享文案 / sec_uid</label>
+            <button type="button" class="ghost sm" id="t-batch-toggle" onclick="toggleMonitorBatchMode()"><svg aria-hidden="true"><use href="#i-list"/></svg><span>多行批量导入</span></button>
+          </div>
+          <div class="smart-target-input" id="t-single-wrap">
             <input id="t-url" maxlength="100000" autocomplete="off"
               placeholder="直接粘贴整段主页分享文案，将自动提取有效链接"
               onpaste="handleMonitorTargetPaste()" oninput="resetMonitorTargetState()"
@@ -13065,6 +13068,9 @@
               aria-label="识别并清洗分享文案" title="识别并清洗分享文案">
               <svg><use href="#i-bolt"/></svg><span>识别</span>
             </button>
+          </div>
+          <div id="t-batch-wrap" hidden>
+            <textarea id="t-urls-batch" rows="5" placeholder="每行粘贴一个创作者主页链接、完整分享文案、短链或 ID（单次最多 100 条，重复项将自动跳过）"></textarea>
           </div>
           <div class="smart-target-feedback" id="t-url-feedback" role="status" aria-live="polite">
             支持完整分享文案、主页长链、平台短链或用户 ID
@@ -14280,7 +14286,7 @@
               </div>
               <label class="switch-row" for="engine-block_media_resources">
                 <input id="engine-block_media_resources" name="block_media_resources" type="checkbox" disabled>
-                <span class="switch-copy"><b>浏览器采集时屏蔽图片/视频（省流量）</b><span>建议保持关闭。开启虽省流量，但可能导致部分页面数据加载不全。</span></span>
+                <span class="switch-copy"><b>浏览器采集时屏蔽图片/视频（省流量）</b><span>开启后在浏览器读取（含小红书 / 海外小红书）时自动拦截音视频与非验证图片，可显著节省代理流量；验证码与登录二维码图片会自动放行。如遇极少数页面加载不全可关闭。</span></span>
               </label>
               <label class="switch-row" for="engine-browser_force_headed">
                 <input id="engine-browser_force_headed" name="browser_force_headed" type="checkbox" disabled>
@@ -15991,7 +15997,7 @@
       <select id="mon-tag" aria-label="按标签筛选监控" onchange="onMonitorFilter()"><option value="">全部标签</option></select>
       <select id="mon-status" aria-label="按运行状态筛选监控" onchange="onMonitorFilter()"><option value="">全部状态</option><option value="enabled">监控中</option><option value="paused">已暂停</option><option value="error">有异常</option></select>
       <span class="filter-count" id="mon-filter-count" role="status" aria-live="polite"></span>
-      <div class="toolbar-actions"><span class="toolbar-actions-label">操作</span><div class="export-actions" role="group" aria-label="监控列表 Excel 导出"><span class="export-caption" title="导出当前模块数据"><svg aria-hidden="true"><use href="#i-download"/></svg>Excel</span><button type="button" class="export-btn filtered" onclick="exportModuleReport('monitors', false, this)" title="导出当前条件下的全部匹配记录" aria-label="导出监控列表当前结果"><svg aria-hidden="true"><use href="#i-download"/></svg>当前结果</button><button type="button" class="export-btn full" onclick="exportModuleReport('monitors', true, this)" title="导出当前平台全部记录" aria-label="导出监控列表全部数据"><svg aria-hidden="true"><use href="#i-download"/></svg>全部数据</button></div><button class="ghost sm" id="mon-selall-btn" type="button" onclick="monSelAllToggle()" disabled>全选</button><span id="mon-selbar" style="display:none;align-items:center;gap:8px"><span class="mut" id="mon-selcount">已选 0 项</span><button class="ghost sm" type="button" onclick="monSelClear()">取消</button><button class="sm danger" type="button" onclick="monBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button></span></div>
+      <div class="toolbar-actions"><span class="toolbar-actions-label">操作</span><div class="export-actions" role="group" aria-label="监控列表 Excel 导出"><span class="export-caption" title="导出当前模块数据"><svg aria-hidden="true"><use href="#i-download"/></svg>Excel</span><button type="button" class="export-btn filtered" onclick="exportModuleReport('monitors', false, this)" title="导出当前条件下的全部匹配记录" aria-label="导出监控列表当前结果"><svg aria-hidden="true"><use href="#i-download"/></svg>当前结果</button><button type="button" class="export-btn full" onclick="exportModuleReport('monitors', true, this)" title="导出当前平台全部记录" aria-label="导出监控列表全部数据"><svg aria-hidden="true"><use href="#i-download"/></svg>全部数据</button></div><button class="ghost sm" id="mon-selall-btn" type="button" onclick="monSelAllToggle()" disabled>全选</button><span id="mon-selbar" style="display:none;align-items:center;gap:8px"><span class="mut" id="mon-selcount">已选 0 项</span><button class="ghost sm" type="button" onclick="monSelClear()">取消</button><button class="ghost sm" type="button" onclick="monBatchReplaceAccount()"><svg><use href="#i-user"/></svg>批量换号</button><button class="ghost sm" type="button" onclick="monBatchToggle(true)"><svg><use href="#i-play"/></svg>批量启用</button><button class="ghost sm" type="button" onclick="monBatchToggle(false)">批量暂停</button><button class="sm danger" type="button" onclick="monBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button></span></div>
     </div>
     <div class="table-wrap"><table aria-label="主页作品监控列表"><thead><tr>
       <th class="task-check-col"><input type="checkbox" id="mon-selall" onchange="monToggleAll(this.checked)" aria-label="全选当前显示的主页作品监控"></th>
@@ -16107,8 +16113,11 @@
       </div>
       <div class="stack">
         <div>
-          <label class="field" for="w-url" id="w-url-label">作品 / 创作者主页 / 完整分享文案 / ID</label>
-          <div class="smart-target-input">
+          <div class="row-between" style="margin-bottom:6px;gap:8px">
+            <label class="field" for="w-url" id="w-url-label" style="margin:0">作品 / 创作者主页 / 完整分享文案 / ID</label>
+            <button type="button" class="ghost sm" id="w-batch-toggle" onclick="toggleWatchBatchMode()"><svg aria-hidden="true"><use href="#i-list"/></svg><span>多行批量导入</span></button>
+          </div>
+          <div class="smart-target-input" id="w-single-wrap">
             <input id="w-url" maxlength="100000" autocomplete="off"
               placeholder="直接粘贴整段分享文案，将自动提取作品或主页链接"
               onpaste="handleWatchTargetPaste()" oninput="resetWatchTargetState()"
@@ -16117,6 +16126,9 @@
               aria-label="识别并清洗评论监控分享文案" title="识别并清洗分享文案">
               <svg><use href="#i-bolt"/></svg><span>识别</span>
             </button>
+          </div>
+          <div id="w-batch-wrap" hidden>
+            <textarea id="w-urls-batch" rows="5" placeholder="每行粘贴一个作品链接、创作者主页链接、完整分享文案或 ID（单次最多 100 条，重复项将自动跳过）"></textarea>
           </div>
           <div class="smart-target-feedback" id="w-url-feedback" role="status" aria-live="polite">
             支持完整分享文案、作品链接、创作者主页、平台短链或 ID
@@ -16135,7 +16147,7 @@
               <option value="15">每 15 秒</option><option value="30">每 30 秒</option><option value="60">每 1 分钟</option>
               <option value="300">每 5 分钟</option><option value="600" selected>每 10 分钟</option><option value="1800">每 30 分钟</option><option value="3600">每小时</option>
               <option value="custom">自定义…</option>
-          </select><p id="w-interval-help" class="field-help">支持秒、分钟和自定义间隔；实际执行仍受任务耗时、错峰和账号限制影响。</p></div>
+          </select><p id="w-interval-help" class="field-help">支持秒、分钟和自定义间隔；同账号绑定较多目标时建议设分钟级间隔，实际执行受任务耗时、错峰与平台频控影响。</p></div>
         </div>
         <div class="meta-fields">
           <div>
@@ -16166,6 +16178,43 @@
           </select></div>
         </div>
         <details class="collection-advanced monitor-advanced">
+          <summary>评论过滤与基线策略 <span>首扫仅建基线、评论时效、层级与关键词筛选</span></summary>
+          <div class="collection-advanced-body stack">
+            <div class="form-grid cols-auto">
+              <div class="form-field"><label for="w-baseline-only">首次扫描策略</label><select id="w-baseline-only">
+                  <option value="0" selected>入库历史评论（默认）</option>
+                  <option value="1">仅建立基线（不入库旧评，后续只收新增）</option>
+              </select><div class="field-help">只想追踪新建之后冒出的新评论时建议选「仅建立基线」。</div></div>
+              <div class="form-field"><label for="w-max-age">评论发表时效</label><select id="w-max-age">
+                  <option value="0" selected>不限时间</option>
+                  <option value="15">仅保留 15 分钟内</option>
+                  <option value="30">仅保留 30 分钟内</option>
+                  <option value="60">仅保留 1 小时内</option>
+                  <option value="180">仅保留 3 小时内</option>
+                  <option value="360">仅保留 6 小时内</option>
+                  <option value="1440">仅保留 24 小时内</option>
+                  <option value="4320">仅保留 3 天内</option>
+                  <option value="10080">仅保留 7 天内</option>
+              </select><div class="field-help">超出时效的旧评论不入库、不推送，但仍会写入去重游标。</div></div>
+              <div class="form-field"><label for="w-comment-scope">评论层级</label><select id="w-comment-scope">
+                  <option value="all" selected>全部（主评 + 回复）</option>
+                  <option value="top_only">仅一级主评论（更省流量）</option>
+                  <option value="reply_only">仅二级回复</option>
+              </select><div class="field-help">选「仅一级主评论」时自动跳过子回复展开请求。</div></div>
+            </div>
+            <label class="switch-row" for="w-exclude-author">
+              <input type="checkbox" id="w-exclude-author">
+              <span class="switch-copy"><b>排除作者本人评论/回复</b><span>开启后自动忽略创作者自己在评论区发表的评论或回复。</span></span>
+            </label>
+            <div class="form-grid cols-2">
+              <div class="form-field"><label for="w-include-keywords">必须包含关键词（可选）</label>
+                <input id="w-include-keywords" maxlength="600" placeholder="多个词用逗号分隔，命中任一项才入库"></div>
+              <div class="form-field"><label for="w-exclude-keywords">排除关键词（可选）</label>
+                <input id="w-exclude-keywords" maxlength="600" placeholder="多个词用逗号分隔，命中任一项则忽略"></div>
+            </div>
+          </div>
+        </details>
+        <details class="collection-advanced monitor-advanced">
           <summary>通知渠道与内容设置 <span>指定推送渠道、自定义标题前缀与评论通知数据项</span></summary>
           <div class="collection-advanced-body">
             <div id="w-notify-cfg"></div>
@@ -16190,7 +16239,7 @@
       <select id="watch-tag" aria-label="按标签筛选评论监控" onchange="onWatchFilter()"><option value="">全部标签</option></select>
       <select id="watch-status" aria-label="按状态筛选评论监控" onchange="onWatchFilter()"><option value="">全部状态</option><option value="enabled">监控中</option><option value="paused">已暂停</option><option value="error">有异常</option></select>
       <span class="filter-count" id="watch-filter-count" role="status" aria-live="polite"></span>
-      <div class="toolbar-actions"><span class="toolbar-actions-label">操作</span><div class="export-actions" role="group" aria-label="评论监控 Excel 导出"><span class="export-caption" title="导出当前模块数据"><svg aria-hidden="true"><use href="#i-download"/></svg>Excel</span><button type="button" class="export-btn filtered" onclick="exportModuleReport('comment-watches', false, this)" title="导出当前条件下的全部匹配记录" aria-label="导出评论监控当前结果"><svg aria-hidden="true"><use href="#i-download"/></svg>当前结果</button><button type="button" class="export-btn full" onclick="exportModuleReport('comment-watches', true, this)" title="导出当前平台全部记录" aria-label="导出评论监控全部数据"><svg aria-hidden="true"><use href="#i-download"/></svg>全部数据</button></div><button class="ghost sm" id="watch-selall-btn" type="button" onclick="watchSelAllToggle()" disabled>全选</button><span id="watch-selbar" style="display:none;align-items:center;gap:8px"><span class="mut" id="watch-selcount">已选 0 项</span><button class="ghost sm" type="button" onclick="watchSelClear()">取消</button><button class="sm danger" type="button" onclick="watchBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button></span></div>
+      <div class="toolbar-actions"><span class="toolbar-actions-label">操作</span><div class="export-actions" role="group" aria-label="评论监控 Excel 导出"><span class="export-caption" title="导出当前模块数据"><svg aria-hidden="true"><use href="#i-download"/></svg>Excel</span><button type="button" class="export-btn filtered" onclick="exportModuleReport('comment-watches', false, this)" title="导出当前条件下的全部匹配记录" aria-label="导出评论监控当前结果"><svg aria-hidden="true"><use href="#i-download"/></svg>当前结果</button><button type="button" class="export-btn full" onclick="exportModuleReport('comment-watches', true, this)" title="导出当前平台全部记录" aria-label="导出评论监控全部数据"><svg aria-hidden="true"><use href="#i-download"/></svg>全部数据</button></div><button class="ghost sm" id="watch-selall-btn" type="button" onclick="watchSelAllToggle()" disabled>全选</button><span id="watch-selbar" style="display:none;align-items:center;gap:8px"><span class="mut" id="watch-selcount">已选 0 项</span><button class="ghost sm" type="button" onclick="watchSelClear()">取消</button><button class="ghost sm" type="button" onclick="watchBatchReplaceAccount()"><svg><use href="#i-user"/></svg>批量换号</button><button class="ghost sm" type="button" onclick="watchBatchToggle(true)"><svg><use href="#i-play"/></svg>批量启用</button><button class="ghost sm" type="button" onclick="watchBatchToggle(false)">批量暂停</button><button class="sm danger" type="button" onclick="watchBatchDelete()"><svg><use href="#i-trash"/></svg>批量删除</button></span></div>
       </div>
       <div class="table-wrap"><table aria-label="评论监控列表"><thead><tr>
         <th class="task-check-col"><input type="checkbox" id="watch-selall" onchange="watchToggleAll(this.checked)" aria-label="全选当前显示的评论监控"></th>

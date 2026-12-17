@@ -403,6 +403,12 @@ class CommentWatch(SQLModel, table=True):
     recent_works: int = 0          # 账号型监控检查最近 N 个作品；0=全局默认
     recent_days: int = 0           # 账号型监控只检查最近 N 天；0=全局默认
     max_scrolls: int = 0           # 单个评论区抓取深度；0=全局默认
+    baseline_only: bool = False             # 首扫仅建立基线（不入库历史旧评论，只收后续新增）
+    max_comment_age_minutes: int = 0        # 仅保留最近 N 分钟内的评论；0=不限
+    comment_scope: str = "all"              # all | top_only(仅主评论) | reply_only(仅二级回复)
+    exclude_author_self: bool = False       # 是否排除作品作者本人的评论
+    include_keywords: str = "[]"            # JSON 字符串数组，任一命中保留
+    exclude_keywords: str = "[]"            # JSON 字符串数组，任一命中排除
     notify_enabled: bool = True             # 有新评论时是否推送通知
     notify_channel_ids_json: str = "[]"     # 空=所有订阅 new_comment 的已启用渠道；非空=指定渠道 ID 列表
     notify_payload_json: str = "{}"         # JSON 通知内容数据配置（标题前缀、条数、截断与字段）
@@ -411,6 +417,24 @@ class CommentWatch(SQLModel, table=True):
     last_error: str = ""
     comment_count: int = 0
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class CommentWatchWorkCursor(SQLModel, table=True):
+    """评论监控作品级去重游标与水位线（与评论记录解耦，删记录不破坏去重且支持评论数增量跳过）。"""
+    __table_args__ = (
+        Index("ux_comment_watch_work_cursor", "watch_id", "aweme_id", unique=True),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    watch_id: int = Field(index=True)
+    platform: str = Field(default="douyin", index=True)
+    aweme_id: str = Field(default="", index=True)
+    max_comment_time: int = 0               # 已处理评论的最大发表时间戳(unix 秒)
+    seen_ids_json: str = "[]"               # 最近已见 comment_id 滑动窗口(JSON 列表)
+    last_comment_count: Optional[int] = None  # 上次作品列表读取到的精确评论总数(None=未知/非精确)
+    scans_since_full: int = 0               # 连续按评论数无变化跳过的轮次(用于周期性兜底全检)
+    baseline_established: bool = False      # 是否已完成首轮基线建立
+    last_checked_at: Optional[datetime] = None
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class PublishTask(SQLModel, table=True):

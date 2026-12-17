@@ -73,6 +73,40 @@ class TargetUpdate(BaseModel):
     tags: list[str] | None = None
 
 
+class TargetBatchIn(BaseModel):
+    url_or_secuids: list[str] = PydanticField(default_factory=list)
+    platform: str = "douyin"
+    target_kind: str = "creator"
+    account_id: int | None = None
+    interval_seconds: int = 300
+    initial_backfill_count: int | None = None
+    download_dir: str = ""
+    video_quality: str = ""
+    download_enabled: bool = True
+    media_filter: str = "all"
+    download_keywords: list[str] | str = PydanticField(default_factory=list)
+    max_scrolls: int = 0
+    max_items_per_scan: int = 0
+    record_media_filter: str = "all"
+    min_like_count: int = 0
+    min_comment_count: int = 0
+    recent_days: int = 0
+    include_keywords: list[str] = PydanticField(default_factory=list)
+    exclude_keywords: list[str] = PydanticField(default_factory=list)
+    notify_enabled: bool = True
+    notify_channel_ids: list[int] = PydanticField(default_factory=list)
+    notify_payload: dict[str, Any] | None = None
+    group_name: str = ""
+    tags: list[str] = PydanticField(default_factory=list)
+
+
+class TargetBatchUpdateIn(BaseModel):
+    ids: list[int] = PydanticField(default_factory=list)
+    enabled: bool | None = None
+    account_id: int | None = None
+    clear_account: bool = False
+
+
 def _ensure_creator_monitor_available(session, *, platform: str, sec_uid: str,
                                      account_id: int | None,
                                      exclude_id: int | None = None) -> None:
@@ -92,12 +126,12 @@ def _ensure_creator_monitor_available(session, *, platform: str, sec_uid: str,
         raise HTTPException(409, detail)
 
 
-@router.post("/api/monitors")
-async def add_monitor(body: TargetIn, request: Request = None):
+async def _create_monitor_one(body: TargetIn, request: Request | None = None) -> dict:
     with get_session() as session:
-        replay = replay_if_exists(session, request=request, scope="monitor", body=body)
-        if replay is not None:
-            return replay
+        if request is not None:
+            replay = replay_if_exists(session, request=request, scope="monitor", body=body)
+            if replay is not None:
+                return replay
         validate_monitor_input(body)
         monitor_account(session, body.platform, body.account_id, allow_own=True)
     platform = body.platform
@@ -244,8 +278,173 @@ async def add_monitor(body: TargetIn, request: Request = None):
             ch_map = load_channels_map(s, parse_channel_ids_json(t.notify_channel_ids_json))
             return _target_dict(t, monitor_acc, ch_map)
 
-        payload, _created = submit_once(s, request=request, scope="monitor", body=body, create=create)
+        if request is not None:
+            payload, _created = submit_once(s, request=request, scope="monitor", body=body, create=create)
+            return payload
+        payload = create()
+        s.commit()
         return payload
+
+
+@router.post("/api/monitors")
+async def add_monitor(body: TargetIn, request: Request = None):
+    return await _create_monitor_one(body, request=request)
+
+
+@router.post("/api/monitors/batch")
+async def batch_add_monitors(body: TargetBatchIn):
+    raw_items = list(dict.fromkeys(str(x or "").strip() for x in body.url_or_secuids if str(x or "").strip()))
+    if not raw_items:
+        raise HTTPException(400, "请至少输入一条创作者主页链接或 ID")
+    if len(raw_items) > 100:
+        raise HTTPException(400, "单次批量导入最多支持 100 条主页监控")
+    probe = TargetIn(
+        url_or_secuid=raw_items[0],
+        platform=body.platform,
+        target_kind=body.target_kind,
+        account_id=body.account_id,
+        interval_seconds=body.interval_seconds,
+        initial_backfill_count=body.initial_backfill_count,
+        download_dir=body.download_dir,
+        video_quality=body.video_quality,
+        download_enabled=body.download_enabled,
+        media_filter=body.media_filter,
+        download_keywords=body.download_keywords,
+        max_scrolls=body.max_scrolls,
+        max_items_per_scan=body.max_items_per_scan,
+        record_media_filter=body.record_media_filter,
+        min_like_count=body.min_like_count,
+        min_comment_count=body.min_comment_count,
+        recent_days=body.recent_days,
+        include_keywords=body.include_keywords,
+        exclude_keywords=body.exclude_keywords,
+        notify_enabled=body.notify_enabled,
+        notify_channel_ids=body.notify_channel_ids,
+        notify_payload=body.notify_payload,
+        alias="",
+        group_name=body.group_name,
+        tags=body.tags,
+    )
+    validate_monitor_input(probe)
+    dump_notify_payload("monitor", body.notify_payload, strict=True)
+    try:
+        download_paths_service.ensure_writable_download_dir(
+            body.download_dir, allow_empty=True, collapse_default=False
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    with get_session() as session:
+        monitor_account(session, body.platform, body.account_id, allow_own=True)
+
+    created_items: list[dict] = []
+    errors: list[dict[str, str]] = []
+    skipped_duplicate = 0
+    failed = 0
+    for raw in raw_items:
+        item_body = TargetIn(
+            url_or_secuid=raw,
+            platform=body.platform,
+            target_kind=body.target_kind,
+            account_id=body.account_id,
+            interval_seconds=body.interval_seconds,
+            initial_backfill_count=body.initial_backfill_count,
+            download_dir=body.download_dir,
+            video_quality=body.video_quality,
+            download_enabled=body.download_enabled,
+            media_filter=body.media_filter,
+            download_keywords=body.download_keywords,
+            max_scrolls=body.max_scrolls,
+            max_items_per_scan=body.max_items_per_scan,
+            record_media_filter=body.record_media_filter,
+            min_like_count=body.min_like_count,
+            min_comment_count=body.min_comment_count,
+            recent_days=body.recent_days,
+            include_keywords=body.include_keywords,
+            exclude_keywords=body.exclude_keywords,
+            notify_enabled=body.notify_enabled,
+            notify_channel_ids=body.notify_channel_ids,
+            notify_payload=body.notify_payload,
+            alias="",
+            group_name=body.group_name,
+            tags=body.tags,
+        )
+        try:
+            created_items.append(await _create_monitor_one(item_body, request=None))
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                skipped_duplicate += 1
+            else:
+                failed += 1
+                errors.append({"input": raw[:120], "error": str(exc.detail)})
+        except Exception as exc:
+            failed += 1
+            errors.append({"input": raw[:120], "error": str(exc)[:160]})
+    return {
+        "ok": True,
+        "total": len(raw_items),
+        "created": len(created_items),
+        "skipped_duplicate": skipped_duplicate,
+        "failed": failed,
+        "items": created_items,
+        "errors": errors[:30],
+    }
+
+
+@router.post("/api/monitors/batch-update")
+async def batch_update_monitors(body: TargetBatchUpdateIn):
+    target_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not target_ids:
+        raise HTTPException(400, "请先选择要修改的主页监控")
+    if len(target_ids) > 500:
+        raise HTTPException(400, "单次最多批量修改 500 条监控")
+    if body.enabled is None and body.account_id is None and not body.clear_account:
+        raise HTTPException(400, "未指定要批量修改的配置项")
+    if body.account_id is not None and body.clear_account:
+        raise HTTPException(400, "不能同时指定新账号与解绑账号")
+
+    updated = 0
+    skipped = 0
+    errors: list[dict[str, Any]] = []
+    with get_session() as s:
+        if body.account_id is not None:
+            acc = s.get(DouyinAccount, body.account_id)
+            if not acc or acc.status != "active":
+                raise HTTPException(400, "目标账号不存在或登录态已失效，请重新登录后再批量换号")
+        for tid in target_ids:
+            t = s.get(MonitorTarget, tid)
+            if not t:
+                skipped += 1
+                continue
+            label = t.alias or t.nickname or t.sec_uid or f"#{tid}"
+            if (t.target_kind or "creator") != "creator":
+                skipped += 1
+                errors.append({"id": tid, "name": label, "error": "历史关键词监控已下线，不支持批量修改"})
+                continue
+            eff_aid = None if body.clear_account else (
+                body.account_id if body.account_id is not None else t.account_id
+            )
+            try:
+                if body.clear_account or body.account_id is not None:
+                    monitor_account(s, t.platform, eff_aid, sec_uid=t.sec_uid, allow_own=True)
+                    _ensure_creator_monitor_available(
+                        s, platform=t.platform, sec_uid=t.sec_uid,
+                        account_id=eff_aid, exclude_id=t.id,
+                    )
+                if body.enabled is True:
+                    monitor_account(s, t.platform, eff_aid, sec_uid=t.sec_uid, allow_own=True)
+            except HTTPException as exc:
+                skipped += 1
+                errors.append({"id": tid, "name": label, "error": str(exc.detail)})
+                continue
+            if body.clear_account or body.account_id is not None:
+                t.account_id = eff_aid
+            if body.enabled is not None:
+                t.enabled = bool(body.enabled)
+            s.add(t)
+            s.flush()
+            updated += 1
+        s.commit()
+    return {"ok": True, "updated": updated, "skipped": skipped, "errors": errors[:20]}
 
 
 @router.put("/api/monitors/{tid}")

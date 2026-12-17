@@ -281,6 +281,7 @@ class CommentWatchPlatformsMixin:
         *,
         xsec_source: str = "pc_feed",
         max_scrolls: int = 6,
+        include_replies: bool = True,
     ) -> list[dict]:
         max_reqs = max(2, min(18, int(max_scrolls or 6) + 2))
         max_c = max(40, min(400, int(max_scrolls or 6) * 25))
@@ -292,7 +293,7 @@ class CommentWatchPlatformsMixin:
                 xsec_source=xsec_source or "pc_feed",
                 max_comments=max_c,
                 max_requests=max_reqs,
-                include_replies=True,
+                include_replies=include_replies,
                 request_interval=interval,
                 stop_cids=known,
             )
@@ -315,10 +316,8 @@ class CommentWatchPlatformsMixin:
         from app.pacing import jittered_sleep
 
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(s.exec(select(CommentRecord.comment_id)
-                               .where(CommentRecord.watch_id == watch_id)
-                               .where(CommentRecord.aweme_id == note_id)).all())
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
+        known, _, _ = self._load_work_known_and_watermark(watch_id, note_id)
 
         rmode = self._xhs_effective_read_mode(identity)
         in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown("xhs", identity)
@@ -379,7 +378,8 @@ class CommentWatchPlatformsMixin:
                         eff_token,
                         known,
                         xsec_source="pc_feed",
-                        max_scrolls=settings["max_scrolls"],
+                        max_scrolls=eff_scrolls,
+                        include_replies=inc_replies,
                     )
                 self._sync_xhs_family_client_cookies("xhs", settings.get("account_id"), client, state)
                 if (
@@ -425,9 +425,9 @@ class CommentWatchPlatformsMixin:
                     known,
                     xsec_token=eff_token,
                     xsec_source="pc_feed",
-                    max_scrolls=settings["max_scrolls"],
+                    max_scrolls=eff_scrolls,
                     block_media=self.cfg.engine.block_media_resources,
-                    include_replies=True,
+                    include_replies=inc_replies,
                     meta_out=meta_out,
                 )
                 b_card = meta_out.get("note_card")
@@ -453,7 +453,7 @@ class CommentWatchPlatformsMixin:
 
         n = await self._ingest(watch_id, note_id, fresh, name, work_desc, first_scan,
                                platform="xhs", xsec_token=eff_token)
-        if n == 0:
+        if n == 0 and not (first_scan and settings.get("baseline_only")):
             self._set_watch_scan_hint(watch_id, "已检查该笔记评论区，暂无新增评论")
         return n, author_meta
 
@@ -576,16 +576,28 @@ class CommentWatchPlatformsMixin:
             )
 
         briefs = self._select_xhs_family_creator_briefs(watch_id, all_briefs, settings)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         total = 0
         next_rest = random.randint(3, 4)
+        scanned_notes = 0
+        skipped_notes = 0
+        author_nick = str((author_dict or {}).get("nickname") or "")
 
         async def _scan_creator_notes(active_client: Optional[XhsApiClient], browser_flag: bool) -> int:
-            nonlocal total, next_rest
+            nonlocal total, next_rest, scanned_notes, skipped_notes
             total_notes = len(briefs)
             for index, b in enumerate(briefs):
                 nid = b["note_id"]
                 note_tok = b.get("xsec_token", "")
                 note_src = b.get("xsec_source") or ("pc_feed" if browser_flag else "pc_user")
+                listed_cc = int(b.get("comment_count") or 0) if b.get("comment_count_exact") else None
+                cc_exact = bool(b.get("comment_count_exact"))
+                if self._should_skip_work_by_comment_count(
+                    watch_id, "xhs", nid, listed_cc,
+                    is_exact=cc_exact, work_index=index, first_scan=first_scan,
+                ):
+                    skipped_notes += 1
+                    continue
                 chan_text = self._browser_channel_label(identity) if (browser_flag or active_client is None) else "签名接口"
                 self._update_watch_scan_progress(
                     watch_id,
@@ -593,16 +605,14 @@ class CommentWatchPlatformsMixin:
                     current=index,
                     total=total_notes,
                 )
-                with get_session() as s:
-                    known = set(s.exec(select(CommentRecord.comment_id)
-                                       .where(CommentRecord.watch_id == watch_id)
-                                       .where(CommentRecord.aweme_id == nid)).all())
-                if index > 0:
-                    if index >= next_rest:
+                known, _, _ = self._load_work_known_and_watermark(watch_id, nid)
+                if scanned_notes > 0:
+                    if scanned_notes >= next_rest:
                         await self._xhs_gap(random.uniform(5.2, 8.8))
                         next_rest += random.randint(3, 4)
                     else:
                         await self._xhs_gap()
+                scanned_notes += 1
                 need_b = browser_flag or active_client is None
                 fresh: list[dict] = []
                 if not need_b and active_client is not None:
@@ -613,7 +623,8 @@ class CommentWatchPlatformsMixin:
                             note_tok,
                             known,
                             xsec_source=note_src,
-                            max_scrolls=settings["max_scrolls"],
+                            max_scrolls=eff_scrolls,
+                            include_replies=inc_replies,
                         )
                     except XhsApiError as exc:
                         if exc.status_code in (406, 461) or exc.category == "risk":
@@ -642,10 +653,10 @@ class CommentWatchPlatformsMixin:
                         known,
                         xsec_token=note_tok,
                         xsec_source="pc_feed",
-                        max_scrolls=settings["max_scrolls"],
+                        max_scrolls=eff_scrolls,
                         block_media=self.cfg.engine.block_media_resources,
                         keep_context=True,
-                        include_replies=True,
+                        include_replies=inc_replies,
                     )
                     if read_error:
                         log.info("评论监控(小红书)%s: %s", nid, read_error)
@@ -656,7 +667,9 @@ class CommentWatchPlatformsMixin:
                     ]
                 total += await self._ingest(
                     watch_id, nid, fresh, name, b.get("title", ""),
-                    first_scan, platform="xhs", xsec_token=note_tok
+                    first_scan, platform="xhs", xsec_token=note_tok,
+                    listed_comment_count=listed_cc, comment_count_exact=cc_exact,
+                    author_uid=user_id, author_nickname=author_nick,
                 )
             return total
 
@@ -669,8 +682,9 @@ class CommentWatchPlatformsMixin:
         else:
             await _scan_creator_notes(None, True)
 
-        if total == 0 and briefs:
-            self._set_watch_scan_hint(watch_id, f"已检查 {len(briefs)} 篇近期笔记，暂无新增评论")
+        if total == 0 and briefs and not (first_scan and settings.get("baseline_only")):
+            skip_part = f"（增量跳过 {skipped_notes} 篇无变化笔记）" if skipped_notes else ""
+            self._set_watch_scan_hint(watch_id, f"已检查 {len(briefs)} 篇近期笔记{skip_part}，暂无新增评论")
         return total, (
             {
                 "nickname": author_dict["nickname"],
@@ -714,6 +728,7 @@ class CommentWatchPlatformsMixin:
         *,
         xsec_source: str = "pc_feed",
         max_scrolls: int = 6,
+        include_replies: bool = True,
     ) -> list[dict]:
         max_reqs = max(2, min(18, int(max_scrolls or 6) + 2))
         max_c = max(40, min(400, int(max_scrolls or 6) * 25))
@@ -725,7 +740,7 @@ class CommentWatchPlatformsMixin:
                 xsec_source=xsec_source or "pc_feed",
                 max_comments=max_c,
                 max_requests=max_reqs,
-                include_replies=True,
+                include_replies=include_replies,
                 request_interval=interval,
                 stop_cids=known,
             )
@@ -748,10 +763,8 @@ class CommentWatchPlatformsMixin:
         from app.pacing import jittered_sleep
 
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(s.exec(select(CommentRecord.comment_id)
-                               .where(CommentRecord.watch_id == watch_id)
-                               .where(CommentRecord.aweme_id == note_id)).all())
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
+        known, _, _ = self._load_work_known_and_watermark(watch_id, note_id)
 
         rmode = self._rednote_read_mode(identity)
         in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown("rednote", identity)
@@ -812,7 +825,8 @@ class CommentWatchPlatformsMixin:
                         eff_token,
                         known,
                         xsec_source="pc_feed",
-                        max_scrolls=settings["max_scrolls"],
+                        max_scrolls=eff_scrolls,
+                        include_replies=inc_replies,
                     )
                 self._sync_xhs_family_client_cookies("rednote", settings.get("account_id"), client, state)
                 if (
@@ -858,9 +872,9 @@ class CommentWatchPlatformsMixin:
                     known,
                     xsec_token=eff_token,
                     xsec_source="pc_feed",
-                    max_scrolls=settings["max_scrolls"],
+                    max_scrolls=eff_scrolls,
                     block_media=self.cfg.engine.block_media_resources,
-                    include_replies=True,
+                    include_replies=inc_replies,
                     meta_out=meta_out,
                 )
                 b_card = meta_out.get("note_card")
@@ -885,7 +899,7 @@ class CommentWatchPlatformsMixin:
                 ]
         n = await self._ingest(watch_id, note_id, fresh, name, work_desc, first_scan,
                                platform="rednote", xsec_token=eff_token)
-        if n == 0:
+        if n == 0 and not (first_scan and settings.get("baseline_only")):
             self._set_watch_scan_hint(watch_id, "已检查该笔记评论区，暂无新增评论")
         return n, author_meta
 
@@ -1008,15 +1022,27 @@ class CommentWatchPlatformsMixin:
             )
 
         briefs = self._select_xhs_family_creator_briefs(watch_id, all_briefs, settings)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         total = 0
         next_rest = random.randint(3, 4)
+        scanned_notes = 0
+        skipped_notes = 0
+        author_nick = str((author_dict or {}).get("nickname") or "")
 
         async def _scan_rn_creator_notes(active_client: Optional[RednoteApiClient], browser_flag: bool) -> int:
-            nonlocal total, next_rest
+            nonlocal total, next_rest, scanned_notes, skipped_notes
             total_notes = len(briefs)
             for index, b in enumerate(briefs):
                 nid = b["note_id"]
                 note_tok = b.get("xsec_token", "")
+                listed_cc = int(b.get("comment_count") or 0) if b.get("comment_count_exact") else None
+                cc_exact = bool(b.get("comment_count_exact"))
+                if self._should_skip_work_by_comment_count(
+                    watch_id, "rednote", nid, listed_cc,
+                    is_exact=cc_exact, work_index=index, first_scan=first_scan,
+                ):
+                    skipped_notes += 1
+                    continue
                 chan_text = self._browser_channel_label(identity) if (browser_flag or active_client is None) else "海外签名接口"
                 self._update_watch_scan_progress(
                     watch_id,
@@ -1025,16 +1051,14 @@ class CommentWatchPlatformsMixin:
                     total=total_notes,
                 )
                 note_src = b.get("xsec_source") or ("pc_feed" if browser_flag else "pc_user")
-                with get_session() as s:
-                    known = set(s.exec(select(CommentRecord.comment_id)
-                                       .where(CommentRecord.watch_id == watch_id)
-                                       .where(CommentRecord.aweme_id == nid)).all())
-                if index > 0:
-                    if index >= next_rest:
+                known, _, _ = self._load_work_known_and_watermark(watch_id, nid)
+                if scanned_notes > 0:
+                    if scanned_notes >= next_rest:
                         await self._xhs_gap(random.uniform(5.2, 8.8))
                         next_rest += random.randint(3, 4)
                     else:
                         await self._xhs_gap()
+                scanned_notes += 1
                 need_browser_comments = browser_flag or active_client is None
                 fresh: list[dict] = []
                 if not need_browser_comments and active_client is not None:
@@ -1045,7 +1069,8 @@ class CommentWatchPlatformsMixin:
                             note_tok,
                             known,
                             xsec_source=note_src,
-                            max_scrolls=settings["max_scrolls"],
+                            max_scrolls=eff_scrolls,
+                            include_replies=inc_replies,
                         )
                     except RednoteApiError as exc:
                         if exc.status_code in (406, 461) or exc.category == "risk":
@@ -1074,10 +1099,10 @@ class CommentWatchPlatformsMixin:
                         known,
                         xsec_token=note_tok,
                         xsec_source="pc_feed",
-                        max_scrolls=settings["max_scrolls"],
+                        max_scrolls=eff_scrolls,
                         block_media=self.cfg.engine.block_media_resources,
                         keep_context=True,
-                        include_replies=True,
+                        include_replies=inc_replies,
                     )
                     if read_error:
                         log.info("评论监控(海外小红书)%s: %s", nid, read_error)
@@ -1088,7 +1113,9 @@ class CommentWatchPlatformsMixin:
                     ]
                 total += await self._ingest(
                     watch_id, nid, fresh, name, b.get("title", ""),
-                    first_scan, platform="rednote", xsec_token=note_tok
+                    first_scan, platform="rednote", xsec_token=note_tok,
+                    listed_comment_count=listed_cc, comment_count_exact=cc_exact,
+                    author_uid=user_id, author_nickname=author_nick,
                 )
             return total
 
@@ -1101,8 +1128,9 @@ class CommentWatchPlatformsMixin:
         else:
             await _scan_rn_creator_notes(None, True)
 
-        if total == 0 and briefs:
-            self._set_watch_scan_hint(watch_id, f"已检查 {len(briefs)} 篇近期笔记，暂无新增评论")
+        if total == 0 and briefs and not (first_scan and settings.get("baseline_only")):
+            skip_part = f"（增量跳过 {skipped_notes} 篇无变化笔记）" if skipped_notes else ""
+            self._set_watch_scan_hint(watch_id, f"已检查 {len(briefs)} 篇近期笔记{skip_part}，暂无新增评论")
         return total, (
             {
                 "nickname": author_dict["nickname"],
@@ -1117,19 +1145,15 @@ class CommentWatchPlatformsMixin:
         work_id: str, name: str, first_scan: bool
     ):
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(
-                s.exec(
-                    select(CommentRecord.comment_id)
-                    .where(CommentRecord.watch_id == watch_id)
-                    .where(CommentRecord.aweme_id == work_id)
-                ).all()
-            )
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
+        known, _, _ = self._load_work_known_and_watermark(watch_id, work_id)
         mode = str(getattr(self.cfg.engine, "bilibili_read_mode", "hybrid") or "hybrid").lower()
-        max_c = max(30, int(settings["max_scrolls"] or 4) * 20)
+        max_c = max(30, int(eff_scrolls or 4) * 20)
         rows: list[dict] = []
         err = ""
         author_dict = None
+        author_uid = ""
+        author_nick = ""
         bcli = BilibiliClient(
             state, ua, proxy=proxy, timeout=self.cfg.engine.request_timeout_seconds
         )
@@ -1138,12 +1162,14 @@ class CommentWatchPlatformsMixin:
                 detail, _ = await bcli.fetch_video_detail(work_id)
                 if isinstance(detail, dict):
                     owner = detail.get("owner") if isinstance(detail.get("owner"), dict) else {}
+                    author_uid = str(owner.get("mid") or "")
+                    author_nick = str(owner.get("name") or "")
                     if owner.get("name"):
                         author_dict = {
                             "nickname": str(detail.get("title") or owner.get("name") or ""),
                             "avatar_thumb": {"url_list": [str(owner.get("face") or "")]},
                         }
-                rows, err = await bcli.fetch_comments(work_id, max_count=max_c, include_replies=True)
+                rows, err = await bcli.fetch_comments(work_id, max_count=max_c, include_replies=inc_replies)
             if (mode == "browser" or (mode == "hybrid" and not rows and err)) and identity is not None:
                 b_rows, b_err = await fetch_bili_comments(
                     self.browser, identity, work_id, max_count=max_c
@@ -1156,7 +1182,8 @@ class CommentWatchPlatformsMixin:
             raise RuntimeError(err)
         fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
         total = await self._ingest(
-            watch_id, work_id, fresh, name, name, first_scan, platform="bilibili"
+            watch_id, work_id, fresh, name, name, first_scan, platform="bilibili",
+            author_uid=author_uid, author_nickname=author_nick,
         )
         return total, author_dict
 
@@ -1165,43 +1192,48 @@ class CommentWatchPlatformsMixin:
         mid: str, name: str, first_scan: bool
     ):
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         bcli = BilibiliClient(
             state, ua, proxy=proxy, timeout=self.cfg.engine.request_timeout_seconds
         )
         total = 0
         author_dict = None
+        author_nick = ""
         async with bcli.session_scope():
             vlist, _, err = await bcli.fetch_user_videos(mid, pn=1, ps=30)
             if err and not vlist:
                 raise RuntimeError(err)
             cutoff = int(time.time()) - settings["recent_days"] * 86400
-            selected: list[tuple[str, str]] = []
+            selected: list[tuple[str, str, int | None, bool]] = []
             for v in vlist:
                 if not author_dict and v.get("author"):
-                    author_dict = {"nickname": str(v["author"]), "avatar_thumb": {"url_list": []}}
+                    author_nick = str(v["author"])
+                    author_dict = {"nickname": author_nick, "avatar_thumb": {"url_list": []}}
                 bv = str(v.get("bvid") or "")
                 ct = int(v.get("created") or v.get("pubdate") or 0)
+                raw_cc = v.get("comment")
+                cc_exact = isinstance(raw_cc, int) and not isinstance(raw_cc, bool) and raw_cc >= 0
                 if bv and (not cutoff or not ct or ct >= cutoff):
-                    selected.append((bv, str(v.get("title") or "")))
+                    selected.append((bv, str(v.get("title") or ""), raw_cc if cc_exact else None, cc_exact))
                 if len(selected) >= settings["recent_works"]:
                     break
             from app.pacing import PagePacer
-            max_c = max(20, int(settings["max_scrolls"] or 4) * 20)
+            max_c = max(20, int(eff_scrolls or 4) * 20)
             pacer = PagePacer(0.75)
-            for bv, vtitle in selected:
+            for idx, (bv, vtitle, listed_cc, cc_exact) in enumerate(selected):
+                if self._should_skip_work_by_comment_count(
+                    watch_id, "bilibili", bv, listed_cc,
+                    is_exact=cc_exact, work_index=idx, first_scan=first_scan,
+                ):
+                    continue
                 await pacer.step()
-                with get_session() as s:
-                    known = set(
-                        s.exec(
-                            select(CommentRecord.comment_id)
-                            .where(CommentRecord.watch_id == watch_id)
-                            .where(CommentRecord.aweme_id == bv)
-                        ).all()
-                    )
-                rows, _ = await bcli.fetch_comments(bv, max_count=max_c, include_replies=True)
+                known, _, _ = self._load_work_known_and_watermark(watch_id, bv)
+                rows, _ = await bcli.fetch_comments(bv, max_count=max_c, include_replies=inc_replies)
                 fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
                 total += await self._ingest(
-                    watch_id, bv, fresh, name, vtitle, first_scan, platform="bilibili"
+                    watch_id, bv, fresh, name, vtitle, first_scan, platform="bilibili",
+                    listed_comment_count=listed_cc, comment_count_exact=cc_exact,
+                    author_uid=mid, author_nickname=author_nick,
                 )
         return total, author_dict
 
@@ -1210,19 +1242,14 @@ class CommentWatchPlatformsMixin:
         work_id: str, name: str, first_scan: bool, work_desc: str = ""
     ):
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(
-                s.exec(
-                    select(CommentRecord.comment_id)
-                    .where(CommentRecord.watch_id == watch_id)
-                    .where(CommentRecord.aweme_id == work_id)
-                ).all()
-            )
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
+        known, _, _ = self._load_work_known_and_watermark(watch_id, work_id)
         mode = str(getattr(self.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
-        max_c = max(30, int(settings["max_scrolls"] or 4) * 20)
+        max_c = max(30, int(eff_scrolls or 4) * 20)
         rows: list[dict] = []
         err = ""
         author_dict = None
+        author_nick = ""
         icli = InstagramClient(
             state,
             ua,
@@ -1243,6 +1270,7 @@ class CommentWatchPlatformsMixin:
             if mode in {"api", "hybrid"}:
                 aw_info, _raw_m, _ = await icli.fetch_media_info(work_id)
                 if aw_info is not None and (aw_info.author_name or aw_info.desc):
+                    author_nick = str(aw_info.author_name or "")
                     clean_desc = " ".join(str(aw_info.desc or "").split())[:36]
                     if aw_info.author_name and clean_desc:
                         display_title = f"{aw_info.author_name} · {clean_desc}"
@@ -1254,7 +1282,7 @@ class CommentWatchPlatformsMixin:
                         "nickname": display_title,
                         "avatar_thumb": {"url_list": [str(aw_info.avatar or aw_info.cover or "")]},
                     }
-                rows, err = await icli.fetch_comments(work_id, max_count=max_c, include_replies=True)
+                rows, err = await icli.fetch_comments(work_id, max_count=max_c, include_replies=inc_replies)
             err_category = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
             hard_block = err_category in {RiskCategory.AUTH, RiskCategory.RISK}
             if (
@@ -1272,7 +1300,8 @@ class CommentWatchPlatformsMixin:
             raise RuntimeError(err)
         fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
         total = await self._ingest(
-            watch_id, work_id, fresh, name, work_desc or name, first_scan, platform="instagram"
+            watch_id, work_id, fresh, name, work_desc or name, first_scan, platform="instagram",
+            author_nickname=author_nick,
         )
         return total, author_dict
 
@@ -1281,6 +1310,7 @@ class CommentWatchPlatformsMixin:
         user_ref: str, name: str, first_scan: bool
     ):
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         mode = str(getattr(self.cfg.engine, "instagram_read_mode", "hybrid") or "hybrid").lower()
         icli = InstagramClient(
             state,
@@ -1300,6 +1330,7 @@ class CommentWatchPlatformsMixin:
         )
         total = 0
         author_dict = None
+        author_nick = ""
         raw_feed: list[dict] = []
         err = ""
         async with icli.session_scope():
@@ -1317,8 +1348,9 @@ class CommentWatchPlatformsMixin:
                 if b_items:
                     raw_feed, err = b_items, ""
                     if isinstance(b_author, dict) and b_author.get("nickname"):
+                        author_nick = str(b_author["nickname"])
                         author_dict = {
-                            "nickname": str(b_author["nickname"]),
+                            "nickname": author_nick,
                             "avatar_thumb": {"url_list": [str(b_author.get("avatar") or "")]},
                         }
                 elif mode == "browser":
@@ -1326,37 +1358,37 @@ class CommentWatchPlatformsMixin:
             if err and not raw_feed:
                 raise RuntimeError(err)
             cutoff = int(time.time()) - settings["recent_days"] * 86400
-            selected: list[tuple[str, str]] = []
+            selected: list[tuple[str, str, int | None, bool]] = []
             for raw in raw_feed:
                 aw = parse_ig_aweme(raw, require_media=False)
                 if aw is None:
                     continue
                 if not author_dict and aw.author_name:
+                    author_nick = str(aw.author_name)
                     author_dict = {
-                        "nickname": str(aw.author_name),
+                        "nickname": author_nick,
                         "avatar_thumb": {"url_list": [str(aw.avatar or "")]},
                     }
                 if not cutoff or not aw.create_time or aw.create_time >= cutoff:
-                    selected.append((aw.aweme_id, aw.desc))
+                    cc_exact = isinstance(aw.comment_count, int) and aw.comment_count >= 0
+                    selected.append((aw.aweme_id, aw.desc, aw.comment_count if cc_exact else None, cc_exact))
                 if len(selected) >= settings["recent_works"]:
                     break
             from app.pacing import PagePacer
-            max_c = max(20, int(settings["max_scrolls"] or 4) * 20)
+            max_c = max(20, int(eff_scrolls or 4) * 20)
             pacer = PagePacer(1.0)
-            for code, desc in selected:
+            for idx, (code, desc, listed_cc, cc_exact) in enumerate(selected):
+                if self._should_skip_work_by_comment_count(
+                    watch_id, "instagram", code, listed_cc,
+                    is_exact=cc_exact, work_index=idx, first_scan=first_scan,
+                ):
+                    continue
                 await pacer.step()
-                with get_session() as s:
-                    known = set(
-                        s.exec(
-                            select(CommentRecord.comment_id)
-                            .where(CommentRecord.watch_id == watch_id)
-                            .where(CommentRecord.aweme_id == code)
-                        ).all()
-                    )
+                known, _, _ = self._load_work_known_and_watermark(watch_id, code)
                 rows: list[dict] = []
                 c_err = ""
                 if mode in {"api", "hybrid"}:
-                    rows, c_err = await icli.fetch_comments(code, max_count=max_c, include_replies=True)
+                    rows, c_err = await icli.fetch_comments(code, max_count=max_c, include_replies=inc_replies)
                 c_err_cat = classify_platform_error(c_err)[0] if c_err else RiskCategory.BUSINESS
                 c_hard_block = c_err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
                 if (
@@ -1370,7 +1402,9 @@ class CommentWatchPlatformsMixin:
                         rows = b_rows
                 fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
                 total += await self._ingest(
-                    watch_id, code, fresh, name, desc, first_scan, platform="instagram"
+                    watch_id, code, fresh, name, desc, first_scan, platform="instagram",
+                    listed_comment_count=listed_cc, comment_count_exact=cc_exact,
+                    author_uid=user_ref, author_nickname=author_nick,
                 )
         return total, author_dict
 
@@ -1379,15 +1413,9 @@ class CommentWatchPlatformsMixin:
         work_id: str, name: str, first_scan: bool, work_desc: str = ""
     ):
         settings = self._comment_watch_settings(watch_id)
-        with get_session() as s:
-            known = set(
-                s.exec(
-                    select(CommentRecord.comment_id)
-                    .where(CommentRecord.watch_id == watch_id)
-                    .where(CommentRecord.aweme_id == work_id)
-                ).all()
-            )
-        max_c = max(30, int(settings["max_scrolls"] or 4) * 20)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
+        known, _, _ = self._load_work_known_and_watermark(watch_id, work_id)
+        max_c = max(30, int(eff_scrolls or 4) * 20)
         author_dict = None
         tcli = TwitterClient(
             state, ua, proxy=proxy, timeout=self.cfg.engine.request_timeout_seconds
@@ -1413,7 +1441,7 @@ class CommentWatchPlatformsMixin:
             identity,
             work_id,
             max_count=max_c,
-            include_replies=True,
+            include_replies=inc_replies,
             state=state,
             ua=ua,
             proxy=proxy,
@@ -1434,6 +1462,7 @@ class CommentWatchPlatformsMixin:
         if identity is None:
             raise RuntimeError("缺少 Twitter 账号浏览器隔离身份")
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         raw_feed, b_author, err = await self._tw_read_user_tweets(
             identity,
             user_ref,
@@ -1452,7 +1481,7 @@ class CommentWatchPlatformsMixin:
                 "avatar_thumb": {"url_list": [str(b_author.get("avatar") or "")]},
             }
         cutoff = int(time.time()) - settings["recent_days"] * 86400
-        selected: list[tuple[str, str]] = []
+        selected: list[tuple[str, str, int | None, bool]] = []
         for raw in raw_feed:
             aw = parse_twitter_aweme(raw, skip_retweets=True)
             if aw is None:
@@ -1463,35 +1492,36 @@ class CommentWatchPlatformsMixin:
                     "avatar_thumb": {"url_list": [str(aw.avatar or "")]},
                 }
             if not cutoff or not aw.create_time or aw.create_time >= cutoff:
-                selected.append((aw.aweme_id, aw.desc))
+                cc_exact = isinstance(aw.comment_count, int) and aw.comment_count >= 0
+                selected.append((aw.aweme_id, aw.desc, aw.comment_count if cc_exact else None, cc_exact))
             if len(selected) >= settings["recent_works"]:
                 break
         from app.pacing import PagePacer
-        max_c = max(20, int(settings["max_scrolls"] or 4) * 20)
+        max_c = max(20, int(eff_scrolls or 4) * 20)
         total = 0
         pacer = PagePacer(1.0)
-        for tid, desc in selected:
+        for idx, (tid, desc, listed_cc, cc_exact) in enumerate(selected):
+            if self._should_skip_work_by_comment_count(
+                watch_id, "twitter", tid, listed_cc,
+                is_exact=cc_exact, work_index=idx, first_scan=first_scan,
+            ):
+                continue
             await pacer.step()
-            with get_session() as s:
-                known = set(
-                    s.exec(
-                        select(CommentRecord.comment_id)
-                        .where(CommentRecord.watch_id == watch_id)
-                        .where(CommentRecord.aweme_id == tid)
-                    ).all()
-                )
+            known, _, _ = self._load_work_known_and_watermark(watch_id, tid)
             rows, _, _ = await self._tw_read_comments(
                 identity,
                 tid,
                 max_count=max_c,
-                include_replies=True,
+                include_replies=inc_replies,
                 state=state,
                 ua=ua,
                 proxy=proxy,
             )
             fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
             total += await self._ingest(
-                watch_id, tid, fresh, name, desc, first_scan, platform="twitter"
+                watch_id, tid, fresh, name, desc, first_scan, platform="twitter",
+                listed_comment_count=listed_cc, comment_count_exact=cc_exact,
+                author_uid=user_ref,
             )
         return total, author_dict
 
@@ -1504,14 +1534,9 @@ class CommentWatchPlatformsMixin:
             raw_title = str(w.title or "").strip() if w else ""
             work_desc = "" if raw_title.startswith("FB ") else raw_title
             saved_url = str(w.sec_uid or "").strip() if w else ""
-            known = set(
-                s.exec(
-                    select(CommentRecord.comment_id)
-                    .where(CommentRecord.watch_id == watch_id)
-                    .where(CommentRecord.aweme_id == work_id)
-                ).all()
-            )
+        known, _, _ = self._load_work_known_and_watermark(watch_id, work_id)
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         target_url = (
             saved_url
             if saved_url.startswith(("http://", "https://"))
@@ -1536,13 +1561,13 @@ class CommentWatchPlatformsMixin:
                 }
         if identity is None and (str(getattr(self.cfg.engine, "facebook_read_mode", "hybrid") or "hybrid").lower() == "browser" or not state):
             raise RuntimeError("缺少 Facebook 账号浏览器隔离身份")
-        max_c = max(30, int(settings["max_scrolls"] or 5) * 20)
+        max_c = max(30, int(eff_scrolls or 5) * 20)
         rows, err, _ = await self._fb_read_comments(
             identity,
             target_url,
-            max_pages=int(settings["max_scrolls"] or 5),
+            max_pages=int(eff_scrolls or 5),
             max_count=max_c,
-            include_replies=True,
+            include_replies=inc_replies,
             state=state,
             ua=ua,
             proxy=proxy,
@@ -1564,6 +1589,7 @@ class CommentWatchPlatformsMixin:
         if identity is None and (fb_mode == "browser" or not state):
             raise RuntimeError("缺少 Facebook 账号浏览器隔离身份")
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         raw_feed, b_author, err = await self._fb_read_user_posts(
             identity,
             user_ref,
@@ -1598,25 +1624,18 @@ class CommentWatchPlatformsMixin:
             if len(selected) >= settings["recent_works"]:
                 break
         from app.pacing import PagePacer
-        max_c = max(20, int(settings["max_scrolls"] or 4) * 20)
+        max_c = max(20, int(eff_scrolls or 4) * 20)
         total = 0
         pacer = PagePacer(1.0)
         for pid, purl, desc in selected:
             await pacer.step()
-            with get_session() as s:
-                known = set(
-                    s.exec(
-                        select(CommentRecord.comment_id)
-                        .where(CommentRecord.watch_id == watch_id)
-                        .where(CommentRecord.aweme_id == pid)
-                    ).all()
-                )
+            known, _, _ = self._load_work_known_and_watermark(watch_id, pid)
             rows, _, _ = await self._fb_read_comments(
                 identity,
                 purl,
-                max_pages=int(settings["max_scrolls"] or 4),
+                max_pages=int(eff_scrolls or 4),
                 max_count=max_c,
-                include_replies=True,
+                include_replies=inc_replies,
                 state=state,
                 ua=ua,
                 proxy=proxy,
@@ -1637,14 +1656,9 @@ class CommentWatchPlatformsMixin:
             raw_title = str(w.title or "").strip() if w else ""
             work_desc = "" if raw_title.startswith("YT ") else raw_title
             saved_url = str(w.sec_uid or "").strip() if w else ""
-            known = set(
-                s.exec(
-                    select(CommentRecord.comment_id)
-                    .where(CommentRecord.watch_id == watch_id)
-                    .where(CommentRecord.aweme_id == work_id)
-                ).all()
-            )
+        known, _, _ = self._load_work_known_and_watermark(watch_id, work_id)
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         target_url = (
             saved_url
             if saved_url.startswith(("http://", "https://"))
@@ -1667,13 +1681,13 @@ class CommentWatchPlatformsMixin:
                     "nickname": display_title,
                     "avatar_thumb": {"url_list": [str(aw_info.avatar or aw_info.cover or "")]},
                 }
-        max_c = max(30, int(settings["max_scrolls"] or 5) * 20)
+        max_c = max(30, int(eff_scrolls or 5) * 20)
         rows, err, _ = await self._yt_read_comments(
             identity,
             target_url,
-            max_pages=int(settings["max_scrolls"] or 5),
+            max_pages=int(eff_scrolls or 5),
             max_count=max_c,
-            include_replies=True,
+            include_replies=inc_replies,
             state=state,
             ua=ua,
             proxy=proxy,
@@ -1692,6 +1706,7 @@ class CommentWatchPlatformsMixin:
         user_ref: str, name: str, first_scan: bool
     ):
         settings = self._comment_watch_settings(watch_id)
+        eff_scrolls, inc_replies = self._effective_scan_depth(settings, first_scan)
         raw_feed, b_author, err = await self._yt_read_channel_videos(
             identity,
             user_ref,
@@ -1726,25 +1741,18 @@ class CommentWatchPlatformsMixin:
             if len(selected) >= settings["recent_works"]:
                 break
         from app.pacing import PagePacer
-        max_c = max(20, int(settings["max_scrolls"] or 4) * 20)
+        max_c = max(20, int(eff_scrolls or 4) * 20)
         total = 0
         pacer = PagePacer(0.85)
         for pid, purl, desc in selected:
             await pacer.step()
-            with get_session() as s:
-                known = set(
-                    s.exec(
-                        select(CommentRecord.comment_id)
-                        .where(CommentRecord.watch_id == watch_id)
-                        .where(CommentRecord.aweme_id == pid)
-                    ).all()
-                )
+            known, _, _ = self._load_work_known_and_watermark(watch_id, pid)
             rows, _, _ = await self._yt_read_comments(
                 identity,
                 purl,
-                max_pages=int(settings["max_scrolls"] or 4),
+                max_pages=int(eff_scrolls or 4),
                 max_count=max_c,
-                include_replies=True,
+                include_replies=inc_replies,
                 state=state,
                 ua=ua,
                 proxy=proxy,

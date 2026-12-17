@@ -591,14 +591,74 @@ async function clearDanmaku() {
 
 // ─── 评论监控(独立) ───
 const SRC = { public: "公开", creator: "创作中心" };
+let _WATCH_BATCH_MODE = false;
+function _formatCommentAgeBadge(mins) {
+  const m = Number(mins || 0);
+  if (!Number.isFinite(m) || m <= 0) return "";
+  if (m % 1440 === 0) return `${m / 1440}天内`;
+  if (m % 60 === 0) return `${m / 60}小时内`;
+  return `${m}分钟内`;
+}
+function _watchFilterSummaryHtml(w) {
+  const parts = [];
+  if (w.baseline_only) parts.push("首扫基线");
+  const ageText = _formatCommentAgeBadge(w.max_comment_age_minutes);
+  if (ageText) parts.push(ageText);
+  if (w.comment_scope === "top_only") parts.push("仅主评");
+  else if (w.comment_scope === "reply_only") parts.push("仅回复");
+  if (w.exclude_author_self) parts.push("排作者");
+  const inc = Array.isArray(w.include_keywords) ? w.include_keywords : [];
+  const exc = Array.isArray(w.exclude_keywords) ? w.exclude_keywords : [];
+  if (inc.length) parts.push(`含词(${inc.length})`);
+  if (exc.length) parts.push(`排词(${exc.length})`);
+  if (!parts.length) return "";
+  const fullTip = [
+    w.baseline_only ? "首次扫描仅建立基线" : "",
+    ageText ? `仅保留发表于 ${ageText} 的评论` : "",
+    w.comment_scope === "top_only" ? "仅采集一级主评论" : (w.comment_scope === "reply_only" ? "仅采集二级回复" : ""),
+    w.exclude_author_self ? "排除作者本人评论/回复" : "",
+    inc.length ? `包含关键词：${inc.join("、")}` : "",
+    exc.length ? `排除关键词：${exc.join("、")}` : "",
+  ].filter(Boolean).join(" · ");
+  return `<div class="mut" style="font-size:11px;margin-top:2px" title="${esc(fullTip)}">过滤：${esc(parts.join(" · "))}</div>`;
+}
+function toggleWatchBatchMode(force) {
+  _WATCH_BATCH_MODE = typeof force === "boolean" ? force : !_WATCH_BATCH_MODE;
+  const singleWrap = $("w-single-wrap"), batchWrap = $("w-batch-wrap"), btn = $("w-batch-toggle");
+  const aliasInput = $("w-alias"), feedback = $("w-url-feedback");
+  if (singleWrap) singleWrap.hidden = _WATCH_BATCH_MODE;
+  if (batchWrap) batchWrap.hidden = !_WATCH_BATCH_MODE;
+  if (btn) {
+    btn.classList.toggle("is-active", _WATCH_BATCH_MODE);
+    const label = btn.querySelector("span");
+    if (label) label.textContent = _WATCH_BATCH_MODE ? "返回单条输入" : "多行批量导入";
+  }
+  if (aliasInput) {
+    aliasInput.disabled = _WATCH_BATCH_MODE;
+    if (_WATCH_BATCH_MODE) aliasInput.value = "";
+    aliasInput.placeholder = _WATCH_BATCH_MODE ? "批量导入时跳过管理别名" : "如：618活动评论";
+  }
+  if (feedback) {
+    feedback.textContent = _WATCH_BATCH_MODE
+      ? "每行一条链接、分享文案或 ID（最多 100 条），共用下方账号、频率、过滤与通知配置，重复项自动跳过"
+      : "支持完整分享文案、作品链接、创作者主页、平台短链或 ID";
+  }
+  if (_WATCH_BATCH_MODE) $("w-urls-batch")?.focus();
+  else $("w-url")?.focus();
+}
+function _readWatchFilterForm() {
+  return {
+    baseline_only: ($("w-baseline-only")?.value || "0") === "1",
+    max_comment_age_minutes: Math.max(0, +($("w-max-age")?.value || 0) || 0),
+    comment_scope: $("w-comment-scope")?.value || "all",
+    exclude_author_self: Boolean($("w-exclude-author")?.checked),
+    include_keywords: parseDanmakuKeywords($("w-include-keywords")?.value || ""),
+    exclude_keywords: parseDanmakuKeywords($("w-exclude-keywords")?.value || ""),
+  };
+}
 async function addWatch() {
   const btn = evtBtn() || document.querySelector('button[onclick="addWatch()"]');
   if (btn?.disabled) return;
-  await withBusy(btn, "识别中", async () => {
-  const normalizedTarget = await normalizeWatchTarget(null, { quiet: true, toastErrors: true });
-  if (normalizedTarget === null) return;
-  const url_or_id = $("w-url").value.trim();
-  if (!url_or_id) { toast("请粘贴作品链接 / 账号主页 / ID", "err"); return; }
   const kind = $("w-kind").value;
   const mode = PLATFORM === "douyin" && kind !== "video" ? $("w-mode").value : "public";
   if (mode === "creator" && !$("w-acc").value) {
@@ -610,6 +670,67 @@ async function addWatch() {
     if (!available.length) { toast("请先在「账号矩阵」里完成" + platformName + "登录", "err"); switchTab("accounts"); return; }
     toast(platformName + "评论监控必须选择一个已登录账号", "err"); return;
   }
+  let intervalSeconds;
+  try { intervalSeconds = monitorIntervalSeconds("w-interval"); }
+  catch (e) { toast(e.message, "err"); return; }
+  const filterFields = _readWatchFilterForm();
+
+  if (_WATCH_BATCH_MODE) {
+    const rawLines = [...new Set(
+      ($("w-urls-batch")?.value || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    )];
+    if (!rawLines.length) {
+      toast("请在文本框内每行粘贴一个作品链接、主页链接或 ID", "err");
+      $("w-urls-batch")?.focus();
+      return;
+    }
+    if (rawLines.length > 100) {
+      toast(`单次批量导入最多 100 条（当前 ${rawLines.length} 条），请分批提交`, "err");
+      return;
+    }
+    $("w-msg").textContent = `正在批量解析 ${rawLines.length} 条目标…`;
+    await withBusy(btn, "批量导入中", async () => {
+      try {
+        const r = await api("/api/comment-watches/batch", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url_or_ids: rawLines,
+            platform: PLATFORM, kind, mode,
+            account_id: PLATFORM === "shipinhao" ? null : ($("w-acc").value ? +$("w-acc").value : null),
+            interval_seconds: intervalSeconds,
+            recent_works: kind === "video" ? 0 : +$("w-recent").value,
+            recent_days: kind === "video" ? 0 : +$("w-days").value,
+            max_scrolls: +$("w-depth").value,
+            ...filterFields,
+            group_name: getMetaValue("w-group").trim(),
+            tags: parseTags(getMetaValue("w-tags")),
+            ...readMonitorNotifyEditor("w-notify-cfg"),
+          }),
+        });
+        const created = Number(r.created || 0);
+        const dup = Number(r.skipped_duplicate || 0);
+        const failed = Number(r.failed || 0);
+        const failedInputs = Array.isArray(r.errors) ? r.errors.map(e => e.input).filter(Boolean) : [];
+        if ($("w-urls-batch")) $("w-urls-batch").value = failed > 0 ? failedInputs.join("\n") : "";
+        const summary = `新增 ${created} 条` + (dup ? `，跳过重复 ${dup} 条` : "") + (failed ? `，失败 ${failed} 条` : "");
+        $("w-msg").textContent = summary;
+        const firstErr = failed > 0 && r.errors?.[0]?.error ? `（首个失败原因：${r.errors[0].error}）` : "";
+        toast(`批量导入完成：${summary}${firstErr}`, failed && !created ? "err" : (failed ? "info" : "ok"), failed ? 7000 : 4000);
+        if (created > 0) globalThis.CreatorHubWorkbench?.completed?.("comments");
+      } catch (e) {
+        $("w-msg").textContent = "批量导入失败: " + e.message;
+        toast("批量导入失败:" + e.message, "err");
+      }
+      refreshWatches();
+    });
+    return;
+  }
+
+  await withBusy(btn, "识别中", async () => {
+  const normalizedTarget = await normalizeWatchTarget(null, { quiet: true, toastErrors: true });
+  if (normalizedTarget === null) return;
+  const url_or_id = $("w-url").value.trim();
+  if (!url_or_id) { toast("请粘贴作品链接 / 账号主页 / ID", "err"); return; }
   $("w-msg").textContent = "解析中…";
   await withBusy(btn, "解析中", async () => {
     try {
@@ -619,10 +740,11 @@ async function addWatch() {
           url_or_id, platform: PLATFORM, kind,
           mode,
           account_id: PLATFORM === "shipinhao" ? null : ($("w-acc").value ? +$("w-acc").value : null),
-          interval_seconds: monitorIntervalSeconds("w-interval"),
+          interval_seconds: intervalSeconds,
           recent_works: kind === "video" ? 0 : +$("w-recent").value,
           recent_days: kind === "video" ? 0 : +$("w-days").value,
           max_scrolls: +$("w-depth").value,
+          ...filterFields,
           alias: $("w-alias").value.trim(), group_name: getMetaValue("w-group").trim(),
           tags: parseTags(getMetaValue("w-tags")),
           ...readMonitorNotifyEditor("w-notify-cfg"),
@@ -688,6 +810,81 @@ function updateWatchSelBar() {
   const sa = $("watch-selall");
   if (sa) { sa.checked = allSel; sa.indeterminate = selectedInView > 0 && !allSel; sa.disabled = ids.length === 0; }
 }
+async function watchBatchToggle(enabled) {
+  if (!selWatch.size) return;
+  const ids = [...selWatch];
+  const btn = evtBtn();
+  const label = enabled ? "启用" : "暂停";
+  await withBusy(btn, `${label}中`, async () => {
+    try {
+      const r = await api("/api/comment-watches/batch-update", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, enabled: Boolean(enabled) }),
+      });
+      const updated = Number(r.updated || 0);
+      const skipped = Number(r.skipped || 0);
+      const firstErr = skipped && r.errors?.[0]?.error ? `（${r.errors[0].error}）` : "";
+      toast(`已批量${label} ${updated} 个评论监控` + (skipped ? `，跳过 ${skipped} 个${firstErr}` : ""), skipped && !updated ? "err" : "ok", skipped ? 6000 : 3500);
+      await refreshWatches();
+    } catch (e) { toast(`批量${label}失败:` + e.message, "err"); }
+  });
+}
+async function watchBatchReplaceAccount() {
+  if (!selWatch.size) return;
+  if (PLATFORM === "shipinhao") {
+    toast("视频号评论监控走本机微信通道，无需切换网页账号", "info");
+    return;
+  }
+  const ids = [...selWatch];
+  const selectedRows = WATCHES.filter(w => selWatch.has(w.id));
+  const hasCreator = selectedRows.some(w => w.mode === "creator");
+  const allCreator = selectedRows.length > 0 && selectedRows.every(w => w.mode === "creator");
+  const required = WATCH_ACCOUNT_REQUIRED.includes(PLATFORM) || hasCreator;
+  const allActive = ACCOUNTS.filter(a => a.platform === PLATFORM && a.status === "active"
+    && (!WATCH_ACCOUNT_REQUIRED.includes(PLATFORM) || a.has_storage || a.has_creator));
+  const list = allCreator
+    ? allActive.filter(a => a.has_creator)
+    : _preferCrawlAccounts(allActive.filter(a => hasCreator || String(a.account_role || "hybrid").toLowerCase() !== "publish"));
+  if (required && !list.length) {
+    toast(`当前平台暂无可用的${allCreator ? "创作者" : "采集/混合"}账号，请先在「账号矩阵」中登录`, "err");
+    return;
+  }
+  const placeholder = required
+    ? `请选择新的${PF_NAME[PLATFORM] || ""}账号`
+    : "解绑账号（改为匿名公开抓取）";
+  const value = await new Promise(res => {
+    _uiResolve = res; _uiCancelVal = null;
+    _uiGetVal = () => {
+      const raw = $("bw-account")?.value || "";
+      if (!raw) {
+        if (required) uiEditorError("请先选择一个可用账号", "bw-account");
+        return { clear_account: true };
+      }
+      return { account_id: +raw };
+    };
+    $("ui-body").innerHTML = `
+      <div>
+        <label class="field" for="bw-account">为选中的 ${ids.length} 个评论监控更换抓取账号</label>
+        <select id="bw-account">${accOptions(list, placeholder, { preferCrawler: !allCreator })}</select>
+        <p class="field-help" style="margin-top:8px">更换后将立即按新账号执行后续轮询，历史评论记录与去重游标完整保留。</p>
+      </div>`;
+    if (required && list.length) $("bw-account").value = String(list[0].id);
+    enhanceSelect($("bw-account"));
+    _uiOpen("批量更换抓取账号", `将同时修改选中的 ${ids.length} 条评论监控的绑定账号。`, {
+      okText: "确认换号", icon: "i-user",
+      submit: payload => api("/api/comment-watches/batch-update", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, ...payload }),
+      }),
+    });
+  });
+  if (value === null) return;
+  const updated = Number(value.updated || 0);
+  const skipped = Number(value.skipped || 0);
+  const firstErr = skipped && value.errors?.[0]?.error ? `（${value.errors[0].error}）` : "";
+  toast(`已为 ${updated} 个评论监控更换账号` + (skipped ? `，跳过 ${skipped} 个${firstErr}` : ""), skipped && !updated ? "err" : "ok", skipped ? 6000 : 3500);
+  await refreshWatches();
+}
 async function watchBatchDelete() {
   if (!selWatch.size) return;
   const ids = [...selWatch];
@@ -720,7 +917,7 @@ function watchRow(w) {
   const selected = selWatch.has(w.id);
   return `<tr${selected ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><label class="task-selection" title="选择此评论监控"><input type="checkbox" data-id="${w.id}" aria-label="选择评论监控 ${base}" onchange="watchToggleOne(${w.id}, this.checked)"${selected ? " checked" : ""}></label></td>
-    <td><div class="user-cell">${w.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(w.avatar))}" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((watchBaseName(w) || "评").slice(0, 1))}</span>`}<div><span title="${base}">${base}</span>${w.alias ? `<div class="alias-line" title="${esc(w.alias)}">${esc(w.alias)}</div>` : ""}${accTag}${monitorNotifyRowBadge(w)}</div></div></td>
+    <td><div class="user-cell">${w.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(w.avatar))}" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((watchBaseName(w) || "评").slice(0, 1))}</span>`}<div><span title="${base}">${base}</span>${w.alias ? `<div class="alias-line" title="${esc(w.alias)}">${esc(w.alias)}</div>` : ""}${accTag}${_watchFilterSummaryHtml(w)}${monitorNotifyRowBadge(w)}</div></div></td>
     <td>${metaChips(w)}</td>
     <td>${kindLabel} · <span class="mut">${srcLabel}</span></td>
     <td class="num"><button type="button" class="ghost sm monitor-record-link" data-comment-records="${w.id}" onclick="showWatchRecords('comment',${w.id})">查看记录 <span>${fmtNum(w.comment_count || 0)}</span></button></td>
@@ -789,6 +986,11 @@ async function editWatchMeta(id) {
     [0, "跟随全局设置"], [3, "浅层抓取"], [6, "标准抓取"],
     [12, "深度抓取"], [20, "最大抓取"],
   ]);
+  const ageOptions = numericSelectOptions(item.max_comment_age_minutes || 0, [
+    [0, "不限时间"], [15, "仅保留 15 分钟内"], [30, "仅保留 30 分钟内"],
+    [60, "仅保留 1 小时内"], [180, "仅保留 3 小时内"], [360, "仅保留 6 小时内"],
+    [1440, "仅保留 24 小时内"], [4320, "仅保留 3 天内"], [10080, "仅保留 7 天内"],
+  ], " 分钟内");
   const value = await new Promise(res => {
     _uiResolve = res; _uiCancelVal = null;
     _uiGetVal = () => ({
@@ -803,6 +1005,12 @@ async function editWatchMeta(id) {
       recent_works: $("ew-recent") ? +$("ew-recent").value : item.recent_works || 0,
       recent_days: $("ew-days") ? +$("ew-days").value : item.recent_days || 0,
       max_scrolls: $("ew-depth") ? +$("ew-depth").value : item.max_scrolls || 0,
+      baseline_only: ($("ew-baseline-only")?.value || "0") === "1",
+      max_comment_age_minutes: Math.max(0, +($("ew-max-age")?.value || 0) || 0),
+      comment_scope: $("ew-comment-scope")?.value || "all",
+      exclude_author_self: Boolean($("ew-exclude-author")?.checked),
+      include_keywords: parseDanmakuKeywords($("ew-include-keywords")?.value || ""),
+      exclude_keywords: parseDanmakuKeywords($("ew-exclude-keywords")?.value || ""),
       ...readMonitorNotifyEditor("ew-notify-cfg"),
     });
     $("ui-body").innerHTML = `
@@ -834,6 +1042,27 @@ async function editWatchMeta(id) {
           <select id="ew-depth">${depthOptions}</select></div>`}
       </fieldset>
       <fieldset class="monitor-config-group">
+        <legend>评论过滤与基线策略</legend>
+        <div class="form-grid cols-auto">
+          <div><label class="field" for="ew-baseline-only">首次扫描策略</label>
+            <select id="ew-baseline-only"><option value="0">入库历史评论（默认）</option><option value="1">仅建立基线（不入库旧评）</option></select></div>
+          <div><label class="field" for="ew-max-age">评论发表时效</label>
+            <select id="ew-max-age">${ageOptions}</select></div>
+          <div><label class="field" for="ew-comment-scope">评论层级</label>
+            <select id="ew-comment-scope"><option value="all">全部（主评 + 回复）</option><option value="top_only">仅一级主评论</option><option value="reply_only">仅二级回复</option></select></div>
+        </div>
+        <label class="switch-row" for="ew-exclude-author" style="margin:10px 0">
+          <input type="checkbox" id="ew-exclude-author"${item.exclude_author_self ? " checked" : ""}>
+          <span class="switch-copy"><b>排除作者本人评论/回复</b><span>自动忽略创作者自己在评论区发表的评论或回复。</span></span>
+        </label>
+        <div class="row">
+          <div><label class="field" for="ew-include-keywords">必须包含关键词</label>
+            <input id="ew-include-keywords" maxlength="600" value="${esc((item.include_keywords || []).join(", "))}" placeholder="逗号分隔，命中任一项才保留"></div>
+          <div><label class="field" for="ew-exclude-keywords">排除关键词</label>
+            <input id="ew-exclude-keywords" maxlength="600" value="${esc((item.exclude_keywords || []).join(", "))}" placeholder="逗号分隔，命中任一项则忽略"></div>
+        </div>
+      </fieldset>
+      <fieldset class="monitor-config-group">
         <legend>通知渠道与推送内容</legend>
         <div id="ew-notify-cfg"></div>
       </fieldset>`;
@@ -858,7 +1087,11 @@ async function editWatchMeta(id) {
     if ($("ew-recent")) $("ew-recent").value = String(item.recent_works || 0);
     if ($("ew-days")) $("ew-days").value = String(item.recent_days || 0);
     if ($("ew-depth")) $("ew-depth").value = String(item.max_scrolls || 0);
-    ["ew-interval", "ew-account", "ew-mode", "ew-recent", "ew-days", "ew-depth"]
+    if ($("ew-baseline-only")) $("ew-baseline-only").value = item.baseline_only ? "1" : "0";
+    if ($("ew-max-age")) $("ew-max-age").value = String(item.max_comment_age_minutes || 0);
+    if ($("ew-comment-scope")) $("ew-comment-scope").value = item.comment_scope || "all";
+    ["ew-interval", "ew-account", "ew-mode", "ew-recent", "ew-days", "ew-depth",
+      "ew-baseline-only", "ew-max-age", "ew-comment-scope"]
       .forEach(key => { const el = $(key); if (el) enhanceSelect(el); });
     _uiOpen("编辑评论监控", "监控对象保持不变。更换作品或创作者，请新建评论监控。", {
       okText: "保存修改", wide: true, icon: "i-msg",
@@ -1017,13 +1250,31 @@ async function refreshComments(resetPage = false) {
   updateCommentSelBar(); renderCommentPager(meta);
 }
 async function delComment(id) {
-  if (!await uiConfirm({ title: "删除评论记录", message: "确认删除这条评论记录吗？", okText: "删除", danger: true })) return;
-  try { await api("/api/comments/" + id, { method: "DELETE" }); toast("评论记录已删除", "ok"); selComment.delete(id); refreshComments(); }
+  if (!await uiConfirm({ title: "删除评论记录", message: "确认删除这条评论记录吗？已去重游标会保留，不会重复采集旧评论。", okText: "删除", danger: true })) return;
+  try { await api("/api/comments/" + id, { method: "DELETE" }); toast("评论记录已删除", "ok"); selComment.delete(id); refreshComments(); refreshWatches(); }
   catch (e) { toast("删除失败:" + e.message, "err"); }
 }
 async function clearComments() {
-  if (!await uiConfirm({ title: "清空评论", message: "清空所有评论记录?", okText: "清空", danger: true })) return;
-  try { const r = await api("/api/comments", { method: "DELETE" }); toast(`已清空 ${r.deleted} 条评论`, "ok"); refreshComments(); }
+  const pfName = (typeof PF_NAME !== "undefined" && PF_NAME[PLATFORM]) || PLATFORM;
+  const scopedWatch = COMMENT_SRC ? watchById(Number(COMMENT_SRC)) : null;
+  const scopeLabel = scopedWatch
+    ? `监控「${watchBaseName(scopedWatch)}」的评论记录`
+    : `当前平台（${pfName}）的全部评论记录`;
+  if (!await uiConfirm({
+    title: "清空评论记录",
+    message: `确认清空${scopeLabel}吗？其他平台的数据不受影响；已去重游标会自动保留，清空后不会重复采集或重推旧评论。`,
+    okText: "清空",
+    danger: true,
+  })) return;
+  try {
+    const params = new URLSearchParams({ platform: PLATFORM });
+    if (COMMENT_SRC && /^\d+$/.test(String(COMMENT_SRC))) params.set("watch_id", String(COMMENT_SRC));
+    const r = await api("/api/comments?" + params.toString(), { method: "DELETE" });
+    selComment.clear();
+    toast(`已清空 ${r.deleted} 条评论（去重游标已保留）`, "ok");
+    refreshComments(true);
+    refreshWatches();
+  }
   catch (e) { toast("清空失败:" + e.message, "err"); }
 }
 

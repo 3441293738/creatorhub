@@ -9,7 +9,8 @@ from sqlmodel import SQLModel, Session, create_engine
 
 from .models import (AccountIdReservation, DouyinAccount, ContentRecord,
                      MonitorIdReservation, MonitorTarget, CommentWatch,
-                     CommentRecord, CommentWatchIdReservation, DanmakuWatch,
+                     CommentRecord, CommentWatchIdReservation,
+                     CommentWatchWorkCursor, DanmakuWatch,
                      DanmakuRecord, DanmakuWatchIdReservation,
                      GrowthWatchIdReservation, WorkGrowthWatch,
                      WorkMetricSnapshot, FeedTaskIdReservation,

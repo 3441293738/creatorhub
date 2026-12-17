@@ -1,8 +1,32 @@
 // 13-monitors-contents.js — 主页作品监控目标管理、已捕获内容库检索、批量操作与本地文件定位。
+let _MON_BATCH_MODE = false;
+function toggleMonitorBatchMode(force) {
+  _MON_BATCH_MODE = typeof force === "boolean" ? force : !_MON_BATCH_MODE;
+  const singleWrap = $("t-single-wrap"), batchWrap = $("t-batch-wrap"), btn = $("t-batch-toggle");
+  const aliasInput = $("t-alias"), feedback = $("t-url-feedback");
+  if (singleWrap) singleWrap.hidden = _MON_BATCH_MODE;
+  if (batchWrap) batchWrap.hidden = !_MON_BATCH_MODE;
+  if (btn) {
+    btn.classList.toggle("is-active", _MON_BATCH_MODE);
+    const label = btn.querySelector("span");
+    if (label) label.textContent = _MON_BATCH_MODE ? "返回单条输入" : "多行批量导入";
+  }
+  if (aliasInput) {
+    aliasInput.disabled = _MON_BATCH_MODE;
+    if (_MON_BATCH_MODE) aliasInput.value = "";
+    aliasInput.placeholder = _MON_BATCH_MODE ? "批量导入时跳过管理别名" : "如：体育主号";
+  }
+  if (feedback) {
+    feedback.textContent = _MON_BATCH_MODE
+      ? "每行一条创作者主页链接、分享文案或 ID（最多 100 条），共用下方账号、频率、下载与通知配置，重复项自动跳过"
+      : "支持完整分享文案、主页长链、平台短链或用户 ID";
+  }
+  if (_MON_BATCH_MODE) $("t-urls-batch")?.focus();
+  else $("t-url")?.focus();
+}
 async function addMonitor() {
   const btn = evtBtn() || document.querySelector('button[onclick="addMonitor()"]');
   if (btn?.disabled) return;
-  if (!$("t-url").value.trim()) { toast("请输入创作者主页链接 / 短链 / ID", "err"); $("t-url").focus(); return; }
   const platform = PLATFORM;
   const account = $("t-acc").value;
   if (MONITOR_ACCOUNT_REQUIRED.includes(platform) && !account) {
@@ -14,37 +38,83 @@ async function addMonitor() {
   catch (error) { toast(error.message, "err"); return; }
   const invalid = checkTaskNumbers(["t-recent-days", "t-min-likes", "t-min-comments"]);
   if (invalid) { invalid.focus(); return; }
+  const downloadMode = $("t-download").value;
+  const sharedPayload = {
+    platform: PLATFORM, target_kind: "creator",
+    account_id: PLATFORM === "shipinhao" ? null : ($("t-acc").value ? +$("t-acc").value : null),
+    interval_seconds: interval,
+    initial_backfill_count: !["xhs", "rednote"].includes(PLATFORM)
+      ? ($("t-backfill").value === "" ? null : +$("t-backfill").value) : 0,
+    download_dir: downloadMode === "none" ? "" : $("t-dir").value.trim(),
+    video_quality: QUALITY_PLATFORMS.includes(PLATFORM) && downloadMode !== "none" && downloadMode !== "images" ? $("t-quality").value : "",
+    download_enabled: downloadMode !== "none",
+    media_filter: downloadMode === "none" ? "all" : downloadMode,
+    download_keywords: downloadMode === "none" ? [] : parseDownloadKeywords($("t-dl-keywords")?.value),
+    max_scrolls: +$("t-max-scrolls").value,
+    max_items_per_scan: +$("t-max-items").value,
+    record_media_filter: $("t-record-media").value,
+    recent_days: Math.max(0, +$("t-recent-days").value || 0),
+    min_like_count: Math.max(0, +$("t-min-likes").value || 0),
+    min_comment_count: Math.max(0, +$("t-min-comments").value || 0),
+    include_keywords: parseDanmakuKeywords($("t-include-keywords").value),
+    exclude_keywords: parseDanmakuKeywords($("t-exclude-keywords").value),
+    group_name: getMetaValue("t-group").trim(),
+    tags: parseTags(getMetaValue("t-tags")),
+    ...readMonitorNotifyEditor("t-notify-cfg"),
+  };
+
+  if (_MON_BATCH_MODE) {
+    const rawLines = [...new Set(
+      ($("t-urls-batch")?.value || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    )];
+    if (!rawLines.length) {
+      toast("请在文本框内每行粘贴一个创作者主页链接、短链或 ID", "err");
+      $("t-urls-batch")?.focus();
+      return;
+    }
+    if (rawLines.length > 100) {
+      toast(`单次批量导入最多 100 条（当前 ${rawLines.length} 条），请分批提交`, "err");
+      return;
+    }
+    $("add-msg").textContent = `正在批量解析 ${rawLines.length} 条主页目标…`;
+    await withBusy(btn, "批量导入中", async () => {
+      try {
+        const r = await api("/api/monitors/batch", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url_or_secuids: rawLines, ...sharedPayload }),
+        });
+        const created = Number(r.created || 0);
+        const dup = Number(r.skipped_duplicate || 0);
+        const failed = Number(r.failed || 0);
+        const failedInputs = Array.isArray(r.errors) ? r.errors.map(e => e.input).filter(Boolean) : [];
+        if ($("t-urls-batch")) $("t-urls-batch").value = failed > 0 ? failedInputs.join("\n") : "";
+        const summary = `新增 ${created} 条` + (dup ? `，跳过重复 ${dup} 条` : "") + (failed ? `，失败 ${failed} 条` : "");
+        $("add-msg").textContent = summary;
+        const firstErr = failed > 0 && r.errors?.[0]?.error ? `（首个失败原因：${r.errors[0].error}）` : "";
+        toast(`批量导入完成：${summary}${firstErr}`, failed && !created ? "err" : (failed ? "info" : "ok"), failed ? 7000 : 4000);
+        if (created > 0) globalThis.CreatorHubWorkbench?.completed?.("monitors");
+      } catch (e) {
+        $("add-msg").textContent = "批量导入失败: " + e.message;
+        toast("批量导入失败:" + e.message, "err");
+      }
+      refreshMonitors();
+    });
+    return;
+  }
+
+  if (!$("t-url").value.trim()) { toast("请输入创作者主页链接 / 短链 / ID", "err"); $("t-url").focus(); return; }
   await withBusy(btn, "识别中", async () => {
     try {
       const normalizedTarget = await normalizeMonitorTarget(null, { quiet: true, toastErrors: true });
       if (!normalizedTarget || platform !== PLATFORM || account !== $("t-acc").value) return;
       const url_or_secuid = $("t-url").value.trim();
-      const downloadMode = $("t-download").value;
       $("add-msg").textContent = "解析中…";
       await api("/api/monitors", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          url_or_secuid, platform: PLATFORM, target_kind: "creator",
-          account_id: PLATFORM === "shipinhao" ? null : ($("t-acc").value ? +$("t-acc").value : null),
-          interval_seconds: interval,
-          initial_backfill_count: !["xhs", "rednote"].includes(PLATFORM)
-            ? ($("t-backfill").value === "" ? null : +$("t-backfill").value) : 0,
-          download_dir: downloadMode === "none" ? "" : $("t-dir").value.trim(),
-          video_quality: QUALITY_PLATFORMS.includes(PLATFORM) && downloadMode !== "none" && downloadMode !== "images" ? $("t-quality").value : "",
-          download_enabled: downloadMode !== "none",
-          media_filter: downloadMode === "none" ? "all" : downloadMode,
-          download_keywords: downloadMode === "none" ? [] : parseDownloadKeywords($("t-dl-keywords")?.value),
-          max_scrolls: +$("t-max-scrolls").value,
-          max_items_per_scan: +$("t-max-items").value,
-          record_media_filter: $("t-record-media").value,
-          recent_days: Math.max(0, +$("t-recent-days").value || 0),
-          min_like_count: Math.max(0, +$("t-min-likes").value || 0),
-          min_comment_count: Math.max(0, +$("t-min-comments").value || 0),
-          include_keywords: parseDanmakuKeywords($("t-include-keywords").value),
-          exclude_keywords: parseDanmakuKeywords($("t-exclude-keywords").value),
-          alias: $("t-alias").value.trim(), group_name: getMetaValue("t-group").trim(),
-          tags: parseTags(getMetaValue("t-tags")),
-          ...readMonitorNotifyEditor("t-notify-cfg"),
+          url_or_secuid,
+          ...sharedPayload,
+          alias: $("t-alias").value.trim(),
         }),
       });
       ["t-url", "t-dir", "t-alias", "t-dl-keywords"].forEach(id => { if ($(id)) $(id).value = ""; });
@@ -377,6 +447,77 @@ function updateMonSelBar() {
   if (btn) { btn.textContent = allSel ? "取消全选" : "全选"; btn.disabled = ids.length === 0; }
   const sa = $("mon-selall");
   if (sa) { sa.checked = allSel; sa.indeterminate = selectedInView > 0 && !allSel; sa.disabled = ids.length === 0; }
+}
+async function monBatchToggle(enabled) {
+  if (!selMon.size) return;
+  const ids = [...selMon];
+  const btn = evtBtn();
+  const label = enabled ? "启用" : "暂停";
+  await withBusy(btn, `${label}中`, async () => {
+    try {
+      const r = await api("/api/monitors/batch-update", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, enabled: Boolean(enabled) }),
+      });
+      const updated = Number(r.updated || 0);
+      const skipped = Number(r.skipped || 0);
+      const firstErr = skipped && r.errors?.[0]?.error ? `（${r.errors[0].error}）` : "";
+      toast(`已批量${label} ${updated} 个主页监控` + (skipped ? `，跳过 ${skipped} 个${firstErr}` : ""), skipped && !updated ? "err" : "ok", skipped ? 6000 : 3500);
+      await refreshMonitors();
+    } catch (e) { toast(`批量${label}失败:` + e.message, "err"); }
+  });
+}
+async function monBatchReplaceAccount() {
+  if (!selMon.size) return;
+  if (PLATFORM === "shipinhao") {
+    toast("视频号主页监控走本机微信通道，无需切换网页账号", "info");
+    return;
+  }
+  const ids = [...selMon];
+  const required = MONITOR_ACCOUNT_REQUIRED.includes(PLATFORM);
+  const list = monitorAccounts(PLATFORM);
+  if (required && !list.length) {
+    toast(`当前平台暂无可用的${PF_NAME[PLATFORM] || ""}账号，请先在「账号矩阵」中登录`, "err");
+    return;
+  }
+  const placeholder = required
+    ? `请选择新的${PF_NAME[PLATFORM] || ""}账号`
+    : "解绑账号（改为匿名抓取）";
+  const value = await new Promise(res => {
+    _uiResolve = res; _uiCancelVal = null;
+    _uiGetVal = () => {
+      const raw = $("bm-account")?.value || "";
+      if (!raw) {
+        if (required) uiEditorError("请先选择一个可用账号", "bm-account");
+        return { clear_account: true };
+      }
+      return { account_id: +raw };
+    };
+    $("ui-body").innerHTML = `
+      <div>
+        <label class="field" for="bm-account">为选中的 ${ids.length} 个主页作品监控更换抓取账号</label>
+        <select id="bm-account">${accOptions(list, placeholder, { preferCrawler: true })}</select>
+        <p class="field-help" style="margin-top:8px">更换后将按新账号执行后续轮询，已采作品与本地素材保持不变；若目标账号下已存在同一主页监控将自动跳过。</p>
+      </div>`;
+    if (required && list.length) {
+      const preferred = list.find(a => String(a.account_role || "hybrid").toLowerCase() !== "publish") || list[0];
+      $("bm-account").value = String(preferred.id);
+    }
+    enhanceSelect($("bm-account"));
+    _uiOpen("批量更换抓取账号", `将同时修改选中的 ${ids.length} 条主页作品监控的绑定账号。`, {
+      okText: "确认换号", icon: "i-user",
+      submit: payload => api("/api/monitors/batch-update", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, ...payload }),
+      }),
+    });
+  });
+  if (value === null) return;
+  const updated = Number(value.updated || 0);
+  const skipped = Number(value.skipped || 0);
+  const firstErr = skipped && value.errors?.[0]?.error ? `（${value.errors[0].error}）` : "";
+  toast(`已为 ${updated} 个主页监控更换账号` + (skipped ? `，跳过 ${skipped} 个${firstErr}` : ""), skipped && !updated ? "err" : "ok", skipped ? 6000 : 3500);
+  await refreshMonitors();
 }
 async function monBatchDelete() {
   if (!selMon.size) return;
@@ -821,8 +962,8 @@ function updateCommentSelBar() {
 }
 async function commentBatchDelete() {
   if (!selComment.size) return;
-  if (!await uiConfirm({ title: "批量删除评论", message: `删除选中的 ${selComment.size} 条评论?`, okText: "删除", danger: true })) return;
-  try { const r = await api("/api/comments/batch-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...selComment] }) }); toast(`已删除 ${r.deleted} 条评论`, "ok"); selComment.clear(); refreshComments(); }
+  if (!await uiConfirm({ title: "批量删除评论", message: `确认删除选中的 ${selComment.size} 条评论吗？已去重游标会保留，不会重复采集旧评论。`, okText: "删除", danger: true })) return;
+  try { const r = await api("/api/comments/batch-delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [...selComment] }) }); toast(`已删除 ${r.deleted} 条评论（去重游标已保留）`, "ok"); selComment.clear(); refreshComments(); refreshWatches(); }
   catch (e) { toast("批量删除失败:" + e.message, "err"); }
 }
 

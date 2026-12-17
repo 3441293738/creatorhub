@@ -14,7 +14,14 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.db import get_session
 from app.engine.cadence import row_deadline
-from app.models import CommentRecord, CommentWatch, DouyinAccount, NotificationChannel
+from app.engine.comment_watches import preserve_comment_cursors
+from app.models import (
+    CommentRecord,
+    CommentWatch,
+    CommentWatchWorkCursor,
+    DouyinAccount,
+    NotificationChannel,
+)
 from app.monitor_notify import (
     bound_channel_summaries,
     dump_channel_ids,
@@ -55,10 +62,39 @@ class WatchIn(BaseModel):
     recent_works: int = 0
     recent_days: int = 0
     max_scrolls: int = 0
+    baseline_only: bool = False
+    max_comment_age_minutes: int = 0
+    comment_scope: str = "all"
+    exclude_author_self: bool = False
+    include_keywords: list[str] | str = PydanticField(default_factory=list)
+    exclude_keywords: list[str] | str = PydanticField(default_factory=list)
     notify_enabled: bool = True
     notify_channel_ids: list[int] = PydanticField(default_factory=list)
     notify_payload: dict[str, Any] | None = None
     alias: str = ""
+    group_name: str = ""
+    tags: list[str] = PydanticField(default_factory=list)
+
+
+class WatchBatchIn(BaseModel):
+    url_or_ids: list[str] = PydanticField(default_factory=list)
+    platform: str = "douyin"
+    kind: str = "auto"
+    mode: str = "public"
+    account_id: int | None = None
+    interval_seconds: int = 600
+    recent_works: int = 0
+    recent_days: int = 0
+    max_scrolls: int = 0
+    baseline_only: bool = False
+    max_comment_age_minutes: int = 0
+    comment_scope: str = "all"
+    exclude_author_self: bool = False
+    include_keywords: list[str] | str = PydanticField(default_factory=list)
+    exclude_keywords: list[str] | str = PydanticField(default_factory=list)
+    notify_enabled: bool = True
+    notify_channel_ids: list[int] = PydanticField(default_factory=list)
+    notify_payload: dict[str, Any] | None = None
     group_name: str = ""
     tags: list[str] = PydanticField(default_factory=list)
 
@@ -71,12 +107,41 @@ class WatchUpdate(BaseModel):
     recent_works: int | None = None
     recent_days: int | None = None
     max_scrolls: int | None = None
+    baseline_only: bool | None = None
+    max_comment_age_minutes: int | None = None
+    comment_scope: str | None = None
+    exclude_author_self: bool | None = None
+    include_keywords: list[str] | str | None = None
+    exclude_keywords: list[str] | str | None = None
     notify_enabled: bool | None = None
     notify_channel_ids: list[int] | None = None
     notify_payload: dict[str, Any] | None = None
     alias: str | None = None
     group_name: str | None = None
     tags: list[str] | None = None
+
+
+class WatchBatchUpdateIn(BaseModel):
+    ids: list[int] = PydanticField(default_factory=list)
+    enabled: bool | None = None
+    account_id: int | None = None
+    clear_account: bool = False
+
+
+_VALID_COMMENT_SCOPES = frozenset({"all", "top_only", "reply_only"})
+
+
+def _validate_watch_filters(
+    *,
+    max_comment_age_minutes: int | None = None,
+    comment_scope: str | None = None,
+) -> None:
+    if max_comment_age_minutes is not None and not 0 <= int(max_comment_age_minutes) <= 43200:
+        raise HTTPException(400, "评论时效过滤须为 0~43200 分钟（30 天内），0 表示不限")
+    if comment_scope is not None:
+        scope = str(comment_scope or "").strip().lower()
+        if scope not in _VALID_COMMENT_SCOPES:
+            raise HTTPException(400, "评论层级筛选须为 all、top_only 或 reply_only")
 
 
 _ACCOUNT_REQUIRED_WATCH_PLATFORMS = frozenset({
@@ -117,6 +182,8 @@ def _watch_dict(
         account_nickname = ""
     notify_channel_ids = parse_channel_ids_json(getattr(w, "notify_channel_ids_json", "[]"))
     notify_payload = parse_notify_payload_json("comment", getattr(w, "notify_payload_json", "{}"))
+    raw_scope = str(getattr(w, "comment_scope", "all") or "all").strip().lower()
+    scope = raw_scope if raw_scope in _VALID_COMMENT_SCOPES else "all"
     return {
         "id": w.id, "platform": w.platform,
         "kind": w.kind, "aweme_id": w.aweme_id, "sec_uid": w.sec_uid,
@@ -129,6 +196,12 @@ def _watch_dict(
         "interval_seconds": w.interval_seconds,
         "recent_works": w.recent_works, "recent_days": w.recent_days,
         "max_scrolls": w.max_scrolls,
+        "baseline_only": bool(getattr(w, "baseline_only", False)),
+        "max_comment_age_minutes": max(0, int(getattr(w, "max_comment_age_minutes", 0) or 0)),
+        "comment_scope": scope,
+        "exclude_author_self": bool(getattr(w, "exclude_author_self", False)),
+        "include_keywords": metadata_service._load_download_keywords(getattr(w, "include_keywords", "[]")),
+        "exclude_keywords": metadata_service._load_download_keywords(getattr(w, "exclude_keywords", "[]")),
         "notify_enabled": bool(getattr(w, "notify_enabled", True)),
         "notify_channel_ids": notify_channel_ids,
         "bound_channels": bound_channel_summaries(notify_channel_ids, channels_map or {}),
@@ -243,8 +316,7 @@ async def _prefetch_douyin_video_meta(aweme_id: str, account_id: int | None) -> 
     return "", ""
 
 
-@router.post("/api/comment-watches")
-async def add_watch(body: WatchIn):
+async def _create_comment_watch_one(body: WatchIn) -> dict:
     platform = body.platform if body.platform in ("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube") else "douyin"
     aweme_id = sec_uid = xsec_token = ""
     title = ""
@@ -259,6 +331,10 @@ async def add_watch(body: WatchIn):
         raise HTTPException(400, "近期天数须为 0~365，0 表示跟随全局设置")
     if not 0 <= body.max_scrolls <= 50:
         raise HTTPException(400, "抓取深度须为 0~50，0 表示跟随全局设置")
+    _validate_watch_filters(
+        max_comment_age_minutes=body.max_comment_age_minutes,
+        comment_scope=body.comment_scope,
+    )
     eff_proxy = metadata_service._resolve_ephemeral_proxy(platform, body.account_id)
     if platform == "xhs":
         kind = body.kind
@@ -614,6 +690,14 @@ async def add_watch(body: WatchIn):
                           recent_works=body.recent_works,
                           recent_days=body.recent_days,
                           max_scrolls=body.max_scrolls,
+                          baseline_only=bool(body.baseline_only),
+                          max_comment_age_minutes=max(0, int(body.max_comment_age_minutes or 0)),
+                          comment_scope=str(body.comment_scope or "all").strip().lower(),
+                          exclude_author_self=bool(body.exclude_author_self),
+                          include_keywords=metadata_service._dump_download_keywords(
+                              metadata_service._download_keywords(body.include_keywords)),
+                          exclude_keywords=metadata_service._dump_download_keywords(
+                              metadata_service._download_keywords(body.exclude_keywords)),
                           notify_enabled=bool(body.notify_enabled),
                           notify_channel_ids_json=dump_channel_ids(body.notify_channel_ids),
                           notify_payload_json=dump_notify_payload("comment", body.notify_payload, strict=True),
@@ -624,6 +708,175 @@ async def add_watch(body: WatchIn):
         acc_row = s.get(DouyinAccount, w.account_id) if w.account_id else None
         ch_map = load_channels_map(s, parse_channel_ids_json(w.notify_channel_ids_json))
         return _watch_dict(w, acc_row, ch_map)
+
+
+@router.post("/api/comment-watches")
+async def add_watch(body: WatchIn):
+    return await _create_comment_watch_one(body)
+
+
+@router.post("/api/comment-watches/batch")
+async def batch_add_watches(body: WatchBatchIn):
+    raw_items = list(dict.fromkeys(str(x or "").strip() for x in body.url_or_ids if str(x or "").strip()))
+    if not raw_items:
+        raise HTTPException(400, "请至少输入一条作品或创作者主页链接 / ID")
+    if len(raw_items) > 100:
+        raise HTTPException(400, "单次批量导入最多支持 100 条目标")
+    if not 1 <= body.interval_seconds <= 86400:
+        raise HTTPException(400, "监控间隔须为 1~86400 秒")
+    if not 0 <= body.recent_works <= 50:
+        raise HTTPException(400, "近期作品数须为 0~50，0 表示跟随全局设置")
+    if not 0 <= body.recent_days <= 365:
+        raise HTTPException(400, "近期天数须为 0~365，0 表示跟随全局设置")
+    if not 0 <= body.max_scrolls <= 50:
+        raise HTTPException(400, "抓取深度须为 0~50，0 表示跟随全局设置")
+    _validate_watch_filters(
+        max_comment_age_minutes=body.max_comment_age_minutes,
+        comment_scope=body.comment_scope,
+    )
+    dump_notify_payload("comment", body.notify_payload, strict=True)
+    platform = body.platform if body.platform in ("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube") else "douyin"
+    with get_session() as s:
+        if body.account_id:
+            acc = s.get(DouyinAccount, body.account_id)
+            if not acc or acc.platform != platform or acc.status != "active":
+                raise HTTPException(400, "所选账号不存在、登录态已失效或与评论监控平台不匹配")
+            if body.mode == "creator" and platform == "douyin" and not acc.creator_storage_state:
+                raise HTTPException(400, "创作中心模式需要选择一个已“创作者登录”的账号")
+            if (
+                (body.mode != "creator" or platform != "douyin")
+                and str(acc.account_role or "hybrid").strip().lower() == "publish"
+            ):
+                raise HTTPException(
+                    400,
+                    "该账号角色设为「发布主号 (publish)」，禁止绑定公开作品评论轮询采集；请使用「创作中心模式」或改选「仅采集号 (crawler)」/「混合号 (hybrid)」",
+                )
+        elif platform in _ACCOUNT_REQUIRED_WATCH_PLATFORMS:
+            raise HTTPException(400, "当前平台评论监控必须选择一个登录有效的账号")
+
+    created_items: list[dict] = []
+    errors: list[dict[str, str]] = []
+    skipped_duplicate = 0
+    failed = 0
+    for raw in raw_items:
+        item_body = WatchIn(
+            url_or_id=raw,
+            platform=platform,
+            kind=body.kind,
+            mode=body.mode,
+            account_id=body.account_id,
+            interval_seconds=body.interval_seconds,
+            recent_works=body.recent_works,
+            recent_days=body.recent_days,
+            max_scrolls=body.max_scrolls,
+            baseline_only=body.baseline_only,
+            max_comment_age_minutes=body.max_comment_age_minutes,
+            comment_scope=body.comment_scope,
+            exclude_author_self=body.exclude_author_self,
+            include_keywords=body.include_keywords,
+            exclude_keywords=body.exclude_keywords,
+            notify_enabled=body.notify_enabled,
+            notify_channel_ids=body.notify_channel_ids,
+            notify_payload=body.notify_payload,
+            alias="",
+            group_name=body.group_name,
+            tags=body.tags,
+        )
+        try:
+            created_items.append(await _create_comment_watch_one(item_body))
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                skipped_duplicate += 1
+            else:
+                failed += 1
+                errors.append({"input": raw[:120], "error": str(exc.detail)})
+        except Exception as exc:
+            failed += 1
+            errors.append({"input": raw[:120], "error": str(exc)[:160]})
+    return {
+        "ok": True,
+        "total": len(raw_items),
+        "created": len(created_items),
+        "skipped_duplicate": skipped_duplicate,
+        "failed": failed,
+        "items": created_items,
+        "errors": errors[:30],
+    }
+
+
+@router.post("/api/comment-watches/batch-update")
+async def batch_update_watches(body: WatchBatchUpdateIn):
+    watch_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not watch_ids:
+        raise HTTPException(400, "请先选择要修改的评论监控")
+    if len(watch_ids) > 500:
+        raise HTTPException(400, "单次最多批量修改 500 条监控")
+    if body.enabled is None and body.account_id is None and not body.clear_account:
+        raise HTTPException(400, "未指定要批量修改的配置项")
+    if body.account_id is not None and body.clear_account:
+        raise HTTPException(400, "不能同时指定新账号与解绑账号")
+
+    updated = 0
+    skipped = 0
+    errors: list[dict[str, Any]] = []
+    with get_session() as s:
+        target_acc = s.get(DouyinAccount, body.account_id) if body.account_id is not None else None
+        if body.account_id is not None and (not target_acc or target_acc.status != "active"):
+            raise HTTPException(400, "目标账号不存在或登录态已失效，请重新登录后再批量换号")
+        for wid in watch_ids:
+            w = s.get(CommentWatch, wid)
+            if not w:
+                skipped += 1
+                continue
+            label = w.alias or w.title or w.aweme_id or (w.sec_uid[:12] if w.sec_uid else f"#{wid}")
+            eff_aid = w.account_id
+            if body.clear_account:
+                if w.mode == "creator":
+                    skipped += 1
+                    errors.append({"id": wid, "name": label, "error": "创作中心模式必须绑定创作者账号"})
+                    continue
+                if w.platform in _ACCOUNT_REQUIRED_WATCH_PLATFORMS:
+                    skipped += 1
+                    errors.append({"id": wid, "name": label, "error": "该平台评论监控必须绑定有效账号"})
+                    continue
+                eff_aid = None
+            elif body.account_id is not None:
+                if target_acc is None or target_acc.platform != w.platform:
+                    skipped += 1
+                    errors.append({"id": wid, "name": label, "error": "账号与监控所属平台不匹配"})
+                    continue
+                if w.platform in _ACCOUNT_REQUIRED_WATCH_PLATFORMS and not (
+                    target_acc.storage_state or target_acc.creator_storage_state or target_acc.cookie
+                ):
+                    skipped += 1
+                    errors.append({"id": wid, "name": label, "error": "所选账号缺少登录会话，请重新登录"})
+                    continue
+                if w.mode == "public" and str(target_acc.account_role or "hybrid").strip().lower() == "publish":
+                    skipped += 1
+                    errors.append({"id": wid, "name": label, "error": "发布主号不可用于公开评论轮询，请选采集号或混合号"})
+                    continue
+                if w.mode == "creator" and not target_acc.creator_storage_state:
+                    skipped += 1
+                    errors.append({"id": wid, "name": label, "error": "创作中心模式需要已完成创作者登录的抖音账号"})
+                    continue
+                eff_aid = body.account_id
+
+            if body.enabled is True:
+                try:
+                    _ensure_watch_account_active(s, w, account_id=eff_aid, action="启用评论监控")
+                except HTTPException as exc:
+                    skipped += 1
+                    errors.append({"id": wid, "name": label, "error": str(exc.detail)})
+                    continue
+
+            if body.clear_account or body.account_id is not None:
+                w.account_id = eff_aid
+            if body.enabled is not None:
+                w.enabled = bool(body.enabled)
+            s.add(w)
+            updated += 1
+        s.commit()
+    return {"ok": True, "updated": updated, "skipped": skipped, "errors": errors[:20]}
 
 
 @router.put("/api/comment-watches/{wid}")
@@ -650,6 +903,24 @@ async def update_watch(wid: int, body: WatchUpdate):
             if not 0 <= body.max_scrolls <= 50:
                 raise HTTPException(400, "抓取深度须为 0~50")
             w.max_scrolls = body.max_scrolls
+        _validate_watch_filters(
+            max_comment_age_minutes=body.max_comment_age_minutes,
+            comment_scope=body.comment_scope,
+        )
+        if body.baseline_only is not None:
+            w.baseline_only = bool(body.baseline_only)
+        if body.max_comment_age_minutes is not None:
+            w.max_comment_age_minutes = max(0, int(body.max_comment_age_minutes))
+        if body.comment_scope is not None:
+            w.comment_scope = str(body.comment_scope or "all").strip().lower()
+        if body.exclude_author_self is not None:
+            w.exclude_author_self = bool(body.exclude_author_self)
+        if body.include_keywords is not None:
+            w.include_keywords = metadata_service._dump_download_keywords(
+                metadata_service._download_keywords(body.include_keywords))
+        if body.exclude_keywords is not None:
+            w.exclude_keywords = metadata_service._dump_download_keywords(
+                metadata_service._download_keywords(body.exclude_keywords))
         if body.notify_enabled is not None:
             w.notify_enabled = bool(body.notify_enabled)
         if body.notify_channel_ids is not None:
@@ -718,6 +989,8 @@ async def del_watch(wid: int, with_comments: bool = False):
         if with_comments:
             for c in s.exec(select(CommentRecord).where(CommentRecord.watch_id == wid)).all():
                 s.delete(c)
+        for cur in s.exec(select(CommentWatchWorkCursor).where(CommentWatchWorkCursor.watch_id == wid)).all():
+            s.delete(cur)
         s.delete(w); s.commit()
     progress_hub.remove(f"comment_watch_scan:{wid}")
     return {"ok": True}
@@ -737,6 +1010,8 @@ async def batch_del_watches(body: WatchBatchDeleteIn):
                 if body.with_comments:
                     for c in s.exec(select(CommentRecord).where(CommentRecord.watch_id == wid)).all():
                         s.delete(c)
+                for cur in s.exec(select(CommentWatchWorkCursor).where(CommentWatchWorkCursor.watch_id == wid)).all():
+                    s.delete(cur)
                 s.delete(w)
                 deleted += 1
             s.commit()
@@ -979,12 +1254,34 @@ async def list_comments(limit: int = 100, watch_id: int | None = None,
         }
 
 
+def _refresh_watch_comment_counts(session, watch_ids: set[int]) -> None:
+    for wid in watch_ids:
+        if not wid:
+            continue
+        w = session.get(CommentWatch, wid)
+        if not w:
+            continue
+        w.comment_count = int(
+            session.exec(
+                select(func.count(CommentRecord.id)).where(CommentRecord.watch_id == wid)
+            ).one()
+            or 0
+        )
+        session.add(w)
+
+
 @router.delete("/api/comments/{cmid}")
 async def del_comment(cmid: int):
     with get_session() as s:
         c = s.get(CommentRecord, cmid)
         if c:
-            s.delete(c); s.commit()
+            preserve_comment_cursors(s, [c])
+            wid = int(c.watch_id or 0)
+            s.delete(c)
+            s.flush()
+            if wid:
+                _refresh_watch_comment_counts(s, {wid})
+            s.commit()
     return {"ok": True}
 
 
@@ -992,22 +1289,38 @@ async def del_comment(cmid: int):
 async def batch_del_comments(body: contents_service.IdsIn):
     deleted = 0
     with get_session() as s:
+        rows: list[CommentRecord] = []
         for cid in body.ids:
             c = s.get(CommentRecord, cid)
             if c:
-                s.delete(c); deleted += 1
-        s.commit()
+                rows.append(c)
+        if rows:
+            preserve_comment_cursors(s, rows)
+            affected_watches = {int(c.watch_id or 0) for c in rows if c.watch_id}
+            for c in rows:
+                s.delete(c)
+                deleted += 1
+            s.flush()
+            _refresh_watch_comment_counts(s, affected_watches)
+            s.commit()
     return {"ok": True, "deleted": deleted}
 
 
 @router.delete("/api/comments")
-async def clear_comments(watch_id: int | None = None):
+async def clear_comments(watch_id: int | None = None, platform: str | None = None):
     with get_session() as s:
         q = select(CommentRecord)
         if watch_id is not None:
             q = q.where(CommentRecord.watch_id == watch_id)
+        if platform:
+            q = q.where(CommentRecord.platform == platform)
         rows = s.exec(q).all()
-        for c in rows:
-            s.delete(c)
-        s.commit()
+        if rows:
+            preserve_comment_cursors(s, rows)
+            affected_watches = {int(c.watch_id or 0) for c in rows if c.watch_id}
+            for c in rows:
+                s.delete(c)
+            s.flush()
+            _refresh_watch_comment_counts(s, affected_watches)
+            s.commit()
         return {"ok": True, "deleted": len(rows)}
