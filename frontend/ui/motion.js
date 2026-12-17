@@ -60,6 +60,29 @@ function applyMotionPreference() {
 media.addEventListener("change", applyMotionPreference);
 window.addEventListener("creatorhub:appearance", applyMotionPreference);
 
+function markerLayout(selected, container) {
+  let left = selected.offsetLeft;
+  let top = selected.offsetTop;
+  let parent = selected.offsetParent;
+  while (parent && parent !== container) {
+    left += parent.offsetLeft + parent.clientLeft - parent.scrollLeft;
+    top += parent.offsetTop + parent.clientTop - parent.scrollTop;
+    parent = parent.offsetParent;
+  }
+  if (parent === container) {
+    return { left, top, width: selected.offsetWidth, height: selected.offsetHeight };
+  }
+  const target = selected.getBoundingClientRect(), box = container.getBoundingClientRect();
+  const sx = container.offsetWidth ? box.width / container.offsetWidth : 1;
+  const sy = container.offsetHeight ? box.height / container.offsetHeight : 1;
+  return {
+    left: (target.left - box.left) / (sx || 1) + container.scrollLeft - container.clientLeft,
+    top: (target.top - box.top) / (sy || 1) + container.scrollTop - container.clientTop,
+    width: target.width / (sx || 1),
+    height: target.height / (sy || 1),
+  };
+}
+
 // The selected control always changes immediately. Only its decorative marker
 // travels. FLIP animates transform, never layout width/left, and rebases on resize.
 export function selectionMarker(container, selector, variant = "segment") {
@@ -68,24 +91,41 @@ export function selectionMarker(container, selector, variant = "segment") {
   marker.className = `wb-selection-marker wb-marker-${variant}`;
   marker.setAttribute("aria-hidden", "true");
   container.prepend(marker); container.dataset.marker = variant;
-  let previous = null, frame = null;
+  let previous = null, prevBox = null, frame = null;
   const update = (motion = true) => {
     const selected = container.querySelector(selector);
-    if (!selected || !container.getClientRects().length) { marker.hidden = true; previous = null; return; }
-    const old = previous && marker.getBoundingClientRect();
+    if (!selected || !container.getClientRects().length || !selected.getClientRects().length) {
+      marker.hidden = true; previous = null; prevBox = null; return;
+    }
+    const oldRect = previous && !marker.hidden ? marker.getBoundingClientRect() : null;
     byElement.get(marker)?.cancel();
-    const target = selected.getBoundingClientRect(), parent = container.getBoundingClientRect();
-    const width = target.width, height = variant === "line" ? 2.5 : target.height;
-    if (!width) { marker.hidden = true; previous = null; return; }
-    const left = target.left - parent.left + container.scrollLeft - container.clientLeft;
-    const top = variant === "line" ? Math.max(0, container.clientHeight - height) : target.top - parent.top + container.scrollTop - container.clientTop;
+    const box = markerLayout(selected, container);
+    const width = box.width, height = variant === "line" ? 2.5 : box.height;
+    if (!width) { marker.hidden = true; previous = null; prevBox = null; return; }
+    const left = box.left;
+    const top = variant === "line" ? Math.max(0, container.clientHeight - height) : box.top;
     marker.hidden = false;
     marker.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
-    if (old && old.width > 0 && motion && (previous !== selected || Math.abs(old.left - target.left) > 1)) {
-      const next = marker.getBoundingClientRect();
-      animate(marker, [{ transform: `translate(${old.left - next.left}px,${old.top - next.top}px) scaleX(${old.width / width})` }, { transform: "none" }], 300, ease);
+    const moved = prevBox && (
+      previous !== selected
+      || Math.abs(prevBox.left - left) > 1
+      || Math.abs(prevBox.top - top) > 1
+      || Math.abs(prevBox.width - width) > 1
+    );
+    if (oldRect && oldRect.width > 0 && motion && moved) {
+      const nextRect = marker.getBoundingClientRect();
+      const parentRect = container.getBoundingClientRect();
+      const sx = container.offsetWidth ? parentRect.width / container.offsetWidth : 1;
+      const sy = container.offsetHeight ? parentRect.height / container.offsetHeight : 1;
+      const dx = (oldRect.left - nextRect.left) / (sx || 1);
+      const dy = (oldRect.top - nextRect.top) / (sy || 1);
+      const scaleX = nextRect.width > 0 ? oldRect.width / nextRect.width : 1;
+      if (Math.abs(dx) > .5 || Math.abs(dy) > .5 || Math.abs(scaleX - 1) > .01) {
+        animate(marker, [{ transform: `translate(${dx}px,${dy}px) scaleX(${scaleX})` }, { transform: "none" }], 300, ease);
+      }
     } else if (!motion) byElement.get(marker)?.cancel();
     previous = selected;
+    prevBox = { left, top, width, height };
   };
   const observer = new MutationObserver(() => {
     cancelAnimationFrame(frame); frame = requestAnimationFrame(() => update());

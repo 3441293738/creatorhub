@@ -2530,9 +2530,9 @@ button.smart-target-action:active:not(:disabled) { transform:translateY(-50%) sc
   box-shadow:none;
   transition:color .18s ease,background-color .18s ease,transform .2s var(--spring-sheet);
 }
-.mx-view-seg button:hover:not(:disabled),
-#uimodal .fp-segment button:hover:not(:disabled),
-#uimodal .pxp-mode-btn:hover:not(:disabled) {
+.mx-view-seg button:hover:not(:disabled):not(.active),
+#uimodal .fp-segment button:hover:not(:disabled):not(.active),
+#uimodal .pxp-mode-btn:hover:not(:disabled):not(.active) {
   color:var(--fg-strong);
   background:color-mix(in srgb,var(--surface) 44%,transparent);
 }
@@ -2557,6 +2557,7 @@ button.smart-target-action:active:not(:disabled) { transform:translateY(-50%) sc
 #uimodal .pxp-modes[data-marker] button.active,
 #uimodal .pxp-modes[data-marker] button.active:hover {
   background:transparent;
+  color:var(--acc);
   border-color:transparent;
   box-shadow:none;
 }
