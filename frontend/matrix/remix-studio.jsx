@@ -1742,52 +1742,68 @@ export function VideoRemixStudio({ ctx }) {
             }}
           >
             <div className="rx-empty-card">
-              <span className="rx-empty-ic"><Icon name="film" /></span>
-              <h3>{homeDragOver ? "松开鼠标，立即导入本地素材创建二创工程" : "开启全平台视频二创与出海译制闭环"}</h3>
-              <p>
-                无需安装复杂剪辑软件，0 配置即可完成横转竖高斯模糊标题框、平台安全区防遮挡字幕、BGM 自动侧链闪避混音与剪映草稿导出；
-                支持直接将本地视频或图片拖放到此处开剪。
-              </p>
-              <div className="rx-empty-actions">
-                <button
-                  type="button"
-                  disabled={creating}
-                  onClick={() => {
-                    setPickerTargetScene("");
-                    setPickerOpen(true);
-                  }}
-                >
-                  <Icon name="image" /><span>从汇总预览库选素材二创</span>
-                </button>
-                <button
-                  type="button"
-                  className="ghost rx-topbar-compare-btn"
-                  disabled={creating}
-                  onClick={() => {
-                    setReplicateRef(null);
-                    setReplicateOpen(true);
-                  }}
-                >
-                  <Icon name="sparkles" /><span>一键复刻爆款（100% 原创）</span>
-                </button>
-                <label className="rx-upload-hero-btn">
-                  <input
-                    type="file"
-                    multiple
-                    accept="video/*,image/*"
-                    disabled={creating}
-                    onChange={e => {
-                      const fs = Array.from(e.target.files || []);
-                      e.target.value = "";
-                      if (fs.length) handleUploadLocalFiles(fs);
-                    }}
-                  />
-                  <Icon name="upload" /><span>{creating ? "正在导入素材…" : "直接上传本地视频 / 图集"}</span>
-                </label>
-                <button type="button" className="ghost" onClick={() => setSetupOpen(true)}>
-                  <Icon name="settings" /><span>配置配音与硬件加速</span>
-                </button>
+              <div className="rx-empty-head">
+                <span className="rx-empty-ic" aria-hidden="true"><Icon name="film" /></span>
+                <div className="rx-empty-copy">
+                  <h3>{homeDragOver ? "松开鼠标，立即导入本地素材创建二创工程" : "开启全平台视频二创与出海译制闭环"}</h3>
+                  <p>
+                    {projects.length > 0
+                      ? "选素材开剪、一键复刻爆款，或直接将本地视频 / 图片拖放到此处立即创建工程。"
+                      : "无需安装复杂剪辑软件，0 配置即可完成横转竖高斯模糊标题框、平台安全区防遮挡字幕、BGM 自动侧链闪避混音与剪映草稿导出。"}
+                  </p>
+                </div>
               </div>
+              <div className="rx-empty-actions">
+                <div className="rx-empty-actions-primary">
+                  <button
+                    type="button"
+                    className="rx-hero-btn-primary"
+                    disabled={creating}
+                    onClick={() => {
+                      setPickerTargetScene("");
+                      setPickerOpen(true);
+                    }}
+                  >
+                    <Icon name="image" /><span>从汇总预览库选素材二创</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost rx-hero-btn-tinted"
+                    disabled={creating}
+                    onClick={() => {
+                      setReplicateRef(null);
+                      setReplicateOpen(true);
+                    }}
+                  >
+                    <Icon name="sparkles" /><span>一键复刻爆款（100% 原创）</span>
+                  </button>
+                </div>
+                <div className="rx-empty-actions-secondary">
+                  <label className={`rx-upload-hero-btn rx-hero-btn-secondary ${creating ? "is-disabled" : ""}`}>
+                    <input
+                      type="file"
+                      multiple
+                      accept="video/*,image/*"
+                      disabled={creating}
+                      onChange={e => {
+                        const fs = Array.from(e.target.files || []);
+                        e.target.value = "";
+                        if (fs.length) handleUploadLocalFiles(fs);
+                      }}
+                    />
+                    <Icon name="upload" /><span>{creating ? "正在导入素材…" : "直接上传本地视频 / 图集"}</span>
+                  </label>
+                  <button type="button" className="ghost rx-hero-btn-secondary" onClick={() => setSetupOpen(true)}>
+                    <Icon name="settings" /><span>配置配音与硬件加速</span>
+                  </button>
+                </div>
+              </div>
+              {projects.length === 0 && (
+                <div className={`rx-empty-drop-hint ${homeDragOver ? "is-active" : ""}`}>
+                  <Icon name="upload" />
+                  <span>{homeDragOver ? "松开鼠标即可导入并创建二创工程" : "支持直接将本地视频或图片拖放到此区域立即开剪"}</span>
+                </div>
+              )}
             </div>
           </div>
 

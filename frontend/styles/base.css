@@ -8588,7 +8588,7 @@
   height: 32px !important;
   padding: 0 8px 0 11px !important;
   font-size: 12.2px !important;
-  border-radius: 8px !important;
+  border-radius: 10px !important;
 }
 .rx-sb-inspector button.mx-select-trg,
 .rx-rep-beat-head button.mx-select-trg {
