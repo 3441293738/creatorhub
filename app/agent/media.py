@@ -21,6 +21,10 @@ MAX_IMAGE_FILE_BYTES = 32 * 1024 * 1024
 MAX_VIDEO_FILE_BYTES = 1024 * 1024 * 1024
 MAX_TEXT_FILE_BYTES = 1024 * 1024
 TEXT_PREVIEW_CHARS = 500
+# Total preview budget shared by one listing. Tool results are capped at
+# 8000 chars by runtime.bounded() and item metadata is serialized twice
+# ("images" + "files"), so per-file previews alone could overflow it.
+TEXT_PREVIEW_TOTAL_CHARS = 1000
 MAX_IMAGE_PIXELS = 50_000_000
 _MAX_PREVIEW_TOKENS = 400
 
@@ -400,14 +404,20 @@ def compress_attachments_to_data_uris(
     return uris
 
 
-def _read_text_preview(path: Path) -> str:
-    """Return a bounded UTF-8 preview of a text material file (never the whole file)."""
+def _read_text_preview(path: Path, max_chars: int = TEXT_PREVIEW_CHARS) -> tuple[str, bool]:
+    """Return (preview, truncated): a bounded UTF-8 preview, never the whole file.
+
+    Reads at most (max_chars + 1) * 4 bytes: UTF-8 uses at most 4 bytes per
+    character, so that always fills max_chars and reveals whether more text
+    follows (distinguishing exactly max_chars from a truncated preview).
+    """
     try:
         with path.open("rb") as fh:
-            raw = fh.read(MAX_TEXT_FILE_BYTES)
+            raw = fh.read((max_chars + 1) * 4)
     except OSError:
-        return ""
-    return raw.decode("utf-8", errors="replace")[:TEXT_PREVIEW_CHARS]
+        return "", False
+    text = raw.decode("utf-8", errors="replace")
+    return text[:max_chars], len(text) > max_chars
 
 
 def list_images_in_roots(
@@ -491,23 +501,37 @@ def list_images_in_roots(
                     continue
                 scanned += 1
                 mtime = float(info.st_mtime)
-                record = {
-                    "kind": "video" if is_vid else "text" if is_text else "image",
-                    "path": str(fp.resolve()),
-                    "name": name,
-                    "size": int(info.st_size),
-                    "modified_at": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
-                }
-                if is_text:
-                    record["preview"] = _read_text_preview(fp)
-                found.append((mtime, record))
+                found.append((
+                    mtime,
+                    {
+                        "kind": "video" if is_vid else "text" if is_text else "image",
+                        "path": str(fp.resolve()),
+                        "name": name,
+                        "size": int(info.st_size),
+                        "modified_at": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+                    },
+                ))
 
     found.sort(key=lambda pair: pair[0], reverse=True)
     items = [item for _, item in found[:limit]]
+    # Read previews only for the selected items, not every scanned file,
+    # and share one total budget across them (see TEXT_PREVIEW_TOTAL_CHARS).
+    text_items = [item for item in items if item["kind"] == "text"]
+    if text_items:
+        per_file_chars = min(TEXT_PREVIEW_CHARS, TEXT_PREVIEW_TOTAL_CHARS // len(text_items))
+        for item in text_items:
+            item["preview"], item["preview_truncated"] = _read_text_preview(
+                Path(item["path"]), per_file_chars
+            )
     return {
         "roots": [str(r) for r in allowed_roots],
-        "images": items,
+        # Legacy field with the same items; previews live only in "files"
+        # so they are not serialized twice.
+        "images": [
+            {key: value for key, value in item.items() if key not in ("preview", "preview_truncated")}
+            for item in items
+        ],
         "files": items,
         "truncated": len(found) > limit or scanned >= max_scan,
-        "note": "仅扫描 CreatorHub 默认素材目录及用户显式授权的本地素材目录（支持图片、视频与文案文本 .txt/.md，最多两层；文本仅返回截断预览）",
+        "note": "仅扫描 CreatorHub 默认素材目录及用户显式授权的本地素材目录（支持图片、视频与文案文本 .txt/.md，最多两层；文本预览见 files，仅为截断预览）",
     }

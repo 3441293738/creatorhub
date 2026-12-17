@@ -1012,7 +1012,7 @@ READ_TOOLS = {
     "list_local_images": (
         ListLocalImagesArgs,
         list_local_images,
-        "按文件夹浏览 CreatorHub 默认素材目录及用户授权本地目录中的图片/视频/文案文本（.txt/.md，返回完整本地路径与文本截断预览，供看图、看帧、读文案或 11 平台发布使用）。",
+        "按文件夹浏览 CreatorHub 默认素材目录及用户授权本地目录中的图片/视频/文案文本（.txt/.md，返回完整本地路径，文本截断预览见 files 字段，供看图、看帧、读文案或 11 平台发布使用）。",
     ),
     "inspect_local_image": (
         InspectLocalImageArgs,
