@@ -82,9 +82,9 @@
     xhs_publish_mode: "browser", rednote_publish_mode: "browser", xhs_comment_write_mode: "browser", xhs_comment_review_before_publish: false,
     work_health_enabled: false, work_health_interval_seconds: 3600, work_health_zero_play_hours: 6,
     work_health_recent_days: 7, work_health_stat_snapshots: true,
-    scan_interval_seconds: 300, idle_keepalive_hours: 6,
+    scan_interval_seconds: 300, account_check_interval_seconds: 7200, idle_keepalive_hours: 6,
     keepalive_cookie_sync_enabled: true, bilibili_auto_cookie_refresh: true,
-    shipinhao_keepalive_interval_seconds: 900, xhs_keepalive_interval_seconds: 14400, twitter_keepalive_interval_seconds: 14400, keepalive_notify_on_invalid: true,
+    shipinhao_keepalive_interval_seconds: 3600, xhs_keepalive_interval_seconds: 14400, twitter_keepalive_interval_seconds: 14400, keepalive_notify_on_invalid: true,
     danmaku_probe_step_seconds: 1, danmaku_max_probe_points: 120,
     danmaku_max_records_per_scan: 1000, danmaku_max_records_total: 0,
     xhs_dm_monitor_enabled: false, xhs_dm_poll_interval_seconds: 120,
@@ -214,6 +214,102 @@
       work: { play_count: "supported", like_count: "supported", comment_count: "supported", collect_count: "unsupported", share_count: "unsupported", note: "YouTube 单视频支持播放、点赞与评论追踪。" },
     },
   };
+  const demoMonitorNotifySchemas = {
+    monitor: {
+      kind: "monitor",
+      label: "主页作品监控",
+      event_key: "new_work",
+      event_label: "主页新作品",
+      default_max_items: 6,
+      default_text_limit: 60,
+      default_fields: ["platform", "media_type", "work_desc", "metrics", "publish_time", "work_url"],
+      fields: [
+        { key: "platform", label: "平台标签", desc: "标题显示平台名（如 [小红书]）", default: true },
+        { key: "media_type", label: "作品类型", desc: "标注 [视频] 或 [图集]", default: true },
+        { key: "work_desc", label: "作品标题/文案", desc: "作品描述正文摘要", default: true },
+        { key: "work_id", label: "作品 ID", desc: "平台作品/笔记唯一编号", default: false },
+        { key: "metrics", label: "互动数据", desc: "作品点赞数、评论数", default: true },
+        { key: "publish_time", label: "发布时间", desc: "作品发布时间戳（北京时间）", default: true },
+        { key: "duration", label: "视频时长", desc: "视频长度（秒/分秒）", default: false },
+        { key: "work_url", label: "作品直达链接", desc: "附带渠道原生直达链接 /「查看详情」按钮（不重复拼接正文）", default: true },
+        { key: "monitor_meta", label: "监控分组/标签", desc: "附带管理别名、分组与标签信息", default: false },
+      ],
+    },
+    comment: {
+      kind: "comment",
+      label: "评论监控",
+      event_key: "new_comment",
+      event_label: "新评论提醒",
+      default_max_items: 6,
+      default_text_limit: 60,
+      default_fields: ["platform", "work_desc", "work_id", "user_nickname", "comment_text", "ip_label", "comment_time", "work_url"],
+      fields: [
+        { key: "platform", label: "平台标签", desc: "标题显示平台名（如 [小红书]）", default: true },
+        { key: "work_desc", label: "所属作品标题", desc: "展示产生新评论的作品/笔记标题", default: true },
+        { key: "work_id", label: "所属作品 ID", desc: "展示作品/笔记编号", default: true },
+        { key: "user_nickname", label: "评论人昵称", desc: "发表评论的用户名称", default: true },
+        { key: "user_url", label: "评论人主页链接", desc: "附带评论发表者的主页直达链接（平台支持时显示）", default: false },
+        { key: "comment_text", label: "评论正文", desc: "新评论具体内容", default: true },
+        { key: "ip_label", label: "IP 属地", desc: "平台返回的评论用户地区标签", default: true },
+        { key: "like_count", label: "评论点赞数", desc: "该条评论当前获赞数", default: false },
+        { key: "comment_time", label: "评论时间", desc: "评论发表时间", default: true },
+        { key: "reply_tag", label: "回复标识", desc: "标注主评论或二级回复", default: false },
+        { key: "work_url", label: "作品直达链接", desc: "附带渠道原生直达链接 /「查看详情」按钮（不重复拼接正文）", default: true },
+        { key: "monitor_meta", label: "监控分组/标签", desc: "附带管理别名、分组与标签信息", default: false },
+      ],
+    },
+    danmaku: {
+      kind: "danmaku",
+      label: "弹幕监控",
+      event_key: "new_danmaku",
+      event_label: "新弹幕提醒",
+      default_max_items: 6,
+      default_text_limit: 60,
+      default_fields: ["platform", "work_desc", "video_time", "user_nickname", "danmaku_text", "work_url"],
+      fields: [
+        { key: "platform", label: "平台标签", desc: "标题显示平台名（抖音 / 哔哩哔哩）", default: true },
+        { key: "work_desc", label: "所属视频标题", desc: "产生新弹幕的视频标题", default: true },
+        { key: "work_id", label: "所属视频 ID", desc: "视频 BV 号或作品 ID", default: false },
+        { key: "video_time", label: "视频时间点", desc: "弹幕在播放进度条中的位置（如 01:25）", default: true },
+        { key: "user_nickname", label: "发送人昵称", desc: "发送弹幕的用户名称", default: true },
+        { key: "danmaku_text", label: "弹幕正文", desc: "弹幕内容", default: true },
+        { key: "like_count", label: "弹幕点赞数", desc: "该条弹幕点赞数", default: false },
+        { key: "send_time", label: "发送时间", desc: "弹幕发送时间戳", default: false },
+        { key: "work_url", label: "视频直达链接", desc: "附带渠道原生直达链接 /「查看详情」按钮（不重复拼接正文）", default: true },
+        { key: "monitor_meta", label: "监控分组/标签", desc: "附带管理别名、分组与标签信息", default: false },
+      ],
+    },
+    growth: {
+      kind: "growth",
+      label: "作品增长监控",
+      event_key: "work_growth",
+      event_label: "作品增长预警",
+      default_max_items: 12,
+      default_text_limit: 80,
+      default_fields: ["platform", "task_name", "work_title", "rule_label", "current_value", "delta_value", "rate_per_hour", "work_url"],
+      fields: [
+        { key: "platform", label: "平台标签", desc: "标题显示平台名", default: true },
+        { key: "task_name", label: "监控任务名", desc: "正文展示所属增长监控任务名", default: true },
+        { key: "work_title", label: "目标作品标题", desc: "命中预警的作品标题", default: true },
+        { key: "work_id", label: "目标作品 ID", desc: "作品唯一编号", default: false },
+        { key: "rule_label", label: "命中规则", desc: "触发本次预警的规则条件", default: true },
+        { key: "current_value", label: "当前指标值", desc: "作品当前播放/点赞/评论等数据", default: true },
+        { key: "delta_value", label: "本次新增增量", desc: "相邻两次采集的变化量及间隔", default: true },
+        { key: "rate_per_hour", label: "增长速率", desc: "每小时增长速度", default: true },
+        { key: "work_url", label: "作品直达链接", desc: "附带渠道原生直达链接 /「查看详情」按钮（不重复拼接正文）", default: true },
+        { key: "monitor_meta", label: "监控分组/标签", desc: "附带管理别名、分组与标签信息", default: false },
+      ],
+    },
+  };
+  function demoDefaultNotifyPayload(kind) {
+    const schema = demoMonitorNotifySchemas[kind] || demoMonitorNotifySchemas.monitor;
+    return {
+      title_prefix: "",
+      max_items: schema.default_max_items,
+      text_limit: schema.default_text_limit,
+      fields: [...schema.default_fields],
+    };
+  }
   const demoGrowthWatches = [
     {
       id: 901, platform: "douyin", platform_label: "抖音", scope_kind: "account",
@@ -225,6 +321,7 @@
       health_alert_enabled: true, zero_play_hours: 6.0, interval_seconds: 1800, enabled: true,
       notify_enabled: true, notify_channel_ids: [92],
       bound_channels: [{ id: 92, name: "飞书运营告警群（示例）", type: "feishu", enabled: true }],
+      notify_payload: demoDefaultNotifyPayload("growth"),
       repeat_interval_seconds: 3600, alert_on_baseline: false, merge_notifications: true,
       tracked_work_count: 2, snapshot_count: 12, alert_count: 1,
       last_scan_at: iso(900) + "Z", last_success_at: iso(900) + "Z", next_auto_run_at: iso(-900) + "Z",
@@ -245,6 +342,7 @@
       health_alert_enabled: false, zero_play_hours: 6.0, interval_seconds: 3600, enabled: true,
       notify_enabled: true, notify_channel_ids: [],
       bound_channels: [],
+      notify_payload: demoDefaultNotifyPayload("growth"),
       repeat_interval_seconds: 3600, alert_on_baseline: false, merge_notifications: true,
       tracked_work_count: 2, snapshot_count: 10, alert_count: 1,
       last_scan_at: iso(1500) + "Z", last_success_at: iso(1500) + "Z", next_auto_run_at: iso(-2100) + "Z",
@@ -415,7 +513,7 @@
     schedule: {
       quiet_hours_enabled: false, quiet_hours_include_reads: false, quiet_hours_wake_jitter_minutes: 0,
       active_hours_start: 8, active_hours_end: 24,
-      account_check_interval_seconds: 1800, douyin_captcha_wait_seconds: 300,
+      account_check_interval_seconds: 7200, douyin_captcha_wait_seconds: 300,
       scan_jitter: 0.2, comment_jitter: 0.2, xhs_dm_poll_jitter: 0.3, initial_scan_spread_seconds: 15,
       native_write_gate_enabled: false, native_write_require_system_chrome: true,
       native_write_require_verified_proxy: true, native_write_proxy_max_age_seconds: 86400,
@@ -582,6 +680,8 @@
       alias: "重点内容源", group_name: "示例分组", tags: ["旅行", "日常"], account_id: account.id,
       content_count: platform === "xhs" ? 24 : 56, interval_seconds: 1800, download_enabled: true,
       media_filter: "all", video_quality: "highest", download_dir: "", last_scan_at: iso(900), enabled: true,
+      notify_enabled: true, notify_channel_ids: [], bound_channels: [],
+      notify_payload: demoDefaultNotifyPayload("monitor"),
     };
   }
 
@@ -595,7 +695,16 @@
   }
 
   function watches(platform) {
-    return [{ id: 21, platform, kind: "user", title: "示例账号近期作品", sec_uid: `DEMO_${platform.toUpperCase()}_WATCH`, alias: "重点评论区", group_name: "互动观察", tags: ["高互动"], mode: "public", comment_count: 18, interval_seconds: 1800, last_scan_at: iso(1200), enabled: true, recent_works: 5, recent_days: 7, max_scrolls: 6 }];
+    return [{
+      id: 21, platform, kind: "user", title: "示例账号近期作品", sec_uid: `DEMO_${platform.toUpperCase()}_WATCH`,
+      alias: "重点评论区", group_name: "互动观察", tags: ["高互动"], mode: "public",
+      comment_count: 18, interval_seconds: 1800, last_scan_at: iso(1200), enabled: true,
+      recent_works: 5, recent_days: 7, max_scrolls: 6,
+      baseline_only: false, max_comment_age_minutes: 0, comment_scope: "all",
+      exclude_author_self: false, include_keywords: [], exclude_keywords: [],
+      notify_enabled: true, notify_channel_ids: [], bound_channels: [],
+      notify_payload: demoDefaultNotifyPayload("comment"),
+    }];
   }
 
   function comments(platform) {
@@ -607,8 +716,13 @@
   }
 
   function danmakuWatches(platform = "douyin") {
-    return [{id:31,platform,kind:"video",title:platform === "bilibili" ? "示例投稿视频弹幕" : "示例短视频弹幕",alias:"内容反馈",mode:"public",enabled:true,
-      group_name:"互动观察",tags:[],interval_seconds:1800,danmaku_count:2,last_scan_at:iso(900)}];
+    return [{
+      id: 31, platform, kind: "video", title: platform === "bilibili" ? "示例投稿视频弹幕" : "示例短视频弹幕",
+      alias: "内容反馈", mode: "public", enabled: true,
+      group_name: "互动观察", tags: [], interval_seconds: 1800, danmaku_count: 2, last_scan_at: iso(900),
+      notify_enabled: true, notify_channel_ids: [], bound_channels: [],
+      notify_payload: demoDefaultNotifyPayload("danmaku"),
+    }];
   }
   function demoWatchSource(module,platform,watchId) {
     const watch = (module === "comments" ? watches(platform) : danmakuWatches(platform)).find(w=>String(w.id)===String(watchId));
@@ -1227,7 +1341,11 @@
     }
     if (path === "/api/share-download/history") return shareHistory;
     if (/^\/api\/share-download\/history\/\d+\/preview$/.test(path)) return { media_type: "video", cover_url: "", medias: [] };
-    if (path === "/api/notifications/meta") return { channel_types: ["feishu", "dingtalk", "bark", "telegram"], events: demoNotificationEvents };
+    if (path === "/api/notifications/meta") return {
+      channel_types: ["feishu", "dingtalk", "bark", "telegram"],
+      events: demoNotificationEvents,
+      monitor_notify_schemas: demoMonitorNotifySchemas,
+    };
     if (path === "/api/notifications/history") return {
       items: demoNotificationHistory,
       stats: { total_24h: demoNotificationHistory.length, ok_24h: demoNotificationHistory.filter(r => r.ok).length, failed_24h: demoNotificationHistory.filter(r => !r.ok).length },
@@ -1653,10 +1771,197 @@
     if (path === "/api/channels/protocol/config" || path === "/api/channels/protocol/bridge/start" || path === "/api/channels/protocol/bridge/stop") {
       return getData(new URL("/api/channels/protocol/status", window.location.href));
     }
+    function demoBuildXhsPair(kind, itemId, xsecToken, xsecSource, locale, keepToken) {
+      const qs = new URLSearchParams();
+      if (keepToken && xsecToken) {
+        qs.set("xsec_token", xsecToken);
+        if (xsecSource) qs.set("xsec_source", xsecSource);
+      }
+      const q = qs.toString() ? `?${qs.toString()}` : "";
+      const loc = locale === "en" ? "en" : "zh";
+      const xhsUrl = kind === "user"
+        ? `https://www.xiaohongshu.com/user/profile/${itemId}${q}`
+        : `https://www.xiaohongshu.com/explore/${itemId}${q}`;
+      const rednoteUrl = kind === "user"
+        ? `https://www.rednote.com/${loc}/user/profile/${itemId}${q}`
+        : `https://www.rednote.com/${loc}/discovery/item/${itemId}${q}`;
+      return { xhsUrl, rednoteUrl };
+    }
+    function demoParseXhsFamily(rawUrl) {
+      let u;
+      try { u = new URL(rawUrl); } catch (_) { return null; }
+      const host = (u.hostname || "").toLowerCase();
+      const isXhs = host === "xiaohongshu.com" || host.endsWith(".xiaohongshu.com");
+      const isRn = host === "rednote.com" || host.endsWith(".rednote.com");
+      const isShort = host === "xhslink.com" || host.endsWith(".xhslink.com") || host === "rednote.link" || host.endsWith(".rednote.link");
+      if (!isXhs && !isRn && !isShort) return null;
+      const srcPf = isRn || host.endsWith("rednote.link") ? "rednote" : "xhs";
+      const xsecToken = (u.searchParams.get("xsec_token") || "").trim();
+      const xsecSource = (u.searchParams.get("xsec_source") || "").trim();
+      if (isShort) return { isShort: true, sourcePlatform: srcPf, kind: "unknown", itemId: "", xsecToken, xsecSource };
+      const p = u.pathname || "";
+      const mProfileNote = p.match(/\/user\/profile\/[0-9a-fA-F]{24}\/([0-9a-fA-F]{24})(?:\/|$)/);
+      const mNote = p.match(/\/(?:explore|discovery\/item|item|note)\/([0-9a-fA-F]{24})(?:\/|$)/i);
+      const mUser = p.match(/\/user\/profile\/([0-9a-fA-F]{24})(?:\/|$)/i);
+      if (mProfileNote || mNote) {
+        return { isShort: false, sourcePlatform: srcPf, kind: "video", itemId: (mProfileNote || mNote)[1], xsecToken, xsecSource };
+      }
+      if (mUser) {
+        return { isShort: false, sourcePlatform: srcPf, kind: "user", itemId: mUser[1], xsecToken, xsecSource };
+      }
+      return { isShort: false, sourcePlatform: srcPf, kind: "unknown", itemId: "", xsecToken, xsecSource };
+    }
+    if (path === "/api/links/convert") {
+      const text = String(body.raw_input || "").trim();
+      const mode = String(body.target_platform || "auto").trim().toLowerCase();
+      const keepToken = body.keep_xsec_token !== false;
+      const locale = String(body.rednote_locale || "zh").trim().toLowerCase() === "en" ? "en" : "zh";
+      const cap = Math.max(1, Math.min(Number(body.limit || 30) || 30, 30));
+      if (!text) {
+        return { ok: false, count: 0, success_count: 0, failed_count: 0, target_platform: mode, items: [], error: "请粘贴至少一条链接、完整分享文案或 24 位 ID" };
+      }
+      const urls = [...new Set((text.match(/https?:\/\/[^\s"'<>，。！？；、）】》]+/gi) || []).map(u => u.replace(/[.,，。!！?？)）\]】>"']+$/, "")))].slice(0, cap);
+      const items = [];
+      if (urls.length) {
+        urls.forEach((rawUrl, idx) => {
+          const parsed = demoParseXhsFamily(rawUrl);
+          if (parsed) {
+            const srcName = parsed.sourcePlatform === "rednote" ? "海外小红书" : "小红书";
+            const dstPf = mode === "rednote" || mode === "xhs"
+              ? mode
+              : mode === "expand"
+              ? parsed.sourcePlatform
+              : (parsed.sourcePlatform === "xhs" ? "rednote" : "xhs");
+            const dstName = dstPf === "rednote" ? "海外小红书" : "小红书";
+            if (parsed.isShort) {
+              items.push({
+                ok: false, index: idx, original_url: rawUrl, expanded_url: rawUrl, short_expanded: false,
+                source_platform: parsed.sourcePlatform, source_platform_name: srcName,
+                source_kind: "short_link", source_label: `${srcName}短链`,
+                target_platform: dstPf, target_platform_name: dstName,
+                target_kind: "unknown", kind_label: "", item_id: "",
+                has_xsec_token: false, xsec_token: "", xsec_source: "",
+                converted_url: "", xhs_url: "", rednote_url: "",
+                convertible_pair: true, changed: false, summary: "",
+                error: "静态在线演示无法跨站请求短链跳转，请粘贴完整 xiaohongshu.com / rednote.com 链接或 24 位 ID 体验，或在本地运行 CreatorHub 自动展开短链。",
+              });
+              return;
+            }
+            if (!parsed.itemId) {
+              items.push({
+                ok: false, index: idx, original_url: rawUrl, expanded_url: rawUrl, short_expanded: false,
+                source_platform: parsed.sourcePlatform, source_platform_name: srcName,
+                source_kind: "full_url", source_label: `${srcName}链接`,
+                target_platform: dstPf, target_platform_name: dstName,
+                target_kind: "unknown", kind_label: "", item_id: "",
+                has_xsec_token: Boolean(parsed.xsecToken), xsec_token: parsed.xsecToken, xsec_source: parsed.xsecSource,
+                converted_url: "", xhs_url: "", rednote_url: "",
+                convertible_pair: true, changed: false, summary: "",
+                error: "未识别到 24 位笔记或主页 ID，请粘贴完整笔记/创作者主页链接",
+              });
+              return;
+            }
+            const { xhsUrl, rednoteUrl } = demoBuildXhsPair(parsed.kind, parsed.itemId, parsed.xsecToken, parsed.xsecSource, locale, keepToken);
+            const convertedUrl = dstPf === "rednote" ? rednoteUrl : xhsUrl;
+            const kindLabel = parsed.kind === "user" ? "创作者主页" : "单条笔记";
+            items.push({
+              ok: true, index: idx, original_url: rawUrl, expanded_url: rawUrl, short_expanded: false,
+              source_platform: parsed.sourcePlatform, source_platform_name: srcName,
+              source_kind: "full_url", source_label: `${srcName}${kindLabel}`,
+              target_platform: dstPf, target_platform_name: dstName,
+              target_kind: parsed.kind, kind_label: kindLabel, item_id: parsed.itemId,
+              has_xsec_token: Boolean(keepToken && parsed.xsecToken),
+              xsec_token: keepToken ? parsed.xsecToken : "",
+              xsec_source: keepToken ? parsed.xsecSource : "",
+              converted_url: convertedUrl, xhs_url: xhsUrl, rednote_url: rednoteUrl,
+              convertible_pair: true, changed: convertedUrl !== rawUrl,
+              summary: dstPf === parsed.sourcePlatform ? `已规范化为${dstName}${kindLabel}链接` : `已从${srcName}转化为${dstName}${kindLabel}链接`,
+              error: "",
+            });
+            return;
+          }
+          if (mode === "rednote" || mode === "xhs") {
+            const dstName = mode === "rednote" ? "海外小红书" : "小红书";
+            items.push({
+              ok: false, index: idx, original_url: rawUrl, expanded_url: rawUrl, short_expanded: false,
+              source_platform: "generic", source_platform_name: "其他站点",
+              source_kind: "full_url", source_label: "其他站点链接",
+              target_platform: mode, target_platform_name: dstName,
+              target_kind: "unknown", kind_label: "", item_id: "",
+              has_xsec_token: false, xsec_token: "", xsec_source: "",
+              converted_url: "", xhs_url: "", rednote_url: "",
+              convertible_pair: false, changed: false, summary: "",
+              error: "仅小红书（xiaohongshu.com / xhslink.com）与海外小红书（rednote.com）之间支持双向互转",
+            });
+            return;
+          }
+          items.push({
+            ok: true, index: idx, original_url: rawUrl, expanded_url: rawUrl, short_expanded: false,
+            source_platform: "generic", source_platform_name: "其他站点",
+            source_kind: "full_url", source_label: "分享链接",
+            target_platform: "generic", target_platform_name: "其他站点",
+            target_kind: "unknown", kind_label: "", item_id: "",
+            has_xsec_token: false, xsec_token: "", xsec_source: "",
+            converted_url: rawUrl, xhs_url: "", rednote_url: "",
+            convertible_pair: false, changed: false, summary: "已清洗并提取链接（静态演示模式）", error: "",
+          });
+        });
+      } else {
+        const bareIds = [...new Set(text.split(/[\s,，;；]+/).map(s => s.trim()).filter(s => /^[0-9a-fA-F]{24}$/.test(s)))].slice(0, cap);
+        if (!bareIds.length) {
+          return { ok: false, count: 0, success_count: 0, failed_count: 0, target_platform: mode, items: [], error: "未识别到有效链接或 24 位小红书 ID，请检查粘贴内容" };
+        }
+        const dstPf = mode === "xhs" ? "xhs" : "rednote";
+        const dstName = dstPf === "rednote" ? "海外小红书" : "小红书";
+        bareIds.forEach((bid, idx) => {
+          const notePair = demoBuildXhsPair("video", bid, "", "", locale, false);
+          const profPair = demoBuildXhsPair("user", bid, "", "", locale, false);
+          items.push({
+            ok: true, index: idx, original_url: bid, expanded_url: bid, short_expanded: false,
+            source_platform: "xhs", source_platform_name: "小红书 / 海外小红书 ID",
+            source_kind: "bare_id", source_label: "24 位 ID",
+            target_platform: dstPf, target_platform_name: dstName,
+            target_kind: "ambiguous", kind_label: "24 位 ID（笔记或主页）", item_id: bid,
+            has_xsec_token: false, xsec_token: "", xsec_source: "",
+            converted_url: dstPf === "rednote" ? notePair.rednoteUrl : notePair.xhsUrl,
+            xhs_url: notePair.xhsUrl, rednote_url: notePair.rednoteUrl,
+            profile_xhs_url: profPair.xhsUrl, profile_rednote_url: profPair.rednoteUrl,
+            convertible_pair: true, changed: true,
+            summary: "纯 24 位 ID 已生成笔记与主页两套链接（不含 xsec_token，若受限请优先使用原分享链接）",
+            error: "",
+          });
+        });
+      }
+      const okCnt = items.filter(it => it.ok).length;
+      return {
+        ok: okCnt > 0, count: items.length, success_count: okCnt, failed_count: items.length - okCnt,
+        target_platform: mode, items,
+        error: okCnt > 0 ? "" : (items[0]?.error || "链接转化失败"),
+      };
+    }
     if (path === "/api/targets/detect") {
       const text = String(body.raw_input || "").trim();
       const pf = String(body.platform || "douyin").toLowerCase();
-      const isVideo = /\/video\/|\/explore\/|\/short-video\/|\/BV[0-9A-Za-z]+|\/status\/|\/p\/|\/reel\/|\/watch|youtu\.be\/|\/shorts\//i.test(text);
+      const parsedXhs = (pf === "xhs" || pf === "rednote") ? demoParseXhsFamily(text) : null;
+      if (parsedXhs && !parsedXhs.isShort && parsedXhs.itemId) {
+        const pair = demoBuildXhsPair(parsedXhs.kind, parsedXhs.itemId, parsedXhs.xsecToken, parsedXhs.xsecSource, "zh", true);
+        const convertedUrl = pf === "rednote" ? pair.rednoteUrl : pair.xhsUrl;
+        const cross = parsedXhs.sourcePlatform !== pf;
+        const srcName = parsedXhs.sourcePlatform === "rednote" ? "海外小红书" : "小红书";
+        const kindLabel = parsedXhs.kind === "user" ? "创作者主页" : "单条笔记";
+        return {
+          ok: true, mismatch: false, platform: pf, platform_name: platformName[pf] || pf,
+          cleaned: convertedUrl, resolved_url: convertedUrl, original_url: text,
+          short_expanded: false, converted: cross || convertedUrl !== text,
+          converted_cross_platform: cross, converted_from_platform: parsedXhs.sourcePlatform,
+          converted_from_label: `${srcName}${kindLabel}`,
+          conversion_summary: cross ? `已自动从${srcName}转化为${platformName[pf] || pf}链接` : "",
+          has_xsec_token: Boolean(parsedXhs.xsecToken), item_id: parsedXhs.itemId,
+          target_kind: parsedXhs.kind, kind_label: kindLabel,
+          can_extract_creator: false, is_bili_opus: false, links: [],
+        };
+      }
+      const isVideo = /\/video\/|\/explore\/|\/discovery\/item\/|\/short-video\/|\/BV[0-9A-Za-z]+|\/status\/|\/p\/|\/reel\/|\/watch|youtu\.be\/|\/shorts\//i.test(text);
       const isUser = /\/user\/|\/profile\/|space\.bilibili\.com\/|\/@[^/\s]+|\/channel\/|\/groups\//i.test(text);
       const target_kind = isVideo ? "video" : isUser ? "user" : "unknown";
       const kind_label = target_kind === "video" ? "单条作品" : target_kind === "user" ? "创作者主页" : "";
@@ -1664,6 +1969,7 @@
       return {
         ok: Boolean(text), mismatch: false, platform: pf, platform_name: platformName[pf] || pf,
         cleaned: text, resolved_url: text, short_expanded: false,
+        converted: false, converted_cross_platform: false,
         target_kind, kind_label, can_extract_creator: false, is_bili_opus, links: [],
       };
     }
@@ -1766,6 +2072,22 @@
       const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => n > 0) : [];
       return { ok: true, deleted: ids.length, deleted_ids: ids, skipped_running: [] };
     }
+    if (path === "/api/monitors/batch") {
+      const rawItems = Array.isArray(body.url_or_secuids) ? body.url_or_secuids.filter(Boolean) : [];
+      const pf = String(body.platform || "douyin").toLowerCase();
+      const created = rawItems.slice(0, 10).map((raw, idx) => ({ ...monitor(pf), id: 100 + idx, nickname: `示例批量主页 ${idx + 1}`, sec_uid: String(raw).slice(0, 48) }));
+      return { ok: true, total: rawItems.length, created: created.length, skipped_duplicate: 0, failed: 0, items: created, errors: [] };
+    }
+    if (path === "/api/comment-watches/batch") {
+      const rawItems = Array.isArray(body.url_or_ids) ? body.url_or_ids.filter(Boolean) : [];
+      const pf = String(body.platform || "douyin").toLowerCase();
+      const created = rawItems.slice(0, 10).map((raw, idx) => ({ ...watches(pf)[0], id: 200 + idx, title: `示例批量评论监控 ${idx + 1}`, sec_uid: String(raw).slice(0, 48) }));
+      return { ok: true, total: rawItems.length, created: created.length, skipped_duplicate: 0, failed: 0, items: created, errors: [] };
+    }
+    if (path === "/api/monitors/batch-update" || path === "/api/comment-watches/batch-update") {
+      const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => n > 0) : [];
+      return { ok: true, updated: ids.length, skipped: 0, errors: [] };
+    }
     if (path === "/api/monitors/batch-delete" || path === "/api/comment-watches/batch-delete" || path === "/api/danmaku-watches/batch-delete") {
       const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => n > 0) : [];
       return { ok: true, deleted: ids.length };
@@ -1826,10 +2148,27 @@
     }
     if (path === "/api/growth-watches/parse-link") {
       const text = String(body.text || "").trim();
-      const pf = String(body.platform || "douyin").trim().toLowerCase() || "douyin";
-      const isWork = /\/video\/|\/explore\/|\/BV[0-9A-Za-z]+|\/watch|youtu\.be\/|\/status\/|\/reel\//i.test(text);
+      const prefPf = String(body.preferred_platform || "").trim().toLowerCase();
+      const pf = String(body.platform || prefPf || "douyin").trim().toLowerCase() || "douyin";
+      const parsedXhs = (pf === "xhs" || pf === "rednote") ? demoParseXhsFamily(text) : null;
+      if (parsedXhs && !parsedXhs.isShort && parsedXhs.itemId) {
+        const pair = demoBuildXhsPair(parsedXhs.kind, parsedXhs.itemId, parsedXhs.xsecToken, parsedXhs.xsecSource, "zh", true);
+        const scopeKind = parsedXhs.kind === "user" ? "creator" : "work";
+        const targetUrl = pf === "rednote" ? pair.rednoteUrl : pair.xhsUrl;
+        return {
+          ok: true, platform: pf, platform_label: platformName[pf] || pf,
+          converted: parsedXhs.sourcePlatform !== pf || targetUrl !== text,
+          source_platform: parsedXhs.sourcePlatform,
+          scope_kind: scopeKind, target_id_ref: parsedXhs.itemId, target_url: targetUrl,
+          title: scopeKind === "work" ? `${platformName[pf] || pf}笔记 ${parsedXhs.itemId.slice(0, 8)}` : `${platformName[pf] || pf}博主 ${parsedXhs.itemId.slice(0, 8)}`,
+          avatar: "", xsec_token: parsedXhs.xsecToken, object_nonce_id: "", author_unique_id: "",
+          capabilities: (demoGrowthCaps[pf] || demoGrowthCaps.douyin)[scopeKind],
+        };
+      }
+      const isWork = /\/video\/|\/explore\/|\/discovery\/item\/|\/BV[0-9A-Za-z]+|\/watch|youtu\.be\/|\/status\/|\/reel\//i.test(text);
       return {
         ok: true, platform: pf, platform_label: platformName[pf] || pf,
+        converted: false, source_platform: pf,
         scope_kind: isWork ? "work" : "creator",
         target_id_ref: isWork ? "7400001" : "DEMO_CREATOR",
         target_url: text || "https://www.douyin.com/video/7400001",
@@ -1991,7 +2330,7 @@
       return new Response(JSON.stringify({
         ok: true,
         use_bundled: true,
-        app_version: "0.13.0 (demo)",
+        app_version: "0.14.0 (demo)",
         source: "bundled",
         remote_enabled: false,
         remote_status: "disabled",

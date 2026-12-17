@@ -9,10 +9,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Numeric version, for example 0.13.0
+        description: Numeric version, for example 0.14.0
         required: true
         type: string
-        default: "0.13.0"
+        default: "0.14.0"
       sign:
         description: Sign with Developer ID and notarize (requires configured secrets)
         default: false
