@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field as PydanticField
@@ -12,7 +13,15 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.db import get_session
 from app.engine.cadence import row_deadline
-from app.models import DanmakuRecord, DanmakuWatch, DouyinAccount
+from app.models import DanmakuRecord, DanmakuWatch, DouyinAccount, NotificationChannel
+from app.monitor_notify import (
+    bound_channel_summaries,
+    dump_channel_ids,
+    dump_notify_payload,
+    load_channels_map,
+    parse_channel_ids_json,
+    parse_notify_payload_json,
+)
 from app.platforms.bilibili import looks_like_bili_work, resolve_bili_mid, resolve_bili_work
 from app.platforms.douyin import resolve_aweme_id, resolve_sec_uid
 from app.progress_hub import progress_hub
@@ -44,6 +53,9 @@ class DanmakuWatchIn(BaseModel):
     min_like_count: int = 0
     max_records_per_scan: int = 0  # 0=跟随全局
     max_records_total: int = 0     # 0=跟随全局
+    notify_enabled: bool = True
+    notify_channel_ids: list[int] = PydanticField(default_factory=list)
+    notify_payload: dict[str, Any] | None = None
     alias: str = ""
     group_name: str = ""
     tags: list[str] = PydanticField(default_factory=list)
@@ -67,6 +79,9 @@ class DanmakuWatchUpdate(BaseModel):
     min_like_count: int | None = None
     max_records_per_scan: int | None = None
     max_records_total: int | None = None
+    notify_enabled: bool | None = None
+    notify_channel_ids: list[int] | None = None
+    notify_payload: dict[str, Any] | None = None
     alias: str | None = None
     group_name: str | None = None
     tags: list[str] | None = None
@@ -83,7 +98,11 @@ def _ensure_danmaku_account_active(s, watch: DanmakuWatch, *, account_id: int | 
             )
 
 
-def _danmaku_watch_dict(w: DanmakuWatch, acc: DouyinAccount | None = None) -> dict:
+def _danmaku_watch_dict(
+    w: DanmakuWatch,
+    acc: DouyinAccount | None = None,
+    channels_map: dict[int, NotificationChannel] | None = None,
+) -> dict:
     if w.account_id:
         account_status = (
             str(acc.status or "active")
@@ -94,6 +113,8 @@ def _danmaku_watch_dict(w: DanmakuWatch, acc: DouyinAccount | None = None) -> di
     else:
         account_status = ""
         account_nickname = ""
+    notify_channel_ids = parse_channel_ids_json(getattr(w, "notify_channel_ids_json", "[]"))
+    notify_payload = parse_notify_payload_json("danmaku", getattr(w, "notify_payload_json", "{}"))
     return {
         "id": w.id, "platform": w.platform, "kind": w.kind,
         "aweme_id": w.aweme_id, "sec_uid": w.sec_uid,
@@ -123,6 +144,10 @@ def _danmaku_watch_dict(w: DanmakuWatch, acc: DouyinAccount | None = None) -> di
         "max_records_total": w.max_records_total,
         "effective_max_records_per_scan": w.max_records_per_scan or app_runtime.cfg.engine.danmaku_max_records_per_scan,
         "effective_max_records_total": w.max_records_total or app_runtime.cfg.engine.danmaku_max_records_total,
+        "notify_enabled": bool(getattr(w, "notify_enabled", True)),
+        "notify_channel_ids": notify_channel_ids,
+        "bound_channels": bound_channel_summaries(notify_channel_ids, channels_map or {}),
+        "notify_payload": notify_payload,
         "danmaku_count": w.danmaku_count,
         "last_scan_at": w.last_scan_at.isoformat() if w.last_scan_at else None,
         "next_auto_run_at": utc_iso(row_deadline(w, app_runtime.cfg, kind="danmaku")),
@@ -149,9 +174,13 @@ async def list_danmaku_watches(platform: str | None = None):
             }
             if acc_ids else {}
         )
+        all_ch_ids: set[int] = set()
+        for w in watches:
+            all_ch_ids.update(parse_channel_ids_json(getattr(w, "notify_channel_ids_json", "[]")))
+        ch_map = load_channels_map(s, all_ch_ids)
         return [
             dict(
-                _danmaku_watch_dict(w, acc_map.get(int(w.account_id)) if w.account_id else None),
+                _danmaku_watch_dict(w, acc_map.get(int(w.account_id)) if w.account_id else None, ch_map),
                 danmaku_count=counts.get(w.id, 0),
             )
             for w in watches
@@ -286,6 +315,9 @@ async def add_danmaku_watch(body: DanmakuWatchIn):
             min_like_count=body.min_like_count,
             max_records_per_scan=body.max_records_per_scan,
             max_records_total=body.max_records_total,
+            notify_enabled=bool(body.notify_enabled),
+            notify_channel_ids_json=dump_channel_ids(body.notify_channel_ids),
+            notify_payload_json=dump_notify_payload("danmaku", body.notify_payload, strict=True),
             alias=metadata_service._meta_text(body.alias, 60),
             group_name=metadata_service._meta_text(body.group_name, 40),
             tags=metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags)))
@@ -293,7 +325,8 @@ async def add_danmaku_watch(body: DanmakuWatchIn):
         s.commit()
         s.refresh(watch)
         acc_row = s.get(DouyinAccount, watch.account_id) if watch.account_id else None
-        return _danmaku_watch_dict(watch, acc_row)
+        ch_map = load_channels_map(s, parse_channel_ids_json(watch.notify_channel_ids_json))
+        return _danmaku_watch_dict(watch, acc_row, ch_map)
 
 
 @router.put("/api/danmaku-watches/{wid}")
@@ -387,6 +420,12 @@ async def update_danmaku_watch(wid: int, body: DanmakuWatchUpdate):
             watch.max_records_per_scan = body.max_records_per_scan
         if body.max_records_total is not None:
             watch.max_records_total = body.max_records_total
+        if body.notify_enabled is not None:
+            watch.notify_enabled = bool(body.notify_enabled)
+        if body.notify_channel_ids is not None:
+            watch.notify_channel_ids_json = dump_channel_ids(body.notify_channel_ids)
+        if body.notify_payload is not None:
+            watch.notify_payload_json = dump_notify_payload("danmaku", body.notify_payload, strict=True)
         if body.alias is not None:
             watch.alias = metadata_service._meta_text(body.alias, 60)
         if body.group_name is not None:
@@ -397,7 +436,8 @@ async def update_danmaku_watch(wid: int, body: DanmakuWatchUpdate):
         s.commit()
         s.refresh(watch)
         acc_row = s.get(DouyinAccount, watch.account_id) if watch.account_id else None
-        return _danmaku_watch_dict(watch, acc_row)
+        ch_map = load_channels_map(s, parse_channel_ids_json(watch.notify_channel_ids_json))
+        return _danmaku_watch_dict(watch, acc_row, ch_map)
 
 
 class DanmakuWatchBatchDeleteIn(BaseModel):

@@ -2226,6 +2226,7 @@ for (const id of ["col-keywords", "t-url"]) {
 updateTaskSummary();
 setupMonitorInterval("w-interval", 600);
 setupMonitorInterval("d-w-interval", 0, true);
+if (typeof initInlineMonitorNotifyEditors === "function") initInlineMonitorNotifyEditors();
 onTypeChange(); bindPubFilePicker(); onPubType(); populateWatchAccount(); applyDanmakuForm(); resetAcReviewDefaultForPlatform(PLATFORM); onAcMode(); if (CURRENT_TAB !== "settings") loadSettings({ full: false, quiet: true }); refreshAccounts({ quiet: true }); refreshNavBadges({ quiet: true }); window.CreatorHubProgress?.start?.(); if (CURRENT_TAB === "accounts") { refreshTaskQueueBadge({ quiet: true }); POLL_TIMER = setTimeout(loop, POLL_DELAY); } else { loop(); }
 enhanceAllSelects();   // 把所有原生 <select> 升级为美化下拉
 if (typeof syncShareHistoryPlatformControl === "function") syncShareHistoryPlatformControl();

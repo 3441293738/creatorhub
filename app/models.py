@@ -215,6 +215,9 @@ class MonitorTarget(SQLModel, table=True):
     recent_days: int = 0                    # 0=不限发布时间
     include_keywords: str = "[]"            # JSON 字符串数组，任一命中
     exclude_keywords: str = "[]"            # JSON 字符串数组，任一命中即排除
+    notify_enabled: bool = True             # 有新作品时是否推送通知
+    notify_channel_ids_json: str = "[]"     # 空=所有订阅 new_work 的已启用渠道；非空=指定渠道 ID 列表
+    notify_payload_json: str = "{}"         # JSON 通知内容数据配置（标题前缀、条数、截断与字段）
     account_id: Optional[int] = None       # 用哪个登录账号的 Cookie 抓取
     last_scan_at: Optional[datetime] = None
     last_error: str = ""
@@ -400,6 +403,9 @@ class CommentWatch(SQLModel, table=True):
     recent_works: int = 0          # 账号型监控检查最近 N 个作品；0=全局默认
     recent_days: int = 0           # 账号型监控只检查最近 N 天；0=全局默认
     max_scrolls: int = 0           # 单个评论区抓取深度；0=全局默认
+    notify_enabled: bool = True             # 有新评论时是否推送通知
+    notify_channel_ids_json: str = "[]"     # 空=所有订阅 new_comment 的已启用渠道；非空=指定渠道 ID 列表
+    notify_payload_json: str = "{}"         # JSON 通知内容数据配置（标题前缀、条数、截断与字段）
     enabled: bool = True
     last_scan_at: Optional[datetime] = None
     last_error: str = ""
@@ -733,6 +739,9 @@ class DanmakuWatch(SQLModel, table=True):
     min_like_count: int = 0
     max_records_per_scan: int = 0   # 0=跟随全局
     max_records_total: int = 0      # 0=跟随全局
+    notify_enabled: bool = True             # 有新弹幕时是否推送通知
+    notify_channel_ids_json: str = "[]"     # 空=所有订阅 new_danmaku 的已启用渠道；非空=指定渠道 ID 列表
+    notify_payload_json: str = "{}"         # JSON 通知内容数据配置（标题前缀、条数、截断与字段）
     enabled: bool = True
     last_scan_at: Optional[datetime] = None
     last_error: str = ""
@@ -1239,6 +1248,7 @@ class WorkGrowthWatch(SQLModel, table=True):
     # 通知策略
     notify_enabled: bool = True
     notify_channel_ids_json: str = "[]"                       # 空=所有订阅 work_growth 的已启用渠道；非空=指定渠道 ID 列表
+    notify_payload_json: str = "{}"                           # JSON 通知内容数据配置（标题前缀、条数、截断与字段）
     repeat_interval_seconds: int = 3600                       # 重复通知冷却秒数(0=不冷却)
     alert_on_baseline: bool = False                           # 首采建基线时累计值超阈是否立刻通知
     merge_notifications: bool = True                          # 单轮多条命中合并为一条摘要推送

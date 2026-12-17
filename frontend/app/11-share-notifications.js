@@ -1471,6 +1471,7 @@ function renderChannelRows() {
 async function refreshChannels() {
   const cs = await api("/api/notifications");
   CHANNELS = Array.isArray(cs) ? cs : [];
+  if (typeof syncMonitorNotifyEditors === "function") syncMonitorNotifyEditors(true);
   renderChannelRows();
   if (!N_HISTORY_LOADED) refreshNotificationHistory(true);
 }

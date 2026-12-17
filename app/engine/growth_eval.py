@@ -12,6 +12,14 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.db import get_session
+from app.monitor_notify import (
+    _clean_title_target,
+    _format_meta_line,
+    _trim_text,
+    _with_title_prefix,
+    normalize_notify_payload,
+    parse_notify_payload_json,
+)
 from app.models import (
     AccountStatSnapshot,
     AccountWork,
@@ -1179,12 +1187,23 @@ def evaluate_and_persist_samples(
         except Exception:
             channel_ids = []
 
+        try:
+            watch_tags = json.loads(watch.tags or "[]")
+            if not isinstance(watch_tags, list):
+                watch_tags = []
+        except Exception:
+            watch_tags = []
+
         watch_snapshot = {
             "id": watch.id,
             "platform": watch.platform,
             "title": watch.alias or watch.title or watch.target_id_ref or f"任务 #{watch.id}",
+            "alias": str(watch.alias or ""),
+            "group_name": str(watch.group_name or ""),
+            "tags": watch_tags,
             "notify_enabled": bool(watch.notify_enabled),
             "notify_channel_ids": channel_ids,
+            "notify_payload": parse_notify_payload_json("growth", getattr(watch, "notify_payload_json", "{}")),
             "merge_notifications": bool(watch.merge_notifications),
         }
 
@@ -1224,67 +1243,126 @@ def format_growth_alert_messages(
     watch_snapshot: dict[str, Any],
     alerts: list[dict[str, Any]],
 ) -> list[tuple[str, str, str, list[int]]]:
-    """将命中的预警格式化为通知消息列表：[(title, text, url, alert_log_ids), ...]。"""
+    """将命中的预警按监控配置的数据字段格式化为通知消息列表：[(title, text, url, alert_log_ids), ...]。"""
     if not alerts:
         return []
-    pf_label = PLATFORM_LABELS.get(watch_snapshot.get("platform", ""), watch_snapshot.get("platform", ""))
-    watch_name = str(watch_snapshot.get("title") or "作品增长监控")
-    merge = bool(watch_snapshot.get("merge_notifications", True))
+    cfg = normalize_notify_payload("growth", watch_snapshot.get("notify_payload"), strict=False)
+    fields = set(cfg["fields"])
+    max_items = int(cfg["max_items"])
+    text_limit = int(cfg["text_limit"])
+    title_prefix = str(cfg.get("title_prefix") or "")
 
-    def _one_line(a: dict[str, Any]) -> str:
+    pf_label = PLATFORM_LABELS.get(watch_snapshot.get("platform", ""), watch_snapshot.get("platform", ""))
+    pf_tag = f"[{pf_label}] " if "platform" in fields else ""
+    watch_name = _trim_text(watch_snapshot.get("title") or "作品增长监控", 32) or "作品增长监控"
+    merge = bool(watch_snapshot.get("merge_notifications", True))
+    meta_line = _format_meta_line(watch_snapshot) if "monitor_meta" in fields else ""
+
+    def _one_block(a: dict[str, Any]) -> str:
         cur_txt = format_count_zh(a.get("current_value"))
         approx_tag = "（约）" if a.get("is_approx") else ""
-        parts = [f"当前 {cur_txt}{approx_tag}"]
-        if a.get("delta_value") is not None:
+        metric_parts: list[str] = []
+        if "current_value" in fields:
+            metric_parts.append(f"当前 {cur_txt}{approx_tag}")
+        if "delta_value" in fields and a.get("delta_value") is not None:
             dv = int(a["delta_value"])
             sign = "+" if dv >= 0 else ""
-            parts.append(f"本次 {sign}{format_count_zh(dv)}")
-        if a.get("rate_per_hour") is not None:
-            parts.append(f"增速 {format_count_zh(a['rate_per_hour'])}/小时")
-        title_s = (a.get("work_title") or a.get("item_id") or "")[:44]
-        return f"• 「{title_s}」命中【{a.get('rule_label')}】｜{' · '.join(parts)}"
+            metric_parts.append(f"本次 {sign}{format_count_zh(dv)}")
+        if "rate_per_hour" in fields and a.get("rate_per_hour") is not None:
+            metric_parts.append(f"增速 {format_count_zh(a['rate_per_hour'])}/小时")
+
+        block_lines: list[str] = []
+        title_s = _trim_text(a.get("work_title") or a.get("item_id") or "", text_limit) if "work_title" in fields else ""
+        wid_s = str(a.get("item_id") or "").strip() if "work_id" in fields else ""
+        rule_s = str(a.get("rule_label") or "").strip() if "rule_label" in fields else ""
+
+        if title_s:
+            block_lines.append(f"▸ {title_s}")
+            sub_bits: list[str] = []
+            if rule_s:
+                sub_bits.append(f"命中 {rule_s}")
+            if wid_s:
+                sub_bits.append(f"ID {wid_s}")
+            if sub_bits:
+                block_lines.append(" · ".join(sub_bits))
+        else:
+            lead_bits: list[str] = []
+            if wid_s:
+                lead_bits.append(f"ID {wid_s}")
+            if rule_s:
+                lead_bits.append(f"命中 {rule_s}")
+            fallback_lead = f"作品 {a.get('item_id') or ''}".strip()
+            block_lines.append(f"▸ {' · '.join(lead_bits) or fallback_lead}")
+
+        if metric_parts:
+            block_lines.append(" · ".join(metric_parts))
+        return "\n".join(block_lines)
 
     if merge and len(alerts) > 1:
         has_health = any(a.get("condition_type") in {"zero_play", "work_status"} for a in alerts)
         has_growth = any(a.get("condition_type") not in {"zero_play", "work_status"} for a in alerts)
         prefix = "⚠️📈" if (has_health and has_growth) else ("⚠️" if has_health else "📈")
-        kind_title = "作品健康与增长预警" if (has_health and has_growth) else ("作品健康异常告警" if has_health else "作品增长预警")
-        title = f"{prefix} [{pf_label}] {kind_title}（{len(alerts)} 项命中）"
-        lines = [f"监控任务：{watch_name}", ""]
-        for a in alerts[:12]:
-            lines.append(_one_line(a))
-        if len(alerts) > 12:
-            lines.append(f"… 另有 {len(alerts) - 12} 项命中，请在工作台「增长监控」查看详情")
-        first_url = next((str(a.get("work_url") or "") for a in alerts if a.get("work_url")), "")
+        kind_title = "健康与增长预警" if (has_health and has_growth) else ("健康异常告警" if has_health else "增长预警")
+        title = _with_title_prefix(f"{prefix} {pf_tag}{kind_title} · {len(alerts)} 项命中", title_prefix)
+        header_lines: list[str] = []
+        if "task_name" in fields:
+            header_lines.append(f"任务：{watch_name}")
+        if meta_line:
+            header_lines.append(meta_line)
+        sections: list[str] = []
+        if header_lines:
+            sections.append("\n".join(header_lines))
+        for a in alerts[:max_items]:
+            sections.append(_one_block(a))
+        if len(alerts) > max_items:
+            sections.append(f"… 另有 {len(alerts) - max_items} 项未展开（共 {len(alerts)} 项）")
+        first_url = (
+            next((str(a.get("work_url") or "") for a in alerts if a.get("work_url")), "")
+            if "work_url" in fields else ""
+        )
         ids = [int(a["alert_log_id"]) for a in alerts if a.get("alert_log_id")]
-        return [(title, "\n".join(lines), first_url, ids)]
+        return [(title, "\n\n".join(sections) or title, first_url, ids)]
 
     out: list[tuple[str, str, str, list[int]]] = []
     for a in alerts:
-        work_t = (a.get("work_title") or a.get("item_id") or "")[:36]
+        work_t = _clean_title_target(a.get("work_title") or a.get("item_id") or "", max_len=min(22, text_limit))
         is_health = a.get("condition_type") in {"zero_play", "work_status"}
         icon_p = "⚠️" if is_health else "📈"
-        title = f"{icon_p} [{pf_label}] {a.get('rule_label')} · {work_t}"
+        title_tail = f"{a.get('rule_label')} · {work_t}" if work_t else str(a.get("rule_label") or "作品增长预警")
+        title = _with_title_prefix(f"{icon_p} {pf_tag}{title_tail}", title_prefix)
         cur_txt = format_count_zh(a.get("current_value"))
         approx_tag = "（平台近似值）" if a.get("is_approx") else ""
-        lines = [
-            f"监控任务：{watch_name}",
-            f"目标作品：{a.get('work_title') or a.get('item_id')}",
-            f"命中规则：{a.get('rule_label')}",
-            f"当前{a.get('metric_label')}：{cur_txt}{approx_tag}",
-        ]
-        if a.get("delta_value") is not None:
+        header_lines = []
+        if "task_name" in fields:
+            header_lines.append(f"任务：{watch_name}")
+        if meta_line:
+            header_lines.append(meta_line)
+        if "work_title" in fields:
+            header_lines.append(f"作品：{_trim_text(a.get('work_title') or a.get('item_id'), min(48, text_limit))}")
+        if "work_id" in fields and a.get("item_id"):
+            header_lines.append(f"ID：{a.get('item_id')}")
+        if "rule_label" in fields:
+            header_lines.append(f"规则：{a.get('rule_label')}")
+
+        metric_lines: list[str] = []
+        if "current_value" in fields:
+            metric_lines.append(f"当前{a.get('metric_label')}：{cur_txt}{approx_tag}")
+        if "delta_value" in fields and a.get("delta_value") is not None:
             dv = int(a["delta_value"])
             sign = "+" if dv >= 0 else ""
             mins = max(1, round(int(a.get("interval_seconds") or 0) / 60))
-            lines.append(f"本次新增：{sign}{format_count_zh(dv)}（间隔约 {mins} 分钟）")
-        if a.get("rate_per_hour") is not None:
-            lines.append(f"当前增速：{format_count_zh(a['rate_per_hour'])} / 小时")
-        url = str(a.get("work_url") or "")
-        if url:
-            lines.append(f"作品链接：{url}")
+            metric_lines.append(f"本次新增：{sign}{format_count_zh(dv)}（约 {mins} 分钟）")
+        if "rate_per_hour" in fields and a.get("rate_per_hour") is not None:
+            metric_lines.append(f"当前增速：{format_count_zh(a['rate_per_hour'])} / 小时")
+
+        sections = []
+        if header_lines:
+            sections.append("\n".join(header_lines))
+        if metric_lines:
+            sections.append("\n".join(metric_lines))
+        url = str(a.get("work_url") or "") if "work_url" in fields else ""
         ids = [int(a["alert_log_id"])] if a.get("alert_log_id") else []
-        out.append((title, "\n".join(lines), url, ids))
+        out.append((title, "\n\n".join(sections) or title, url, ids))
     return out
 
 

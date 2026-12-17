@@ -117,6 +117,65 @@ def _local_clock_str() -> str:
     return (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _md_escape_inline(s: str) -> str:
+    out = s.replace("\\", "\\\\")
+    for ch in ("*", "_", "`", "~"):
+        out = out.replace(ch, f"\\{ch}")
+    return out
+
+
+def _format_rich_markdown(text: str, *, hard_breaks: bool = False) -> str:
+    """将结构化通知正文增强为飞书 lark_md / 钉钉 markdown（仅加粗 ▸ 条目标题，防止 # 误判标题）。"""
+    out_lines: list[str] = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.rstrip()
+        if not line:
+            out_lines.append("")
+            continue
+        if line.startswith("▸ "):
+            rest = line[2:]
+            if " · " in rest:
+                lead, tail = rest.split(" · ", 1)
+                formatted = f"**▸ {_md_escape_inline(lead)}** · {tail}"
+            else:
+                formatted = f"**▸ {_md_escape_inline(rest)}**"
+        elif line.startswith("#"):
+            formatted = "\\" + line
+        else:
+            formatted = line
+        out_lines.append(formatted)
+    if not hard_breaks:
+        return "\n".join(out_lines)
+    rendered: list[str] = []
+    for idx, line in enumerate(out_lines):
+        if line == "":
+            rendered.append("")
+        else:
+            next_is_text = idx + 1 < len(out_lines) and out_lines[idx + 1] != ""
+            rendered.append(f"{line}  " if next_is_text else line)
+    return "\n".join(rendered)
+
+
+def _format_telegram_html(text: str) -> str:
+    """将结构化通知正文转为安全的 Telegram HTML（加粗 ▸ 条目标题）。"""
+    out_lines: list[str] = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.rstrip()
+        if not line:
+            out_lines.append("")
+            continue
+        if line.startswith("▸ "):
+            rest = line[2:]
+            if " · " in rest:
+                lead, tail = rest.split(" · ", 1)
+                out_lines.append(f"<b>▸ {html.escape(lead)}</b> · {html.escape(tail)}")
+            else:
+                out_lines.append(f"<b>▸ {html.escape(rest)}</b>")
+        else:
+            out_lines.append(html.escape(line))
+    return "\n".join(out_lines)
+
+
 async def _send_feishu(
     cfg: dict,
     title: str,
@@ -141,9 +200,9 @@ async def _send_feishu(
 
     if msg_type == "text":
         prefix = '<at user_id="all">所有人</at>\n' if at_all else ""
-        content_text = f"{prefix}{final_title}\n{text}".strip()
+        content_text = f"{prefix}{final_title}\n\n{text}".strip() if text else f"{prefix}{final_title}".strip()
         if link_url and link_url not in content_text:
-            content_text += f"\n{link_url}"
+            content_text += f"\n\n{link_url}"
         payload: dict[str, Any] = {
             "msg_type": "text",
             "content": {"text": content_text},
@@ -152,14 +211,21 @@ async def _send_feishu(
         paragraphs: list[list[dict[str, str]]] = []
         if at_all:
             paragraphs.append([{"tag": "at", "user_id": "all", "user_name": "所有人"}])
+        prev_blank = True
         for line in (text or "").splitlines():
             stripped = line.strip()
             if stripped:
                 paragraphs.append([{"tag": "text", "text": stripped}])
+                prev_blank = False
+            elif not prev_blank:
+                paragraphs.append([{"tag": "text", "text": ""}])
+                prev_blank = True
+        while paragraphs and paragraphs[-1] == [{"tag": "text", "text": ""}]:
+            paragraphs.pop()
         if not paragraphs:
             paragraphs.append([{"tag": "text", "text": final_title}])
         if link_url and link_url not in (text or ""):
-            paragraphs.append([{"tag": "a", "text": "打开链接", "href": link_url}])
+            paragraphs.append([{"tag": "a", "text": "查看详情", "href": link_url}])
         paragraphs.append([{"tag": "text", "text": f"来源：CreatorHub · {event_label} · {_local_clock_str()}"}])
         payload = {
             "msg_type": "post",
@@ -173,7 +239,7 @@ async def _send_feishu(
             },
         }
     else:
-        body_md = (text or "").strip() or final_title
+        body_md = _format_rich_markdown((text or "").strip()) or final_title
         if at_all:
             body_md = f"<at id=all></at>\n{body_md}"
         elements: list[dict[str, Any]] = [
@@ -346,7 +412,7 @@ async def _send_dingtalk(
         lines = [f"### {final_title}"]
         if text:
             lines.append("")
-            lines.append(text.replace("\n", "  \n"))
+            lines.append(_format_rich_markdown(text, hard_breaks=True))
         if link_url and link_url not in (text or ""):
             lines.append(f"\n[查看详情]({link_url})")
         if at_mobiles:
@@ -360,9 +426,9 @@ async def _send_dingtalk(
             "at": at_payload,
         }
     else:
-        content = f"{final_title}\n{text}".strip()
+        content = f"{final_title}\n\n{text}".strip() if text else final_title
         if link_url and link_url not in content:
-            content += f"\n{link_url}"
+            content += f"\n\n{link_url}"
         payload = {
             "msgtype": "text",
             "text": {"content": content},
@@ -406,13 +472,13 @@ async def _send_telegram(
 
     html_parts = [f"<b>{html.escape(title or 'CreatorHub 通知')}</b>"]
     if text:
-        html_parts.append(html.escape(text))
+        html_parts.append(_format_telegram_html(text))
     if link_url and link_url not in (text or ""):
         safe_url = html.escape(link_url, quote=True)
         html_parts.append(f'<a href="{safe_url}">查看详情</a>')
     payload: dict[str, Any] = {
         "chat_id": chat_id,
-        "text": "\n".join(html_parts),
+        "text": "\n\n".join(html_parts),
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }

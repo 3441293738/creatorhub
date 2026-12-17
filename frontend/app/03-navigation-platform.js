@@ -342,6 +342,7 @@ function switchPlatform(pf) {
   if (typeof selShareHistory !== "undefined") selShareHistory.clear();
   applyPlatformUI();
   ["t-interval", "w-interval", "d-w-interval"].forEach(id => $(id)?._monitorIntervalSync?.());
+  if (typeof initInlineMonitorNotifyEditors === "function") initInlineMonitorNotifyEditors();
   // 切换后立刻刷新对应数据与全部侧边栏角标
   refreshAccounts();
   if (typeof refreshNavBadges === "function") refreshNavBadges({ quiet: true });

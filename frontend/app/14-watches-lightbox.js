@@ -199,7 +199,7 @@ function danmakuWatchRow(w) {
   const selected = selDanmakuWatch.has(w.id);
   return '<tr' + (selected ? ' class="is-selected"' : '') + '>' +
     '<td class="task-check-cell"><label class="task-selection" title="选择此弹幕监控"><input type="checkbox" data-id="' + w.id + '" aria-label="选择弹幕监控 ' + base + '" onchange="danmakuWatchToggleOne(' + w.id + ', this.checked)"' + (selected ? ' checked' : '') + '></label></td>' +
-    '<td><div class="user-cell">' + avatar + '<div><span title="' + base + '">' + base + "</span>" + alias + accTag + scope + "</div></div></td>" +
+    '<td><div class="user-cell">' + avatar + '<div><span title="' + base + '">' + base + "</span>" + alias + accTag + scope + monitorNotifyRowBadge(w) + "</div></div></td>" +
     "<td>" + metaChips(w) + "</td>" +
     "<td>" + (w.kind === "video" ? "单条视频" : "账号作品") + ' · <span class="mut">' + source + "</span></td>" +
     `<td class="num"><button type="button" class="ghost sm monitor-record-link" data-danmaku-records="${w.id}" onclick="showWatchRecords('danmaku',${w.id})">查看记录 <span>${fmtNum(w.danmaku_count || 0)}</span></button></td>` +
@@ -272,11 +272,13 @@ async function addDanmakuWatch() {
           max_records_total: Math.max(0, +$("d-w-total-cap").value || 0),
           group_name: getMetaValue("d-w-group").trim(),
           tags: parseTags(getMetaValue("d-w-tags")),
+          ...readMonitorNotifyEditor("d-w-notify-cfg"),
         }),
       });
       ["d-w-url", "d-w-alias", "d-w-include", "d-w-exclude"].forEach(id => $(id).value = "");
       ["d-w-time-start", "d-w-time-end", "d-w-min-len", "d-w-max-len", "d-w-min-like", "d-w-scan-cap", "d-w-total-cap"].forEach(id => $(id).value = "0");
       setMetaValue("d-w-group", ""); setMetaValue("d-w-tags", "");
+      resetMonitorNotifyEditor("d-w-notify-cfg", "danmaku");
       resetDanmakuTargetState();
       $("d-w-msg").textContent = "已添加 ✓";
       toast("已开始监控弹幕", "ok");
@@ -290,6 +292,7 @@ async function addDanmakuWatch() {
   });
 }
 async function refreshDanmakuWatches() {
+  if (typeof initInlineMonitorNotifyEditors === "function") initInlineMonitorNotifyEditors();
   const isCurrent = beginViewRequest("danmaku-watches");
   if (!["douyin", "bilibili"].includes(PLATFORM)) {
     DANMAKU_WATCHES = [];
@@ -345,6 +348,7 @@ async function editDanmakuWatch(id) {
       min_like_count: Math.max(0, +$("edw-min-like").value || 0),
       max_records_per_scan: Math.max(0, +$("edw-scan-cap").value || 0),
       max_records_total: Math.max(0, +$("edw-total-cap").value || 0),
+      ...readMonitorNotifyEditor("edw-notify-cfg"),
     });
     $("ui-body").innerHTML = `
       <fieldset class="monitor-config-group"><legend>扫描范围</legend>
@@ -374,7 +378,11 @@ async function editDanmakuWatch(id) {
         </div>
         <div><label class="field" for="edw-include">包含关键词</label><input id="edw-include" value="${esc((item.include_keywords || []).join(","))}" placeholder="逗号分隔，命中任一项才保留"></div>
         <div><label class="field" for="edw-exclude">排除关键词</label><input id="edw-exclude" value="${esc((item.exclude_keywords || []).join(","))}" placeholder="逗号分隔，命中任一项则丢弃"></div>
+      </fieldset>
+      <fieldset class="monitor-config-group"><legend>通知渠道与推送内容</legend>
+        <div id="edw-notify-cfg"></div>
       </fieldset>`;
+    mountMonitorNotifyEditor("edw-notify-cfg", "danmaku", item);
     setupMonitorInterval("edw-interval", item.interval_seconds || 0, true);
     ["edw-interval", "edw-recent", "edw-days", "edw-depth", "edw-probe"].forEach(key => {
       const el = $(key); if (el) enhanceSelect(el);
@@ -617,10 +625,12 @@ async function addWatch() {
           max_scrolls: +$("w-depth").value,
           alias: $("w-alias").value.trim(), group_name: getMetaValue("w-group").trim(),
           tags: parseTags(getMetaValue("w-tags")),
+          ...readMonitorNotifyEditor("w-notify-cfg"),
         }),
       });
       ["w-url", "w-alias"].forEach(id => $(id).value = "");
       setMetaValue("w-group", ""); setMetaValue("w-tags", "");
+      resetMonitorNotifyEditor("w-notify-cfg", "comment");
       resetWatchTargetState();
       $("w-msg").textContent = "已添加 ✓"; toast("已开始监控评论", "ok");
       globalThis.CreatorHubWorkbench?.completed?.("comments");
@@ -710,7 +720,7 @@ function watchRow(w) {
   const selected = selWatch.has(w.id);
   return `<tr${selected ? ' class="is-selected"' : ""}>
     <td class="task-check-cell"><label class="task-selection" title="选择此评论监控"><input type="checkbox" data-id="${w.id}" aria-label="选择评论监控 ${base}" onchange="watchToggleOne(${w.id}, this.checked)"${selected ? " checked" : ""}></label></td>
-    <td><div class="user-cell">${w.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(w.avatar))}" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((watchBaseName(w) || "评").slice(0, 1))}</span>`}<div><span title="${base}">${base}</span>${w.alias ? `<div class="alias-line" title="${esc(w.alias)}">${esc(w.alias)}</div>` : ""}${accTag}</div></div></td>
+    <td><div class="user-cell">${w.avatar ? `<img class="avatar" src="${esc(safeMediaUrl(w.avatar))}" referrerpolicy="no-referrer">` : `<span class="wb-avatar-fallback" style="width:30px;height:30px;flex:0 0 30px;font-size:13px;border-radius:50%" aria-hidden="true">${esc((watchBaseName(w) || "评").slice(0, 1))}</span>`}<div><span title="${base}">${base}</span>${w.alias ? `<div class="alias-line" title="${esc(w.alias)}">${esc(w.alias)}</div>` : ""}${accTag}${monitorNotifyRowBadge(w)}</div></div></td>
     <td>${metaChips(w)}</td>
     <td>${kindLabel} · <span class="mut">${srcLabel}</span></td>
     <td class="num"><button type="button" class="ghost sm monitor-record-link" data-comment-records="${w.id}" onclick="showWatchRecords('comment',${w.id})">查看记录 <span>${fmtNum(w.comment_count || 0)}</span></button></td>
@@ -745,6 +755,7 @@ function renderWatchRows() {
   updateWatchSelBar();
 }
 async function refreshWatches() {
+  if (typeof initInlineMonitorNotifyEditors === "function") initInlineMonitorNotifyEditors();
   const isCurrent = beginViewRequest("watches");
   const ws = await api("/api/comment-watches?platform=" + PLATFORM);
   if (!isCurrent()) return;
@@ -792,6 +803,7 @@ async function editWatchMeta(id) {
       recent_works: $("ew-recent") ? +$("ew-recent").value : item.recent_works || 0,
       recent_days: $("ew-days") ? +$("ew-days").value : item.recent_days || 0,
       max_scrolls: $("ew-depth") ? +$("ew-depth").value : item.max_scrolls || 0,
+      ...readMonitorNotifyEditor("ew-notify-cfg"),
     });
     $("ui-body").innerHTML = `
       <fieldset class="monitor-config-group">
@@ -820,7 +832,12 @@ async function editWatchMeta(id) {
         </div>` : ""}
         ${item.platform === "xhs" ? "" : `<div><label class="field" for="ew-depth">评论区抓取深度</label>
           <select id="ew-depth">${depthOptions}</select></div>`}
+      </fieldset>
+      <fieldset class="monitor-config-group">
+        <legend>通知渠道与推送内容</legend>
+        <div id="ew-notify-cfg"></div>
       </fieldset>`;
+    mountMonitorNotifyEditor("ew-notify-cfg", "comment", item);
     enhanceMetaControl($("ew-group"), "group"); enhanceMetaControl($("ew-tags"), "tags");
     setMetaValue("ew-group", item.group_name || ""); setMetaValue("ew-tags", itemTags(item).join(","));
     setupMonitorInterval("ew-interval", item.interval_seconds || 600);

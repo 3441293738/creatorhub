@@ -713,5 +713,12 @@ class DanmakuWatchMixin:
                         s.delete(old)
             s.commit()
         if not first_scan and added:
-            await self._notify_danmaku(name, work_desc, added)
+            await self._notify_danmaku(
+                name,
+                work_desc,
+                added,
+                aweme_id=str(aweme_id or ""),
+                platform=platform,
+                watch_id=watch_id,
+            )
         return len(added)

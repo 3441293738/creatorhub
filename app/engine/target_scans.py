@@ -320,7 +320,7 @@ class TargetScanMixin:
         )
 
         if new_records and not should_backfill:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
 
         await self._run_monitor_downloads(
             target_id,
@@ -446,7 +446,7 @@ class TargetScanMixin:
         )
 
         if new_records and not should_backfill:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
 
         await self._run_monitor_downloads(
             target_id,
@@ -656,7 +656,7 @@ class TargetScanMixin:
         )
 
         if new_records and not should_backfill:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
         await self._run_monitor_downloads(
             target_id,
             [
@@ -844,7 +844,7 @@ class TargetScanMixin:
         )
 
         if new_records and not should_backfill:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
 
         await self._run_monitor_downloads(
             target_id,

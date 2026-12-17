@@ -318,7 +318,7 @@ class SocialTargetScanMixin:
         )
 
         if not first_scan and new_records:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
         return {
             "ok": not error,
             "new": len(new_records),
@@ -576,7 +576,7 @@ class SocialTargetScanMixin:
         )
 
         if not first_scan and new_records:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
         return {
             "ok": not error,
             "new": len(new_records),
@@ -924,7 +924,7 @@ class SocialTargetScanMixin:
         )
 
         if not first_scan and new_records:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
         return {
             "ok": not error,
             "new": len(new_records),
@@ -1371,7 +1371,7 @@ class SocialTargetScanMixin:
         )
 
         if not first_scan and new_records:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
         return {
             "ok": not error,
             "new": len(new_records),
@@ -2071,7 +2071,7 @@ class SocialTargetScanMixin:
         )
 
         if not first_scan and new_records:
-            await self._notify_new(target_name, [aw for _, aw, _ in new_records])
+            await self._notify_new(target_name, [aw for _, aw, _ in new_records], target_id=target_id)
         return {
             "ok": not error,
             "new": len(new_records),

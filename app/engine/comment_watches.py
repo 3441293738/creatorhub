@@ -1,11 +1,13 @@
 """评论监控主流程及抖音、快手、视频号、TikTok 评论监听拉取。"""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import time
 
 from sqlmodel import select
 
+from app.account_lifecycle import AccountUnavailableError
 from app.browser import fetch_channels_comments, fetch_channels_works, fetch_comments, fetch_creator_comments, fetch_ks_comments, fetch_ks_videos, fetch_videos
 from app.browser.tiktok_fetcher import fetch_tiktok_comments, fetch_tiktok_profile_works
 from app.db import get_session
@@ -167,19 +169,114 @@ def douyin_video_author_payload(
 
 class CommentWatchMixin:
     # ── 独立评论监控(CommentWatch)──
+    def _uses_shared_shipinhao_protocol(self) -> bool:
+        read_mode = str(getattr(self.cfg.engine, "channels_read_mode", "auto") or "auto").lower()
+        return (
+            read_mode in {"auto", "protocol"}
+            and ChannelsProtocolClient.from_config(self.cfg) is not None
+        )
+
+    def _comment_watch_lane_key(
+        self,
+        platform: str,
+        account_id: int | None,
+        watch_id: int,
+    ) -> tuple[str, int | str]:
+        """计算评论监控的并发通道键（覆盖全平台）：
+        - 视频号本地微信协议通道（或无绑定账号）共用单机通道，避免多任务争抢同一桌面微信会话；
+        - 绑定账号的监控按账号分通道：同账号有序串行，不同账号与不同平台多线并发；
+        - 匿名公开监控按监控 ID 独立分通道，受出口闸门与全局并发上限统一约束。
+        """
+        pf = str(platform or "").strip().lower()
+        if pf == "shipinhao" and (not account_id or self._uses_shared_shipinhao_protocol()):
+            return ("shipinhao", "local")
+        if account_id:
+            return ("acc", int(account_id))
+        return ("anon", int(watch_id))
+
     async def _scan_comment_watches(self):
         from app.services.login_sessions import has_active_open_browser
 
-        due: list[tuple[int, int | None]] = []
+        due_rows: list[tuple[int, int | None, str, datetime | None]] = []
         with get_session() as s:
             ws = s.exec(select(CommentWatch).where(CommentWatch.enabled == True)).all()  # noqa: E712
             for w in ws:
-                if self._periodic_due(w, "comment_watch"):
-                    due.append((w.id, w.account_id))
-        for wid, aid in due:
-            if aid and (await has_active_open_browser(aid) or self.browser.lock_for(f"acc:{aid}").locked()):
-                continue
-            await self.scan_comment_watch(wid)
+                if w.id is not None and self._periodic_due(w, "comment_watch"):
+                    due_rows.append((int(w.id), w.account_id, str(w.platform or ""), w.last_scan_at))
+        if not due_rows:
+            return
+
+        # 优先调度从未扫描或距上次扫描最久的监控，避免同账号下前排监控长期挤占后排
+        due_rows.sort(key=lambda item: (item[3] is not None, item[3] or datetime.min, item[0]))
+
+        lanes: dict[tuple[str, int | str], list[tuple[int, int | None, str]]] = {}
+        for wid, aid, pf, _last_scan_at in due_rows:
+            lane_key = self._comment_watch_lane_key(pf, aid, wid)
+            lanes.setdefault(lane_key, []).append((wid, aid, pf))
+
+        started_running = bool(getattr(self, "_running", False))
+
+        async def _run_lane(
+            lane_key: tuple[str, int | str],
+            lane_items: list[tuple[int, int | None, str]],
+        ) -> None:
+            same_account_lane = lane_key[0] == "acc"
+            shared_shipinhao_lane = lane_key == ("shipinhao", "local")
+            for index, (wid, aid, pf) in enumerate(lane_items):
+                if started_running and not self._running:
+                    return
+                if index > 0:
+                    with get_session() as s:
+                        cur = s.get(CommentWatch, wid)
+                        if cur is None or not cur.enabled:
+                            continue
+                        cur_aid = cur.account_id
+                        cur_pf = str(cur.platform or "")
+                    if self._comment_watch_lane_key(cur_pf, cur_aid, wid) != lane_key:
+                        continue
+                    aid = cur_aid
+                    pf = cur_pf
+                if aid and (
+                    await has_active_open_browser(aid)
+                    or self.browser.lock_for(f"acc:{aid}").locked()
+                ):
+                    if same_account_lane:
+                        return
+                    continue
+                if shared_shipinhao_lane and not aid and self.browser.lock_for("shipinhao:local").locked():
+                    return
+                try:
+                    res = await self.scan_comment_watch(wid)
+                except AccountUnavailableError as exc:
+                    log.warning("评论监控 %s (%s) 绑定账号不可用，结束本轮通道: %s", wid, pf, exc)
+                    if same_account_lane:
+                        return
+                    continue
+                except Exception as exc:
+                    log.warning("评论监控 %s (%s) 并发调度异常: %s", wid, pf, exc)
+                    continue
+                if aid and isinstance(res, dict) and res.get("skipped") is True:
+                    # 账号触发冷却/最小间隔/连续操作休息/夜间静默/登录态或代理不可用时，
+                    # 同账号本轮后续监控命中相同闸门，提前结束本账号通道，留待下轮续扫。
+                    if same_account_lane:
+                        return
+
+        lane_entries = list(lanes.items())
+        if len(lane_entries) == 1:
+            lane_key, lane_items = lane_entries[0]
+            await _run_lane(lane_key, lane_items)
+            return
+
+        results = await asyncio.gather(
+            *(_run_lane(lane_key, lane_items) for lane_key, lane_items in lane_entries),
+            return_exceptions=True,
+        )
+        for (lane_key, _), res in zip(lane_entries, results):
+            if isinstance(res, BaseException):
+                if isinstance(res, Exception):
+                    log.warning("评论监控并发通道 %s 执行异常: %s", lane_key, res)
+                else:
+                    raise res
 
     async def scan_comment_watch(self, watch_id: int, *,
                                  interactive_read: bool = False) -> dict:
@@ -191,10 +288,17 @@ class CommentWatchMixin:
             with get_session() as s:
                 w = s.get(CommentWatch, watch_id)
                 account_id = w.account_id if w else None
+                platform = str(w.platform or "").strip().lower() if w else ""
+            fallback_key = (
+                "shipinhao:local"
+                if platform == "shipinhao" and not account_id
+                else key
+            )
             return await self._guarded_read_dict(
-                account_id, OperationKind.READ_HEAVY, key,
+                account_id, OperationKind.READ_HEAVY, fallback_key,
                 lambda: self._scan_comment_watch_locked(watch_id),
-                interactive_read=interactive_read)
+                interactive_read=interactive_read,
+                use_scan_sem=not interactive_read)
         finally:
             self._inflight.discard(key)
 
@@ -479,8 +583,20 @@ class CommentWatchMixin:
             res["hint"] = scan_hint
         return res
 
-    async def _ingest(self, watch_id, aweme_id, fresh, name, work_desc, first_scan,
-                      platform="douyin") -> int:
+    async def _ingest(
+        self,
+        watch_id,
+        aweme_id,
+        fresh,
+        name,
+        work_desc,
+        first_scan,
+        platform="douyin",
+        *,
+        xsec_token: str = "",
+        author_unique_id: str = "",
+        source_url: str = "",
+    ) -> int:
         """fresh: parse_comment 结果(无 aweme_id)。入库 + 按时间水位线推送。"""
         if not fresh:
             return 0
@@ -502,6 +618,9 @@ class CommentWatchMixin:
                 aweme_id=str(aweme_id or ""),
                 platform=platform,
                 watch_id=watch_id,
+                xsec_token=str(xsec_token or ""),
+                author_unique_id=str(author_unique_id or ""),
+                source_url=str(source_url or ""),
             )
         return len(fresh)
 
@@ -751,7 +870,8 @@ class CommentWatchMixin:
                         fresh = [c for c in comments if c and c["comment_id"] not in known]
                         n = await self._ingest(
                             watch_id, resolved_oid, fresh, name,
-                            work_desc or name, first_scan, platform="shipinhao")
+                            work_desc or name, first_scan, platform="shipinhao",
+                            xsec_token=resolved_nid)
                         return n, None
         finally:
             if owns_client and proto_client is not None:
@@ -777,7 +897,7 @@ class CommentWatchMixin:
         ]
         n = await self._ingest(
             watch_id, resolved_oid, fresh, name, work_desc or name,
-            first_scan, platform="shipinhao")
+            first_scan, platform="shipinhao", xsec_token=resolved_nid)
         return n, None
 
     async def _cw_channels_user(self, watch_id, identity, state, user_id, name, first_scan):
@@ -904,7 +1024,7 @@ class CommentWatchMixin:
                  if c and c["comment_id"] not in known]
         count = await self._ingest(
             watch_id, aweme_id, fresh, name, work_desc or name, first_scan,
-            platform="tiktok")
+            platform="tiktok", author_unique_id=author_unique_id, source_url=target_url)
         return count, None
 
     async def _cw_tiktok_user(self, watch_id, identity, state, unique_id,

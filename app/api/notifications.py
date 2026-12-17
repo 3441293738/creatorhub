@@ -41,6 +41,7 @@ from app.notification_config import (
     redact_detail,
     validate_channel_config,
 )
+from app.monitor_notify import export_monitor_notify_schemas
 from app.notifier import CHANNEL_TYPES, record_delivery, send_one
 from app.services import collections as collections_service
 from app.services import metadata as metadata_service
@@ -420,6 +421,7 @@ async def notification_meta():
     return {
         "channel_types": list(CHANNEL_TYPES),
         "events": list(NOTIFICATION_EVENTS),
+        "monitor_notify_schemas": export_monitor_notify_schemas(),
     }
 
 

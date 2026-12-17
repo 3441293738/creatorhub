@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from typing import Any
+
 from fastapi import HTTPException
 from pydantic import BaseModel, Field as PydanticField
 
@@ -109,6 +111,9 @@ class TargetIn(BaseModel):
     recent_days: int = 0
     include_keywords: list[str] = PydanticField(default_factory=list)
     exclude_keywords: list[str] = PydanticField(default_factory=list)
+    notify_enabled: bool = True
+    notify_channel_ids: list[int] = PydanticField(default_factory=list)
+    notify_payload: dict[str, Any] | None = None
     alias: str = ""
     group_name: str = ""
     tags: list[str] = PydanticField(default_factory=list)

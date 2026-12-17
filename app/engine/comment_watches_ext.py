@@ -452,7 +452,7 @@ class CommentWatchPlatformsMixin:
                 ]
 
         n = await self._ingest(watch_id, note_id, fresh, name, work_desc, first_scan,
-                               platform="xhs")
+                               platform="xhs", xsec_token=eff_token)
         if n == 0:
             self._set_watch_scan_hint(watch_id, "已检查该笔记评论区，暂无新增评论")
         return n, author_meta
@@ -656,7 +656,7 @@ class CommentWatchPlatformsMixin:
                     ]
                 total += await self._ingest(
                     watch_id, nid, fresh, name, b.get("title", ""),
-                    first_scan, platform="xhs"
+                    first_scan, platform="xhs", xsec_token=note_tok
                 )
             return total
 
@@ -884,7 +884,7 @@ class CommentWatchPlatformsMixin:
                     if c and c["comment_id"] not in known
                 ]
         n = await self._ingest(watch_id, note_id, fresh, name, work_desc, first_scan,
-                               platform="rednote")
+                               platform="rednote", xsec_token=eff_token)
         if n == 0:
             self._set_watch_scan_hint(watch_id, "已检查该笔记评论区，暂无新增评论")
         return n, author_meta
@@ -1088,7 +1088,7 @@ class CommentWatchPlatformsMixin:
                     ]
                 total += await self._ingest(
                     watch_id, nid, fresh, name, b.get("title", ""),
-                    first_scan, platform="rednote"
+                    first_scan, platform="rednote", xsec_token=note_tok
                 )
             return total
 
@@ -1551,7 +1551,8 @@ class CommentWatchPlatformsMixin:
             raise RuntimeError(err)
         fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
         total = await self._ingest(
-            watch_id, work_id, fresh, name, work_desc or name, first_scan, platform="facebook"
+            watch_id, work_id, fresh, name, work_desc or name, first_scan,
+            platform="facebook", source_url=target_url
         )
         return total, author_dict
 
@@ -1622,7 +1623,8 @@ class CommentWatchPlatformsMixin:
             )
             fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
             total += await self._ingest(
-                watch_id, pid, fresh, name, desc, first_scan, platform="facebook"
+                watch_id, pid, fresh, name, desc, first_scan,
+                platform="facebook", source_url=purl
             )
         return total, author_dict
 
@@ -1680,7 +1682,8 @@ class CommentWatchPlatformsMixin:
             raise RuntimeError(err)
         fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
         total = await self._ingest(
-            watch_id, work_id, fresh, name, work_desc or name, first_scan, platform="youtube"
+            watch_id, work_id, fresh, name, work_desc or name, first_scan,
+            platform="youtube", source_url=target_url
         )
         return total, author_dict
 
@@ -1748,6 +1751,7 @@ class CommentWatchPlatformsMixin:
             )
             fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
             total += await self._ingest(
-                watch_id, pid, fresh, name, desc, first_scan, platform="youtube"
+                watch_id, pid, fresh, name, desc, first_scan,
+                platform="youtube", source_url=purl
             )
         return total, author_dict

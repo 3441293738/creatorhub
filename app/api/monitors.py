@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from typing import Any
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field as PydanticField
 from sqlalchemy import func, or_
@@ -12,7 +14,15 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.db import get_session
 from app.engine.cadence import row_deadline
-from app.models import ContentRecord, DouyinAccount, MonitorTarget
+from app.models import ContentRecord, DouyinAccount, MonitorTarget, NotificationChannel
+from app.monitor_notify import (
+    bound_channel_summaries,
+    dump_channel_ids,
+    dump_notify_payload,
+    load_channels_map,
+    parse_channel_ids_json,
+    parse_notify_payload_json,
+)
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import resolve_bili_mid
 from app.platforms.douyin import resolve_sec_uid
@@ -54,6 +64,9 @@ class TargetUpdate(BaseModel):
     recent_days: int | None = None
     include_keywords: list[str] | None = None
     exclude_keywords: list[str] | None = None
+    notify_enabled: bool | None = None
+    notify_channel_ids: list[int] | None = None
+    notify_payload: dict[str, Any] | None = None
     account_id: int | None = None
     alias: str | None = None
     group_name: str | None = None
@@ -223,9 +236,13 @@ async def add_monitor(body: TargetIn, request: Request = None):
                               include_keywords=metadata_service._dump_meta_tags(
                                   metadata_service._meta_tags(body.include_keywords)),
                               exclude_keywords=metadata_service._dump_meta_tags(
-                                  metadata_service._meta_tags(body.exclude_keywords)))
+                                  metadata_service._meta_tags(body.exclude_keywords)),
+                              notify_enabled=bool(body.notify_enabled),
+                              notify_channel_ids_json=dump_channel_ids(body.notify_channel_ids),
+                              notify_payload_json=dump_notify_payload("monitor", body.notify_payload, strict=True))
             s.add(t); s.flush()
-            return _target_dict(t, monitor_acc)
+            ch_map = load_channels_map(s, parse_channel_ids_json(t.notify_channel_ids_json))
+            return _target_dict(t, monitor_acc, ch_map)
 
         payload, _created = submit_once(s, request=request, scope="monitor", body=body, create=create)
         return payload
@@ -301,6 +318,12 @@ async def update_monitor(tid: int, body: TargetUpdate):
             t.include_keywords = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.include_keywords))
         if body.exclude_keywords is not None:
             t.exclude_keywords = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.exclude_keywords))
+        if body.notify_enabled is not None:
+            t.notify_enabled = bool(body.notify_enabled)
+        if body.notify_channel_ids is not None:
+            t.notify_channel_ids_json = dump_channel_ids(body.notify_channel_ids)
+        if body.notify_payload is not None:
+            t.notify_payload_json = dump_notify_payload("monitor", body.notify_payload, strict=True)
         if body.account_id is not None:
             monitor_account(s, t.platform, body.account_id, sec_uid=t.sec_uid, allow_own=True)
             _ensure_creator_monitor_available(
@@ -315,7 +338,8 @@ async def update_monitor(tid: int, body: TargetUpdate):
             t.tags = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags))
         s.add(t); s.commit(); s.refresh(t)
         acc_row = s.get(DouyinAccount, t.account_id) if t.account_id else None
-        return _target_dict(t, acc_row)
+        ch_map = load_channels_map(s, parse_channel_ids_json(t.notify_channel_ids_json))
+        return _target_dict(t, acc_row, ch_map)
 
 
 def _ensure_monitor_account_active(s, target: MonitorTarget, *, action: str) -> None:
@@ -344,9 +368,13 @@ async def list_monitors(platform: str | None = None):
             }
             if acc_ids else {}
         )
+        all_ch_ids: set[int] = set()
+        for t in ts:
+            all_ch_ids.update(parse_channel_ids_json(getattr(t, "notify_channel_ids_json", "[]")))
+        ch_map = load_channels_map(s, all_ch_ids)
         out = []
         for t in ts:
-            d = _target_dict(t, acc_map.get(int(t.account_id)) if t.account_id else None)
+            d = _target_dict(t, acc_map.get(int(t.account_id)) if t.account_id else None, ch_map)
             d["content_count"] = counts.get(t.id, 0)
             out.append(d)
         return out
@@ -562,7 +590,11 @@ async def target_contents(tid: int):
         return contents_service._content_records(s, rows)
 
 
-def _target_dict(t: MonitorTarget, acc: DouyinAccount | None = None) -> dict:
+def _target_dict(
+    t: MonitorTarget,
+    acc: DouyinAccount | None = None,
+    channels_map: dict[int, NotificationChannel] | None = None,
+) -> dict:
     nickname = (tiktok_display_text(t.nickname)
                 if t.platform == "tiktok" else t.nickname)
     if t.platform in {"tiktok", "instagram", "twitter"} and not nickname and t.sec_uid and not t.sec_uid.isdigit():
@@ -577,6 +609,8 @@ def _target_dict(t: MonitorTarget, acc: DouyinAccount | None = None) -> dict:
     else:
         account_status = ""
         account_nickname = ""
+    notify_channel_ids = parse_channel_ids_json(getattr(t, "notify_channel_ids_json", "[]"))
+    notify_payload = parse_notify_payload_json("monitor", getattr(t, "notify_payload_json", "{}"))
     return {
         "id": t.id, "platform": t.platform, "target_kind": t.target_kind,
         "keyword": t.keyword,
@@ -597,6 +631,10 @@ def _target_dict(t: MonitorTarget, acc: DouyinAccount | None = None) -> dict:
         "recent_days": t.recent_days,
         "include_keywords": metadata_service._load_meta_tags(t.include_keywords),
         "exclude_keywords": metadata_service._load_meta_tags(t.exclude_keywords),
+        "notify_enabled": bool(getattr(t, "notify_enabled", True)),
+        "notify_channel_ids": notify_channel_ids,
+        "bound_channels": bound_channel_summaries(notify_channel_ids, channels_map or {}),
+        "notify_payload": notify_payload,
         "account_id": t.account_id,
         "account_status": account_status,
         "account_nickname": account_nickname,

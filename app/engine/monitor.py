@@ -1,7 +1,7 @@
 """多平台监控、发布与社交互动调度引擎核心编排器（生命周期、风控闸门与主调度循环）。"""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Optional
 import asyncio
@@ -403,24 +403,34 @@ class MonitorEngine(
     @asynccontextmanager
     async def _operation_guard(self, account_id, kind: OperationKind,
                                fallback_key: str = "", operation_target=None,
-                               skip_busy: bool = False):
-        """Serialize by account profile first, then global limit and network exit.
+                               skip_busy: bool = False,
+                               use_scan_sem: bool = False):
+        """Serialize by account profile first, then network exit, scan cap and global active limit.
 
-        Acquiring the per-account Profile lock BEFORE `_active_sem` and `network_guard`
-        ensures that waiting on a single account with a manually-opened browser window
-        never holds the shared `"direct"` / proxy exit semaphore hostage for other accounts.
+        Acquiring the per-account Profile lock BEFORE `network_guard`, `_scan_sem`
+        and `_active_sem` ensures that waiting on a single account with a
+        manually-opened browser window never holds shared exit or concurrency
+        semaphores hostage for other accounts.
+        Acquiring `network_guard` BEFORE `_scan_sem` and `_active_sem` prevents
+        multiple accounts sharing one exit (e.g. `"direct"` or a shared proxy)
+        from occupying scan/active slots while queued behind that exit and
+        starving accounts on independent proxies.
         """
         account = operation_target or self._load_account(account_id)
         key = f"acc:{account_id}" if account_id else (fallback_key or "anon")
         lock = self.browser.lock_for(key)
         if skip_busy and lock.locked():
             raise _AccountCheckBusy()
-        async with lock:
-            async with self._active_sem:
-                async with self.risk.network_guard(account):
-                    if account_id and self._load_account(account_id) is None:
-                        raise AccountUnavailableError("绑定账号已删除，操作已停止")
-                    yield account
+        scan_sem = getattr(self, "_scan_sem", None) if use_scan_sem else None
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(lock)
+            await stack.enter_async_context(self.risk.network_guard(account))
+            if scan_sem is not None:
+                await stack.enter_async_context(scan_sem)
+            await stack.enter_async_context(self._active_sem)
+            if account_id and self._load_account(account_id) is None:
+                raise AccountUnavailableError("绑定账号已删除，操作已停止")
+            yield account
 
     def _fail_missing_account_task(self, model, task_id: int) -> dict:
         with get_session() as session:
@@ -451,7 +461,8 @@ class MonitorEngine(
 
     async def _guarded_read_dict(self, account_id, kind: OperationKind,
                                  fallback_key: str, operation, *,
-                                 interactive_read: bool = False) -> dict:
+                                 interactive_read: bool = False,
+                                 use_scan_sem: bool = False) -> dict:
         """Run one read through its budget and persist the logical outcome."""
         decision = self.risk.preflight(
             account_id, kind, interactive_read=interactive_read)
@@ -467,7 +478,8 @@ class MonitorEngine(
             }
         try:
             async with self._operation_guard(
-                    account_id, kind, fallback_key=fallback_key):
+                    account_id, kind, fallback_key=fallback_key,
+                    use_scan_sem=use_scan_sem):
                 decision = self.risk.preflight(
                     account_id, kind, interactive_read=interactive_read)
                 if not decision.allowed:
@@ -485,6 +497,8 @@ class MonitorEngine(
                 if account_id:
                     if result.get("ok") and not result.get("skipped"):
                         self.risk.record_success(account_id, kind)
+                        if hasattr(self, "_stamp_active"):
+                            self._stamp_active(account_id)
                     elif error:
                         self.risk.record_failure(
                             account_id, kind, error)

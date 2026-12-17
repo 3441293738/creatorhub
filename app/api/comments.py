@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import logging
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field as PydanticField
@@ -13,7 +14,15 @@ from sqlmodel import select
 from app import runtime as app_runtime
 from app.db import get_session
 from app.engine.cadence import row_deadline
-from app.models import CommentRecord, CommentWatch, DouyinAccount
+from app.models import CommentRecord, CommentWatch, DouyinAccount, NotificationChannel
+from app.monitor_notify import (
+    bound_channel_summaries,
+    dump_channel_ids,
+    dump_notify_payload,
+    load_channels_map,
+    parse_channel_ids_json,
+    parse_notify_payload_json,
+)
 from app.platforms.bilibili import looks_like_bili_work, resolve_bili_mid, resolve_bili_work
 from app.platforms.channels import looks_like_photo as channels_looks_like_photo, parse_channels_url, resolve_channels_photo_id
 from app.platforms.douyin import resolve_aweme_id, resolve_sec_uid
@@ -46,6 +55,9 @@ class WatchIn(BaseModel):
     recent_works: int = 0
     recent_days: int = 0
     max_scrolls: int = 0
+    notify_enabled: bool = True
+    notify_channel_ids: list[int] = PydanticField(default_factory=list)
+    notify_payload: dict[str, Any] | None = None
     alias: str = ""
     group_name: str = ""
     tags: list[str] = PydanticField(default_factory=list)
@@ -59,6 +71,9 @@ class WatchUpdate(BaseModel):
     recent_works: int | None = None
     recent_days: int | None = None
     max_scrolls: int | None = None
+    notify_enabled: bool | None = None
+    notify_channel_ids: list[int] | None = None
+    notify_payload: dict[str, Any] | None = None
     alias: str | None = None
     group_name: str | None = None
     tags: list[str] | None = None
@@ -85,7 +100,11 @@ def _ensure_watch_account_active(s, watch: CommentWatch, *, account_id: int | No
         )
 
 
-def _watch_dict(w: CommentWatch, acc: DouyinAccount | None = None) -> dict:
+def _watch_dict(
+    w: CommentWatch,
+    acc: DouyinAccount | None = None,
+    channels_map: dict[int, NotificationChannel] | None = None,
+) -> dict:
     if w.account_id:
         account_status = (
             str(acc.status or "active")
@@ -96,6 +115,8 @@ def _watch_dict(w: CommentWatch, acc: DouyinAccount | None = None) -> dict:
     else:
         account_status = ""
         account_nickname = ""
+    notify_channel_ids = parse_channel_ids_json(getattr(w, "notify_channel_ids_json", "[]"))
+    notify_payload = parse_notify_payload_json("comment", getattr(w, "notify_payload_json", "{}"))
     return {
         "id": w.id, "platform": w.platform,
         "kind": w.kind, "aweme_id": w.aweme_id, "sec_uid": w.sec_uid,
@@ -108,6 +129,10 @@ def _watch_dict(w: CommentWatch, acc: DouyinAccount | None = None) -> dict:
         "interval_seconds": w.interval_seconds,
         "recent_works": w.recent_works, "recent_days": w.recent_days,
         "max_scrolls": w.max_scrolls,
+        "notify_enabled": bool(getattr(w, "notify_enabled", True)),
+        "notify_channel_ids": notify_channel_ids,
+        "bound_channels": bound_channel_summaries(notify_channel_ids, channels_map or {}),
+        "notify_payload": notify_payload,
         "enabled": w.enabled, "comment_count": w.comment_count,
         "last_scan_at": w.last_scan_at.isoformat() if w.last_scan_at else None,
         "next_auto_run_at": utc_iso(row_deadline(w, app_runtime.cfg, kind="comment_watch")),
@@ -134,9 +159,13 @@ async def list_watches(platform: str | None = None):
             }
             if acc_ids else {}
         )
+        all_ch_ids: set[int] = set()
+        for w in watches:
+            all_ch_ids.update(parse_channel_ids_json(getattr(w, "notify_channel_ids_json", "[]")))
+        ch_map = load_channels_map(s, all_ch_ids)
         return [
             dict(
-                _watch_dict(w, acc_map.get(int(w.account_id)) if w.account_id else None),
+                _watch_dict(w, acc_map.get(int(w.account_id)) if w.account_id else None, ch_map),
                 comment_count=counts.get(w.id, 0),
             )
             for w in watches
@@ -585,12 +614,16 @@ async def add_watch(body: WatchIn):
                           recent_works=body.recent_works,
                           recent_days=body.recent_days,
                           max_scrolls=body.max_scrolls,
+                          notify_enabled=bool(body.notify_enabled),
+                          notify_channel_ids_json=dump_channel_ids(body.notify_channel_ids),
+                          notify_payload_json=dump_notify_payload("comment", body.notify_payload, strict=True),
                           alias=metadata_service._meta_text(body.alias, 60),
                           group_name=metadata_service._meta_text(body.group_name, 40),
                           tags=metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags)))
         s.add(w); s.commit(); s.refresh(w)
         acc_row = s.get(DouyinAccount, w.account_id) if w.account_id else None
-        return _watch_dict(w, acc_row)
+        ch_map = load_channels_map(s, parse_channel_ids_json(w.notify_channel_ids_json))
+        return _watch_dict(w, acc_row, ch_map)
 
 
 @router.put("/api/comment-watches/{wid}")
@@ -617,6 +650,12 @@ async def update_watch(wid: int, body: WatchUpdate):
             if not 0 <= body.max_scrolls <= 50:
                 raise HTTPException(400, "抓取深度须为 0~50")
             w.max_scrolls = body.max_scrolls
+        if body.notify_enabled is not None:
+            w.notify_enabled = bool(body.notify_enabled)
+        if body.notify_channel_ids is not None:
+            w.notify_channel_ids_json = dump_channel_ids(body.notify_channel_ids)
+        if body.notify_payload is not None:
+            w.notify_payload_json = dump_notify_payload("comment", body.notify_payload, strict=True)
         if body.mode is not None and body.mode not in ("public", "creator"):
             raise HTTPException(400, "评论来源须为 public 或 creator")
         new_mode = body.mode if body.mode is not None else w.mode
@@ -660,7 +699,8 @@ async def update_watch(wid: int, body: WatchUpdate):
             w.tags = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags))
         s.add(w); s.commit(); s.refresh(w)
         acc_row = s.get(DouyinAccount, w.account_id) if w.account_id else None
-        return _watch_dict(w, acc_row)
+        ch_map = load_channels_map(s, parse_channel_ids_json(w.notify_channel_ids_json))
+        return _watch_dict(w, acc_row, ch_map)
 
 
 class WatchBatchDeleteIn(BaseModel):

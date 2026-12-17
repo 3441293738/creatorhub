@@ -73,6 +73,144 @@ const REPEAT_PRESETS = [
   { sec: 86400, label: "24 小时" },
 ];
 
+const GROWTH_NOTIFY_FALLBACK_SCHEMA = {
+  kind: "growth",
+  label: "作品增长监控",
+  event_key: "work_growth",
+  event_label: "作品增长预警",
+  default_max_items: 12,
+  default_text_limit: 80,
+  default_fields: [
+    "platform",
+    "task_name",
+    "work_title",
+    "rule_label",
+    "current_value",
+    "delta_value",
+    "rate_per_hour",
+    "work_url",
+  ],
+  fields: [
+    { key: "platform", label: "平台标签", desc: "标题显示平台名", default: true },
+    { key: "task_name", label: "监控任务名", desc: "正文展示所属增长监控任务名", default: true },
+    { key: "work_title", label: "目标作品标题", desc: "命中预警的作品标题", default: true },
+    { key: "work_id", label: "目标作品 ID", desc: "作品唯一编号", default: false },
+    { key: "rule_label", label: "命中规则", desc: "触发本次预警的规则条件", default: true },
+    { key: "current_value", label: "当前指标值", desc: "作品当前播放/点赞/评论等数据", default: true },
+    { key: "delta_value", label: "本次新增增量", desc: "相邻两次采集的变化量及间隔", default: true },
+    { key: "rate_per_hour", label: "增长速率", desc: "每小时增长速度", default: true },
+    { key: "work_url", label: "作品直达链接", desc: "附带渠道原生直达链接 /「查看详情」按钮（不重复拼接正文）", default: true },
+    { key: "monitor_meta", label: "监控分组/标签", desc: "附带管理别名、分组与标签信息", default: false },
+  ],
+};
+
+function normalizeGrowthNotifyPayload(raw, schema = GROWTH_NOTIFY_FALLBACK_SCHEMA) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const defFields = Array.isArray(schema?.default_fields) && schema.default_fields.length
+    ? schema.default_fields
+    : GROWTH_NOTIFY_FALLBACK_SCHEMA.default_fields;
+  const validKeys = new Set((schema?.fields || GROWTH_NOTIFY_FALLBACK_SCHEMA.fields).map(f => f.key));
+  const rawFields = Array.isArray(src.fields) ? src.fields.filter(k => validKeys.has(k)) : [];
+  const fields = rawFields.length ? [...new Set(rawFields)] : [...defFields];
+  const defMax = Number(schema?.default_max_items || 12);
+  const defLimit = Number(schema?.default_text_limit || 80);
+  const maxItems = Math.max(1, Math.min(20, Math.round(Number(src.max_items) || defMax)));
+  const textLimit = Math.max(20, Math.min(300, Math.round(Number(src.text_limit) || defLimit)));
+  return {
+    title_prefix: String(src.title_prefix || "").trim().slice(0, 40),
+    max_items: maxItems,
+    text_limit: textLimit,
+    fields,
+  };
+}
+
+function buildGrowthNotifyPreview(form, schema = GROWTH_NOTIFY_FALLBACK_SCHEMA) {
+  const pf = form?.platform || "douyin";
+  const pfName = PF_MAP[pf]?.name || pf;
+  const cfg = normalizeGrowthNotifyPayload(form?.notify_payload, schema);
+  const fset = new Set(cfg.fields);
+  const maxItems = Math.max(1, Math.min(20, Number(cfg.max_items || 12) || 12));
+  const trim = (s, lim) => {
+    const t = String(s || "").trim();
+    return t.length <= lim ? t : `${t.slice(0, Math.max(1, lim - 1)).trimEnd()}…`;
+  };
+  const prefix = cfg.title_prefix ? `【${cfg.title_prefix}】` : "";
+  const pfTag = fset.has("platform") ? `[${pfName}] ` : "";
+  const sampleUrl = ({
+    xhs: "https://www.xiaohongshu.com/explore/67a1b2c3d4e5f6a7b8c9d0e1",
+    rednote: "https://www.rednote.com/zh/discovery/item/67a1b2c3d4e5f6a7b8c9d0e1",
+    douyin: "https://www.douyin.com/video/7481234567890123456",
+    kuaishou: "https://www.kuaishou.com/short-video/3xabc123def456",
+    bilibili: "https://www.bilibili.com/video/BV1xx411c7mD",
+    tiktok: "https://www.tiktok.com/@creator/video/7481234567890123456",
+    instagram: "https://www.instagram.com/p/C8Example01/",
+    twitter: "https://x.com/creator/status/1890123456789012345",
+    facebook: "https://www.facebook.com/permalink.php?story_fbid=1234567890",
+    youtube: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    shipinhao: "https://channels.weixin.qq.com/web/pages/feed?oid=123456&nid=abc",
+  })[pf] || "https://example.com/work/123";
+  const hasUrl = fset.has("work_url");
+  const taskName = (form?.alias || "").trim() || `${pfName}示例监控`;
+
+  if (form?.merge_notifications !== false) {
+    const samples = [
+      { title: "春季爆款实测分享，附完整避坑指南与购买建议", wid: "67a1b2c3", rule: "点赞量 累计 ≥ 1万", cur: "1.28万", delta: "+2,450", rate: "4,900/小时" },
+      { title: "2026 通勤穿搭 6 套实拍合集", wid: "67a1b2c4", rule: "播放量 滑窗新增 ≥ 5万", cur: "8.6万", delta: "+5.2万", rate: "2.6万/小时" },
+    ];
+    const title = `${prefix}📈 ${pfTag}增长预警 · ${samples.length} 项命中`;
+    const headerLines = [];
+    if (fset.has("task_name")) headerLines.push(`任务：${taskName}`);
+    if (fset.has("monitor_meta")) headerLines.push(`归类：别名 ${taskName}`);
+    const sections = [];
+    if (headerLines.length) sections.push(headerLines.join("\n"));
+    const shown = samples.slice(0, maxItems);
+    for (const s of shown) {
+      const block = [];
+      const tStr = fset.has("work_title") ? trim(s.title, cfg.text_limit) : "";
+      const widStr = fset.has("work_id") ? s.wid : "";
+      const ruleStr = fset.has("rule_label") ? s.rule : "";
+      if (tStr) {
+        block.push(`▸ ${tStr}`);
+        const sub = [];
+        if (ruleStr) sub.push(`命中 ${ruleStr}`);
+        if (widStr) sub.push(`ID ${widStr}`);
+        if (sub.length) block.push(sub.join(" · "));
+      } else {
+        const lead = [];
+        if (widStr) lead.push(`ID ${widStr}`);
+        if (ruleStr) lead.push(`命中 ${ruleStr}`);
+        block.push(`▸ ${lead.join(" · ") || `作品 ${s.wid}`}`);
+      }
+      const metrics = [];
+      if (fset.has("current_value")) metrics.push(`当前 ${s.cur}`);
+      if (fset.has("delta_value")) metrics.push(`本次 ${s.delta}`);
+      if (fset.has("rate_per_hour")) metrics.push(`增速 ${s.rate}`);
+      if (metrics.length) block.push(metrics.join(" · "));
+      sections.push(block.join("\n"));
+    }
+    if (samples.length > shown.length) {
+      sections.push(`… 另有 ${samples.length - shown.length} 项未展开（共 ${samples.length} 项）`);
+    }
+    return { title, body: sections.join("\n\n") || title, hasUrl, url: hasUrl ? sampleUrl : "" };
+  }
+
+  const title = `${prefix}📈 ${pfTag}点赞量 累计 ≥ 1万 · ${trim("春季爆款实测分享，附完整避坑指南", Math.min(22, cfg.text_limit))}`;
+  const headerLines = [];
+  if (fset.has("task_name")) headerLines.push(`任务：${taskName}`);
+  if (fset.has("monitor_meta")) headerLines.push(`归类：别名 ${taskName}`);
+  if (fset.has("work_title")) headerLines.push(`作品：${trim("春季爆款实测分享，附完整避坑指南与购买建议", Math.min(48, cfg.text_limit))}`);
+  if (fset.has("work_id")) headerLines.push("ID：67a1b2c3d4e5f6a7b8c9d0e1");
+  if (fset.has("rule_label")) headerLines.push("规则：点赞量 累计 ≥ 1万");
+  const metricLines = [];
+  if (fset.has("current_value")) metricLines.push("当前点赞量：1.28万");
+  if (fset.has("delta_value")) metricLines.push("本次新增：+2,450（约 30 分钟）");
+  if (fset.has("rate_per_hour")) metricLines.push("当前增速：4,900 / 小时");
+  const sections = [];
+  if (headerLines.length) sections.push(headerLines.join("\n"));
+  if (metricLines.length) sections.push(metricLines.join("\n"));
+  return { title, body: sections.join("\n\n") || title, hasUrl, url: hasUrl ? sampleUrl : "" };
+}
+
 const BAD_STATUS_HINTS = ["违规", "删除", "下架", "限流", "私密", "仅自己", "审核不", "屏蔽", "封禁", "不可见", "异常"];
 
 function isBadWorkStatus(st) {
@@ -769,6 +907,7 @@ export function WorkGrowthMonitor({ ctx }) {
   const [alertsMeta, setAlertsMeta] = useState({ page: 1, page_size: 20, total: 0, pages: 1 });
   const [caps, setCaps] = useState({});
   const [channels, setChannels] = useState([]);
+  const [notifySchema, setNotifySchema] = useState(GROWTH_NOTIFY_FALLBACK_SCHEMA);
   const [allAccounts, setAllAccounts] = useState([]);
 
   // 二期：自有账号统一健康收口视图状态
@@ -867,18 +1006,22 @@ export function WorkGrowthMonitor({ ctx }) {
     }
   }, [subTab]);
 
-  // 加载基础元数据（能力表、渠道、账号）
+  // 加载基础元数据（能力表、渠道、账号、通知字段 Schema）
   const loadMeta = useCallback(async () => {
     try {
-      const [capRes, chRes, accRes] = await Promise.all([
+      const [capRes, chRes, accRes, metaRes] = await Promise.all([
         matrixApi("/api/growth-watches/capabilities").catch(() => ({ capabilities: {} })),
         matrixApi("/api/notifications").catch(() => []),
         matrixApi("/api/matrix/accounts").catch(() => ({ items: [] })),
+        matrixApi("/api/notifications/meta").catch(() => null),
       ]);
       if (capRes?.capabilities) setCaps(capRes.capabilities);
       if (Array.isArray(chRes)) setChannels(chRes);
       else if (Array.isArray(chRes?.items)) setChannels(chRes.items);
       if (Array.isArray(accRes?.items)) setAllAccounts(accRes.items);
+      if (metaRes?.monitor_notify_schemas?.growth) {
+        setNotifySchema(metaRes.monitor_notify_schemas.growth);
+      }
     } catch (_) {}
   }, []);
 
@@ -1049,6 +1192,7 @@ export function WorkGrowthMonitor({ ctx }) {
       interval_minutes: 30,
       notify_enabled: true,
       notify_channel_ids: [],
+      notify_payload: normalizeGrowthNotifyPayload(null, notifySchema),
       repeat_minutes: 60,
       alert_on_baseline: false,
       merge_notifications: true,
@@ -1056,7 +1200,7 @@ export function WorkGrowthMonitor({ ctx }) {
       rules: [defaultRule(initPf, initScope, caps)],
     });
     setSheetOpen(true);
-  }, [loadMeta, ctx.globalMode, ctx.platform, allAccounts, caps]);
+  }, [loadMeta, ctx.globalMode, ctx.platform, allAccounts, caps, notifySchema]);
 
   useEffect(() => {
     if (ctx.tab === "growth-monitor") {
@@ -1233,6 +1377,7 @@ export function WorkGrowthMonitor({ ctx }) {
       interval_minutes: Math.max(5, Math.round(Number(w.interval_seconds || 1800) / 60)),
       notify_enabled: Boolean(w.notify_enabled),
       notify_channel_ids: Array.isArray(w.notify_channel_ids) ? [...w.notify_channel_ids] : [],
+      notify_payload: normalizeGrowthNotifyPayload(w.notify_payload, notifySchema),
       repeat_minutes: Math.round(Number(w.repeat_interval_seconds || 0) / 60),
       alert_on_baseline: Boolean(w.alert_on_baseline),
       merge_notifications: Boolean(w.merge_notifications),
@@ -1353,6 +1498,7 @@ export function WorkGrowthMonitor({ ctx }) {
             interval_seconds: intervalSec,
             notify_enabled: Boolean(form.notify_enabled),
             notify_channel_ids: form.notify_channel_ids || [],
+            notify_payload: normalizeGrowthNotifyPayload(form.notify_payload, notifySchema),
             repeat_interval_seconds: repeatSec,
             alert_on_baseline: Boolean(form.alert_on_baseline),
             merge_notifications: Boolean(form.merge_notifications),
@@ -1380,6 +1526,7 @@ export function WorkGrowthMonitor({ ctx }) {
             enabled: true,
             notify_enabled: Boolean(form.notify_enabled),
             notify_channel_ids: form.notify_channel_ids || [],
+            notify_payload: normalizeGrowthNotifyPayload(form.notify_payload, notifySchema),
             repeat_interval_seconds: repeatSec,
             alert_on_baseline: Boolean(form.alert_on_baseline),
             merge_notifications: Boolean(form.merge_notifications),
@@ -1909,7 +2056,7 @@ export function WorkGrowthMonitor({ ctx }) {
                       )}
                       <span className={`gm-notify-pill ${w.notify_enabled ? "" : "is-off"}`}>
                         {w.notify_enabled
-                          ? `通知：${w.bound_channels?.length ? w.bound_channels.map(c => c.name).join("、") : "全部订阅渠道"} · 冷却 ${w.repeat_interval_seconds ? fmtInterval(w.repeat_interval_seconds) : "无"}`
+                          ? `通知：${w.bound_channels?.length ? w.bound_channels.map(c => c.name).join("、") : (w.notify_channel_ids?.length ? "指定渠道已失效" : "全部订阅渠道")}${w.notify_payload?.title_prefix ? ` · ${w.notify_payload.title_prefix}` : ""} · 冷却 ${w.repeat_interval_seconds ? fmtInterval(w.repeat_interval_seconds) : "无"}`
                           : "通知已关闭"}
                       </span>
                     </div>
@@ -3197,17 +3344,32 @@ export function WorkGrowthMonitor({ ctx }) {
                   <>
                     <div className="gm-form-row">
                       <div className="gm-sec-head">
-                        <label>指定通知渠道（不选则推送给所有订阅「作品增长预警」的已启用渠道）</label>
-                        <button
-                          type="button"
-                          className="ghost sm"
-                          onClick={() => {
-                            setSheetOpen(false);
-                            window.CreatorHubBridge?.navigate?.("notifications", true);
-                          }}
-                        >
-                          管理渠道
-                        </button>
+                        <label>
+                          指定通知渠道（{(form.notify_channel_ids || []).length
+                            ? `已定向选择 ${form.notify_channel_ids.length} 个渠道`
+                            : "不选则推送给所有订阅「作品增长预警」的已启用渠道"}）
+                        </label>
+                        <div className="mn-sec-actions">
+                          {(form.notify_channel_ids || []).length > 0 && (
+                            <button
+                              type="button"
+                              className="ghost sm"
+                              onClick={() => setForm(prev => ({ ...prev, notify_channel_ids: [] }))}
+                            >
+                              改为全部订阅
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="ghost sm"
+                            onClick={() => {
+                              setSheetOpen(false);
+                              window.CreatorHubBridge?.navigate?.("notifications", true);
+                            }}
+                          >
+                            管理渠道
+                          </button>
+                        </div>
                       </div>
                       {channels.length === 0 ? (
                         <div className="gm-rules-empty">
@@ -3222,7 +3384,7 @@ export function WorkGrowthMonitor({ ctx }) {
                                 key={ch.id}
                                 type="button"
                                 disabled={!ch.enabled}
-                                className={`gm-pill ${selected ? "is-active" : ""}`}
+                                className={`gm-pill sm ${selected ? "is-active" : ""}`}
                                 onClick={() => setForm(prev => {
                                   const list = prev.notify_channel_ids || [];
                                   const next = list.includes(ch.id) ? list.filter(x => x !== ch.id) : [...list, ch.id];
@@ -3237,6 +3399,130 @@ export function WorkGrowthMonitor({ ctx }) {
                         </div>
                       )}
                     </div>
+
+                    {(() => {
+                      const payload = normalizeGrowthNotifyPayload(form.notify_payload, notifySchema);
+                      const fieldSet = new Set(payload.fields);
+                      const preview = buildGrowthNotifyPreview(form, notifySchema);
+                      const updatePayload = patch => setForm(prev => ({
+                        ...prev,
+                        notify_payload: {
+                          ...normalizeGrowthNotifyPayload(prev.notify_payload, notifySchema),
+                          ...(prev.notify_payload || {}),
+                          ...patch,
+                        },
+                      }));
+                      const defMax = Number(notifySchema.default_max_items || 12);
+                      const defLimit = Number(notifySchema.default_text_limit || 80);
+                      return (
+                        <div className="mn-section is-sheet">
+                          <div className="mn-sec-head">
+                            <span className="mn-sec-title">
+                              通知内容数据信息 <small>自由勾选推送消息里携带的数据项（已选 {payload.fields.length} 项）</small>
+                            </span>
+                            <button
+                              type="button"
+                              className="ghost sm"
+                              onClick={() => setForm(prev => ({
+                                ...prev,
+                                notify_payload: normalizeGrowthNotifyPayload(null, notifySchema),
+                              }))}
+                            >
+                              恢复默认
+                            </button>
+                          </div>
+                          <div className="mn-field-chips">
+                            {(notifySchema.fields || GROWTH_NOTIFY_FALLBACK_SCHEMA.fields).map(f => {
+                              const active = fieldSet.has(f.key);
+                              return (
+                                <button
+                                  key={f.key}
+                                  type="button"
+                                  title={f.desc || f.label}
+                                  className={`gm-pill sm ${active ? "is-active" : ""}`}
+                                  onClick={() => {
+                                    if (active && payload.fields.length <= 1) {
+                                      matrixToast("请至少保留一项通知内容数据字段", "err");
+                                      return;
+                                    }
+                                    const order = (notifySchema.fields || GROWTH_NOTIFY_FALLBACK_SCHEMA.fields).map(x => x.key);
+                                    const nextSet = new Set(payload.fields);
+                                    if (active) nextSet.delete(f.key);
+                                    else nextSet.add(f.key);
+                                    updatePayload({ fields: order.filter(k => nextSet.has(k)) });
+                                  }}
+                                >
+                                  <Icon name={active ? "check" : "plus"} />
+                                  <span>{f.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="form-grid cols-3 mn-payload-inputs">
+                            <div className="form-field">
+                              <label>自定义标题前缀（可选）</label>
+                              <input
+                                maxLength={40}
+                                value={form.notify_payload?.title_prefix ?? ""}
+                                placeholder="如：重点爆款 / 投放复盘"
+                                onChange={e => updatePayload({ title_prefix: e.target.value.slice(0, 40) })}
+                              />
+                            </div>
+                            <div className="form-field">
+                              <label>合并摘要最多展示条数</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                step={1}
+                                value={form.notify_payload?.max_items ?? payload.max_items}
+                                onChange={e => updatePayload({ max_items: e.target.value })}
+                                onBlur={e => {
+                                  const v = Number(e.target.value);
+                                  updatePayload({ max_items: Number.isFinite(v) && v >= 1 ? Math.max(1, Math.min(20, Math.round(v))) : defMax });
+                                }}
+                              />
+                              <div className="field-help">1 ~ 20 条，超出自动汇总</div>
+                            </div>
+                            <div className="form-field">
+                              <label>单条标题字数上限</label>
+                              <input
+                                type="number"
+                                min={20}
+                                max={300}
+                                step={10}
+                                value={form.notify_payload?.text_limit ?? payload.text_limit}
+                                onChange={e => updatePayload({ text_limit: e.target.value })}
+                                onBlur={e => {
+                                  const v = Number(e.target.value);
+                                  updatePayload({ text_limit: Number.isFinite(v) && v >= 1 ? Math.max(20, Math.min(300, Math.round(v))) : defLimit });
+                                }}
+                              />
+                              <div className="field-help">20 ~ 300 字，避免刷屏</div>
+                            </div>
+                          </div>
+                          <div className="mn-preview" aria-live="polite">
+                            <div className="mn-preview-head">
+                              <span><Icon name="eye" /> 推送样式实时预览（与 Bark / 飞书 / 钉钉 / TG 实收一致）</span>
+                              <span className={`mn-preview-tag ${preview.hasUrl ? "" : "is-mut"}`}>
+                                {preview.hasUrl ? <><Icon name="link" /> 底部附带直达跳转</> : "不附带外链"}
+                              </span>
+                            </div>
+                            <div className="mn-preview-card">
+                              <div className="mn-preview-title">{preview.title}</div>
+                              <pre className="mn-preview-body">{preview.body}</pre>
+                              {preview.hasUrl && (
+                                <div className="mn-preview-link">
+                                  <Icon name="link" />
+                                  <span className="mn-preview-link-label">查看详情</span>
+                                  <span className="mn-preview-link-url">{preview.url}</span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="gm-form-row">
                       <label>重复通知冷却间隔</label>

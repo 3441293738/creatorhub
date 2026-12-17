@@ -31,6 +31,10 @@ from app.engine.growth_eval import (
     describe_rule,
 )
 from app.engine.share_downloader import detect_platform
+from app.monitor_notify import (
+    dump_notify_payload,
+    parse_notify_payload_json,
+)
 from app.progress_hub import progress_hub
 from app.models import (
     AccountWork,
@@ -125,6 +129,7 @@ class GrowthWatchCreate(BaseModel):
     enabled: bool = True
     notify_enabled: bool = True
     notify_channel_ids: list[int] = PydanticField(default_factory=list)
+    notify_payload: dict[str, Any] | None = None
     repeat_interval_seconds: int = 3600
     alert_on_baseline: bool = False
     merge_notifications: bool = True
@@ -147,6 +152,7 @@ class GrowthWatchUpdate(BaseModel):
     enabled: bool | None = None
     notify_enabled: bool | None = None
     notify_channel_ids: list[int] | None = None
+    notify_payload: dict[str, Any] | None = None
     repeat_interval_seconds: int | None = None
     alert_on_baseline: bool | None = None
     merge_notifications: bool | None = None
@@ -678,6 +684,7 @@ def _watch_dict(
         "notify_enabled": bool(w.notify_enabled),
         "notify_channel_ids": ch_ids,
         "bound_channels": bound_channels,
+        "notify_payload": parse_notify_payload_json("growth", getattr(w, "notify_payload_json", "{}")),
         "repeat_interval_seconds": w.repeat_interval_seconds,
         "alert_on_baseline": bool(w.alert_on_baseline),
         "merge_notifications": bool(w.merge_notifications),
@@ -1290,6 +1297,7 @@ async def create_growth_watch(body: GrowthWatchCreate):
             enabled=bool(body.enabled),
             notify_enabled=bool(body.notify_enabled),
             notify_channel_ids_json=json.dumps(channel_ids),
+            notify_payload_json=dump_notify_payload("growth", body.notify_payload, strict=True),
             repeat_interval_seconds=int(body.repeat_interval_seconds),
             alert_on_baseline=bool(body.alert_on_baseline),
             merge_notifications=bool(body.merge_notifications),
@@ -1442,6 +1450,8 @@ async def update_growth_watch(watch_id: int, body: GrowthWatchUpdate):
             w.notify_enabled = bool(body.notify_enabled)
         if body.notify_channel_ids is not None:
             w.notify_channel_ids_json = json.dumps(_clean_channel_ids(body.notify_channel_ids))
+        if body.notify_payload is not None:
+            w.notify_payload_json = dump_notify_payload("growth", body.notify_payload, strict=True)
         if body.repeat_interval_seconds is not None:
             w.repeat_interval_seconds = int(body.repeat_interval_seconds)
         if body.alert_on_baseline is not None:

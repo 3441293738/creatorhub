@@ -411,7 +411,14 @@ class NoteTargetScanMixin:
 
         captured = [aw for _, aw, _ in new_records if aw.medias]
         if captured and not first_scan:
-            await self._notify_new(target_name, captured)
+            tokens_by_id = {
+                str(rec.aweme_id): (str(rec.xsec_token or ""), str(rec.xsec_source or "pc_user"))
+                for rec, aw, _ in new_records
+                if aw.medias and rec.aweme_id
+            }
+            await self._notify_new(
+                target_name, captured, target_id=target_id, platform="xhs", tokens_by_id=tokens_by_id
+            )
 
         await self._run_monitor_downloads(
             target_id,
@@ -785,7 +792,14 @@ class NoteTargetScanMixin:
 
         captured = [aw for _, aw, _ in new_records if aw.medias]
         if captured and not first_scan:
-            await self._notify_new(target_name, captured)
+            tokens_by_id = {
+                str(rec.aweme_id): (str(rec.xsec_token or ""), str(rec.xsec_source or "pc_user"))
+                for rec, aw, _ in new_records
+                if aw.medias and rec.aweme_id
+            }
+            await self._notify_new(
+                target_name, captured, target_id=target_id, platform="rednote", tokens_by_id=tokens_by_id
+            )
 
         await self._run_monitor_downloads(
             target_id,
