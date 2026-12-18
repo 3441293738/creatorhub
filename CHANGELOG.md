@@ -2,6 +2,28 @@
 
 此处记录各版本的用户可见变化；是否已经发布，以 GitHub Releases 中的正式安装包为准。
 
+## [0.14.1]
+
+### 小红书 / 海外小红书评论采集与防弹窗修复、HTTP 461 人机验证识别与分域冷却
+
+- **HTTP 461 / 471 人机验证精准识别与分域冷却隔离（`app/platforms/xhs/responses.py`、`app/platforms/xhs/client.py`、`app/platforms/rednote/client.py`、`app/engine/comment_watches_ext.py`、`app/api/risk_control.py`、`app/api/settings.py`）**：精准解析 HTTP 461 / 471 响应头中的 `verifytype` / `verifyuuid` 并标记为 `verification_required` 风险异常，避免按普通接口错误盲目重试或误回退弹出浏览器；小红书与海外小红书 API 兼容冷却按业务域（`scope`）隔离，风控人工解除或切换读取模式（`PUT /api/settings/engine`）时立即清理残留冷却，切至纯 API 直连时自动回收闲置后台常驻有头浏览器（不干扰手动打开的登录/查看窗口）。
+- **Windows 后台常驻浏览器置底防抢焦与关窗识别（`app/windowing.py`、`app/browser/manager.py`、`app/risk.py`、`app/diagnostics.py`、`app/browser/proxy.py`）**：新增 `restore_windows_to_back` 与按浏览器 PID 精准匹配置底逻辑，避免后台恢复或评论采集时浏览器窗口弹出抢夺桌面焦点；新增 `is_browser_closed_error` 识别手动关闭浏览器窗口（`browser_closed`），诊断摘要新增常驻后台浏览器数量与平台分布统计并细化 SOCKS5 上游代理错误日志。
+
+### 全平台风控早停、主页监控同账号熔断与人机验证页面一键直达闭环
+
+- **人机验证页面自动记录与风控中心「去验证」一键直达（`app/models.py` `AccountRiskState.verification_url`、`app/risk.py`、`app/api/risk_control.py`、`app/api/account_browser.py`、`frontend/app/06-risk-center.js`、`frontend/app/07-account-hub.js`）**：持久化记录触发平台风控/验证码的原始业务页或小红书/海外小红书官方验证码页地址（严格校验平台域名白名单，YouTube 同步放行 `accounts.google.com`）；风控中心账号操作栏自动展示「去验证」按钮，一键拉起对应账号独立浏览器直达验证页，完成人机验证并关窗同步 Cookie 后再点「解除」清空验证记录并恢复调度。
+- **全平台风控早停与主页 / 评论监控同账号熔断（`app/engine/target_scans.py`、`app/engine/target_scans_notes.py`、`app/engine/comment_watches.py`、`app/engine/monitor.py`、`app/engine/collection_discover.py`、`app/engine/work_sync.py`、`app/browser/xhs_fetcher.py`、`app/browser/rednote_fetcher.py`）**：主页监控重构为同账号执行通道（`_run_target_lane`）并与评论监控、关键词采集、作品同步统一接入风控/登录失效早停熔断（`_raise_if_fatal_work_error`）；即便关闭全局风控开关，单账号命中安全验证、硬风控、登录失效或手动关窗时仍自动熔断本轮同账号其余任务，避免反复撞风控加重限流或连续弹窗。
+
+### 小红书主站扫码自动同步创作者登录态、统计拉取及关窗误报超时修复
+
+- **小红书主站扫码自动同步创作者会话与登录态细化（`app/browser/login_xhs.py`、`app/services/login_flows.py`、`app/services/login_sessions.py`、`app/api/accounts.py`、`app/platforms/xhs/cookies.py`、`app/api/browser_runtimes.py`、`app/services/task_rules.py`、`frontend/matrix/account-matrix.jsx`）**：小红书主站扫码完成后自动经创作中心 SSO 同步 `creator.xiaohongshu.com` 登录态（`xhs_creator_sso_synced`），手动开浏览器进入创作中心页亦自动同步回写并清除创作者过期标记；补齐 `x-user-id-creator.xiaohongshu.com` Cookie 识别，调整重登 `scope=auto` 策略（仅补创作者登录时保留有效主站态），并优化缺创作者登录时的角色与补登提示。
+- **小红书粉丝 / 获赞 / 发布笔记总数统计与关窗状态修复（`app/platforms/xhs/creator_api.py`、`app/browser/xhs_fetcher.py`、`app/services/account_profiles.py`、`app/browser/identity.py`、`app/browser/login_platforms.py`、`app/browser/login_rednote.py`、`frontend/app/04-auth-login.js`）**：新增 `XhsCreatorApi.personal_info` 与 `XhsCreatorApi.note_count` 接口并完善 `parse_creator_user` 字段映射，修复小红书账号粉丝数、关注数、获赞与收藏及已发布作品数拉取不全的问题；通过 `login_abort_reason` 区分手动关闭登录窗口（`cancelled`）与真实扫码超时（`expired`），前端扫码与批量补登队列不再误报超时，并细化经代理访问海外平台连接重置时的中文排查引导。
+
+### 品牌图标、内置公告、客户端健康检查与静态预览兼容
+
+- **全站 CreatorHub 品牌 favicon 与根路径图标路由（`app/api/pages.py`、`frontend/favicon.svg`、`frontend/favicon.ico`、`frontend/html/01-shell-header.html`、`frontend/build.mjs`、`guide/index.html`、`preview/build_preview.py`）**：补齐 Web 工作台、使用指南与 GitHub Pages 在线预览的 SVG / ICO 双格式 CreatorHub 品牌 favicon 及后端 `/favicon.ico`、`/favicon.svg` 根路径路由。
+- **内置系统公告、客户端健康检查与静态在线预览兼容**：同步更新内置系统公告至 `v0.14.1`（`seq=7`）并重新构建前端与桌面端资源；补齐桌面增量更新健康检查对 HTTP 461 验证页解析、人机验证地址持久化与风控直达、同账号风控早停熔断、后台置底防抢焦、小红书创作者统计与 SSO 同步及品牌 favicon 路由的校验，并更新静态在线预览的风控验证地址字段、账号浏览器验证直达与版本号兼容；v0.2.0 及以上 Windows 客户端可在启动中心检查更新，请先完成正在运行的任务，安装后手动启动服务。
+
 ## [0.14.0]
 
 ### 全平台监控多账号并行采集、任务级通知渠道与多渠道消息模板

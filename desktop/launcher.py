@@ -256,6 +256,7 @@ def update_health_check() -> int:
             from app.browser import (
                 channels_fetcher,
                 login_platforms as browser_login_platforms,
+                login_xhs as browser_login_xhs,
                 storage_state as browser_storage_state,
                 tiktok_fetcher,
                 youtube_actions,
@@ -266,10 +267,11 @@ def update_health_check() -> int:
             from app.browser.identity import webrtc_disable_script
             from app.browser.ks_fetcher import fetch_ks_creator_profile
             from app.browser.login_common import _goto_login_page
-            from app.browser.manager import format_browser_launch_error, is_browser_launch_closed_error
+            from app.browser.manager import BrowserManager, format_browser_launch_error, is_browser_launch_closed_error
             from app.engine import (
                 collection_comments as engine_collection_comments,
                 comment_watches as engine_comment_watches,
+                comment_watches_ext as engine_comment_watches_ext,
                 download_jobs as engine_download_jobs,
                 feed_downloads as engine_feed_downloads,
                 feed_fetch as engine_feed_fetch,
@@ -279,6 +281,8 @@ def update_health_check() -> int:
                 growth_fetch as engine_growth_fetch,
                 growth_watches as engine_growth_watches,
                 health_probes as engine_health_probes,
+                monitor as engine_monitor,
+                target_scans as engine_target_scans,
                 target_scans_social as engine_target_scans_social,
             )
             from app.platforms.channels import (
@@ -295,7 +299,9 @@ def update_health_check() -> int:
             from app.platforms.xhs import (
                 browser_writes as xhs_browser_writes,
                 comments as xhs_comments,
+                creator_api as xhs_creator_api,
                 creator_sign as xhs_creator_sign,
+                responses as xhs_responses,
             )
             from app.browser.human_interaction import HumanInteractionEngine
             from app.browser import xhs_interaction as browser_xhs_interaction
@@ -349,6 +355,7 @@ def update_health_check() -> int:
                 workflows as agent_workflows,
             )
             from app.api import (
+                account_browser as api_account_browser,
                 account_works as api_account_works,
                 announcements as api_announcements,
                 browser_runtimes as api_browser_runtimes,
@@ -361,9 +368,11 @@ def update_health_check() -> int:
                 messages as api_messages,
                 monitors as api_monitors,
                 notifications as api_notifications,
+                pages as api_pages,
                 platform_tools as api_platform_tools,
                 progress as api_progress,
                 publishing as api_publishing,
+                risk_control as api_risk_control,
                 settings as api_settings,
                 share_downloads as api_share_downloads,
                 task_queue as api_task_queue,
@@ -391,17 +400,18 @@ def update_health_check() -> int:
             assert FacebookClient and publish_facebook
             assert YouTubeClient and publish_youtube and youtube_fetcher and youtube_actions
             assert channels_fetcher.fetch_channels_works and channels_fetcher.fetch_channels_self_profile and tiktok_fetcher.fetch_tiktok_profile_works
-            assert HumanInteractionEngine and browser_storage_state.capture_context_storage_state and thumb_cache and session_keepalive and ai_copywriting and pacing.PagePacer and reporting._clean_xml_text and risk.classify_platform_error and risk_admin and progress_hub and progress_hub.update_if_exists and progress_hub.remove_by_account
+            assert HumanInteractionEngine and browser_storage_state.capture_context_storage_state and thumb_cache and session_keepalive and ai_copywriting and pacing.PagePacer and reporting._clean_xml_text and risk.classify_platform_error and risk.is_browser_closed_error and risk.sanitize_verification_url and risk.extract_verification_url and risk.is_xhs_family_hard_risk and "verification_url" in app_models.AccountRiskState.model_fields and risk_admin and progress_hub and progress_hub.update_if_exists and progress_hub.remove_by_account
             assert fingerprint_runtime_compat("150.0.7871.186").get("auto_disable_spoofing") == ("canvas",)
             assert ADSPOWER_BACKEND == "adspower" and AdsPowerClient and AdsPowerCdpBackend and adspower_settings.get_adspower_config and adspower_settings.public_adspower_config
-            assert webrtc_disable_script and windowing.send_window_to_back and fetch_ks_creator_profile and _goto_login_page and _sanitize_previous_for_self_chain and media_tools.prepared_cover_file and media_tools.cover_to_data_uri
-            assert format_browser_launch_error and is_browser_launch_closed_error and engine_health_probes.HealthProbeMixin._keepalive_failure_backoff_until and engine_health_probes.HealthProbeMixin._effective_keepalive_interval_seconds and engine_health_probes.HealthProbeMixin._account_keepalive_due and collections_service._collection_verify_url and collections_service._collection_content_url and collections_service._collection_comment_ordering and collections_service._collection_comment_query
+            assert webrtc_disable_script and windowing.send_window_to_back and windowing.restore_windows_to_back and windowing._match_background_handles and fetch_ks_creator_profile and _goto_login_page and _sanitize_previous_for_self_chain and media_tools.prepared_cover_file and media_tools.cover_to_data_uri
+            assert BrowserManager.active_headed_context_summary and BrowserManager.close_idle_platform_contexts and format_browser_launch_error and is_browser_launch_closed_error and engine_health_probes.HealthProbeMixin._keepalive_failure_backoff_until and engine_health_probes.HealthProbeMixin._effective_keepalive_interval_seconds and engine_health_probes.HealthProbeMixin._account_keepalive_due and collections_service._collection_verify_url and collections_service._collection_content_url and collections_service._collection_comment_ordering and collections_service._collection_comment_query
+            assert engine_monitor.MonitorEngine._raise_if_fatal_work_error and engine_target_scans.TargetScanMixin._target_trigger_url and engine_comment_watches_ext.CommentWatchPlatformsMixin.clear_xhs_family_api_cooldown and engine_comment_watches_ext.CommentWatchPlatformsMixin._xhs_family_api_in_cooldown and api_account_browser.open_account_browser and api_account_browser._platform_url_allowed and api_risk_control._account_risk_view and api_risk_control.clear_account_risk and api_pages.favicon_ico and api_pages.favicon_svg
             assert engine_download_jobs.MediaDownloadMixin.cancel_content_download and engine_download_jobs._collect_comment_work_ids and engine_download_jobs._format_comment_notification_body and engine_collection_comments.CollectionCommentsMixin.cancel_collection_download and engine_target_scans_social.SocialTargetScanMixin._enrich_youtube_awemes and engine_target_scans_social.SocialTargetScanMixin._persist_social_records and engine_comment_watches.is_placeholder_watch_title and engine_comment_watches.format_douyin_video_watch_meta and engine_comment_watches.douyin_video_author_payload and engine_comment_watches.preserve_comment_cursors and engine_comment_watches._merge_seen_ids and engine_comment_watches.CommentWatchMixin._load_work_known_and_watermark and engine_comment_watches.CommentWatchMixin._record_work_cursor and app_models.CommentWatchWorkCursor
             assert login_sessions.has_active_open_browser and login_sessions.close_open_browser_for_account and lifecycle_service._install_win32_proactor_disconnect_fix
             assert api_browser_runtimes.get_adspower_browser_config and api_browser_runtimes.list_adspower_profiles and api_browser_runtimes.import_account_from_adspower and api_task_queue.batch_delete_tasks and api_task_queue.task_queue_clear_stats and api_task_queue.clear_task_queue and api_task_queue._failure_help and api_account_works.list_work_comments and api_monitors.batch_add_monitors and api_monitors.batch_update_monitors and api_comments.batch_add_watches and api_comments.batch_update_watches and api_comments.clear_comments
             assert CHANNELS_LINK_TYPES and CHANNELS_MARK_TAGS and normalize_channels_options and validate_channels_options and fetch_channels_publish_meta and api_platform_tools.get_channels_publish_meta and channels_publish._find_visible_component_dialog and channels_publish._search_drama and channels_publish._select_drama_in_dialog
             assert douyin_publish._is_upload_busy and douyin_publish._is_media_ready and douyin_publish._button_is_clickable and douyin_publish._is_publish_redirect_url and HumanInteractionEngine.scroll_to_locator and HumanInteractionEngine._point_hits_locator
-            assert xhs_comments.collect_note_comments and xhs_creator_sign.deterministic_b1_fields and xhs_creator_sign.next_account_sign_count and xhs_creator_sign.account_session_loadts and browser_xhs_interaction.iter_typing_units and browser_xhs_interaction.utf16_len and browser_xhs_interaction.truncate_utf16 and browser_xhs_interaction.XhsInteractionPolicy.dismiss_guide_popovers and xhs_browser_writes.normalize_xhs_title and xhs_browser_writes.normalize_xhs_body and xhs_browser_writes._confirm_draft_leave_modal and browser_login_platforms._is_adspower_identity and browser_login_platforms._acquire_login_page and browser_login_platforms._ks_login_modal_visible
+            assert xhs_comments.collect_note_comments and xhs_creator_sign.deterministic_b1_fields and xhs_creator_sign.next_account_sign_count and xhs_creator_sign.account_session_loadts and xhs_creator_api.XhsCreatorApi.personal_info and xhs_creator_api.XhsCreatorApi.note_count and xhs_creator_api.parse_creator_user and xhs_responses.extract_risk_headers and xhs_responses.build_xhs_family_captcha_url and xhs_responses.parse_response and browser_login_xhs._collect_xhs_creator_stats and browser_login_xhs._probe_xhs_creator_page and browser_xhs_interaction.iter_typing_units and browser_xhs_interaction.utf16_len and browser_xhs_interaction.truncate_utf16 and browser_xhs_interaction.XhsInteractionPolicy.dismiss_guide_popovers and xhs_browser_writes.normalize_xhs_title and xhs_browser_writes.normalize_xhs_body and xhs_browser_writes._confirm_draft_leave_modal and browser_login_platforms._is_adspower_identity and browser_login_platforms._acquire_login_page and browser_login_platforms._ks_login_modal_visible
             assert link_convert_service.XHS_FAMILY_PLATFORMS and link_convert_service.is_convertible_platform_pair and link_convert_service.parse_xhs_family_url and link_convert_service.convert_xhs_family_url_sync and link_convert_service.expand_xhs_family_short_url and link_convert_service.convert_single_link and link_convert_service.convert_links_batch and api_share_downloads.convert_links_endpoint and api_share_downloads.detect_target_input
             assert download_paths_service.normalize_user_dir_input and download_paths_service.inspect_download_dir and download_paths_service.ensure_writable_download_dir and download_paths_service.pick_folder_dialog and download_paths_service.picker_supported and api_settings.inspect_download_dir_endpoint and api_settings.pick_download_dir_endpoint and api_settings.open_download_dir_endpoint
             assert media_library_service.list_library and media_library_service.resolve_refs and media_library_service.verify_selection and media_library_service.warn_reused_media and publish_rules_service.VISIBILITIES and publish_rules_service.check_visibility and task_liveness_service.is_task_live and task_rules_service.login_attention and task_rules_service.validate_monitor_input and api_publishing.browse_library and api_publishing.preflight_single and api_matrix.preflight_matrix and app_transport_matrix.resolve_transport

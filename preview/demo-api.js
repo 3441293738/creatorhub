@@ -1644,7 +1644,7 @@
         status: "normal", status_label: "正常", status_tone: "success", risk_level: 0,
         reason: "未检测到风险信号", cooldown_until: null, cooldown_remaining_seconds: 0,
         next_probe_at: null, recovery_successes: 0, recovery_target: 3, last_risk_at: null,
-        last_operation_at: null, manual_review_required: false, retry_not_before: null,
+        last_operation_at: null, manual_review_required: false, verification_url: "", retry_not_before: null,
         operation_not_before: null, session_rest_until: null, session_operation_count: 0,
         last_operation_kind: "", proxy: a.has_proxy ? "127.0.0.1:****" : "", proxy_status: a.has_proxy ? "ok" : "direct",
         proxy_warning: "", network_key: a.has_proxy ? "proxy:demo" : "direct",
@@ -2330,12 +2330,26 @@
       return new Response(JSON.stringify({
         ok: true,
         use_bundled: true,
-        app_version: "0.14.0 (demo)",
+        app_version: "0.14.1 (demo)",
         source: "bundled",
         remote_enabled: false,
         remote_status: "disabled",
         remote_error: "",
         read_state: { last_seen_seq: 0, last_seen_revision: "", read_ids: [] },
+      }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "POST" && /^\/api\/accounts\/\d+\/open-browser$/.test(url.pathname)) {
+      const targetUrl = String(url.searchParams.get("url") || "").trim();
+      return new Response(JSON.stringify({
+        ok: true,
+        login_scope: "read",
+        login_state: "ok",
+        logged_out: false,
+        opened_verification_url: Boolean(targetUrl),
+        environment_check_only: false,
+        environment_check_opened: false,
+        environment_check_error: "",
+        environment_check: null,
       }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "PUT" && url.pathname === "/api/external-browsers/adspower/config") {
