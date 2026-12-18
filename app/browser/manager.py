@@ -26,7 +26,8 @@ from patchright.async_api import BrowserContext, async_playwright
 _log = logging.getLogger("creatorhub.browser.manager")
 
 from ..windowing import (CHROMIUM_WINDOW_CLASSES, bring_window_to_front,
-                         capture_window_snapshot, send_window_to_back)
+                         capture_window_snapshot, discover_new_window_pids,
+                         restore_windows_to_back, send_window_to_back)
 from .adspower import AdsPowerCdpBackend, AdsPowerError
 from .backends import (
     ACCOUNT_BROWSER_BACKENDS,
@@ -516,6 +517,8 @@ class BrowserManager:
         self._external_preexisting_pages: Dict[Any, tuple] = {}
         self._backend_by_key: Dict[Any, str] = {}
         self._headless_by_key: Dict[Any, bool] = {}
+        self._platform_by_key: Dict[Any, str] = {}
+        self._browser_pids_by_key: Dict[Any, tuple[int, ...]] = {}
         self._background_headed_keys: set[Any] = set()
         self._recent_storage_states: Dict[Any, tuple[float, dict]] = {}
         self._runtime_by_key: Dict[Any, str] = {}
@@ -1828,6 +1831,8 @@ class BrowserManager:
         self._last_used.pop(key, None)
         self._backend_by_key.pop(key, None)
         self._headless_by_key.pop(key, None)
+        self._platform_by_key.pop(key, None)
+        self._browser_pids_by_key.pop(key, None)
         self._background_headed_keys.discard(key)
         self._runtime_by_key.pop(key, None)
         self._fallback_reason_by_key.pop(key, None)
@@ -1968,6 +1973,8 @@ class BrowserManager:
             self._last_used.pop(key, None)
             self._backend_by_key.pop(key, None)
             self._headless_by_key.pop(key, None)
+            self._platform_by_key.pop(key, None)
+            self._browser_pids_by_key.pop(key, None)
             self._background_headed_keys.discard(key)
             self._runtime_by_key.pop(key, None)
             self._fallback_reason_by_key.pop(key, None)
@@ -2009,6 +2016,8 @@ class BrowserManager:
                 self._last_used,
                 self._backend_by_key,
                 self._headless_by_key,
+                self._platform_by_key,
+                self._browser_pids_by_key,
                 self._runtime_by_key,
                 self._fallback_reason_by_key,
                 self._proxy_signature_by_key,
@@ -2140,6 +2149,7 @@ class BrowserManager:
                     if effective_backend == FINGERPRINT_CHROMIUM_BACKEND:
                         self._runtime_by_key[key] = runtime_id
                 self._contexts[key] = ctx
+                self._platform_by_key[key] = str(getattr(identity, "platform", "") or "").strip().lower()
                 if effective_backend != ADSPOWER_BACKEND:
                     self._profile_dir_by_key[key] = self._normalized_profile_dir(target_pdir)
                 self._startup_pages[key] = tuple(
@@ -2630,6 +2640,55 @@ class BrowserManager:
                     with suppress(Exception):
                         await self.close_context(identity.key)
 
+    def _browser_pids_for_key(self, key: Any) -> tuple[int, ...]:
+        """Return known OS process IDs for a managed browser context key."""
+        cdp_sess = self._cdp_sessions.get(key)
+        owned = getattr(cdp_sess, "owned", None) if cdp_sess is not None else None
+        pid = getattr(owned, "pid", None)
+        if isinstance(pid, int) and pid > 0:
+            return (pid,)
+        return self._browser_pids_by_key.get(key, ())
+
+    def active_headed_context_summary(self) -> dict[str, Any]:
+        """Return a non-secret snapshot of live resident headed contexts for diagnostics."""
+        keys: list[str] = []
+        platforms: dict[str, int] = {}
+        for key in list(self._contexts):
+            if self._headless_by_key.get(key, True):
+                continue
+            keys.append(str(key))
+            pf = self._platform_by_key.get(key) or "unknown"
+            platforms[pf] = platforms.get(pf, 0) + 1
+        return {
+            "count": len(keys),
+            "keys": sorted(keys),
+            "platforms": platforms,
+        }
+
+    async def close_idle_platform_contexts(
+        self,
+        platforms: Any,
+        *,
+        exclude_keys: Any = (),
+    ) -> int:
+        """Immediately close unlocked resident contexts belonging to *platforms*."""
+        target_platforms = {
+            str(p or "").strip().lower() for p in (platforms or ()) if str(p or "").strip()
+        }
+        if not target_platforms:
+            return 0
+        excluded = set(exclude_keys or ())
+        async with self._cv_lock:
+            victims = [
+                key for key in list(self._contexts)
+                if key not in excluded
+                and not self._key_locked(key)
+                and self._platform_by_key.get(key, "") in target_platforms
+            ]
+            for key in victims:
+                await self._close_key_unlocked(key)
+            return len(victims)
+
     @asynccontextmanager
     async def visible_page(
             self, identity: Identity, *, url: str = "",
@@ -2652,6 +2711,8 @@ class BrowserManager:
             page = None
             context = None
             keep_background = False
+            bg_pids: tuple[int, ...] = ()
+            bg_title = ""
             page_listeners: dict[int, tuple[Any, tuple[Any, ...]]] = {}
             context_page_listeners: tuple[Any, ...] = ()
             try:
@@ -2662,16 +2723,38 @@ class BrowserManager:
                 context = self._contexts.get(identity.key)
                 is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
                 if not foreground and not is_adspower:
-                    # Keep newly opened background browsers in normal (non-minimized)
-                    # state tucked behind active windows so document.visibilityState
-                    # stays visible and viewport bounds remain authentic, without
-                    # 100ms CDP polling or desktop focus theft.
+                    bg_pids = self._browser_pids_for_key(identity.key)
+                    if not bg_pids and snapshot is not None:
+                        discovered = await asyncio.to_thread(
+                            discover_new_window_pids, snapshot, CHROMIUM_WINDOW_CLASSES
+                        )
+                        if discovered:
+                            self._browser_pids_by_key[identity.key] = discovered
+                            bg_pids = discovered
+                    with suppress(Exception):
+                        bg_title = str(await page.title() or "").strip()
+                    # Keep background browsers in normal (non-minimized) state tucked
+                    # behind active windows so document.visibilityState stays visible
+                    # and viewport bounds remain authentic, without desktop focus theft.
                     keep_background = previous_page is not page
                     if context is not None and (
                         await self._chromium_window_state(context, page) == "minimized"
                     ):
-                        await self._set_chromium_window_state(context, page, "normal")
                         keep_background = True
+                        restored_quietly = False
+                        if snapshot is not None and (bg_pids or bg_title):
+                            restored_quietly = await asyncio.to_thread(
+                                restore_windows_to_back,
+                                snapshot,
+                                CHROMIUM_WINDOW_CLASSES,
+                                bg_title,
+                                target_pids=bg_pids,
+                                timeout=0.35,
+                            )
+                        if not restored_quietly or (
+                            await self._chromium_window_state(context, page) == "minimized"
+                        ):
+                            await self._set_chromium_window_state(context, page, "normal")
                 if context is not None:
                     context_page_listeners = self._listener_snapshot(
                         context, "page")
@@ -2684,14 +2767,24 @@ class BrowserManager:
                 if keep_background and snapshot is not None:
                     await asyncio.to_thread(
                         send_window_to_back, snapshot,
-                        CHROMIUM_WINDOW_CLASSES, "", 0.8)
+                        CHROMIUM_WINDOW_CLASSES, bg_title, 0.45,
+                        target_pids=bg_pids)
                 if url:
                     await page.goto(
                         url, wait_until="domcontentloaded", timeout=30_000)
-                if keep_background and snapshot is not None:
-                    await asyncio.to_thread(
-                        send_window_to_back, snapshot,
-                        CHROMIUM_WINDOW_CLASSES, "", 0.4)
+                if not foreground and not is_adspower and snapshot is not None:
+                    if not bg_pids:
+                        discovered = await asyncio.to_thread(
+                            discover_new_window_pids, snapshot, CHROMIUM_WINDOW_CLASSES
+                        )
+                        if discovered:
+                            self._browser_pids_by_key[identity.key] = discovered
+                            bg_pids = discovered
+                    if keep_background or bg_pids:
+                        await asyncio.to_thread(
+                            send_window_to_back, snapshot,
+                            CHROMIUM_WINDOW_CLASSES, bg_title, 0.25,
+                            target_pids=bg_pids)
                 if foreground:
                     if context is not None and (
                         await self._chromium_window_state(context, page) == "minimized"
@@ -2886,6 +2979,7 @@ class BrowserManager:
         proxy_signature = self.proxy_signature(identity.proxy)
         async with self._cv_lock:
             self._contexts[identity.key] = ctx
+            self._platform_by_key[identity.key] = str(getattr(identity, "platform", "") or "").strip().lower()
             self._profile_dir_by_key[identity.key] = self._normalized_profile_dir(target_pdir)
             self._startup_pages[identity.key] = tuple(
                 page for page in (getattr(ctx, "pages", ()) or ())

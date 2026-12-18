@@ -195,6 +195,15 @@ def _runtime_dependencies() -> dict[str, Any]:
     except Exception:
         open_browser_ids = sorted(app_runtime.open_browsers.keys())
 
+    resident_headed_info = {"count": 0, "keys": [], "platforms": {}}
+    if app_runtime.browser is not None and callable(
+        getattr(app_runtime.browser, "active_headed_context_summary", None)
+    ):
+        try:
+            resident_headed_info = app_runtime.browser.active_headed_context_summary()
+        except Exception:
+            pass
+
     eng = app_runtime.engine
     last_tick = getattr(eng, "_last_loop_tick_at", None) if eng is not None else None
     pub_sem = getattr(eng, "_publish_sem", None) if eng is not None else None
@@ -226,6 +235,8 @@ def _runtime_dependencies() -> dict[str, Any]:
         "browser_manager_ready": app_runtime.browser is not None,
         "open_headed_browsers": len(open_browser_ids),
         "open_headed_browser_account_ids": open_browser_ids,
+        "resident_headed_browsers": int(resident_headed_info.get("count") or 0),
+        "resident_headed_browser_platforms": resident_headed_info.get("platforms") or {},
         "channels_proxy": channels_proxy_info,
         "channels_wmpf_bridge": channels_bridge_info,
     }
@@ -602,6 +613,11 @@ def build_clipboard_report(note: str = "") -> str:
         if open_ids
         else ""
     )
+    resident_cnt = int(deps.get("resident_headed_browsers") or 0)
+    resident_pf = deps.get("resident_headed_browser_platforms") or {}
+    if resident_cnt > 0:
+        pf_desc = ",".join(f"{k}:{v}" for k, v in sorted(resident_pf.items()))
+        open_hint += f" · 常驻后台浏览器={resident_cnt}({pf_desc})" if pf_desc else f" · 常驻后台浏览器={resident_cnt}"
     lines: list[str] = [
         "### CreatorHub 问题排查摘要",
         f"- **生成时间**: {summary['generated_at']} (运行 {env['uptime_seconds']}s)",

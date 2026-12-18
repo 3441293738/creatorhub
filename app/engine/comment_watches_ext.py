@@ -23,23 +23,51 @@ from app.risk import RiskCategory, classify_platform_error
 
 class CommentWatchPlatformsMixin:
     # ── 小红书与海外小红书评论监控（混合协议直连 + 置底浏览器无缝兜底 + 指纹会话稳定）──
-    _XHS_FAMILY_API_COOLDOWN_SECONDS = 7200.0
+    # 仅针对非验证码类的接口兼容性 406/461 做分域短冷却（30 分钟），避免一次评论接口降级把
+    # 创作者列表/增量跳过链路也冻结 2 小时；真正的安全验证/频控则由风控中心与单轮熔断接管。
+    _XHS_FAMILY_API_COOLDOWN_SECONDS = 1800.0
 
-    def _xhs_family_account_key(self, platform: str, identity) -> str:
+    def _xhs_family_account_key(self, platform: str, identity, *, scope: str = "all") -> str:
         ident_key = str(getattr(identity, "key", "") or getattr(identity, "profile_dir", "") or "anon")
-        return f"{platform}:{ident_key}"
+        norm_scope = str(scope or "all").strip().lower() or "all"
+        return f"{platform}:{norm_scope}:{ident_key}"
 
-    def _xhs_family_api_in_cooldown(self, platform: str, identity) -> bool:
+    def _xhs_family_api_in_cooldown(self, platform: str, identity, *, scope: str = "all") -> bool:
         store = getattr(self, "_xhs_family_api_cooldown_until", None)
         if not isinstance(store, dict):
             return False
-        until = float(store.get(self._xhs_family_account_key(platform, identity)) or 0.0)
-        return until > time.time()
+        now = time.time()
+        scoped_key = self._xhs_family_account_key(platform, identity, scope=scope)
+        if float(store.get(scoped_key) or 0.0) > now:
+            return True
+        if scope != "all":
+            global_key = self._xhs_family_account_key(platform, identity, scope="all")
+            if float(store.get(global_key) or 0.0) > now:
+                return True
+        return False
+
+    @staticmethod
+    def _is_xhs_family_hard_risk(exc) -> bool:
+        """判断是否属于明确的人机验证/平台账号风控（禁止混合模式静默切浏览器继续撞墙）。"""
+        sig = str(getattr(exc, "signal", "") or "").strip().lower()
+        code = getattr(exc, "code", None)
+        if sig in {"verification_required", "checkpoint_required", "challenge_required", "platform_risk"}:
+            return True
+        if code in {300011, 300012, 300013, 300015, 300031, -510001}:
+            return True
+        text = str(exc or "").strip().lower()
+        return any(marker in text for marker in (
+            "verifytype", "verifyuuid", "redcaptcha", "captcha",
+            "安全验证", "人机验证", "滑块", "验证码", "security verification",
+            "human verification", "账号异常", "访问频次异常", "设备异常", "环境异常",
+        ))
 
     @staticmethod
     def _annotate_xhs_family_api_risk_error(exc, platform: str):
         """纯 API 直连命中 406/461 或风控时补充明确的模式切换建议，并保留原始风控分类与信号。"""
         if getattr(exc, "category", "") != "risk" and getattr(exc, "status_code", None) not in (406, 461):
+            return exc
+        if CommentWatchPlatformsMixin._is_xhs_family_hard_risk(exc):
             return exc
         msg = str(exc or "").strip()
         if "混合读取" in msg or "浏览器" in msg:
@@ -56,14 +84,44 @@ class CommentWatchPlatformsMixin:
             code=getattr(exc, "code", None),
         )
 
-    def _mark_xhs_family_api_cooldown(self, platform: str, identity) -> None:
+    def _mark_xhs_family_api_cooldown(
+        self,
+        platform: str,
+        identity,
+        *,
+        scope: str = "all",
+        seconds: float | None = None,
+    ) -> None:
         if not hasattr(self, "_xhs_family_api_cooldown_until") or not isinstance(
             getattr(self, "_xhs_family_api_cooldown_until", None), dict
         ):
             self._xhs_family_api_cooldown_until = {}
+        ttl = self._XHS_FAMILY_API_COOLDOWN_SECONDS if seconds is None else max(0.0, float(seconds))
         self._xhs_family_api_cooldown_until[
-            self._xhs_family_account_key(platform, identity)
-        ] = time.time() + self._XHS_FAMILY_API_COOLDOWN_SECONDS
+            self._xhs_family_account_key(platform, identity, scope=scope)
+        ] = time.time() + ttl
+
+    def clear_xhs_family_api_cooldown(
+        self,
+        platform: str | None = None,
+        *,
+        account_id: int | None = None,
+    ) -> int:
+        """清除内存中的小红书/海外小红书 API 兼容降级冷却（策略热切换或人工解除风控后立即生效）。"""
+        store = getattr(self, "_xhs_family_api_cooldown_until", None)
+        if not isinstance(store, dict) or not store:
+            return 0
+        pf_prefix = f"{str(platform).strip().lower()}:" if platform else ""
+        acc_suffix = f":acc:{int(account_id)}" if account_id is not None else ""
+        removed = 0
+        for key in list(store.keys()):
+            if pf_prefix and not key.startswith(pf_prefix):
+                continue
+            if acc_suffix and not key.endswith(acc_suffix):
+                continue
+            store.pop(key, None)
+            removed += 1
+        return removed
 
     def _set_watch_scan_hint(self, watch_id: int, hint: str) -> None:
         if not hint:
@@ -320,7 +378,9 @@ class CommentWatchPlatformsMixin:
         known, _, _ = self._load_work_known_and_watermark(watch_id, note_id)
 
         rmode = self._xhs_effective_read_mode(identity)
-        in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown("xhs", identity)
+        in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown(
+            "xhs", identity, scope="comments"
+        )
         client = (
             self._xhs_client(identity, state, proxy)
             if (rmode in {"api", "hybrid"} and not in_cooldown)
@@ -366,10 +426,10 @@ class CommentWatchPlatformsMixin:
                                 self._persist_watch_xsec_token(watch_id, fresh_tok)
                         await jittered_sleep(0.85, ratio=0.35, min_delay=0.35)
                     except XhsApiError as det_exc:
-                        if det_exc.category == "auth":
+                        if det_exc.category == "auth" or self._is_xhs_family_hard_risk(det_exc):
                             raise
                         if det_exc.status_code in (406, 461):
-                            self._mark_xhs_family_api_cooldown("xhs", identity)
+                            self._mark_xhs_family_api_cooldown("xhs", identity, scope="comments")
                         if rmode == "api" and det_exc.category == "risk":
                             raise self._annotate_xhs_family_api_risk_error(det_exc, "xhs") from det_exc
                     fresh = await self._xhs_fetch_comments(
@@ -384,6 +444,7 @@ class CommentWatchPlatformsMixin:
                 self._sync_xhs_family_client_cookies("xhs", settings.get("account_id"), client, state)
                 if (
                     rmode == "hybrid"
+                    and self._xhs_effective_read_mode(identity) != "api"
                     and not fresh
                     and not known
                     and (expected_comments > 0 or (not detail_loaded and not eff_token))
@@ -391,12 +452,12 @@ class CommentWatchPlatformsMixin:
                     need_browser = True
             except XhsApiError as exc:
                 self._sync_xhs_family_client_cookies("xhs", settings.get("account_id"), client, state)
-                if exc.status_code in (406, 461) or exc.category == "risk":
-                    self._mark_xhs_family_api_cooldown("xhs", identity)
-                if rmode == "api":
-                    raise self._annotate_xhs_family_api_risk_error(exc, "xhs") from exc
-                if exc.category == "auth":
+                if exc.category == "auth" or self._is_xhs_family_hard_risk(exc):
                     raise
+                if exc.status_code in (406, 461) or exc.category == "risk":
+                    self._mark_xhs_family_api_cooldown("xhs", identity, scope="comments")
+                if rmode == "api" or self._xhs_effective_read_mode(identity) == "api":
+                    raise self._annotate_xhs_family_api_risk_error(exc, "xhs") from exc
                 log.info(
                     "评论监控(小红书)%s: 直连命中异常(%s)，已自动切换浏览器兜底",
                     note_id,
@@ -404,7 +465,11 @@ class CommentWatchPlatformsMixin:
                 )
                 need_browser = True
             except Exception as exc:
-                if rmode == "api" or classify_platform_error(exc)[0] == RiskCategory.AUTH:
+                if (
+                    rmode == "api"
+                    or self._xhs_effective_read_mode(identity) == "api"
+                    or classify_platform_error(exc)[0] == RiskCategory.AUTH
+                ):
                     raise
                 need_browser = True
 
@@ -466,10 +531,15 @@ class CommentWatchPlatformsMixin:
 
         settings = self._comment_watch_settings(watch_id)
         rmode = self._xhs_effective_read_mode(identity)
-        in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown("xhs", identity)
+        profile_in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown(
+            "xhs", identity, scope="profile"
+        )
+        comments_in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown(
+            "xhs", identity, scope="comments"
+        )
         client = (
             self._xhs_client(identity, state, proxy)
-            if (rmode in {"api", "hybrid"} and not in_cooldown)
+            if rmode in {"api", "hybrid"}
             else None
         )
         if rmode == "api" and client is None:
@@ -479,7 +549,7 @@ class CommentWatchPlatformsMixin:
                 signal="auth_expired",
             )
 
-        use_browser = rmode == "browser" or client is None
+        use_browser = rmode == "browser" or client is None or profile_in_cooldown
         briefs_raw: list = []
         author = None
         can_use_browser = identity is not None and callable(getattr(self.browser, "visible_page", None))
@@ -490,7 +560,7 @@ class CommentWatchPlatformsMixin:
                     try:
                         author = await client.user_info(user_id)
                     except XhsApiError as u_exc:
-                        if u_exc.category == "auth":
+                        if u_exc.category == "auth" or self._is_xhs_family_hard_risk(u_exc):
                             raise
                     await jittered_sleep(0.65, ratio=0.35, min_delay=0.25)
                     cursor = ""
@@ -512,16 +582,18 @@ class CommentWatchPlatformsMixin:
                         if not d.get("has_more") or not next_cursor or next_cursor == cursor or not batch:
                             break
                         cursor = next_cursor
-                if not briefs_raw and rmode == "hybrid" and can_use_browser:
+                if not briefs_raw and rmode == "hybrid" and self._xhs_effective_read_mode(identity) != "api" and can_use_browser:
                     log.info("评论监控(小红书创作者)%s: 直连接口返回 0 篇作品，自动切换浏览器主页读取", user_id)
                     use_browser = True
             except XhsApiError as exc:
                 self._sync_xhs_family_client_cookies("xhs", settings.get("account_id"), client, state)
+                if exc.category == "auth" or self._is_xhs_family_hard_risk(exc):
+                    raise
                 if exc.status_code in (406, 461) or exc.category == "risk":
-                    self._mark_xhs_family_api_cooldown("xhs", identity)
-                if rmode == "api":
+                    self._mark_xhs_family_api_cooldown("xhs", identity, scope="profile")
+                if rmode == "api" or self._xhs_effective_read_mode(identity) == "api":
                     raise self._annotate_xhs_family_api_risk_error(exc, "xhs") from exc
-                if exc.category == "auth" or not can_use_browser:
+                if not can_use_browser:
                     raise
                 log.info(
                     "评论监控(小红书创作者)%s: 直连命中异常(%s)，已自动切换浏览器主页读取",
@@ -531,7 +603,12 @@ class CommentWatchPlatformsMixin:
                 use_browser = True
             except Exception as exc:
                 cat, _ = classify_platform_error(exc)
-                if rmode == "api" or cat in {RiskCategory.AUTH, RiskCategory.NETWORK} or not can_use_browser:
+                if (
+                    rmode == "api"
+                    or self._xhs_effective_read_mode(identity) == "api"
+                    or cat in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                    or not can_use_browser
+                ):
                     raise
                 use_browser = True
 
@@ -613,7 +690,10 @@ class CommentWatchPlatformsMixin:
                     else:
                         await self._xhs_gap()
                 scanned_notes += 1
-                need_b = browser_flag or active_client is None
+                cur_rmode = self._xhs_effective_read_mode(identity)
+                need_b = (cur_rmode == "browser") or (
+                    cur_rmode != "api" and (browser_flag or active_client is None)
+                )
                 fresh: list[dict] = []
                 if not need_b and active_client is not None:
                     try:
@@ -627,11 +707,13 @@ class CommentWatchPlatformsMixin:
                             include_replies=inc_replies,
                         )
                     except XhsApiError as exc:
+                        if exc.category == "auth" or self._is_xhs_family_hard_risk(exc):
+                            raise
                         if exc.status_code in (406, 461) or exc.category == "risk":
-                            self._mark_xhs_family_api_cooldown("xhs", identity)
-                        if rmode == "api":
+                            self._mark_xhs_family_api_cooldown("xhs", identity, scope="comments")
+                        if cur_rmode == "api" or self._xhs_effective_read_mode(identity) == "api":
                             raise self._annotate_xhs_family_api_risk_error(exc, "xhs") from exc
-                        if exc.category == "auth" or not can_use_browser:
+                        if not can_use_browser:
                             raise
                         log.info(
                             "评论监控(小红书)%s: 创作者笔记评论直连命中异常(%s)，本轮切换浏览器兜底",
@@ -641,7 +723,12 @@ class CommentWatchPlatformsMixin:
                         browser_flag = True
                         need_b = True
                     except Exception as exc:
-                        if rmode == "api" or classify_platform_error(exc)[0] == RiskCategory.AUTH or not can_use_browser:
+                        if (
+                            cur_rmode == "api"
+                            or self._xhs_effective_read_mode(identity) == "api"
+                            or classify_platform_error(exc)[0] == RiskCategory.AUTH
+                            or not can_use_browser
+                        ):
                             raise
                         browser_flag = True
                         need_b = True
@@ -673,10 +760,11 @@ class CommentWatchPlatformsMixin:
                 )
             return total
 
-        if not use_browser and client is not None:
+        use_browser_comments = (rmode == "browser") or (client is None) or comments_in_cooldown
+        if client is not None:
             try:
                 async with client.session_scope():
-                    await _scan_creator_notes(client, False)
+                    await _scan_creator_notes(client, use_browser_comments)
             finally:
                 self._sync_xhs_family_client_cookies("xhs", settings.get("account_id"), client, state)
         else:
@@ -767,7 +855,9 @@ class CommentWatchPlatformsMixin:
         known, _, _ = self._load_work_known_and_watermark(watch_id, note_id)
 
         rmode = self._rednote_read_mode(identity)
-        in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown("rednote", identity)
+        in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown(
+            "rednote", identity, scope="comments"
+        )
         client = (
             self._rednote_client(identity, state, proxy)
             if (rmode in {"api", "hybrid"} and not in_cooldown)
@@ -813,10 +903,10 @@ class CommentWatchPlatformsMixin:
                                 self._persist_watch_xsec_token(watch_id, fresh_tok)
                         await jittered_sleep(0.85, ratio=0.35, min_delay=0.35)
                     except RednoteApiError as det_exc:
-                        if det_exc.category == "auth":
+                        if det_exc.category == "auth" or self._is_xhs_family_hard_risk(det_exc):
                             raise
                         if det_exc.status_code in (406, 461):
-                            self._mark_xhs_family_api_cooldown("rednote", identity)
+                            self._mark_xhs_family_api_cooldown("rednote", identity, scope="comments")
                         if rmode == "api" and det_exc.category == "risk":
                             raise self._annotate_xhs_family_api_risk_error(det_exc, "rednote") from det_exc
                     fresh = await self._rednote_fetch_comments(
@@ -831,6 +921,7 @@ class CommentWatchPlatformsMixin:
                 self._sync_xhs_family_client_cookies("rednote", settings.get("account_id"), client, state)
                 if (
                     rmode == "hybrid"
+                    and self._rednote_read_mode(identity) != "api"
                     and not fresh
                     and not known
                     and (expected_comments > 0 or (not detail_loaded and not eff_token))
@@ -838,12 +929,12 @@ class CommentWatchPlatformsMixin:
                     need_browser = True
             except RednoteApiError as exc:
                 self._sync_xhs_family_client_cookies("rednote", settings.get("account_id"), client, state)
-                if exc.status_code in (406, 461) or exc.category == "risk":
-                    self._mark_xhs_family_api_cooldown("rednote", identity)
-                if rmode == "api":
-                    raise self._annotate_xhs_family_api_risk_error(exc, "rednote") from exc
-                if exc.category == "auth":
+                if exc.category == "auth" or self._is_xhs_family_hard_risk(exc):
                     raise
+                if exc.status_code in (406, 461) or exc.category == "risk":
+                    self._mark_xhs_family_api_cooldown("rednote", identity, scope="comments")
+                if rmode == "api" or self._rednote_read_mode(identity) == "api":
+                    raise self._annotate_xhs_family_api_risk_error(exc, "rednote") from exc
                 log.info(
                     "评论监控(海外小红书)%s: 直连命中异常(%s)，已自动切换浏览器兜底",
                     note_id,
@@ -851,7 +942,11 @@ class CommentWatchPlatformsMixin:
                 )
                 need_browser = True
             except Exception as e:
-                if rmode == "api" or classify_platform_error(e)[0] == RiskCategory.AUTH:
+                if (
+                    rmode == "api"
+                    or self._rednote_read_mode(identity) == "api"
+                    or classify_platform_error(e)[0] == RiskCategory.AUTH
+                ):
                     raise
                 need_browser = True
 
@@ -912,10 +1007,15 @@ class CommentWatchPlatformsMixin:
 
         settings = self._comment_watch_settings(watch_id)
         rmode = self._rednote_read_mode(identity)
-        in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown("rednote", identity)
+        profile_in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown(
+            "rednote", identity, scope="profile"
+        )
+        comments_in_cooldown = rmode == "hybrid" and self._xhs_family_api_in_cooldown(
+            "rednote", identity, scope="comments"
+        )
         client = (
             self._rednote_client(identity, state, proxy)
-            if (rmode in {"api", "hybrid"} and not in_cooldown)
+            if rmode in {"api", "hybrid"}
             else None
         )
         if rmode == "api" and client is None:
@@ -925,7 +1025,7 @@ class CommentWatchPlatformsMixin:
                 signal="auth_expired",
             )
 
-        use_browser = rmode == "browser" or client is None
+        use_browser = rmode == "browser" or client is None or profile_in_cooldown
         briefs_raw: list = []
         author = None
         can_use_browser = identity is not None and callable(getattr(self.browser, "visible_page", None))
@@ -936,7 +1036,7 @@ class CommentWatchPlatformsMixin:
                     try:
                         author = await client.user_info(user_id)
                     except RednoteApiError as u_exc:
-                        if u_exc.category == "auth":
+                        if u_exc.category == "auth" or self._is_xhs_family_hard_risk(u_exc):
                             raise
                     await jittered_sleep(0.65, ratio=0.35, min_delay=0.25)
                     cursor = ""
@@ -958,16 +1058,18 @@ class CommentWatchPlatformsMixin:
                         if not d.get("has_more") or not next_cursor or next_cursor == cursor or not batch:
                             break
                         cursor = next_cursor
-                if not briefs_raw and rmode == "hybrid" and can_use_browser:
+                if not briefs_raw and rmode == "hybrid" and self._rednote_read_mode(identity) != "api" and can_use_browser:
                     log.info("评论监控(海外小红书创作者)%s: 直连接口返回 0 篇作品，自动切换浏览器主页读取", user_id)
                     use_browser = True
             except RednoteApiError as e:
                 self._sync_xhs_family_client_cookies("rednote", settings.get("account_id"), client, state)
+                if e.category == "auth" or self._is_xhs_family_hard_risk(e):
+                    raise
                 if e.status_code in (406, 461) or e.category == "risk":
-                    self._mark_xhs_family_api_cooldown("rednote", identity)
-                if rmode == "api":
+                    self._mark_xhs_family_api_cooldown("rednote", identity, scope="profile")
+                if rmode == "api" or self._rednote_read_mode(identity) == "api":
                     raise self._annotate_xhs_family_api_risk_error(e, "rednote") from e
-                if e.category == "auth" or not can_use_browser:
+                if not can_use_browser:
                     raise
                 log.info(
                     "评论监控(海外小红书创作者)%s: 直连命中异常(%s)，已自动切换浏览器主页读取",
@@ -976,8 +1078,12 @@ class CommentWatchPlatformsMixin:
                 )
                 use_browser = True
             except Exception as e:
-                if rmode == "api" or classify_platform_error(e)[0] in {
-                        RiskCategory.AUTH, RiskCategory.NETWORK} or not can_use_browser:
+                if (
+                    rmode == "api"
+                    or self._rednote_read_mode(identity) == "api"
+                    or classify_platform_error(e)[0] in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                    or not can_use_browser
+                ):
                     raise
                 use_browser = True
 
@@ -1059,7 +1165,10 @@ class CommentWatchPlatformsMixin:
                     else:
                         await self._xhs_gap()
                 scanned_notes += 1
-                need_browser_comments = browser_flag or active_client is None
+                cur_rmode = self._rednote_read_mode(identity)
+                need_browser_comments = (cur_rmode == "browser") or (
+                    cur_rmode != "api" and (browser_flag or active_client is None)
+                )
                 fresh: list[dict] = []
                 if not need_browser_comments and active_client is not None:
                     try:
@@ -1073,11 +1182,13 @@ class CommentWatchPlatformsMixin:
                             include_replies=inc_replies,
                         )
                     except RednoteApiError as exc:
+                        if exc.category == "auth" or self._is_xhs_family_hard_risk(exc):
+                            raise
                         if exc.status_code in (406, 461) or exc.category == "risk":
-                            self._mark_xhs_family_api_cooldown("rednote", identity)
-                        if rmode == "api":
+                            self._mark_xhs_family_api_cooldown("rednote", identity, scope="comments")
+                        if cur_rmode == "api" or self._rednote_read_mode(identity) == "api":
                             raise self._annotate_xhs_family_api_risk_error(exc, "rednote") from exc
-                        if exc.category == "auth" or not can_use_browser:
+                        if not can_use_browser:
                             raise
                         log.info(
                             "评论监控(海外小红书)%s: 创作者笔记评论直连命中异常(%s)，本轮切换浏览器兜底",
@@ -1087,7 +1198,12 @@ class CommentWatchPlatformsMixin:
                         browser_flag = True
                         need_browser_comments = True
                     except Exception as e:
-                        if rmode == "api" or classify_platform_error(e)[0] == RiskCategory.AUTH or not can_use_browser:
+                        if (
+                            cur_rmode == "api"
+                            or self._rednote_read_mode(identity) == "api"
+                            or classify_platform_error(e)[0] == RiskCategory.AUTH
+                            or not can_use_browser
+                        ):
                             raise
                         browser_flag = True
                         need_browser_comments = True
@@ -1119,10 +1235,11 @@ class CommentWatchPlatformsMixin:
                 )
             return total
 
-        if not use_browser and client is not None:
+        use_browser_comments = (rmode == "browser") or (client is None) or comments_in_cooldown
+        if client is not None:
             try:
                 async with client.session_scope():
-                    await _scan_rn_creator_notes(client, False)
+                    await _scan_rn_creator_notes(client, use_browser_comments)
             finally:
                 self._sync_xhs_family_client_cookies("rednote", settings.get("account_id"), client, state)
         else:

@@ -31,6 +31,8 @@ def _win32_api():
     user32.EnumWindows.restype = wintypes.BOOL
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
     user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetClassNameW.restype = ctypes.c_int
     user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
@@ -64,13 +66,14 @@ def _handle_value(hwnd) -> int:
     return hwnd if isinstance(hwnd, int) else int(hwnd.value or 0)
 
 
-def _visible_windows(class_names: Iterable[str]) -> list[tuple[int, str]]:
+def _visible_windows_with_pid(class_names: Iterable[str]) -> list[tuple[int, str, int]]:
     api = _win32_api()
     if not api:
         return []
     ctypes, user32, _, enum_proc = api
+    from ctypes import wintypes
     allowed = set(class_names)
-    windows: list[tuple[int, str]] = []
+    windows: list[tuple[int, str, int]] = []
 
     @enum_proc
     def visit(hwnd, _):
@@ -83,11 +86,36 @@ def _visible_windows(class_names: Iterable[str]) -> list[tuple[int, str]]:
         length = user32.GetWindowTextLengthW(hwnd)
         title = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, title, len(title))
-        windows.append((_handle_value(hwnd), title.value))
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        windows.append((_handle_value(hwnd), title.value, int(pid.value or 0)))
         return True
 
     user32.EnumWindows(visit, 0)
     return windows
+
+
+def _visible_windows(class_names: Iterable[str]) -> list[tuple[int, str]]:
+    return [(hwnd, title) for hwnd, title, _ in _visible_windows_with_pid(class_names)]
+
+
+def discover_new_window_pids(
+    snapshot: WindowSnapshot,
+    class_names: Iterable[str],
+) -> tuple[int, ...]:
+    """Return unique process IDs for visible windows created after *snapshot*."""
+    if sys.platform != "win32":
+        return ()
+    try:
+        pids: list[int] = []
+        seen: set[int] = set()
+        for hwnd, _, pid in _visible_windows_with_pid(class_names):
+            if hwnd not in snapshot.handles and pid > 0 and pid not in seen:
+                seen.add(pid)
+                pids.append(pid)
+        return tuple(pids)
+    except Exception:
+        return ()
 
 
 def _foreground_window() -> int:
@@ -170,13 +198,84 @@ def bring_window_to_front(snapshot: WindowSnapshot, class_names: Iterable[str],
     return False
 
 
+def _match_background_handles(
+    windows: list[tuple[int, str, int]],
+    snapshot: WindowSnapshot,
+    wanted_title: str,
+    pid_set: set[int],
+) -> list[int]:
+    if pid_set:
+        by_pid = [hwnd for hwnd, _, pid in windows if pid in pid_set]
+        if by_pid:
+            return by_pid
+    new_handles = [hwnd for hwnd, _, _ in windows if hwnd not in snapshot.handles]
+    if new_handles:
+        return new_handles
+    if wanted_title:
+        return [
+            hwnd for hwnd, title, _ in windows
+            if wanted_title in title.casefold()
+        ]
+    return []
+
+
+def restore_windows_to_back(
+    snapshot: WindowSnapshot,
+    class_names: Iterable[str],
+    title_hint: str = "",
+    *,
+    target_pids: Iterable[int] | None = None,
+    timeout: float = 0.5,
+) -> bool:
+    """Un-minimize matching windows into normal bounds at HWND_BOTTOM without stealing focus.
+
+    Using ``SW_SHOWNOACTIVATE`` + ``SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE)`` avoids
+    the foreground flash caused by CDP ``Browser.setWindowBounds(normal)`` while still
+    restoring authentic viewport metrics and ``document.visibilityState === 'visible'``.
+    """
+    if sys.platform != "win32":
+        return False
+    api = _win32_api()
+    if not api:
+        return False
+    _, user32, _, _ = api
+    wanted = title_hint.strip().casefold()
+    pid_set = {int(p) for p in (target_pids or ()) if int(p or 0) > 0}
+    if not pid_set and not wanted:
+        return False
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    try:
+        while time.monotonic() < deadline:
+            windows = _visible_windows_with_pid(class_names)
+            targets = _match_background_handles(windows, snapshot, wanted, pid_set)
+            if targets:
+                touched = False
+                for hwnd in targets:
+                    if user32.IsIconic(hwnd):
+                        user32.ShowWindowAsync(hwnd, 4)  # SW_SHOWNOACTIVATE
+                        touched = True
+                    if user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, flags):
+                        touched = True
+                if snapshot.foreground and snapshot.foreground not in targets:
+                    if _foreground_window() in targets:
+                        user32.SetForegroundWindow(snapshot.foreground)
+                return touched
+            time.sleep(0.05)
+    except Exception:
+        pass
+    return False
+
+
 def send_window_to_back(
     snapshot: WindowSnapshot,
     class_names: Iterable[str],
     title_hint: str = "",
     timeout: float = 1.0,
+    *,
+    target_pids: Iterable[int] | None = None,
 ) -> bool:
-    """Place a newly opened background window at HWND_BOTTOM without minimizing.
+    """Place a newly opened or owned background window at HWND_BOTTOM without minimizing.
 
     Keeping ``windowState == normal`` preserves real viewport dimensions and
     avoids ``document.visibilityState === 'hidden'`` while preventing desktop
@@ -189,29 +288,24 @@ def send_window_to_back(
         return False
     _, user32, _, _ = api
     wanted = title_hint.strip().casefold()
-    deadline = time.monotonic() + max(0.1, float(timeout))
+    pid_set = {int(p) for p in (target_pids or ()) if int(p or 0) > 0}
+    deadline = time.monotonic() + max(0.05, float(timeout))
     flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
     try:
         while time.monotonic() < deadline:
-            windows = _visible_windows(class_names)
-            new_handles = [
-                hwnd for hwnd, _ in windows if hwnd not in snapshot.handles
-            ]
-            if not new_handles and wanted:
-                new_handles = [
-                    hwnd for hwnd, title in windows
-                    if wanted in title.casefold()
-                ]
-            if new_handles:
+            windows = _visible_windows_with_pid(class_names)
+            targets = _match_background_handles(windows, snapshot, wanted, pid_set)
+            if targets:
                 moved = False
-                for hwnd in new_handles:
+                for hwnd in targets:
                     # HWND_BOTTOM == 1
                     if user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, flags):
                         moved = True
-                if snapshot.foreground and snapshot.foreground not in new_handles:
-                    user32.SetForegroundWindow(snapshot.foreground)
+                if snapshot.foreground and snapshot.foreground not in targets:
+                    if _foreground_window() in targets:
+                        user32.SetForegroundWindow(snapshot.foreground)
                 return moved
-            time.sleep(0.06)
+            time.sleep(0.05)
     except Exception:
         pass
     return False

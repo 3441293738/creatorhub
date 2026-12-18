@@ -375,6 +375,26 @@ class CommentWatchMixin:
                     # 同账号本轮后续监控命中相同闸门，提前结束本账号通道，留待下轮续扫。
                     if same_account_lane:
                         return
+                if aid and same_account_lane and isinstance(res, dict) and res.get("ok") is False:
+                    # 即便用户关闭了全局风控开关，命中账号级风控/安全验证/登录失效或用户手动关闭浏览器时，
+                    # 仍在本轮熔断同账号剩余监控任务，避免反复撞风控或连续弹起浏览器。
+                    err_cat = str(res.get("error_category") or "").strip().lower()
+                    err_sig = str(res.get("error_signal") or "").strip().lower()
+                    if not err_cat and res.get("error"):
+                        cat_obj, sig_val = classify_platform_error(res.get("error"))
+                        err_cat = cat_obj.value
+                        err_sig = err_sig or sig_val
+                    if err_cat in {"risk", "auth"} or err_sig == "browser_closed":
+                        remaining = len(lane_items) - index - 1
+                        if remaining > 0:
+                            log.warning(
+                                "评论监控账号 %s 命中 %s/%s，本轮熔断跳过同账号其余 %d 个监控任务",
+                                aid,
+                                err_cat or "business",
+                                err_sig or "-",
+                                remaining,
+                            )
+                        return
 
         lane_entries = list(lanes.items())
         if len(lane_entries) == 1:
@@ -707,6 +727,10 @@ class CommentWatchMixin:
                                              .where(CommentRecord.watch_id == watch_id)).all())
                 s.add(w); s.commit()
         res = {"ok": not error, "new_comments": total_new, "error": error}
+        if error:
+            err_cat, err_sig = classify_platform_error(error)
+            res["error_category"] = err_cat.value
+            res["error_signal"] = err_sig
         if scan_hint:
             res["hint"] = scan_hint
         return res

@@ -216,6 +216,10 @@ class MonitorEngine(
         if not error:
             return
         category, signal = classify_platform_error(error)
+        if signal == "browser_closed":
+            if isinstance(error, BaseException):
+                raise error
+            raise RuntimeError(str(error))
         if category not in {
                 RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
             return

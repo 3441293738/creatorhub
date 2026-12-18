@@ -719,8 +719,12 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                         creator_state, proxy=proxy, preserve_error=True, user_agent=rn_ua
                     )
                 except TypeError:
-                    prof, perr = await rednote_creator_profile(
-                        creator_state, proxy=proxy, preserve_error=True
+                    raw_prof = await rednote_creator_profile(
+                        creator_state, proxy=proxy, user_agent=rn_ua
+                    )
+                    prof, perr = (
+                        raw_prof if isinstance(raw_prof, tuple) and len(raw_prof) == 2
+                        else (raw_prof, None)
                     )
                 if prof and (prof.get("nickname") or prof.get("douyin_id")):
                     with get_session() as s:

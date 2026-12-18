@@ -101,9 +101,41 @@ def check_http_status(status: int) -> None:
             status_code=status, signal=f"http_{status}")
 
 
+def extract_risk_headers(response) -> dict[str, str]:
+    """Extract non-secret gateway/verification diagnostic headers from an HTTP response."""
+    raw = getattr(response, "headers", None)
+    if not raw or not hasattr(raw, "items"):
+        return {}
+    out: dict[str, str] = {}
+    try:
+        items = raw.items()
+    except Exception:
+        return {}
+    for k, v in items:
+        kl = str(k or "").strip().lower()
+        val = str(v or "").strip()
+        if not val:
+            continue
+        if kl in ("verifytype", "verifybiz", "x-kong-sign"):
+            out[kl] = val[:48]
+        elif kl == "verifyuuid":
+            # Retain presence only; avoid echoing full verification trace tokens.
+            out["verifyuuid"] = "present"
+    return out
+
+
 def parse_response(response) -> dict:
     """Return the validated envelope; HTTP failure always takes precedence."""
     status = response.status_code
+    risk_hdrs = extract_risk_headers(response) if status in (406, 461, 471) else {}
+    if status in (461, 471) and (risk_hdrs.get("verifytype") or risk_hdrs.get("verifyuuid")):
+        vtype = risk_hdrs.get("verifytype") or "captcha"
+        raise XhsApiError(
+            f"触发平台安全验证/验证码(HTTP {status}, verifytype={vtype})，请在账号浏览器完成验证后再继续",
+            category="risk",
+            status_code=status,
+            signal="verification_required",
+        )
     check_http_status(status)
     try:
         payload = response.json()

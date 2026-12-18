@@ -672,6 +672,10 @@ async def clear_account_risk(account_id: int, body: metadata_service.RiskClearIn
             account_id, nudge=False)
     controller = app_runtime.engine.risk if app_runtime.engine else RiskController(app_runtime.cfg)
     controller.clear_account(account_id, reason=reason, actor=actor)
+    if app_runtime.engine is not None and callable(
+        getattr(app_runtime.engine, "clear_xhs_family_api_cooldown", None)
+    ):
+        app_runtime.engine.clear_xhs_family_api_cooldown(account_id=account_id)
     woken = app_runtime.engine._wake_deferred_tasks(account_id) if app_runtime.engine else 0
     _record_risk_admin_audit(
         "account_risk_cleared", actor=actor, account_id=account_id,

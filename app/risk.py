@@ -101,6 +101,24 @@ def network_key(proxy: str, exit_ip: str = "") -> str:
     return f"proxy:{digest}"
 
 
+def is_browser_closed_error(error: object) -> bool:
+    """Detect user-closed or terminated browser page/context errors."""
+    if error is None:
+        return False
+    if type(error).__name__ == "TargetClosedError":
+        return True
+    text = str(error or "").strip().lower()
+    if not text:
+        return False
+    return any(marker in text for marker in (
+        "target page, context or browser has been closed",
+        "browser has been closed",
+        "context has been closed",
+        "page has been closed",
+        "targetclosederror",
+    ))
+
+
 def classify_platform_error(
     error: object,
     status_code: int | None = None,
@@ -121,6 +139,9 @@ def classify_platform_error(
             except ValueError:
                 category = RiskCategory.BUSINESS
         return category, explicit_signal or category.value
+
+    if is_browser_closed_error(error):
+        return RiskCategory.BUSINESS, "browser_closed"
 
     if status_code in (403, 429, 461, 471):
         return RiskCategory.RISK, f"http_{status_code}"

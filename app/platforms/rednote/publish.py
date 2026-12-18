@@ -1586,11 +1586,12 @@ async def rednote_creator_profile(
     *,
     user_agent: str = _LIST_UA,
     locale: str = "en-US",
-) -> dict | None:
+    preserve_error: bool = False,
+) -> dict | None | tuple[dict | None, Exception | None]:
     """Fetch Rednote account profile via ``webapi.rednote.com`` / ``creator.rednote.com``."""
     cookie_str = cookie_str_from_state(storage_state_json)
     if not has_a1(cookie_str):
-        return None
+        return (None, None) if preserve_error else None
     client = RednoteApiClient(
         cookie_str,
         user_agent or _LIST_UA,
@@ -1598,14 +1599,17 @@ async def rednote_creator_profile(
         locale=locale,
         storage_state=storage_state_json,
     )
+    last_err: Exception | None = None
     async with client.session_scope():
-        with suppress(Exception):
+        try:
             creator_data = await client.creator_info()
             if creator_data:
                 parsed = parse_rednote_creator_user(creator_data)
                 if parsed.get("sec_uid") or parsed.get("nickname"):
-                    return parsed
-        with suppress(Exception):
+                    return (parsed, None) if preserve_error else parsed
+        except Exception as exc:
+            last_err = exc
+        try:
             me = await client.self_info()
             if me and not me.get("guest"):
                 uid = str(me.get("user_id") or "")
@@ -1613,8 +1617,11 @@ async def rednote_creator_profile(
                 merged = {**(other or {}), **me}
                 parsed = parse_rednote_self_user(merged)
                 if parsed.get("sec_uid") or parsed.get("nickname"):
-                    return parsed
-    return None
+                    return (parsed, None) if preserve_error else parsed
+        except Exception as exc:
+            if last_err is None:
+                last_err = exc
+    return (None, last_err) if preserve_error else None
 
 
 async def rednote_creator_check_with_state(

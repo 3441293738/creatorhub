@@ -503,10 +503,28 @@ class Socks5AuthRelay:
             await asyncio.wait_for(
                 writer.drain(), timeout=_RELAY_HANDSHAKE_TIMEOUT)
             if response_head[0] != 5 or response_head[1] != 0:
-                _log.warning(
-                    "SOCKS5 上游 CONNECT 被拒 proxy=%s target=%s rep=0x%02x",
-                    self.plan.redacted, target_desc or "-", response_head[1],
+                target_host = (target_desc.rsplit(":", 1)[0] if target_desc else "").strip().lower()
+                is_xhs_telemetry_host = target_host.endswith((
+                    ".rnote.com",
+                    ".rednote.com",
+                    ".xiaohongshu.com",
+                )) and target_host.split(".", 1)[0] in {
+                    "apm-fe", "t2", "t2-test", "apm-track", "apm-track-test",
+                    "spider-tracker", "fesentry", "lng",
+                }
+                is_telemetry_ruleset_reject = response_head[1] == 0x02 and (
+                    is_xhs_telemetry_host or target_host.startswith("sentry.")
                 )
+                if is_telemetry_ruleset_reject:
+                    _log.debug(
+                        "SOCKS5 上游规则拦截埋点域名 proxy=%s target=%s rep=0x%02x",
+                        self.plan.redacted, target_desc or "-", response_head[1],
+                    )
+                else:
+                    _log.warning(
+                        "SOCKS5 上游 CONNECT 被拒 proxy=%s target=%s rep=0x%02x",
+                        self.plan.redacted, target_desc or "-", response_head[1],
+                    )
                 return
 
             tunnel_established = True

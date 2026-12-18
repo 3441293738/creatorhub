@@ -428,7 +428,7 @@ class XhsApiClient:
         try:
             return self._unwrap(r)
         except XhsApiError as exc:
-            if exc.status_code in (406, 461):
+            if exc.status_code in (406, 461) and exc.signal != "verification_required":
                 self._blocked_get_uris.add(uri)
             raise
 

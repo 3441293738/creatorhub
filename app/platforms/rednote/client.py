@@ -20,7 +20,11 @@ from typing import Any, Dict, List, Literal, Optional
 
 from ...netfp import impersonate_for_ua
 from ..xhs.client import _apply_set_cookie_to_map, _coherent_direct_headers, _parse_cookie_pairs
-from ..xhs.responses import XhsApiError as RednoteApiError, parse_response
+from ..xhs.responses import (
+    XhsApiError as RednoteApiError,
+    extract_risk_headers,
+    parse_response,
+)
 from .cookies import cookie_str_from_state, has_a1, has_creator_cookies
 from .domains import CREATOR_URL, FRONT_HOME_PAGE_URL, WEBAPI_URL, WWW_URL, is_rednote_url
 from .signer import (
@@ -225,6 +229,10 @@ class RednoteApiClient:
         try:
             return self._unwrap(resp)
         except RednoteApiError as exc:
+            if exc.signal == "verification_required":
+                # 平台明确下发了 verifytype/verifyuuid 人机安全验证，不属于“缺页面签名”，
+                # 直接透传给风控与调用方中止重试，避免反复弹浏览器撞验证码。
+                raise
             if exc.status_code in (406, 461):
                 self._blocked_get_uris.add(uri)
                 if "comment" in uri:
@@ -239,8 +247,14 @@ class RednoteApiClient:
                     and not body_json.get("data")
                     and not body_json.get("msg")
                 ):
+                    risk_hdrs = extract_risk_headers(resp)
+                    kong_hint = (
+                        f", x-kong-sign={risk_hdrs['x-kong-sign']}"
+                        if risk_hdrs.get("x-kong-sign")
+                        else ""
+                    )
                     raise RednoteApiError(
-                        f"海外小红书接口 {uri} 需页面实时签名(HTTP {exc.status_code})，建议切换混合/浏览器读取",
+                        f"海外小红书接口 {uri} 需页面实时签名或已触发风控(HTTP {exc.status_code}{kong_hint})，建议检查账号验证态或切换混合/浏览器读取",
                         category="risk",
                         status_code=exc.status_code,
                         signal=f"http_{exc.status_code}",
@@ -449,7 +463,7 @@ class RednoteApiClient:
         try:
             return await self._get("/api/sns/web/v2/comment/page", params, sign_format="xys")
         except RednoteApiError as exc:
-            if exc.status_code in (406, 461):
+            if exc.status_code in (406, 461) and exc.signal != "verification_required":
                 self._comment_api_blocked = True
             raise
 
@@ -483,7 +497,7 @@ class RednoteApiClient:
                 sign_format="xys",
             )
         except RednoteApiError as exc:
-            if exc.status_code in (406, 461):
+            if exc.status_code in (406, 461) and exc.signal != "verification_required":
                 self._comment_api_blocked = True
             raise
 

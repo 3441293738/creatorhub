@@ -144,6 +144,36 @@ async def put_engine_settings(body: Any = Body(...)):
                 app_runtime.browser.xhs_cdp_idle_seconds = idle_sec
     if isinstance(body, dict):
         sync_shared_schedule_to_risk_store(body)
+        # 切换小红书/海外小红书读取模式时，立即清除旧的内存 API 兼容冷却；
+        # 若切为纯 API 直连，同时回收该平台闲置的后台常驻有头浏览器（不干扰手动打开的登录/查看窗口）。
+        api_only_platforms: list[str] = []
+        for field_name, pf_name in (
+            ("xhs_read_mode", "xhs"),
+            ("rednote_read_mode", "rednote"),
+        ):
+            if field_name not in body:
+                continue
+            if app_runtime.engine is not None and callable(
+                getattr(app_runtime.engine, "clear_xhs_family_api_cooldown", None)
+            ):
+                app_runtime.engine.clear_xhs_family_api_cooldown(pf_name)
+            new_mode = str(getattr(app_runtime.cfg.engine, field_name, "") or "").strip().lower()
+            if new_mode == "api":
+                api_only_platforms.append(pf_name)
+        if api_only_platforms and app_runtime.browser is not None and callable(
+            getattr(app_runtime.browser, "close_idle_platform_contexts", None)
+        ):
+            try:
+                from app.services.login_sessions import _active_open_browser_account_ids
+                manual_keys = {f"acc:{aid}" for aid in _active_open_browser_account_ids()}
+            except Exception:
+                manual_keys = {f"acc:{aid}" for aid in app_runtime.open_browsers.keys()}
+            try:
+                await app_runtime.browser.close_idle_platform_contexts(
+                    api_only_platforms, exclude_keys=manual_keys
+                )
+            except Exception:
+                pass
         if any(key in RESTART_REQUIRED_FIELDS for key in body):
             result = {**result, "restart_required": True}
     return result
