@@ -7,7 +7,9 @@ import platforms from "../../guide/platforms.json";
 import "./style.css";
 import Updates from "./updates.jsx";
 
-const token = document.querySelector('meta[name="desktop-token"]')?.content;
+const tokenMeta = document.querySelector('meta[name="desktop-token"]');
+const token = tokenMeta?.content;
+tokenMeta?.removeAttribute("content");
 const pages = { workspace: ["工作空间", "layout-dashboard"], activity: ["运行记录", "activity"], guides: ["上手指南", "book-open"], settings: ["偏好设置", "sliders-horizontal"] };
 const phases = {
   stopped: ["已停止", "quiet", "准备好时，\n随时开始。", "启动本地服务"],
