@@ -447,13 +447,15 @@ async def _xhs_page_failure(page) -> str:
     revision.  It must not be treated as logged out merely because that is one
     possible explanation.
     """
-    current_url = str(getattr(page, "url", "") or "").lower()
+    raw_url = str(getattr(page, "url", "") or "").strip()
+    current_url = raw_url.lower()
+    url_suffix = f" ({raw_url})" if raw_url.startswith("https://") and len(raw_url) <= 450 else ""
     if any(marker in current_url for marker in (
         "/website-login/captcha", "/website-login/error", "redcaptcha",
         "error_code=300011", "error_code=300012",
         "error_code=300013", "error_code=300015",
     )):
-        return "captcha:小红书要求安全验证"
+        return f"captcha:小红书要求安全验证{url_suffix}"
     if "passport" in current_url or "/login" in current_url:
         return "logged_out:小红书登录态已失效"
     if "/404" in current_url:

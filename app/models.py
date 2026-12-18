@@ -285,6 +285,7 @@ class AccountRiskState(SQLModel, table=True):
     last_recovery_at: Optional[datetime] = None
     manual_review_required: bool = False
     manual_review_reason: str = ""
+    verification_url: str = ""
     retry_not_before: Optional[datetime] = None
     operation_not_before: Optional[datetime] = None
     session_operation_count: int = 0

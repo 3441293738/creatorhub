@@ -123,11 +123,13 @@ async def _rednote_page_failure(page) -> str:
     is already mounted; inspect dedicated captcha/login modals, platform toasts,
     and standalone error pages instead.
     """
-    current_url = str(getattr(page, "url", "") or "").lower()
+    raw_url = str(getattr(page, "url", "") or "").strip()
+    current_url = raw_url.lower()
+    url_suffix = f" ({raw_url})" if raw_url.startswith("https://") and len(raw_url) <= 450 else ""
     if "xiaohongshu.com" in current_url:
         return "redirected:海外小红书页面被跳转至国内小红书，请检查海外代理网络与登录态"
     if "/website-login/captcha" in current_url or "error_code=300012" in current_url:
-        return "captcha:海外小红书要求完成安全验证"
+        return f"captcha:海外小红书要求完成安全验证{url_suffix}"
     if "passport" in current_url or "/login" in current_url:
         return "logged_out:海外小红书登录态已失效"
     if "/404" in current_url:
@@ -142,7 +144,7 @@ async def _rednote_page_failure(page) -> str:
         diag = {}
 
     if diag.get("captchaUi"):
-        return f"captcha:海外小红书要求完成安全验证：{str(diag['captchaUi'])[:80]}"
+        return f"captcha:海外小红书要求完成安全验证：{str(diag['captchaUi'])[:80]}{url_suffix}"
 
     risk_surface = " ".join(
         part for part in (str(diag.get("toastText") or ""), str(diag.get("bodyShort") or "")) if part

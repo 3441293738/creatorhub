@@ -16,7 +16,7 @@ from app.platforms.douyin.extract import Aweme
 from app.platforms.rednote import RednoteApiError, parse_rednote_brief, parse_rednote_detail, parse_rednote_self_user, cookie_str_from_state as rednote_cookie_str_from_state
 from app.platforms.xhs import XhsApiClient, XhsApiError, cookie_str_from_state, has_a1, parse_note_brief, parse_note_detail, parse_self_user as parse_xhs_self_user
 from app.progress_hub import progress_hub
-from app.risk import RiskCategory, classify_platform_error
+from app.risk import RiskCategory, classify_platform_error, is_xhs_family_hard_risk
 from app.services import thumb_cache
 from app.settings import get_setting
 
@@ -179,7 +179,13 @@ class NoteTargetScanMixin:
                             RiskCategory.NETWORK}:
                         raise
                     author = None
-                if rmode == "hybrid" and not briefs_raw and identity is not None:
+                if (
+                    rmode == "hybrid"
+                    and self._xhs_effective_read_mode(identity) != "api"
+                    and not briefs_raw
+                    and not (error and (classify_platform_error(error)[0] == RiskCategory.AUTH or is_xhs_family_hard_risk(error)))
+                    and identity is not None
+                ):
                     browser_reads = True
                     briefs_raw, b_author, browser_error = await fetch_xhs_notes(
                         self.browser, identity, user_id, known,
@@ -193,7 +199,13 @@ class NoteTargetScanMixin:
                     if browser_error and not briefs_raw:
                         error = browser_error
         except XhsApiError as e:
-            if rmode == "hybrid" and e.category != "auth" and identity is not None:
+            if (
+                rmode == "hybrid"
+                and self._xhs_effective_read_mode(identity) != "api"
+                and e.category != "auth"
+                and not is_xhs_family_hard_risk(e)
+                and identity is not None
+            ):
                 browser_reads = True
                 briefs_raw, author, browser_error = await fetch_xhs_notes(
                     self.browser, identity, user_id, known,
@@ -265,11 +277,13 @@ class NoteTargetScanMixin:
                         block_media=self.cfg.engine.block_media_resources,
                         keep_context=True)
                     card = card or {}
-                    if derr and classify_platform_error(derr)[0] in {
-                            RiskCategory.RISK, RiskCategory.AUTH,
-                            RiskCategory.NETWORK}:
-                        error = derr
-                        break
+                    if derr:
+                        d_cat, d_sig = classify_platform_error(derr)
+                        if d_cat in {
+                                RiskCategory.RISK, RiskCategory.AUTH,
+                                RiskCategory.NETWORK} or d_sig == "browser_closed":
+                            error = derr
+                            break
                 else:
                     card = await client.note_detail(
                         brief["note_id"], xsec_token=note_tok,
@@ -571,7 +585,11 @@ class NoteTargetScanMixin:
                         author = await client.user_info(user_id)
                     except Exception:
                         author = None
-            if use_browser or (rmode == "hybrid" and not briefs_raw):
+            if use_browser or (
+                rmode == "hybrid"
+                and self._rednote_read_mode(identity) != "api"
+                and not briefs_raw
+            ):
                 use_browser = True
                 briefs_raw, author, browser_error = await fetch_rednote_notes(
                     self.browser, identity, user_id, known,
@@ -583,7 +601,12 @@ class NoteTargetScanMixin:
                 if browser_error:
                     error = browser_error
         except RednoteApiError as e:
-            if rmode == "hybrid" and e.category != "auth":
+            if (
+                rmode == "hybrid"
+                and self._rednote_read_mode(identity) != "api"
+                and e.category != "auth"
+                and not is_xhs_family_hard_risk(e)
+            ):
                 use_browser = True
                 briefs_raw, author, browser_error = await fetch_rednote_notes(
                     self.browser, identity, user_id, known,
@@ -653,7 +676,12 @@ class NoteTargetScanMixin:
                                 brief["note_id"], xsec_token=note_tok,
                                 xsec_source=note_source)
                     except RednoteApiError as api_det_err:
-                        if rmode == "api" or api_det_err.category == "auth":
+                        if (
+                            rmode == "api"
+                            or self._rednote_read_mode(identity) == "api"
+                            or api_det_err.category == "auth"
+                            or is_xhs_family_hard_risk(api_det_err)
+                        ):
                             raise
                         if api_det_err.category == "business" and (
                             api_det_err.code == -510000
@@ -661,7 +689,7 @@ class NoteTargetScanMixin:
                         ):
                             raise
                         card = {}
-                if not card and rmode in {"browser", "hybrid"}:
+                if not card and rmode in {"browser", "hybrid"} and self._rednote_read_mode(identity) != "api":
                     card, derr = await fetch_rednote_note_detail(
                         self.browser, identity, brief["note_id"],
                         xsec_token=note_tok,
@@ -669,10 +697,13 @@ class NoteTargetScanMixin:
                         block_media=self.cfg.engine.block_media_resources,
                         keep_context=True)
                     card = card or {}
-                    if derr and classify_platform_error(derr)[0] in {
-                            RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
-                        error = derr
-                        break
+                    if derr:
+                        d_cat, d_sig = classify_platform_error(derr)
+                        if d_cat in {
+                                RiskCategory.RISK, RiskCategory.AUTH,
+                                RiskCategory.NETWORK} or d_sig == "browser_closed":
+                            error = derr
+                            break
             except RednoteApiError as e:
                 if e.category != "business" or not (
                         e.code == -510000 or e.signal in {"note_unavailable", "api_code_-510000"}):

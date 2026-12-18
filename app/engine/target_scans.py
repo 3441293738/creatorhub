@@ -18,7 +18,7 @@ from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_fr
 from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
 from app.platforms.tiktok import TikTokNativeClient, tiktok_display_text
 from app.platforms.tiktok.urls import profile_url as tiktok_profile_url
-from app.risk import OperationKind, RiskCategory, classify_platform_error
+from app.risk import OperationKind, RiskCategory, classify_platform_error, extract_verification_url
 from app.services import thumb_cache
 from app.settings import get_setting
 from app.transport_matrix import douyin_client_environment, resolve_transport
@@ -44,7 +44,7 @@ class TargetScanMixin:
     async def _scan_once(self):
         from app.services.login_sessions import has_active_open_browser
 
-        due: list[tuple[int, int | None]] = []
+        due: list[tuple[int, int | None, datetime | None]] = []
         with get_session() as s:
             targets = s.exec(
                 select(MonitorTarget).where(
@@ -53,17 +53,127 @@ class TargetScanMixin:
                 )
             ).all()
             for t in targets:
-                if self._periodic_due(t, "monitor"):
-                    due.append((t.id, t.account_id))
-        if due:
-            ordered = _round_robin_by_account(due)
-            runnable: list[int] = []
-            for tid, aid in ordered:
-                if aid and (await has_active_open_browser(aid) or self.browser.lock_for(f"acc:{aid}").locked()):
+                if t.id is not None and self._periodic_due(t, "monitor"):
+                    due.append((int(t.id), t.account_id, t.last_scan_at))
+        if not due:
+            return
+
+        # 优先调度从未扫描或距上次扫描最久的目标，避免前排目标长期挤占后排
+        due.sort(key=lambda item: (item[2] is not None, item[2] or datetime.min, item[0]))
+
+        lanes: dict[tuple[str, int], list[tuple[int, int | None]]] = {}
+        for tid, aid, _last_scan_at in due:
+            lane_key = ("acc", int(aid)) if aid else ("anon", int(tid))
+            lanes.setdefault(lane_key, []).append((tid, aid))
+
+        started_running = bool(getattr(self, "_running", False))
+
+        async def _run_target_lane(
+            lane_key: tuple[str, int],
+            lane_items: list[tuple[int, int | None]],
+        ) -> None:
+            same_account_lane = lane_key[0] == "acc"
+            for index, (tid, aid) in enumerate(lane_items):
+                if started_running and not self._running:
+                    return
+                if index > 0:
+                    with get_session() as s:
+                        cur = s.get(MonitorTarget, tid)
+                        if cur is None or not cur.enabled or (cur.target_kind or "creator") != "creator":
+                            continue
+                        cur_aid = cur.account_id
+                    if (("acc", int(cur_aid)) if cur_aid else ("anon", int(tid))) != lane_key:
+                        continue
+                    aid = cur_aid
+                if aid and (
+                    await has_active_open_browser(aid)
+                    or self.browser.lock_for(f"acc:{aid}").locked()
+                ):
+                    if same_account_lane:
+                        return
                     continue
-                runnable.append(tid)
-            if runnable:
-                await asyncio.gather(*(self.scan_target(tid) for tid in runnable))
+                try:
+                    res = await self.scan_target(tid)
+                except Exception as exc:
+                    log.warning("主页监控 %s 并发调度异常: %s", tid, exc)
+                    if same_account_lane:
+                        cat_obj, sig_val = classify_platform_error(exc)
+                        if cat_obj in {RiskCategory.RISK, RiskCategory.AUTH} or sig_val == "browser_closed":
+                            return
+                    continue
+                if aid and same_account_lane and isinstance(res, dict):
+                    if res.get("skipped") is True:
+                        return
+                    if res.get("ok") is False:
+                        err_cat = str(res.get("error_category") or "").strip().lower()
+                        err_sig = str(res.get("error_signal") or "").strip().lower()
+                        if not err_cat and res.get("error"):
+                            cat_obj, sig_val = classify_platform_error(res.get("error"))
+                            err_cat = cat_obj.value
+                            err_sig = err_sig or sig_val
+                        if err_cat in {"risk", "auth"} or err_sig == "browser_closed":
+                            remaining = len(lane_items) - index - 1
+                            if remaining > 0:
+                                log.warning(
+                                    "主页监控账号 %s 命中 %s/%s，本轮熔断跳过同账号其余 %d 个监控目标",
+                                    aid,
+                                    err_cat or "business",
+                                    err_sig or "-",
+                                    remaining,
+                                )
+                            return
+
+        lane_entries = list(lanes.items())
+        if len(lane_entries) == 1:
+            lane_key, lane_items = lane_entries[0]
+            await _run_target_lane(lane_key, lane_items)
+            return
+
+        results = await asyncio.gather(
+            *(_run_target_lane(lane_key, lane_items) for lane_key, lane_items in lane_entries),
+            return_exceptions=True,
+        )
+        for (lane_key, _), res in zip(lane_entries, results):
+            if isinstance(res, BaseException):
+                if isinstance(res, Exception):
+                    log.warning("主页监控并发通道 %s 执行异常: %s", lane_key, res)
+                else:
+                    raise res
+
+    @staticmethod
+    def _target_trigger_url(platform: str, sec_uid: str, xsec_token: str = "") -> str:
+        from urllib.parse import quote
+
+        pf = str(platform or "").strip().lower()
+        uid = str(sec_uid or "").strip()
+        tok = str(xsec_token or "").strip()
+        if uid.startswith(("http://", "https://")):
+            return uid
+        if not uid:
+            return ""
+        if pf == "rednote":
+            base = f"https://www.rednote.com/zh/user/profile/{quote(uid, safe='')}"
+            return f"{base}?xsec_token={quote(tok, safe='')}&xsec_source=pc_feed" if tok else base
+        if pf == "xhs":
+            base = f"https://www.xiaohongshu.com/user/profile/{quote(uid, safe='')}"
+            return f"{base}?xsec_token={quote(tok, safe='')}&xsec_source=pc_feed" if tok else base
+        if pf == "douyin":
+            return f"https://www.douyin.com/user/{quote(uid, safe='')}"
+        if pf == "kuaishou":
+            return f"https://www.kuaishou.com/profile/{quote(uid, safe='')}"
+        if pf == "bilibili":
+            return f"https://space.bilibili.com/{quote(uid, safe='')}"
+        if pf == "tiktok":
+            return f"https://www.tiktok.com/@{quote(uid.lstrip('@'), safe='')}"
+        if pf == "instagram":
+            return f"https://www.instagram.com/{quote(uid.lstrip('@'), safe='')}/"
+        if pf == "twitter":
+            return f"https://x.com/{quote(uid.lstrip('@'), safe='')}"
+        if pf == "facebook":
+            return f"https://www.facebook.com/{quote(uid.lstrip('/'), safe='/')}"
+        if pf == "youtube":
+            return f"https://www.youtube.com/{uid}" if uid.startswith("@") else f"https://www.youtube.com/channel/{quote(uid, safe='')}"
+        return ""
 
     async def scan_target(self, target_id: int) -> dict:
         if target_id in self._inflight:
@@ -73,6 +183,9 @@ class TargetScanMixin:
             with get_session() as s:
                 t = s.get(MonitorTarget, target_id)
                 account_id = t.account_id if t else None
+                t_platform = str(t.platform or "") if t else ""
+                t_sec_uid = str(t.sec_uid or "") if t else ""
+                t_xsec = str(getattr(t, "xsec_token", "") or "") if t else ""
             decision = self.risk.preflight(account_id, OperationKind.READ_LIGHT)
             if not decision.allowed:
                 return {
@@ -102,9 +215,21 @@ class TargetScanMixin:
                     self.risk.record_success(account_id, OperationKind.READ_LIGHT)
                     self._stamp_active(account_id)
                 elif account_id and error:
+                    fallback_vurl = self._target_trigger_url(t_platform, t_sec_uid, t_xsec)
+                    v_url = extract_verification_url(
+                        error, t_platform, fallback_url=fallback_vurl
+                    )
                     self.risk.record_failure(
-                        account_id, OperationKind.READ_LIGHT, error)
-                if isinstance(error, BaseException):
+                        account_id, OperationKind.READ_LIGHT, error,
+                        verification_url=v_url)
+                if error:
+                    err_cat, err_sig = classify_platform_error(error)
+                    res = dict(res)
+                    res["error_category"] = err_cat.value
+                    res["error_signal"] = err_sig
+                    if isinstance(error, BaseException):
+                        res["error"] = str(error)
+                elif isinstance(error, BaseException):
                     res = dict(res)
                     res["error"] = str(error)
             # 用该账号成功抓取过=登录态被有效使用,顺带续期,免得再被闲置保活重复摸

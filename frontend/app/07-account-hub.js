@@ -21,8 +21,10 @@ async function openAccountBrowser(id, url = "") {
       if (result.logged_out) {
         toast("该账号登录态已失效，请关闭当前窗口后点「重新登录」完成扫码。" + checkHint, "err", 8000);
         refreshAccounts();
+      } else if (result.opened_verification_url) {
+        toast("已直接打开触发风控的验证页面；请在窗口内完成安全验证并关闭浏览器（关窗即同步 Cookie），再返回「风控中心」点「解除」。" + checkHint, "info", 9000);
       } else if (result.login_state === "verification") {
-        toast("浏览器已打开；小红书要求安全验证，请在窗口中按提示完成。" + checkHint, "info", 8000);
+        toast("浏览器已打开；平台要求安全验证，请在窗口中按提示完成后关闭窗口。" + checkHint, "info", 8000);
       } else if (result.login_state === "unconfirmed") {
         toast("浏览器已打开；页面尚未返回登录校验结果，不会因此把账号标记为登录失败。" + checkHint, "info", 7000);
       } else {

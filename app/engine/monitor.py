@@ -229,6 +229,17 @@ class MonitorEngine(
             str(error), category=category.value,
             signal=signal or "browser_read_error")
 
+    @staticmethod
+    def _raise_if_fatal_work_error(error) -> None:
+        """在创作者多作品遍历循环中遇到账号级风控/登录失效/手动关窗时立即中止剩余作品。"""
+        if not error or error in {"empty", "api_empty_comments", "api_empty_timeline"}:
+            return
+        category, signal = classify_platform_error(error)
+        if category in {RiskCategory.RISK, RiskCategory.AUTH} or signal == "browser_closed":
+            if isinstance(error, BaseException):
+                raise error
+            raise RuntimeError(str(error))
+
     def start(self):
         if self._task is None or self._task.done():
             self._running = True
@@ -505,13 +516,16 @@ class MonitorEngine(
                             self._stamp_active(account_id)
                     elif error:
                         self.risk.record_failure(
-                            account_id, kind, error)
+                            account_id, kind, error,
+                            verification_url=str(result.get("verification_url") or ""))
                 if isinstance(error, BaseException):
                     result = dict(result)
                     result["error"] = str(error)
         except Exception as exc:
             if account_id:
-                self.risk.record_failure(account_id, kind, exc)
+                self.risk.record_failure(
+                    account_id, kind, exc,
+                    verification_url=str(getattr(exc, "verification_url", "") or ""))
             raise
         return result
 

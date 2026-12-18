@@ -14,7 +14,7 @@ from app.platforms.douyin.extract import Aweme
 from app.platforms.rednote import RednoteApiClient, flatten_rednote_comments, parse_rednote_brief, parse_rednote_comment, parse_rednote_detail
 from app.platforms.tiktok.client import TikTokNativeClient
 from app.platforms.xhs import XhsApiClient, parse_note_brief, parse_note_detail
-from app.risk import RiskCategory, classify_platform_error
+from app.risk import RiskCategory, classify_platform_error, is_xhs_family_hard_risk
 
 
 class CollectionDiscoverMixin:
@@ -308,10 +308,10 @@ class CollectionDiscoverMixin:
                 err = err.replace("小红书", "海外小红书")
             if items or mode == "api":
                 return items, err
-            if err and classify_platform_error(err)[0] in {
-                RiskCategory.AUTH,
-                RiskCategory.NETWORK,
-            }:
+            if err and (
+                classify_platform_error(err)[0] in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                or is_xhs_family_hard_risk(err)
+            ):
                 return [], err
         elif mode == "api":
             return [], "海外小红书 API 客户端不可用"
@@ -356,8 +356,11 @@ class CollectionDiscoverMixin:
                 and mode == "hybrid"
                 and (
                     not error
-                    or classify_platform_error(error)[0]
-                    not in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                    or (
+                        classify_platform_error(error)[0]
+                        not in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                        and not is_xhs_family_hard_risk(error)
+                    )
                 )
             ):
                 b_card, b_err = await fetch_rednote_note_detail(
@@ -435,6 +438,7 @@ class CollectionDiscoverMixin:
                         error
                         and classify_platform_error(error)[0]
                         not in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                        and not is_xhs_family_hard_risk(error)
                     )
                 )
             )

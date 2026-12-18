@@ -362,6 +362,28 @@ class XhsApiClient:
         return "&".join(f"{k}={quote(str(v) if v is not None else '', safe=',')}"
                         for k, v in params.items())
 
+    @staticmethod
+    def _web_page_url_for_api(uri: str, data: Dict[str, Any] | None) -> str:
+        params = data or {}
+        note_id = str(params.get("note_id") or params.get("source_note_id") or "").strip()
+        xsec_token = str(params.get("xsec_token") or "").strip()
+        xsec_source = str(params.get("xsec_source") or "pc_feed").strip() or "pc_feed"
+        if note_id:
+            base = f"{_DOMAIN}/explore/{quote(note_id, safe='')}"
+            if xsec_token:
+                return f"{base}?xsec_token={quote(xsec_token, safe='')}&xsec_source={quote(xsec_source, safe='')}"
+            return base
+        user_id = str(params.get("user_id") or params.get("target_user_id") or "").strip()
+        if user_id:
+            base = f"{_DOMAIN}/user/profile/{quote(user_id, safe='')}"
+            if xsec_token:
+                return f"{base}?xsec_token={quote(xsec_token, safe='')}&xsec_source={quote(xsec_source, safe='')}"
+            return base
+        kw = str(params.get("keyword") or "").strip()
+        if kw:
+            return f"{_DOMAIN}/search_result?keyword={quote(kw, safe='')}"
+        return f"{_DOMAIN}/explore"
+
     async def _get(self, uri: str, params: Dict[str, Any]) -> dict:
         if uri in self._blocked_get_uris:
             raise XhsApiError(
@@ -425,8 +447,9 @@ class XhsApiClient:
             headers = {**self.base_headers, "x-mns": "unload", **sign, "Cookie": self.cookie_str}
             url = _HOST + (self._signer.build_url(uri, params) if params else uri)
         r = await self._request("get", url, headers=headers)
+        page_url = self._web_page_url_for_api(uri, params)
         try:
-            return self._unwrap(r)
+            return self._unwrap(r, redirect_url=page_url)
         except XhsApiError as exc:
             if exc.status_code in (406, 461) and exc.signal != "verification_required":
                 self._blocked_get_uris.add(uri)
@@ -456,11 +479,11 @@ class XhsApiClient:
         body = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
         r = await self._request(
             "post", f"{host}{uri}", data=body.encode("utf-8"), headers=headers)
-        return self._unwrap(r)
+        return self._unwrap(r, redirect_url=self._web_page_url_for_api(uri, data))
 
     @staticmethod
-    def _unwrap(r) -> dict:
-        return parse_response(r).get("data") or {}
+    def _unwrap(r, *, redirect_url: str = "") -> dict:
+        return parse_response(r, platform="xhs", redirect_url=redirect_url).get("data") or {}
 
     # ── 业务接口 ──
     async def search_notes(self, keyword: str, page: int = 1, page_size: int = 20,

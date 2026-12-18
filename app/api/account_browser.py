@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from urllib.parse import urlsplit
 import asyncio
 import json
@@ -13,7 +14,7 @@ from app import runtime as app_runtime
 from app.browser.douyin_auth import douyin_login_prompt_visible
 from app.browser.login_common import _goto_login_page
 from app.db import get_session
-from app.models import DouyinAccount
+from app.models import AccountRiskState, DouyinAccount
 from app.platforms.rednote import has_web_session as rednote_has_web_session
 from app.risk import OperationKind
 from app.services import account_profiles as account_profiles_service
@@ -56,7 +57,7 @@ def _platform_url_allowed(platform: str, value: str) -> bool:
     if platform == "youtube":
         return any(
             host == d or host.endswith("." + d)
-            for d in ("youtube.com", "youtu.be", "studio.youtube.com")
+            for d in ("youtube.com", "youtu.be", "studio.youtube.com", "accounts.google.com")
         )
     return bool(host == expected or host.endswith("." + expected))
 
@@ -253,6 +254,19 @@ async def open_account_browser(
             and has_creator_login else "read"
         )
         states = [acc.storage_state or "", acc.creator_storage_state or ""]
+        risk_state = s.get(AccountRiskState, account_id)
+        now_utc = datetime.utcnow()
+        saved_verification_url = (
+            str(getattr(risk_state, "verification_url", "") or "").strip()
+            if (
+                risk_state is not None
+                and (
+                    risk_state.manual_review_required
+                    or (risk_state.cooldown_until and risk_state.cooldown_until > now_utc)
+                )
+            )
+            else ""
+        )
     home = {"xhs": ("https://creator.xiaohongshu.com/"
                      if open_scope == "creator"
                      # /user/profile/me 不再稳定触发 user/me，可能把有效登录态
@@ -270,8 +284,15 @@ async def open_account_browser(
             "youtube": "https://www.youtube.com/",
             "shipinhao": "https://channels.weixin.qq.com/platform"}.get(
                 platform, "https://www.douyin.com/")
-    # 传了 url 且属于本平台域名 -> 停在该地址(否则回首页,防被当跳转开任意站)
+    # 传了 url 且属于本平台域名 -> 停在该地址；若账号正处于待人工验证/风控冷却且未显式指定 url，
+    # 自动直达触发风控的验证页或对应业务页面（否则单独打开首页往往不会弹出验证码）。
     tgt = (url or "").strip()
+    opened_verification_url = False
+    if not tgt and not environment_check and saved_verification_url and _platform_url_allowed(platform, saved_verification_url):
+        tgt = saved_verification_url
+        opened_verification_url = True
+    elif tgt and saved_verification_url and tgt == saved_verification_url:
+        opened_verification_url = True
     if _platform_url_allowed(platform, tgt):
         home = tgt
         if platform == "xhs":
@@ -279,6 +300,13 @@ async def open_account_browser(
                 open_scope = (
                     "creator" if (urlsplit(home).hostname or "").lower()
                     == "creator.xiaohongshu.com" else "read")
+            except (TypeError, ValueError):
+                open_scope = "read"
+        elif platform == "rednote":
+            try:
+                open_scope = (
+                    "creator" if (urlsplit(home).hostname or "").lower()
+                    == "creator.rednote.com" else "read")
             except (TypeError, ValueError):
                 open_scope = "read"
 
@@ -331,6 +359,7 @@ async def open_account_browser(
                     "environment_check_opened": check_opened,
                     "environment_check_error": "",
                     "environment_check": None,
+                    "opened_verification_url": opened_verification_url,
                 }
         except Exception:
             pass
@@ -536,7 +565,8 @@ async def open_account_browser(
             "environment_check_only": environment_check,
             "environment_check_opened": check_opened,
             "environment_check_error": check_error,
-            "environment_check": check_status}
+            "environment_check": check_status,
+            "opened_verification_url": opened_verification_url}
 
 
 @router.post("/api/accounts/{account_id}/environment-check")

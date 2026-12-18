@@ -17,6 +17,7 @@ import json
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import quote
 
 from ...netfp import impersonate_for_ua
 from ..xhs.client import _apply_set_cookie_to_map, _coherent_direct_headers, _parse_cookie_pairs
@@ -193,6 +194,28 @@ class RednoteApiClient:
             "referer": f"{CREATOR_URL}/new/note-manager",
         }
 
+    @staticmethod
+    def _web_page_url_for_api(uri: str, data: Dict[str, Any] | None) -> str:
+        params = data or {}
+        note_id = str(params.get("note_id") or params.get("source_note_id") or "").strip()
+        xsec_token = str(params.get("xsec_token") or "").strip()
+        xsec_source = str(params.get("xsec_source") or "pc_feed").strip() or "pc_feed"
+        if note_id:
+            base = f"{WWW_URL}/zh/discovery/item/{quote(note_id, safe='')}"
+            if xsec_token:
+                return f"{base}?xsec_token={quote(xsec_token, safe='')}&xsec_source={quote(xsec_source, safe='')}"
+            return base
+        user_id = str(params.get("user_id") or params.get("target_user_id") or "").strip()
+        if user_id:
+            base = f"{WWW_URL}/zh/user/profile/{quote(user_id, safe='')}"
+            if xsec_token:
+                return f"{base}?xsec_token={quote(xsec_token, safe='')}&xsec_source={quote(xsec_source, safe='')}"
+            return base
+        kw = str(params.get("keyword") or "").strip()
+        if kw:
+            return f"{WWW_URL}/zh/search_result?keyword={quote(kw, safe='')}"
+        return FRONT_HOME_PAGE_URL
+
     async def _get(
         self,
         uri: str,
@@ -211,6 +234,11 @@ class RednoteApiClient:
         query_params = params or {}
         host = CREATOR_URL if is_creator else WEBAPI_URL
         base_hdrs = self._headers_for(is_creator=is_creator)
+        page_url = (
+            f"{CREATOR_URL}/new/note-manager"
+            if is_creator
+            else self._web_page_url_for_api(uri, query_params)
+        )
         sign = self._signer.sign_headers(
             "GET",
             uri,
@@ -227,7 +255,7 @@ class RednoteApiClient:
         url = host + canonical_request("GET", uri, query_params)
         resp = await self._request("get", url, headers=headers)
         try:
-            return self._unwrap(resp)
+            return self._unwrap(resp, redirect_url=page_url)
         except RednoteApiError as exc:
             if exc.signal == "verification_required":
                 # 平台明确下发了 verifytype/verifyuuid 人机安全验证，不属于“缺页面签名”，
@@ -258,6 +286,7 @@ class RednoteApiClient:
                         category="risk",
                         status_code=exc.status_code,
                         signal=f"http_{exc.status_code}",
+                        verification_url=exc.verification_url or page_url,
                     ) from exc
             raise
 
@@ -273,6 +302,11 @@ class RednoteApiClient:
         payload = data or {}
         host = CREATOR_URL if is_creator else WEBAPI_URL
         base_hdrs = self._headers_for(is_creator=(is_creator or creator_origin))
+        page_url = (
+            f"{CREATOR_URL}/new/note-manager"
+            if (is_creator or creator_origin)
+            else self._web_page_url_for_api(uri, payload)
+        )
         sign = self._signer.sign_headers(
             "POST",
             uri,
@@ -295,11 +329,11 @@ class RednoteApiClient:
         resp = await self._request(
             "post", f"{host}{uri}", data=body.encode("utf-8"), headers=headers
         )
-        return self._unwrap(resp)
+        return self._unwrap(resp, redirect_url=page_url)
 
     @staticmethod
-    def _unwrap(resp) -> dict:
-        return parse_response(resp).get("data") or {}
+    def _unwrap(resp, *, redirect_url: str = "") -> dict:
+        return parse_response(resp, platform="rednote", redirect_url=redirect_url).get("data") or {}
 
     # ── Account & Profile ──
     async def self_info(self) -> dict:

@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import logging
 import random
+import re
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from enum import Enum
 from functools import lru_cache
 from typing import Any, Optional
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func
@@ -116,6 +118,92 @@ def is_browser_closed_error(error: object) -> bool:
         "context has been closed",
         "page has been closed",
         "targetclosederror",
+    ))
+
+
+_VERIFICATION_URL_HOSTS: dict[str, tuple[str, ...]] = {
+    "douyin": ("douyin.com",),
+    "xhs": ("xiaohongshu.com",),
+    "rednote": ("rednote.com",),
+    "kuaishou": ("kuaishou.com",),
+    "shipinhao": ("weixin.qq.com",),
+    "tiktok": ("tiktok.com",),
+    "bilibili": ("bilibili.com",),
+    "instagram": ("instagram.com",),
+    "twitter": ("x.com", "twitter.com"),
+    "facebook": ("facebook.com", "fb.watch", "fb.me", "fb.com"),
+    "youtube": ("youtube.com", "youtu.be", "studio.youtube.com", "accounts.google.com"),
+}
+_EMBEDDED_URL_RE = re.compile(r"https?://[^\s'\"<>()\[\]{}]+", re.IGNORECASE)
+
+
+def sanitize_verification_url(platform: str, url: str) -> str:
+    """Validate and normalize a platform-scoped verification/trigger page URL."""
+    raw = str(url or "").strip().rstrip(".,;:")
+    if not raw or len(raw) > 1024:
+        return ""
+    pf = str(platform or "").strip().lower()
+    allowed = _VERIFICATION_URL_HOSTS.get(pf)
+    if not allowed:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        host = (parsed.hostname or "").casefold()
+    except (TypeError, ValueError):
+        return ""
+    if parsed.scheme not in {"http", "https"} or not host:
+        return ""
+    if not any(host == d or host.endswith("." + d) for d in allowed):
+        return ""
+    return raw
+
+
+def extract_verification_url(
+    error: object,
+    platform: str = "",
+    *,
+    fallback_url: str = "",
+) -> str:
+    """Extract the most specific allowed verification or trigger page URL for a failure."""
+    pf = str(platform or "").strip().lower()
+    explicit = sanitize_verification_url(pf, str(getattr(error, "verification_url", "") or ""))
+    if explicit:
+        return explicit
+    text = str(error or "")
+    for match in _EMBEDDED_URL_RE.findall(text):
+        cand = sanitize_verification_url(pf, match)
+        if cand:
+            return cand
+    return sanitize_verification_url(pf, fallback_url)
+
+
+def is_xhs_family_hard_risk(error: object) -> bool:
+    """Detect explicit human verification / platform risk errors on XHS/Rednote.
+
+    Hybrid read paths must NOT silently switch to browser fallback when one of
+    these errors occurs, because re-hitting a CAPTCHA/risk-flagged session with
+    automated browser navigation escalates account risk.
+    """
+    if error is None:
+        return False
+    sig = str(getattr(error, "signal", "") or "").strip().lower()
+    code = getattr(error, "code", None)
+    if sig in {
+        "verification_required",
+        "checkpoint_required",
+        "challenge_required",
+        "platform_risk",
+    }:
+        return True
+    if code in {300011, 300012, 300013, 300015, 300031, -510001}:
+        return True
+    text = str(error or "").strip().lower()
+    if not text:
+        return False
+    return any(marker in text for marker in (
+        "verifytype", "verifyuuid", "redcaptcha", "captcha",
+        "安全验证", "人机验证", "滑块", "验证码", "security verification",
+        "human verification", "账号异常", "访问频次异常", "设备异常", "环境异常",
     ))
 
 
@@ -855,6 +943,7 @@ class RiskController:
                         if state.risk_level == 0:
                             state.cooldown_until = None
                             state.probe_only_until = None
+                            state.verification_url = ""
                             account.write_paused_until = None
                             account.write_pause_reason = ""
             session.add(RiskEvent(
@@ -876,6 +965,7 @@ class RiskController:
         *,
         status_code: int | None = None,
         payload: object = None,
+        verification_url: str = "",
         now: datetime | None = None,
     ) -> FailureDecision:
         account_id = self._account_id(account_or_id)
@@ -911,9 +1001,20 @@ class RiskController:
                     state.probe_only_until = next_at
                     state.last_risk_at = now
                     state.last_risk_reason = str(error or signal).strip()[:240]
+                    resolved_vurl = extract_verification_url(
+                        error,
+                        getattr(account, "platform", ""),
+                        fallback_url=verification_url,
+                    )
+                    if resolved_vurl:
+                        state.verification_url = resolved_vurl
                     if self._needs_manual_review(error, signal):
                         state.manual_review_required = True
-                        state.manual_review_reason = "平台安全验证待处理；请在账号浏览器完成后人工解除暂停"
+                        state.manual_review_reason = (
+                            "平台安全验证待处理；请点「去验证」在对应风控页面完成验证并关窗后，再人工解除暂停"
+                            if state.verification_url
+                            else "平台安全验证待处理；请在账号浏览器完成验证后人工解除暂停"
+                        )
                     account.write_paused_until = next_at
                     account.write_pause_reason = state.last_risk_reason
             elif category == RiskCategory.NETWORK:
@@ -984,6 +1085,7 @@ class RiskController:
             if state:
                 state.manual_review_required = False
                 state.manual_review_reason = ""
+                state.verification_url = ""
                 state.retry_not_before = None
                 state.operation_not_before = None
                 state.session_rest_until = None

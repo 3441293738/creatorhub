@@ -18,7 +18,7 @@ from app.platforms.rednote import RednoteApiClient, RednoteApiError, flatten_red
 from app.platforms.twitter import TwitterClient, parse_twitter_aweme
 from app.platforms.xhs import XhsApiClient, XhsApiError, cookie_str_from_state, flatten_comments as flatten_xhs_comments, has_a1, parse_note_brief, parse_comment as parse_xhs_comment, parse_self_user as parse_xhs_self_user
 from app.progress_hub import progress_hub
-from app.risk import RiskCategory, classify_platform_error
+from app.risk import RiskCategory, classify_platform_error, is_xhs_family_hard_risk
 
 
 class CommentWatchPlatformsMixin:
@@ -49,18 +49,7 @@ class CommentWatchPlatformsMixin:
     @staticmethod
     def _is_xhs_family_hard_risk(exc) -> bool:
         """判断是否属于明确的人机验证/平台账号风控（禁止混合模式静默切浏览器继续撞墙）。"""
-        sig = str(getattr(exc, "signal", "") or "").strip().lower()
-        code = getattr(exc, "code", None)
-        if sig in {"verification_required", "checkpoint_required", "challenge_required", "platform_risk"}:
-            return True
-        if code in {300011, 300012, 300013, 300015, 300031, -510001}:
-            return True
-        text = str(exc or "").strip().lower()
-        return any(marker in text for marker in (
-            "verifytype", "verifyuuid", "redcaptcha", "captcha",
-            "安全验证", "人机验证", "滑块", "验证码", "security verification",
-            "human verification", "账号异常", "访问频次异常", "设备异常", "环境异常",
-        ))
+        return is_xhs_family_hard_risk(exc)
 
     @staticmethod
     def _annotate_xhs_family_api_risk_error(exc, platform: str):
@@ -82,6 +71,7 @@ class CommentWatchPlatformsMixin:
             signal=getattr(exc, "signal", "") or "risk",
             payload=getattr(exc, "payload", None),
             code=getattr(exc, "code", None),
+            verification_url=getattr(exc, "verification_url", "") or "",
         )
 
     def _mark_xhs_family_api_cooldown(
@@ -1287,7 +1277,12 @@ class CommentWatchPlatformsMixin:
                             "avatar_thumb": {"url_list": [str(owner.get("face") or "")]},
                         }
                 rows, err = await bcli.fetch_comments(work_id, max_count=max_c, include_replies=inc_replies)
-            if (mode == "browser" or (mode == "hybrid" and not rows and err)) and identity is not None:
+            err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+            hard_block = err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+            if (
+                mode == "browser"
+                or (mode == "hybrid" and not rows and err and not hard_block)
+            ) and identity is not None:
                 b_rows, b_err = await fetch_bili_comments(
                     self.browser, identity, work_id, max_count=max_c
                 )
@@ -1345,7 +1340,9 @@ class CommentWatchPlatformsMixin:
                     continue
                 await pacer.step()
                 known, _, _ = self._load_work_known_and_watermark(watch_id, bv)
-                rows, _ = await bcli.fetch_comments(bv, max_count=max_c, include_replies=inc_replies)
+                rows, c_err = await bcli.fetch_comments(bv, max_count=max_c, include_replies=inc_replies)
+                if c_err and not rows:
+                    self._raise_if_fatal_work_error(c_err)
                 fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
                 total += await self._ingest(
                     watch_id, bv, fresh, name, vtitle, first_scan, platform="bilibili",
@@ -1508,15 +1505,19 @@ class CommentWatchPlatformsMixin:
                     rows, c_err = await icli.fetch_comments(code, max_count=max_c, include_replies=inc_replies)
                 c_err_cat = classify_platform_error(c_err)[0] if c_err else RiskCategory.BUSINESS
                 c_hard_block = c_err_cat in {RiskCategory.AUTH, RiskCategory.RISK}
+                if c_hard_block and not rows:
+                    raise RuntimeError(c_err)
                 if (
                     mode == "browser"
                     or (mode == "hybrid" and not rows and c_err and not c_hard_block)
                 ) and identity is not None:
-                    b_rows, _ = await fetch_ig_comments(
+                    b_rows, b_err = await fetch_ig_comments(
                         self.browser, identity, code, max_count=max_c
                     )
                     if b_rows:
                         rows = b_rows
+                    elif b_err:
+                        self._raise_if_fatal_work_error(b_err)
                 fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
                 total += await self._ingest(
                     watch_id, code, fresh, name, desc, first_scan, platform="instagram",
@@ -1625,7 +1626,7 @@ class CommentWatchPlatformsMixin:
                 continue
             await pacer.step()
             known, _, _ = self._load_work_known_and_watermark(watch_id, tid)
-            rows, _, _ = await self._tw_read_comments(
+            rows, c_err, _ = await self._tw_read_comments(
                 identity,
                 tid,
                 max_count=max_c,
@@ -1634,6 +1635,8 @@ class CommentWatchPlatformsMixin:
                 ua=ua,
                 proxy=proxy,
             )
+            if c_err and not rows:
+                self._raise_if_fatal_work_error(c_err)
             fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
             total += await self._ingest(
                 watch_id, tid, fresh, name, desc, first_scan, platform="twitter",
@@ -1747,7 +1750,7 @@ class CommentWatchPlatformsMixin:
         for pid, purl, desc in selected:
             await pacer.step()
             known, _, _ = self._load_work_known_and_watermark(watch_id, pid)
-            rows, _, _ = await self._fb_read_comments(
+            rows, c_err, _ = await self._fb_read_comments(
                 identity,
                 purl,
                 max_pages=int(eff_scrolls or 4),
@@ -1757,6 +1760,8 @@ class CommentWatchPlatformsMixin:
                 ua=ua,
                 proxy=proxy,
             )
+            if c_err and not rows:
+                self._raise_if_fatal_work_error(c_err)
             fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
             total += await self._ingest(
                 watch_id, pid, fresh, name, desc, first_scan,
@@ -1864,7 +1869,7 @@ class CommentWatchPlatformsMixin:
         for pid, purl, desc in selected:
             await pacer.step()
             known, _, _ = self._load_work_known_and_watermark(watch_id, pid)
-            rows, _, _ = await self._yt_read_comments(
+            rows, c_err, _ = await self._yt_read_comments(
                 identity,
                 purl,
                 max_pages=int(eff_scrolls or 4),
@@ -1874,6 +1879,8 @@ class CommentWatchPlatformsMixin:
                 ua=ua,
                 proxy=proxy,
             )
+            if c_err and not rows:
+                self._raise_if_fatal_work_error(c_err)
             fresh = [c for c in rows if c and c.get("comment_id") and c["comment_id"] not in known]
             total += await self._ingest(
                 watch_id, pid, fresh, name, desc, first_scan,

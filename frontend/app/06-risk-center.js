@@ -323,7 +323,9 @@ function renderRiskAccounts(resetPage = false) {
       <td class="acttd">
         <button class="ghost sm" onclick="probeRiskAccount(${account.account_id})" ${(wait.waiting || probeRunning) ? "disabled" : ""} title="${esc(probeRunning ? "正在后台执行轻量风控探测…" : wait.title)}">${probeRunning ? '<span class="spin"></span>后台探测中' : (wait.manual ? "待验证" : wait.waiting ? "等待探测" : "探测")}</button>
         <button class="ghost sm" onclick="showRiskEvents(${account.account_id})">记录</button>
-        <button class="ghost sm" onclick="openAccountBrowser(${account.account_id})">浏览器</button>
+        ${(wait.manual || account.verification_url)
+          ? `<button class="ghost sm" onclick="openRiskVerificationBrowser(${account.account_id})" title="${esc(account.verification_url ? "直接打开触发风控的验证页面，完成安全验证并关窗后再点「解除」" : "打开该账号浏览器处理平台安全验证")}">去验证</button>`
+          : `<button class="ghost sm" onclick="openAccountBrowser(${account.account_id})">浏览器</button>`}
         ${account.status !== "normal" ? `<button class="ghost sm danger" onclick="clearRiskAccount(${account.account_id})">解除</button>` : ""}
       </td>
     </tr>`;
@@ -875,14 +877,24 @@ async function probeRiskAccount(accountId) {
   }
 }
 
+async function openRiskVerificationBrowser(accountId) {
+  const account = RISK_ACCOUNTS.find(item => item.account_id === accountId);
+  const url = String(account?.verification_url || "").trim();
+  await openAccountBrowser(accountId, url);
+}
+
 async function clearRiskAccount(accountId) {
-  const nickname = RISK_ACCOUNTS.find(account => account.account_id === accountId)?.nickname
-    || ACCOUNTS.find(account => account.id === accountId)?.nickname
+  const account = RISK_ACCOUNTS.find(item => item.account_id === accountId);
+  const nickname = account?.nickname
+    || ACCOUNTS.find(item => item.id === accountId)?.nickname
     || `账号 ${accountId}`;
+  const verifyTip = account?.verification_url
+    ? "若尚未完成页面验证，请先点操作栏「去验证」在对应风控页完成验证并关窗。"
+    : "";
   const reason = await uiPrompt({
     title: "填写解除原因",
-    hint: `请说明已对「${nickname}」完成的人工检查。该内容会进入审计记录。`,
-    placeholder: "例如：已完成验证码并确认代理出口正常", multiline: true, rows: 4,
+    hint: `请说明已对「${nickname}」完成的人工检查。${verifyTip}该内容会进入审计记录。`,
+    placeholder: "例如：已在验证页完成滑块验证并确认代理出口正常", multiline: true, rows: 4,
   });
   if (reason === null) return;
   if (reason.trim().length < 3) { toast("请填写至少 3 个字符的解除原因", "err"); return; }

@@ -17,7 +17,7 @@ from app.platforms.kuaishou import flatten_ks_comments, parse_ks_comment
 from app.platforms.rednote import RednoteApiError, flatten_rednote_comments, parse_rednote_comment
 from app.platforms.tiktok import TikTokNativeClient, parse_tiktok_comment
 from app.platforms.xhs import XhsApiError
-from app.risk import OperationKind, RiskCategory, classify_platform_error
+from app.risk import OperationKind, RiskCategory, classify_platform_error, is_xhs_family_hard_risk
 from app.transport_matrix import douyin_client_environment, resolve_transport
 
 
@@ -322,7 +322,11 @@ class WorkSyncMixin:
                             )
                         source = "api"
                     except Exception as exc:
-                        if configured_mode == "api":
+                        if (
+                            configured_mode == "api"
+                            or classify_platform_error(exc)[0] == RiskCategory.AUTH
+                            or is_xhs_family_hard_risk(exc)
+                        ):
                             raise
                         error = str(exc)
                 if configured_mode == "browser" or (configured_mode == "hybrid" and not fresh and (rcli is None or error)):
