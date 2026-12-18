@@ -10,7 +10,11 @@
   if (globalThis.top !== globalThis.self) {
     return;
   }
-  if (globalThis.location?.hostname !== 'channels.weixin.qq.com') {
+  const hostNow = String(globalThis.location?.hostname || '').toLowerCase();
+  const pathNow = String(globalThis.location?.pathname || '');
+  const isChannelsHost = hostNow === 'channels.weixin.qq.com';
+  const isFinderLiteApp = hostNow === 'liteapp.weixin.qq.com' && pathNow.startsWith('/a/finder/');
+  if (!isChannelsHost && !isFinderLiteApp) {
     return;
   }
   if (globalThis.__creatorhubProxyBridgeActive) {
@@ -20,6 +24,8 @@
 
   const CFG = (/*__CREATORHUB_PROXY_CONFIG__*/ null) || {};
   const WS_PATH = typeof CFG.wsPath === 'string' && CFG.wsPath ? CFG.wsPath : '/__creatorhub_ws';
+  const RPC_BASE_PATH =
+    typeof CFG.rpcBasePath === 'string' && CFG.rpcBasePath ? CFG.rpcBasePath : '/__creatorhub_rpc';
   const TOKEN = typeof CFG.token === 'string' ? CFG.token : '';
   const ALLOWED_METHODS = new Set([
     'fetchCommentsPage',
@@ -40,6 +46,10 @@
   let closed = false;
   let reconnectTimer = null;
   let pollTimer = null;
+  let wsFallbackTimer = null;
+  let wsEverOpened = false;
+  let httpActive = false;
+  let httpLoopRunning = false;
   let reconnectAttempts = 0;
   let loadState = {
     ready: false,
@@ -52,7 +62,8 @@
   function hasNativeJsBridge() {
     return (
       typeof globalThis.WeixinJSBridge !== 'undefined' ||
-      typeof globalThis.IlinkJSBridge !== 'undefined'
+      typeof globalThis.IlinkJSBridge !== 'undefined' ||
+      (isFinderLiteApp && Array.isArray(globalThis.webpackChunk))
     );
   }
 
@@ -65,36 +76,38 @@
     if (!badgeEl && !detailEl) {
       return;
     }
-    const wsConnected = Boolean(socket && socket.readyState === WebSocket.OPEN);
+    const wsConnected = Boolean(socket && socket.readyState === WebSocket.OPEN) || httpActive;
     const hasBridge = hasNativeJsBridge();
-    if (wsConnected && loadState.ready) {
-      if (badgeEl) {
-        badgeEl.textContent = '✓ 已连接 CreatorHub · 协议就绪';
-        badgeEl.dataset.state = 'ready';
-      }
-      if (detailEl) {
-        detailEl.textContent =
-          '当前微信内置页面已完成原生通道桥接（' +
-          (loadState.origin || 'WeixinJSBridge') +
-          '）。请保持此窗口在后台开启（可最小化），现在可回到 CreatorHub 使用搜索、主页采集、二级评论与视频解密。';
-      }
-    } else if (!hasBridge) {
-      if (badgeEl) {
-        badgeEl.textContent = '等待微信 WeixinJSBridge 环境…';
-        badgeEl.dataset.state = 'warn';
-      }
-      if (detailEl) {
-        detailEl.textContent =
-          '若您是在 Chrome / Edge 等外部浏览器打开了本页，请复制上方链接发送到电脑微信「文件传输助手」，并在微信聊天窗口内点击打开。';
-      }
+    let nextBadge = '';
+    let nextState = '';
+    let nextDetail = '';
+    if (!hasBridge) {
+      nextBadge = '请在电脑微信内打开此页（当前为外部浏览器）';
+      nextState = 'warn';
+      nextDetail =
+        '当前页面缺少微信 WeixinJSBridge，无法在 Chrome / Safari 等外部浏览器中工作。' +
+        '如果您在微信里点链接后自动跳到了浏览器，请在电脑微信「设置 → 通用设置」中取消勾选「使用默认浏览器打开网页」，' +
+        '或者直接在电脑微信左侧打开「视频号」页面即可自动连通。';
+    } else if (wsConnected && loadState.ready) {
+      nextBadge = '✓ 已连接 CreatorHub · 协议就绪';
+      nextState = 'ready';
+      nextDetail =
+        '当前微信内置页面已完成原生通道桥接（' +
+        (loadState.origin || 'WeixinJSBridge') +
+        '）。请保持此窗口在后台开启（可最小化），现在可回到 CreatorHub 使用搜索、主页采集、二级评论与视频解密。';
     } else {
-      if (badgeEl) {
-        badgeEl.textContent = wsConnected ? '正在加载视频号协议服务…' : '正在连接本机 CreatorHub 代理…';
-        badgeEl.dataset.state = 'pending';
+      nextBadge = wsConnected ? '正在加载视频号协议服务…' : '正在连接本机 CreatorHub 代理…';
+      nextState = 'pending';
+      if (loadState.reason && loadState.reason !== 'initializing') {
+        nextDetail = '状态：' + loadState.reason;
       }
-      if (detailEl && loadState.reason && loadState.reason !== 'initializing') {
-        detailEl.textContent = '状态：' + loadState.reason;
-      }
+    }
+    if (badgeEl && (badgeEl.textContent !== nextBadge || badgeEl.dataset.state !== nextState)) {
+      badgeEl.textContent = nextBadge;
+      badgeEl.dataset.state = nextState;
+    }
+    if (detailEl && nextDetail && detailEl.textContent !== nextDetail) {
+      detailEl.textContent = nextDetail;
     }
   }
 
@@ -123,6 +136,16 @@
   }
 
   async function ensureProtocolLoaded() {
+    if (!hasNativeJsBridge()) {
+      loadState = {
+        ready: false,
+        origin: '',
+        capabilities: {},
+        reason: 'missing_weixin_js_bridge',
+      };
+      updateBridgePageUi();
+      return loadState;
+    }
     if (globalThis.__finderProtocol && typeof globalThis.__finderProtocol.fetchCommentsPage === 'function') {
       loadState = {
         ready: true,
@@ -192,23 +215,137 @@
     };
   }
 
+  function stringifyJson(obj) {
+    return JSON.stringify(obj, (_key, val) => (typeof val === 'bigint' ? val.toString() : val));
+  }
+
+  function buildRpcUrl(action, extraQuery) {
+    const base = 'https://channels.weixin.qq.com' + RPC_BASE_PATH + '/' + action;
+    const params = [];
+    if (TOKEN) {
+      params.push('token=' + encodeURIComponent(TOKEN));
+    }
+    if (extraQuery) {
+      params.push(extraQuery);
+    }
+    return params.length ? base + '?' + params.join('&') : base;
+  }
+
+  function postHttpRpc(action, obj, { keepalive = false } = {}) {
+    if (!TOKEN || typeof fetch !== 'function') {
+      return Promise.resolve(false);
+    }
+    const url = buildRpcUrl(action);
+    const body = stringifyJson(obj);
+    if (keepalive && typeof navigator?.sendBeacon === 'function') {
+      try {
+        return Promise.resolve(Boolean(navigator.sendBeacon(url, body)));
+      } catch {}
+    }
+    return fetch(url, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'omit',
+      cache: 'no-store',
+      keepalive: Boolean(keepalive),
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body,
+    })
+      .then((res) => Boolean(res && res.ok))
+      .catch(() => false);
+  }
+
   function sendJson(obj) {
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      return false;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(stringifyJson(obj));
+        return true;
+      } catch {
+        return false;
+      }
     }
-    try {
-      socket.send(
-        JSON.stringify(obj, (_key, val) => (typeof val === 'bigint' ? val.toString() : val))
-      );
+    if (httpActive && TOKEN) {
+      const msgType = String(obj?.type || '');
+      const action =
+        msgType === 'hello' || msgType === 'pong'
+          ? 'hello'
+          : msgType === 'bye'
+          ? 'bye'
+          : 'result';
+      void postHttpRpc(action, obj, { keepalive: msgType === 'bye' });
       return true;
-    } catch {
-      return false;
     }
+    return false;
   }
 
   function buildWsUrl() {
     const query = TOKEN ? '?token=' + encodeURIComponent(TOKEN) : '';
     return 'wss://channels.weixin.qq.com' + WS_PATH + query;
+  }
+
+  function startHttpBridge() {
+    if (closed || !TOKEN || !hasNativeJsBridge() || httpLoopRunning) {
+      return;
+    }
+    httpActive = true;
+    httpLoopRunning = true;
+    updateBridgePageUi();
+
+    const runLoop = async () => {
+      let failures = 0;
+      let registered = false;
+      try {
+        while (!closed && httpActive) {
+          if (socket && socket.readyState === WebSocket.OPEN) {
+            httpActive = false;
+            return;
+          }
+          if (!registered) {
+            await ensureProtocolLoaded();
+            const ok = await postHttpRpc('hello', { type: 'hello', ...snapshotMeta() });
+            if (ok) {
+              registered = true;
+              failures = 0;
+              updateBridgePageUi();
+            } else {
+              failures += 1;
+              await new Promise((r) => setTimeout(r, Math.min(3500, 700 * failures)));
+              continue;
+            }
+          }
+          try {
+            const pollUrl = buildRpcUrl('poll', 'pageId=' + encodeURIComponent(pageId));
+            const res = await fetch(pollUrl, {
+              method: 'GET',
+              mode: 'cors',
+              credentials: 'omit',
+              cache: 'no-store',
+            });
+            if (res.status === 404) {
+              registered = false;
+              continue;
+            }
+            if (!res.ok) {
+              failures += 1;
+              await new Promise((r) => setTimeout(r, Math.min(3500, 700 * failures)));
+              continue;
+            }
+            failures = 0;
+            const data = await res.json();
+            const messages = Array.isArray(data?.messages) ? data.messages : [];
+            for (const msg of messages) {
+              void handleRpcMessage(msg);
+            }
+          } catch {
+            failures += 1;
+            await new Promise((r) => setTimeout(r, Math.min(3500, 800 * failures)));
+          }
+        }
+      } finally {
+        httpLoopRunning = false;
+      }
+    };
+    void runLoop();
   }
 
   function scheduleReconnect() {
@@ -372,7 +509,7 @@
 
   const passiveQueue = [];
   function flushPassiveQueue() {
-    while (passiveQueue.length && socket && socket.readyState === WebSocket.OPEN) {
+    while (passiveQueue.length && ((socket && socket.readyState === WebSocket.OPEN) || httpActive)) {
       const payload = passiveQueue.shift();
       sendJson(payload);
     }
@@ -422,20 +559,45 @@
   }
 
   function connectSocket() {
-    if (closed || !TOKEN) {
+    if (closed || !TOKEN || !hasNativeJsBridge()) {
+      return;
+    }
+    if (httpActive && !wsEverOpened) {
       return;
     }
     if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) {
       return;
     }
+    if (!wsEverOpened && wsFallbackTimer === null) {
+      wsFallbackTimer = setTimeout(() => {
+        wsFallbackTimer = null;
+        if (!closed && !wsEverOpened && (!socket || socket.readyState !== WebSocket.OPEN)) {
+          try {
+            if (socket && socket.readyState === WebSocket.CONNECTING) {
+              socket.close();
+            }
+          } catch {}
+          startHttpBridge();
+        }
+      }, 2500);
+    }
     try {
       socket = new WebSocket(buildWsUrl());
     } catch {
-      reconnectAttempts += 1;
-      scheduleReconnect();
+      if (wsFallbackTimer !== null) {
+        clearTimeout(wsFallbackTimer);
+        wsFallbackTimer = null;
+      }
+      startHttpBridge();
       return;
     }
     socket.addEventListener('open', async () => {
+      wsEverOpened = true;
+      httpActive = false;
+      if (wsFallbackTimer !== null) {
+        clearTimeout(wsFallbackTimer);
+        wsFallbackTimer = null;
+      }
       reconnectAttempts = 0;
       attachPassiveFeedTap();
       await ensureProtocolLoaded();
@@ -453,12 +615,26 @@
       socket = null;
       updateBridgePageUi();
       if (!closed) {
-        reconnectAttempts += 1;
-        scheduleReconnect();
+        if (!wsEverOpened) {
+          if (wsFallbackTimer !== null) {
+            clearTimeout(wsFallbackTimer);
+            wsFallbackTimer = null;
+          }
+          startHttpBridge();
+        } else {
+          reconnectAttempts += 1;
+          scheduleReconnect();
+        }
       }
     });
     socket.addEventListener('error', () => {
-      // close event handles reconnect scheduling
+      if (!wsEverOpened && !closed) {
+        if (wsFallbackTimer !== null) {
+          clearTimeout(wsFallbackTimer);
+          wsFallbackTimer = null;
+        }
+        startHttpBridge();
+      }
     });
   }
 
@@ -469,6 +645,18 @@
         return;
       }
       attempts += 1;
+      if (!hasNativeJsBridge()) {
+        updateBridgePageUi();
+        // Wait briefly in case WeChat injects WeixinJSBridge / LiteApp webpackChunk shortly after load.
+        const maxWaitAttempts = isFinderLiteApp ? 40 : 6;
+        if (attempts < maxWaitAttempts) {
+          pollTimer = setTimeout(tick, 500);
+        } else {
+          pollTimer = null;
+        }
+        return;
+      }
+      connectSocket();
       const beforeReady = loadState.ready;
       const state = await ensureProtocolLoaded();
       if (state.ready && !beforeReady) {
@@ -485,6 +673,7 @@
 
   const onJsBridgeReady = () => {
     attachPassiveFeedTap();
+    connectSocket();
     void ensureProtocolLoaded().then(() => {
       sendJson({ type: 'hello', ...snapshotMeta() });
       flushPassiveQueue();
@@ -524,11 +713,18 @@
       clearTimeout(pollTimer);
       pollTimer = null;
     }
+    if (wsFallbackTimer !== null) {
+      clearTimeout(wsFallbackTimer);
+      wsFallbackTimer = null;
+    }
     if (socket && socket.readyState === WebSocket.OPEN) {
       try {
         sendJson({ type: 'bye', pageId });
         socket.close(1000, 'page unload');
       } catch {}
+    } else if (httpActive) {
+      httpActive = false;
+      void postHttpRpc('bye', { type: 'bye', pageId }, { keepalive: true });
     }
   };
   globalThis.addEventListener('beforeunload', shutdown);
