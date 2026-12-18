@@ -172,6 +172,8 @@ def build_guide(destination: Path) -> list[str]:
         )
         html = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(page_title)}</title>
+<link rel="icon" type="image/svg+xml" href="../../favicon.svg">
+<link rel="icon" href="../../favicon.ico" sizes="any">
 <meta name="description" content="{escape(page_desc, quote=True)}">
 {platform_seo}
 <link rel="stylesheet" href="../guide.css"></head><body>
@@ -227,8 +229,8 @@ def build(destination: Path) -> None:
     if marker not in html:
         raise RuntimeError("app script marker not found in app/web/index.html")
     html = html.replace(marker, replacement)
-    # Early theme boot, shared tokens and shell interactions also work on Pages.
-    for asset in ("appearance.js", "appearance.css", "engine-settings.js", "workspace-ui.js", "workbench.js", "workbench.css", "agent.css", "workbench.js.LEGAL.txt", "workbench-licenses.txt"):
+    # Early theme boot, shared tokens, favicons and shell interactions also work on Pages.
+    for asset in ("appearance.js", "appearance.css", "engine-settings.js", "workspace-ui.js", "workbench.js", "workbench.css", "agent.css", "favicon.svg", "favicon.ico", "workbench.js.LEGAL.txt", "workbench-licenses.txt"):
         html = html.replace(f"/static/{asset}", f"./{asset}")
         shutil.copy2(SOURCE / asset, destination / asset)
     (destination / "index.html").write_text(html, encoding="utf-8")

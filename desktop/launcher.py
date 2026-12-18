@@ -418,7 +418,7 @@ def update_health_check() -> int:
             assert httpx and socksio and Path(certifi.where()).is_file() and build_ssl_context().cert_store_stats().get("x509_ca", 0) > 0
             assert yt_dlp and yt_dlp_ejs_solver.core() and yt_dlp_ejs_solver.lib()
             assert render_brand_icon(32).size == (32, 32)
-            for web_asset in ("index.html", "app.js", "appearance.js", "appearance.css", "engine-settings.js", "workbench.js", "workbench.css", "agent.css"):
+            for web_asset in ("index.html", "app.js", "appearance.js", "appearance.css", "engine-settings.js", "workbench.js", "workbench.css", "agent.css", "favicon.svg", "favicon.ico"):
                 assert (WEB_DIR / web_asset).is_file(), web_asset
             assert (channels_js / "finder_proxy_bridge.js").is_file()
             assert (channels_js / "finder_native_protocol.js").is_file()

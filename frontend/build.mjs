@@ -1,5 +1,5 @@
 import { build, transform } from "esbuild";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, readdir, readFile, writeFile } from "node:fs/promises";
 import { buildIcons } from "./icons.mjs";
 
 const BROWSER_TARGETS = ["chrome110", "safari16"];
@@ -26,8 +26,10 @@ const rawHtml = joinedHtml.replace(cssPlaceholder, () => baseCss);
 const assembledHtml = rawHtml.replace(/^<!DOCTYPE html>\r?\n/i, match => match + GENERATED_HTML_COMMENT);
 await writeFile("app/web/index.html", assembledHtml);
 
-// 2. Refresh inline Lucide + brand SVG sprite inside assembled app/web/index.html
+// 2. Refresh inline Lucide + brand SVG sprite inside assembled app/web/index.html and sync favicons
 await buildIcons();
+await copyFile("frontend/favicon.svg", "app/web/favicon.svg");
+await copyFile("frontend/favicon.ico", "app/web/favicon.ico");
 
 // 3. Assemble and syntax/target-validate modular frontend/app/*.js -> app/web/app.js
 const appPartNames = (await readdir("frontend/app"))
