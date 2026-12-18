@@ -19,8 +19,348 @@ from app.browser.storage_state import capture_context_storage_state
 
 
 # 创作服务平台登录后才会写入的 Cookie(发布需要)
-_XHS_CREATOR_COOKIES = {"customerClientId", "galaxy_creator_session_id",
-                        "access-token-creator.xiaohongshu.com", "customer-sso-sid"}
+_XHS_CREATOR_SESSION_COOKIES = {
+    "galaxy_creator_session_id",
+    "access-token-creator.xiaohongshu.com",
+    "customer-sso-sid",
+    "x-user-id-creator.xiaohongshu.com",
+}
+_XHS_CREATOR_COOKIES = _XHS_CREATOR_SESSION_COOKIES | {"customerClientId"}
+
+_XHS_CREATOR_IDENTITY_APIS = (
+    "/api/galaxy/user/info",
+    "/api/galaxy/v2/user/info",
+    "/api/galaxy/creator/home/personal_info",
+)
+_XHS_CREATOR_AUTH_APIS = _XHS_CREATOR_IDENTITY_APIS + (
+    "/api/galaxy/v2/creator/note/user/posted",
+    "/api/galaxy/creator/note/user/posted",
+    "/api/galaxy/creator/home/info",
+    "/api/galaxy/creator/home/index",
+    "/api/galaxy/creator/home/latest_note",
+    "/api/galaxy/creator/datacenter/account/base",
+    "/api/galaxy/creator/datacenter/note/list",
+)
+_XHS_CREATOR_USER_FIELDS = (
+    "user_id", "userId", "id", "red_id", "redId", "red_num", "redNumber",
+    "userName", "nickname", "nick_name", "nickName", "name",
+    "userImage", "avatar", "head_img", "headPhoto", "image", "images",
+    "fans_count", "fansCount", "fans", "fansNum", "follower_count", "followerCount",
+    "follow_count", "followCount", "follows", "following_count", "followingCount",
+    "faved_count", "favedCount", "interaction_count", "interactionCount",
+    "liked_count", "likedCount", "liked", "total_favorited",
+    "note_count", "noteCount", "notesCount", "posted", "publishNoteCount", "posted_count",
+)
+_XHS_CREATOR_FANS_KEYS = ("fans_count", "fansCount", "fans", "fansNum", "follower_count", "followerCount")
+_XHS_CREATOR_NOTES_KEYS = ("note_count", "noteCount", "notesCount", "publishNoteCount", "posted_count")
+
+
+def _xhs_creator_login_response_handler(creator_auth: dict):
+    async def on_response(response):
+        try:
+            parsed = urlparse(str(response.url or ""))
+            host = (parsed.hostname or "").lower()
+            if host not in {"creator.xiaohongshu.com", "customer.xiaohongshu.com"}:
+                return
+            if int(response.status) != 200:
+                return
+            path = parsed.path.rstrip("/").lower()
+            is_known_auth_api = path in _XHS_CREATOR_AUTH_APIS
+            is_galaxy_note_api = path.startswith("/api/galaxy/") and any(
+                tok in path for tok in ("note", "personal_info", "home/", "user/info")
+            )
+            if not (is_known_auth_api or is_galaxy_note_api):
+                return
+            payload = await response.json()
+            if not isinstance(payload, dict):
+                return
+            if payload.get("success") is False:
+                return
+            if payload.get("code") in (-100, -101, -104, 401, 403):
+                return
+            data = payload.get("data")
+            if not isinstance(data, dict):
+                return
+            sources = [data]
+            for nested_key in ("personal_info", "personalInfo", "user_info", "userInfo", "base_info", "baseInfo"):
+                nested = data.get(nested_key)
+                if isinstance(nested, dict):
+                    sources.append(nested)
+            has_identity = False
+            for src in sources:
+                for key in _XHS_CREATOR_USER_FIELDS:
+                    val = src.get(key)
+                    if val not in (None, "") and not isinstance(val, (list, dict)):
+                        creator_auth[key] = val
+                        if key in ("user_id", "userId", "red_id", "redId", "userName", "nickname", "nick_name", "nickName", "name"):
+                            has_identity = True
+            tags_total = None
+            raw_tags = data.get("tags")
+            if isinstance(raw_tags, list):
+                for tag in raw_tags:
+                    if not isinstance(tag, dict):
+                        continue
+                    tid = str(tag.get("id") or "")
+                    tname = str(tag.get("name") or "")
+                    if tid == "special.note_time_desc" or tname in ("所有笔记", "全部笔记"):
+                        if tag.get("notes_count") not in (None, ""):
+                            try:
+                                tags_total = int(tag.get("notes_count"))
+                            except (TypeError, ValueError):
+                                tags_total = None
+                        break
+            if tags_total is not None:
+                if tags_total >= int(creator_auth.get("note_count") or 0):
+                    creator_auth["note_count"] = tags_total
+                creator_auth["_notes_seen"] = True
+            for list_key in ("notes", "note_infos", "noteList", "noteInfos", "list", "items"):
+                arr = data.get(list_key)
+                if not isinstance(arr, list):
+                    continue
+                if arr and isinstance(arr[0], dict) and not any(
+                    k in arr[0] for k in ("noteId", "note_id", "id", "display_title", "title")
+                ):
+                    continue
+                raw_total = (
+                    data.get("total")
+                    if data.get("total") not in (None, "")
+                    else data.get("totalCount")
+                    if data.get("totalCount") not in (None, "")
+                    else data.get("total_count")
+                    if data.get("total_count") not in (None, "")
+                    else data.get("count")
+                )
+                try:
+                    cnt = int(raw_total) if raw_total not in (None, "") else len(arr)
+                except (TypeError, ValueError):
+                    cnt = len(arr)
+                if cnt >= int(creator_auth.get("note_count") or 0):
+                    creator_auth["note_count"] = cnt
+                if tags_total is not None or raw_total not in (None, "") or len(arr) > 0 or "/v2/creator/note/user/posted" in path:
+                    creator_auth["_notes_seen"] = True
+                break
+            if path in _XHS_CREATOR_IDENTITY_APIS:
+                if has_identity or payload.get("code") == 0:
+                    creator_auth["_creator_ok"] = True
+                if "personal_info" in path:
+                    creator_auth["_personal_info_seen"] = True
+            elif is_known_auth_api and (payload.get("code") in (0, None) or payload.get("success") is True):
+                creator_auth["_creator_ok"] = True
+        except Exception:
+            return
+    return on_response
+
+
+_XHS_CREATOR_HOME_STATS_JS = """() => {
+  try {
+    const parseNum = (raw) => {
+      const s = String(raw || '').replace(/,/g, '').replace(/\\+/g, '').trim();
+      if (!s) return null;
+      const m = s.match(/^(\\d+(?:\\.\\d+)?)\\s*([万wW])?$/);
+      if (!m) return null;
+      const n = parseFloat(m[1]);
+      if (!Number.isFinite(n)) return null;
+      return Math.round(m[2] ? n * 10000 : n);
+    };
+    const txt = (document.body && document.body.innerText) || '';
+    const out = {};
+    const mFollow = txt.match(/(\\d[\\d,.]*(?:\\.\\d+)?\\s*[万wW]?)\\s*关注数/);
+    const mFans = txt.match(/(\\d[\\d,.]*(?:\\.\\d+)?\\s*[万wW]?)\\s*粉丝数/);
+    const mFav = txt.match(/(\\d[\\d,.]*(?:\\.\\d+)?\\s*[万wW]?)\\s*获赞与收藏/);
+    if (mFollow) { const v = parseNum(mFollow[1]); if (v !== null) out.follow_count = v; }
+    if (mFans) { const v = parseNum(mFans[1]); if (v !== null) out.fans_count = v; }
+    if (mFav) { const v = parseNum(mFav[1]); if (v !== null) out.faved_count = v; }
+    return out;
+  } catch (_) {
+    return {};
+  }
+}"""
+
+
+_XHS_NOTE_MANAGER_COUNT_JS = """() => {
+  try {
+    const txt = (document.body && document.body.innerText) || '';
+    for (const re of [
+      /所有笔记\\s*[\\(（]?\\s*(\\d+)\\s*[\\)）]?/,
+      /全部笔记\\s*[\\(（]?\\s*(\\d+)\\s*[\\)）]?/,
+      /已发布\\s*[\\(（]?\\s*(\\d+)\\s*[\\)）]?/,
+      /共\\s*(\\d+)\\s*篇笔记/,
+    ]) {
+      const m = txt.match(re);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n >= 0) return n;
+      }
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}"""
+
+
+async def _read_xhs_creator_home_stats(target_page) -> dict:
+    try:
+        value = await target_page.evaluate(_XHS_CREATOR_HOME_STATS_JS)
+    except Exception:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+async def _read_xhs_note_manager_count(target_page) -> int | None:
+    try:
+        value = await target_page.evaluate(_XHS_NOTE_MANAGER_COUNT_JS)
+    except Exception:
+        return None
+    if isinstance(value, (int, float)) and value >= 0:
+        return int(value)
+    return None
+
+
+def _creator_has_fans_stats(creator_auth: dict) -> bool:
+    return bool(creator_auth.get("_personal_info_seen")) or any(
+        creator_auth.get(k) not in (None, "") for k in _XHS_CREATOR_FANS_KEYS
+    )
+
+
+def _creator_has_note_stats(creator_auth: dict) -> bool:
+    return bool(creator_auth.get("_notes_seen")) or any(
+        int(creator_auth.get(k) or 0) > 0 for k in _XHS_CREATOR_NOTES_KEYS
+    )
+
+
+async def _collect_xhs_creator_stats(target_page, creator_auth: dict) -> None:
+    """在已登录的创作者中心页面补齐粉丝/关注/获赞与作品数（纯浏览器同源，无额外裸 HTTP）。"""
+    if target_page is None or target_page.is_closed():
+        return
+    try:
+        # 1) 在 /new/home 等待 personal_info 落定或从页面 DOM 读取粉丝/关注/获赞
+        for _ in range(6):
+            if target_page.is_closed():
+                return
+            if _creator_has_fans_stats(creator_auth):
+                break
+            dom_stats = await _read_xhs_creator_home_stats(target_page)
+            if dom_stats:
+                for k, v in dom_stats.items():
+                    if creator_auth.get(k) in (None, ""):
+                        creator_auth[k] = v
+                if "fans_count" in dom_stats:
+                    break
+            await asyncio.sleep(0.45)
+        if not any(creator_auth.get(k) not in (None, "") for k in _XHS_CREATOR_FANS_KEYS):
+            dom_stats = await _read_xhs_creator_home_stats(target_page)
+            for k, v in dom_stats.items():
+                if creator_auth.get(k) in (None, ""):
+                    creator_auth[k] = v
+        # 2) 若首页接口未返回作品总数，顺带打开「笔记管理」读已发布总数（耗时约 1~2s）
+        if not _creator_has_note_stats(creator_auth) and not target_page.is_closed():
+            cur_url = str(getattr(target_page, "url", "") or "").lower()
+            if "creator.xiaohongshu.com" in cur_url and "/login" not in cur_url and "passport" not in cur_url:
+                await target_page.goto(
+                    "https://creator.xiaohongshu.com/new/note-manager",
+                    wait_until="domcontentloaded",
+                    timeout=10000,
+                )
+                for _ in range(6):
+                    if target_page.is_closed():
+                        return
+                    if _creator_has_note_stats(creator_auth):
+                        break
+                    dom_cnt = await _read_xhs_note_manager_count(target_page)
+                    if dom_cnt is not None:
+                        creator_auth["note_count"] = max(int(creator_auth.get("note_count") or 0), dom_cnt)
+                        creator_auth["_notes_seen"] = True
+                        break
+                    await asyncio.sleep(0.45)
+    except Exception:
+        pass
+
+
+_XHS_CREATOR_PAGE_PROBE_JS = """async () => {
+  try {
+    const host = (window.location.hostname || '').toLowerCase();
+    const path = (window.location.pathname || '').toLowerCase();
+    if (host !== 'creator.xiaohongshu.com') return null;
+    if (path === '/login' || path.startsWith('/login/')) return null;
+    if (document.readyState === 'loading') return null;
+    const isVis = el => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 40 && r.height > 20;
+    };
+    for (const sel of ['.login-box-container', '.login-container', 'input[placeholder*="手机号"]', 'input[placeholder*="验证码"]']) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isVis(el)) return null;
+      }
+    }
+    try {
+      const resp = await fetch('/api/galaxy/user/info', { credentials: 'include' });
+      if (resp && resp.ok) {
+        const body = await resp.json();
+        if (body && typeof body === 'object' && body.success !== false
+            && ![-100, -101, -104, 401, 403].includes(body.code)
+            && body.data && typeof body.data === 'object') {
+          const d = body.data;
+          const uid = d.userId || d.user_id || d.redId || d.red_id || '';
+          const name = d.userName || d.nickname || d.nick_name || d.nickName || d.name || '';
+          if (uid || name || body.code === 0) {
+            return { ...d, _creator_ok: true, _source: 'api' };
+          }
+        }
+      }
+    } catch (_) {}
+
+    const out = { _creator_ok: false, _dom_logged_in: false, _source: 'dom' };
+    try {
+      for (const key of ['USER_INFO_FOR_BIZ', 'USER_INFO', 'user_info', 'userInfo']) {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) continue;
+        let obj = JSON.parse(raw);
+        if (typeof obj === 'string') obj = JSON.parse(obj);
+        if (!obj || typeof obj !== 'object') continue;
+        const inner = (obj.data && typeof obj.data === 'object') ? obj.data : obj;
+        const uid = inner.userId || inner.user_id || inner.redId || inner.red_id || '';
+        const name = inner.userName || inner.nickname || inner.nick_name || inner.nickName || inner.name || '';
+        if (uid) out.userId = String(uid);
+        if (inner.redId || inner.red_id) out.redId = String(inner.redId || inner.red_id);
+        if (name) out.userName = String(name);
+        if (uid || name) break;
+      }
+    } catch (_) {}
+    const txt = (document.body && document.body.innerText) || '';
+    const hasCreatorNav = (
+      txt.includes('发布笔记') ||
+      txt.includes('笔记管理') ||
+      txt.includes('数据看板') ||
+      txt.includes('创作服务平台') ||
+      txt.includes('粉丝数据')
+    );
+    const hasLoginPrompt = (
+      txt.includes('短信登录') ||
+      txt.includes('手机号登录') ||
+      txt.includes('扫码登录') ||
+      txt.includes('获取验证码')
+    );
+    if (hasCreatorNav && !hasLoginPrompt) {
+      out._dom_logged_in = true;
+      return out;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}"""
+
+
+async def _probe_xhs_creator_page(target_page) -> dict:
+    try:
+        value = await target_page.evaluate(_XHS_CREATOR_PAGE_PROBE_JS)
+    except Exception:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 class XhsSecurityVerificationRequired(RuntimeError):
@@ -257,10 +597,13 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
     游客态 web_session 和登录弹窗 Cookie 都可能在扫码前生成或轮换，不能单独作为
     成功信号。用户中途关掉窗口则视为未登录。"""
     ctx = await mgr.context_for(identity)
+    identity.login_abort_reason = ""
+    identity.xhs_creator_sso_synced = False
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
     logged = False
+    closed_by_user = False
     nickname = ""
     state_json = ""
     security_verification_seen = False
@@ -340,6 +683,7 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
             page, "https://www.xiaohongshu.com/", identity=identity
         )
         if nav_state == "closed":
+            identity.login_abort_reason = "closed"
             return False, "", ""
         # 等待首屏 SSR hydration 与初始游客 user/me Cookie 落定，把初始游客 web_session 记入忽略集合，
         # 严防刚弹出登录窗口就被误判成“新登录会话”而触发 page.reload() 把弹窗刷没。
@@ -361,6 +705,7 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
         deadline = loop.time() + max(0, timeout_seconds)
         while loop.time() < deadline:
             if page.is_closed():                  # 没登录就关了窗口 -> 视为未登录
+                closed_by_user = True
                 break
             all_pages = context_pages(page)
             for candidate in all_pages:
@@ -452,28 +797,139 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
                 # 等待登录后前端写入 b1 / websectiga / sec_poison_id 与 localStorage 落盘
                 await mgr.xhs_interaction.pause(1.3, 2.2)
                 try:
-                    state_json = json.dumps(
-                        await capture_context_storage_state(ctx, platform="xhs"),
-                        ensure_ascii=False,
-                    )
-                    logged = True
+                    identity.observed_login_profile = dict(
+                        authenticated_user or {})
                 except Exception:
                     pass
-                if logged:
+                nickname = str(
+                    authenticated_user.get("nickname") or "").strip()[:40]
+                if not nickname:
                     try:
-                        identity.observed_login_profile = dict(
-                            authenticated_user or {})
+                        nickname = await _read_xhs_nickname(active_page)
                     except Exception:
                         pass
-                    nickname = str(
-                        authenticated_user.get("nickname") or "").strip()[:40]
-                    if not nickname:
-                        try:
-                            nickname = await _read_xhs_nickname(active_page)
-                        except Exception:
-                            pass
-                    # 普通登录只保存主站读取态。创作平台是独立登录入口，避免在
-                    # 扫码完成后跨站跳转导致 Chromium 周期性拉起临时页签。
+                front_url = active_url or "https://www.xiaohongshu.com/"
+                front_state = None
+                try:
+                    front_state = await capture_context_storage_state(ctx, platform="xhs")
+                except Exception:
+                    front_state = None
+                # 小红书主站登录后可直接从「创作中心」免扫码进入 creator.xiaohongshu.com；
+                # 顺带执行一次同上下文 SSO 同步，落地创作者会话 Cookie 与 localStorage，
+                # 让用户一次扫码即可同时采集与发布，无需二次登录创作者中心。
+                creator_sso_ok = False
+                creator_sso_auth: dict = {}
+                creator_on_resp = _xhs_creator_login_response_handler(creator_sso_auth)
+                creator_entry_url = "https://creator.xiaohongshu.com/new/home"
+                try:
+                    found_href = await active_page.evaluate(
+                        """() => {
+                          try {
+                            for (const a of document.querySelectorAll('a[href*="creator.xiaohongshu.com"]')) {
+                              const href = String(a.href || '').trim();
+                              if (!href) continue;
+                              const low = href.toLowerCase();
+                              if (low.includes('logout') || low.includes('/login')) continue;
+                              return href;
+                            }
+                          } catch (_) {}
+                          return '';
+                        }"""
+                    )
+                    if (
+                        isinstance(found_href, str)
+                        and "creator.xiaohongshu.com" in found_href.lower()
+                        and any(
+                            tok in found_href.lower()
+                            for tok in ("/new/home", "source=official", "creator.xiaohongshu.com/?", "creator.xiaohongshu.com/")
+                        )
+                        and not any(tok in found_href.lower() for tok in ("/publish", "/activity", "/help"))
+                    ):
+                        creator_entry_url = found_href
+                except Exception:
+                    pass
+                try:
+                    active_page.on("response", creator_on_resp)
+                except Exception:
+                    pass
+                try:
+                    await active_page.goto(
+                        creator_entry_url,
+                        wait_until="domcontentloaded",
+                        timeout=15000,
+                        referer=front_url,
+                    )
+                    sso_start = loop.time()
+                    sso_probed = False
+                    for _ in range(9):
+                        if active_page.is_closed():
+                            break
+                        cur_creator_url = str(getattr(active_page, "url", "") or "")
+                        parsed_c = urlparse(cur_creator_url)
+                        c_host = (parsed_c.hostname or "").lower()
+                        c_path = parsed_c.path.rstrip("/").lower()
+                        if (
+                            c_path == "/login"
+                            or c_path.startswith("/login/")
+                            or "passport" in cur_creator_url.lower()
+                            or _is_xhs_security_verification_url(cur_creator_url)
+                        ):
+                            break
+                        cks = await ctx.cookies()
+                        ck_names = {c.get("name") for c in cks if c.get("value")}
+                        if creator_sso_auth.get("_creator_ok") or (ck_names & _XHS_CREATOR_SESSION_COOKIES):
+                            creator_sso_ok = True
+                            break
+                        if (
+                            c_host == "creator.xiaohongshu.com"
+                            and not sso_probed
+                            and (loop.time() - sso_start) >= 2.2
+                        ):
+                            sso_probed = True
+                            probed = await _probe_xhs_creator_page(active_page)
+                            if probed and (probed.get("_creator_ok") or probed.get("_dom_logged_in")):
+                                creator_sso_ok = True
+                                break
+                        await asyncio.sleep(0.6)
+                    if creator_sso_ok:
+                        await _collect_xhs_creator_stats(active_page, creator_sso_auth)
+                        clean_creator = {
+                            k: v for k, v in creator_sso_auth.items()
+                            if not str(k).startswith("_") and v not in (None, "")
+                        }
+                        if clean_creator:
+                            try:
+                                merged_observed = {**clean_creator, **(authenticated_user or {})}
+                                identity.observed_login_profile = merged_observed
+                            except Exception:
+                                pass
+                        await mgr.xhs_interaction.pause(0.4, 0.8)
+                        _LOG.info(
+                            "XHS main login auto-synced creator session via SSO (fans=%s, notes=%s)",
+                            creator_sso_auth.get("fans_count", creator_sso_auth.get("fansCount", "")),
+                            creator_sso_auth.get("note_count", creator_sso_auth.get("noteCount", "")),
+                        )
+                except Exception as exc:
+                    _LOG.debug("XHS main login creator SSO hop skipped: %r", exc)
+                finally:
+                    try:
+                        active_page.remove_listener("response", creator_on_resp)
+                    except Exception:
+                        pass
+                identity.xhs_creator_sso_synced = bool(creator_sso_ok)
+                try:
+                    merged_state = await capture_context_storage_state(
+                        ctx,
+                        platform="xhs",
+                        existing_state=front_state,
+                    )
+                    state_json = json.dumps(merged_state, ensure_ascii=False)
+                    logged = True
+                except Exception:
+                    if front_state is not None:
+                        state_json = json.dumps(front_state, ensure_ascii=False)
+                        logged = True
+                if logged:
                     break
             await mgr.xhs_interaction.pause(0.70, 1.15)
     if not logged and security_verification_seen:
@@ -481,6 +937,8 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
             "小红书要求完成设备安全验证；请保持当前网络和账号环境稳定，"
             "重新打开登录窗口后按页面提示验证"
         )
+    if not logged:
+        identity.login_abort_reason = "closed" if closed_by_user else "timeout"
     return logged, state_json, nickname
 
 
@@ -489,9 +947,11 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
                                         force_reauth: bool = False,
                                         ) -> Tuple[bool, str, str]:
     """小红书「创作服务平台」登录(发布/已发布列表用)。打开 creator.xiaohongshu.com/login
-    扫码,落地含创作者会话的登录态。返回 (是否成功, storage_state_json, nickname)。
-    与普通登录区分:这里登录的是创作平台,登录态里含 customerClientId / galaxy_creator_session_id 等。"""
+    扫码或复用主站 SSO 自动登录,落地含创作者会话的登录态。返回 (是否成功, storage_state_json, nickname)。
+    支持：1) 创作者中心业务接口 200 权威确认（含主站 SSO 免扫码直入场景）；
+    2) 创作者专属会话 Cookie；3) 扫码后 web_session 轮换；4) 页面已稳定进入创作后台兜底校验。"""
     ctx = await mgr.context_for(identity)
+    identity.login_abort_reason = ""
     if force_reauth:
         # Only revoke creator cookies so complementing creator auth on an
         # active read account preserves the main-site session in the profile.
@@ -503,10 +963,55 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
             await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
     logged = False
+    closed_by_user = False
     nickname = ""
     state_json = ""
+    creator_auth: dict = {}
+    on_response = _xhs_creator_login_response_handler(creator_auth)
+    observed_pages: set[int] = set()
+
+    def observe(candidate) -> None:
+        marker = id(candidate)
+        if marker in observed_pages:
+            return
+        observed_pages.add(marker)
+        try:
+            candidate.on("response", on_response)
+        except Exception:
+            pass
+
+    def context_pages(fallback) -> list:
+        pages = getattr(ctx, "pages", ())
+        if not isinstance(pages, (list, tuple)):
+            pages = ()
+        result = [candidate for candidate in pages if candidate is not None]
+        if fallback is not None and fallback not in result:
+            result.append(fallback)
+        return result
+
+    def usable_creator_page(fallback):
+        for candidate in reversed(context_pages(fallback)):
+            try:
+                if candidate.is_closed():
+                    continue
+                current = str(getattr(candidate, "url", "") or "")
+                parsed = urlparse(current)
+                host = (parsed.hostname or "").lower()
+                if host == "creator.xiaohongshu.com" and not _is_xhs_security_verification_url(current):
+                    return candidate
+            except Exception:
+                continue
+        return fallback
+
     async with mgr.visible_page(identity) as page:
         await _focus(page)
+        observe(page)
+        context_on = getattr(ctx, "on", None)
+        if callable(context_on):
+            try:
+                context_on("page", observe)
+            except Exception:
+                pass
         # creator.xiaohongshu.com/login loads dozens of large script bundles
         # before DOMContentLoaded; return on commit so slow/proxied networks
         # render visibly instead of aborting the browser window at 30s.
@@ -517,24 +1022,96 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
             dom_wait_ms=0,
         )
         if nav_state == "closed":
+            identity.login_abort_reason = "closed"
             return False, "", ""
         await _focus(page)
         init_ws = await _xhs_web_session(ctx)
-        deadline = asyncio.get_running_loop().time() + max(0, timeout_seconds)
-        while asyncio.get_running_loop().time() < deadline:
-            if page.is_closed():
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0, timeout_seconds)
+        on_creator_since = 0.0
+        next_creator_probe_at = 0.0
+        dom_logged_in = False
+        while loop.time() < deadline:
+            all_pages = context_pages(page)
+            for candidate in all_pages:
+                observe(candidate)
+            active_page = usable_creator_page(page)
+            if page.is_closed() and (active_page is page or active_page.is_closed()):
+                closed_by_user = True
                 break
-            cookies = await ctx.cookies()
-            names = {c["name"] for c in cookies}
+            try:
+                cookies = await ctx.cookies()
+            except Exception:
+                closed_by_user = True
+                break
+            names = {c["name"] for c in cookies if c.get("value")}
             ws = next((c.get("value", "") for c in cookies if c["name"] == "web_session"), "")
-            # 创作平台登录成功:离开 /login 进入创作中心首页且具备创作者 Cookie 或新 web_session；
-            # 避免刚出现首个 Cookie 仍在 /login 跳转途中就提前截断初始化。
-            on_creator = "creator.xiaohongshu.com" in page.url and "/login" not in page.url
-            has_creator_cookie = bool(names & _XHS_CREATOR_COOKIES)
-            if (on_creator and (has_creator_cookie or (ws and len(ws) >= 20 and ws != init_ws))) or (
-                has_creator_cookie and ws and len(ws) >= 20 and ws != init_ws and "/login" not in page.url
+            active_url = str(getattr(active_page, "url", "") or "")
+            parsed_url = urlparse(active_url)
+            active_host = (parsed_url.hostname or "").lower()
+            active_path = parsed_url.path.rstrip("/").lower()
+            on_creator = (
+                active_host == "creator.xiaohongshu.com"
+                and active_path != "/login"
+                and not active_path.startswith("/login/")
+                and "passport" not in active_url.lower()
+                and not _is_xhs_security_verification_url(active_url)
+            )
+            now = loop.time()
+            if on_creator:
+                if on_creator_since <= 0.0:
+                    on_creator_since = now
+            else:
+                on_creator_since = 0.0
+                dom_logged_in = False
+
+            # 若主站 SSO 自动带入创作者中心，页面可能无需重新扫码也不轮换 web_session；
+            # 稳定停留在创作后台 ≥ 2.0s 且尚未收到被动接口响应时，原地向同源校验一次。
+            if (
+                on_creator
+                and not creator_auth.get("_creator_ok")
+                and (now - on_creator_since) >= 2.0
+                and now >= next_creator_probe_at
             ):
-                await mgr.xhs_interaction.pause(1.6, 2.6)
+                next_creator_probe_at = now + 3.5
+                probed = await _probe_xhs_creator_page(active_page)
+                if probed:
+                    for key in _XHS_CREATOR_USER_FIELDS:
+                        if probed.get(key) not in (None, ""):
+                            creator_auth[key] = probed[key]
+                    if probed.get("_creator_ok"):
+                        creator_auth["_creator_ok"] = True
+                        _LOG.info("XHS creator session confirmed by same-origin user/info probe")
+                    elif probed.get("_dom_logged_in"):
+                        dom_logged_in = True
+
+            has_creator_session_cookie = bool(names & _XHS_CREATOR_SESSION_COOKIES)
+            has_creator_cookie = bool(names & _XHS_CREATOR_COOKIES)
+            ws_valid = bool(ws and len(ws) >= 20)
+            ws_rotated = bool(ws_valid and ws != init_ws)
+            api_confirmed = bool(creator_auth.get("_creator_ok"))
+            sso_dom_confirmed = bool(
+                on_creator and dom_logged_in and ws_valid and (now - on_creator_since) >= 3.0
+            )
+            # 创作平台登录成功:
+            # 1) 已离开 /login 进入创作中心且创作者接口返回 200 确认登录态（兼容主站 SSO 自动登录）；
+            # 2) 已离开 /login 且具备创作者专属会话 Cookie 或新 web_session；
+            # 3) 已稳定停留在创作后台且 DOM + web_session 确认为已登录态（无登录弹窗/表单）。
+            if (
+                (on_creator and (api_confirmed or has_creator_session_cookie or ws_rotated or sso_dom_confirmed))
+                or (on_creator and has_creator_cookie and ws_valid and (now - on_creator_since) >= 2.0)
+                or (has_creator_cookie and ws_rotated and "/login" not in active_url.lower())
+            ):
+                if api_confirmed or sso_dom_confirmed:
+                    _LOG.info(
+                        "XHS creator login confirmed (api=%s, sso_dom=%s, session_cookie=%s, ws_rotated=%s)",
+                        api_confirmed,
+                        sso_dom_confirmed,
+                        has_creator_session_cookie,
+                        ws_rotated,
+                    )
+                await _collect_xhs_creator_stats(active_page, creator_auth)
+                await mgr.xhs_interaction.pause(1.0, 1.6)
                 try:
                     state_json = json.dumps(
                         await capture_context_storage_state(ctx, platform="xhs"),
@@ -544,10 +1121,30 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
                 except Exception:
                     pass
                 if logged:
-                    try:
-                        nickname = await _read_xhs_nickname(page)
-                    except Exception:
-                        pass
+                    clean_profile = {
+                        k: v for k, v in creator_auth.items()
+                        if not str(k).startswith("_")
+                    }
+                    if clean_profile:
+                        try:
+                            identity.observed_login_profile = clean_profile
+                        except Exception:
+                            pass
+                    nickname = str(
+                        creator_auth.get("userName")
+                        or creator_auth.get("nickname")
+                        or creator_auth.get("nick_name")
+                        or creator_auth.get("nickName")
+                        or creator_auth.get("name")
+                        or ""
+                    ).strip()[:40]
+                    if not nickname:
+                        try:
+                            nickname = await _read_xhs_nickname(active_page)
+                        except Exception:
+                            pass
                     break
             await mgr.xhs_interaction.pause(0.70, 1.15)
+    if not logged:
+        identity.login_abort_reason = "closed" if closed_by_user else "timeout"
     return logged, state_json, nickname

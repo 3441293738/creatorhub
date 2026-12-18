@@ -1307,7 +1307,8 @@ async def fetch_creator_published(mgr: BrowserManager, identity: Identity,
 
 
 async def fetch_xhs_self_profile(mgr: BrowserManager, identity: Identity,
-                                 timeout_ms: int = 15000, block_media: bool = False
+                                 timeout_ms: int = 15000, block_media: bool = False,
+                                 include_stats: bool = False,
                                  ) -> Tuple[dict, str]:
     """打开主站首页,拦截 v2/user/me 拿当前登录账号资料。
 
@@ -1344,6 +1345,7 @@ async def fetch_xhs_self_profile(mgr: BrowserManager, identity: Identity,
     state_user = None
     has_login_btn = None
     page_failure = ""
+    creator_stats: dict = {}
     try:
         async with _visible_page_scope(mgr, identity, False) as page:
             page.on("response", on_response)
@@ -1378,11 +1380,40 @@ async def fetch_xhs_self_profile(mgr: BrowserManager, identity: Identity,
                     state_user = None
             if not authenticated_me and not state_user:
                 page_failure = await _xhs_page_failure(page)
+            elif include_stats and not logged_out and not other_data:
+                # 首页 user/me 不返回粉丝与作品数；显式刷新资料时复用同一页面顺带从创作者中心补齐统计。
+                from app.browser.login_xhs import (
+                    _collect_xhs_creator_stats,
+                    _xhs_creator_login_response_handler,
+                )
+                creator_resp = _xhs_creator_login_response_handler(creator_stats)
+                page.on("response", creator_resp)
+                try:
+                    await page.goto(
+                        "https://creator.xiaohongshu.com/new/home",
+                        wait_until="domcontentloaded",
+                        timeout=15000,
+                        referer=f"{_BASE}/",
+                    )
+                    c_url = str(getattr(page, "url", "") or "").lower()
+                    if "creator.xiaohongshu.com" in c_url and "/login" not in c_url and "passport" not in c_url:
+                        await _collect_xhs_creator_stats(page, creator_stats)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        page.remove_listener("response", creator_resp)
+                    except Exception:
+                        pass
     except Exception as e:
         error = f"{e!r}"
 
-    # 合并:me 提供身份(user_id/red_id),otherinfo 提供昵称/头像/粉丝
+    # 合并:me 提供身份(user_id/red_id),otherinfo/创作者中心 提供昵称/头像/粉丝/作品
     result: dict = {}
+    if creator_stats:
+        for k, v in creator_stats.items():
+            if not str(k).startswith("_") and v not in (None, ""):
+                result[k] = v
     if other_data:
         result.update(other_data)
     if me_data:
@@ -1414,37 +1445,19 @@ async def fetch_xhs_self_profile(mgr: BrowserManager, identity: Identity,
 
 async def fetch_xhs_creator_profile(
     mgr: BrowserManager, identity: Identity, timeout_ms: int = 15000,
+    include_stats: bool = False,
 ) -> Tuple[dict, str]:
     """在账号浏览器内打开创作者中心首页验证创作者登录态并提取资料，避免混用裸 HTTP。"""
+    from app.browser.login_xhs import (
+        _collect_xhs_creator_stats,
+        _xhs_creator_login_response_handler,
+    )
+
     creator_data: dict = {}
     error = ""
     logged_out = False
     page_failure = ""
-
-    async def on_response(resp):
-        url = resp.url
-        if "creator.xiaohongshu.com" not in url:
-            return
-        if not any(path in url for path in (
-            "/api/galaxy/user/info",
-            "/api/galaxy/creator/home/personal_info",
-            "/api/galaxy/creator/note/user/posted",
-        )):
-            return
-        try:
-            body = await resp.json()
-            if isinstance(body, dict) and body.get("code") in (-100, -101, -104, 401):
-                return
-            data = body.get("data") if isinstance(body, dict) else None
-            if isinstance(data, dict):
-                for key in ("user_id", "userId", "red_id", "redId", "nickname",
-                            "nick_name", "nickName", "name", "avatar", "head_img",
-                            "fans_count", "fansCount", "note_count", "noteCount"):
-                    if data.get(key) not in (None, ""):
-                        creator_data[key] = data[key]
-                creator_data.setdefault("_creator_ok", True)
-        except Exception:
-            pass
+    on_response = _xhs_creator_login_response_handler(creator_data)
 
     try:
         async with _visible_page_scope(mgr, identity, False) as page:
@@ -1473,6 +1486,8 @@ async def fetch_xhs_creator_profile(
                 page_failure = await _xhs_page_failure(page)
                 if not page_failure and "creator.xiaohongshu.com" in final_url:
                     creator_data.setdefault("_creator_ok", True)
+                    if include_stats:
+                        await _collect_xhs_creator_stats(page, creator_data)
     except Exception as exc:
         error = f"{exc!r}"
 
@@ -1484,17 +1499,33 @@ async def fetch_xhs_creator_profile(
         return {}, error or "未获取到创作者中心登录态"
     normalized = {
         "user_id": str(creator_data.get("user_id") or creator_data.get("userId") or ""),
-        "red_id": str(creator_data.get("red_id") or creator_data.get("redId") or ""),
+        "red_id": str(creator_data.get("red_id") or creator_data.get("redId") or creator_data.get("red_num") or ""),
         "nickname": str(
-            creator_data.get("nickname")
+            creator_data.get("userName")
+            or creator_data.get("nickname")
             or creator_data.get("nick_name")
             or creator_data.get("nickName")
             or creator_data.get("name")
             or ""
         ),
-        "images": str(creator_data.get("avatar") or creator_data.get("head_img") or ""),
+        "images": str(
+            creator_data.get("userImage")
+            or creator_data.get("avatar")
+            or creator_data.get("head_img")
+            or creator_data.get("headPhoto")
+            or ""
+        ),
         "ok": 1,
     }
+    for stat_key in (
+        "fans_count", "fansCount", "fans", "fansNum", "follower_count", "followerCount",
+        "follow_count", "followCount", "follows", "following_count", "followingCount",
+        "faved_count", "favedCount", "interaction_count", "interactionCount",
+        "liked_count", "likedCount", "total_favorited",
+        "note_count", "noteCount", "notesCount", "publishNoteCount", "posted_count",
+    ):
+        if creator_data.get(stat_key) not in (None, ""):
+            normalized[stat_key] = creator_data[stat_key]
     return normalized, ""
 
 

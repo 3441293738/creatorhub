@@ -495,6 +495,52 @@ class XhsCreatorApi:
         result = True, (j.get("data") or {})
         return (*result, j) if detailed else result
 
+    def personal_info(self) -> dict:
+        """创作平台首页个人信息（含粉丝数、关注数、获赞与收藏）。"""
+        api = "/api/galaxy/creator/home/personal_info"
+        h = self._headers(include_content_type=False, same_origin=True)
+        h.update(sign.generate_xsc(
+            self.a1, api, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+        ))
+        r = self._request("get", CREATOR_URL + api, headers=h, cookies=self.cookies)
+        j = parse_response(r)
+        data = j.get("data")
+        return data if isinstance(data, dict) else {}
+
+    def note_count(self) -> Optional[int]:
+        """创作平台笔记管理 v2 接口读取全部已发布作品总数。"""
+        api = "/api/galaxy/v2/creator/note/user/posted"
+        spliced = sign.splice_str(api, {"tab": "0", "page": "0"})
+        h = self._headers(include_content_type=False, same_origin=True)
+        h.update(sign.generate_xsc(
+            self.a1, spliced, b1=self.b1, user_agent=self.user_agent,
+            sign_count=self._next_sign_count(), dsl_pair=self._dsl_pair,
+        ))
+        r = self._request("get", CREATOR_URL + spliced, headers=h, cookies=self.cookies)
+        j = parse_response(r)
+        d = j.get("data")
+        if not isinstance(d, dict):
+            return None
+        tags = d.get("tags")
+        if isinstance(tags, list):
+            for tag in tags:
+                if not isinstance(tag, dict):
+                    continue
+                tid = str(tag.get("id") or "")
+                tname = str(tag.get("name") or "")
+                if tid == "special.note_time_desc" or tname in ("所有笔记", "全部笔记"):
+                    cnt = tag.get("notes_count")
+                    if cnt is not None:
+                        return _cnum(cnt)
+        for key in ("total", "totalCount", "total_count"):
+            if d.get(key) not in (None, ""):
+                return _cnum(d.get(key))
+        notes = d.get("notes") or d.get("note_infos") or d.get("noteList")
+        if isinstance(notes, list):
+            return len(notes)
+        return None
+
     def ping(self, *, detailed: bool = False):
         """轻量校验创作者登录态；详细模式额外返回未裁剪的响应。"""
         api = "/api/galaxy/creator/note/user/posted"
@@ -557,12 +603,15 @@ def parse_creator_user(d: dict) -> dict:
                 return v
         return ""
     return {
-        "nickname": f("userName", "nickname", "name", "nick_name") or "",
+        "nickname": f("userName", "nickname", "name", "nick_name", "nickName") or "",
         "sec_uid": str(f("userId", "user_id", "id") or ""),
-        "douyin_id": str(f("redId", "red_id", "redNumber") or ""),
-        "avatar": f("userImage", "image", "images", "avatar", "userAvatar", "headPhoto") or "",
-        "follower_count": _cnum(f("fansCount", "fans", "fansNum", "followerCount")),
-        "aweme_count": _cnum(f("noteCount", "notesCount", "notes", "publishNoteCount")),
+        "douyin_id": str(f("redId", "red_id", "red_num", "redNumber") or ""),
+        "avatar": f("userImage", "image", "images", "avatar", "userAvatar", "headPhoto", "head_img") or "",
+        "follower_count": _cnum(f("fansCount", "fans_count", "fans", "fansNum", "followerCount", "follower_count")),
+        "following_count": _cnum(f("followCount", "follow_count", "follows", "followingCount", "following_count")),
+        "aweme_count": _cnum(f("noteCount", "note_count", "notesCount", "notes", "posted", "publishNoteCount", "posted_count")),
+        "total_favorited": _cnum(f("favedCount", "faved_count", "interactionCount", "interaction_count",
+                                   "likedCount", "liked_count", "liked", "total_favorited")),
     }
 
 

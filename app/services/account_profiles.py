@@ -119,6 +119,26 @@ async def _xhs_profile(state: str, proxy: str = "", *,
     try:
         async with client.session_scope():
             me = await client.self_info()
+            if not me or me.get("guest") is True or not me.get("user_id"):
+                return {}, "logged_out"
+            merged = dict(me)
+            try:
+                other = await client.user_info(me["user_id"])
+                if other:
+                    merged = {**other, **me}      # me 提供身份,otherinfo 提供 basic_info/粉丝/作品数
+            except Exception as exc:
+                category, _signal = classify_platform_error(exc)
+                if detailed and category in {
+                        RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
+                    return {}, exc
+            if not parse_xhs_self_user(merged).get("aweme_count"):
+                try:
+                    posted = await client.notes_by_creator(me["user_id"])
+                    notes_arr = (posted or {}).get("notes") if isinstance(posted, dict) else None
+                    if isinstance(notes_arr, list) and notes_arr:
+                        merged["note_count"] = len(notes_arr)
+                except Exception:
+                    pass
     except XhsApiError as exc:
         if detailed:
             return {}, exc
@@ -126,18 +146,6 @@ async def _xhs_profile(state: str, proxy: str = "", *,
     except Exception as e:
         logging.getLogger("creatorhub.profile").warning("小红书 self_info 拉取失败: %r", e)
         return ({}, e) if detailed else ({}, "error")
-    if not me or me.get("guest") is True or not me.get("user_id"):
-        return {}, "logged_out"
-    merged = dict(me)
-    try:
-        other = await client.user_info(me["user_id"])
-        if other:
-            merged = {**other, **me}      # me 提供身份,otherinfo 提供 basic_info/粉丝
-    except Exception as exc:
-        category, _signal = classify_platform_error(exc)
-        if detailed and category in {
-                RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
-            return {}, exc
     if account_id and getattr(app_runtime.cfg.engine, "keepalive_cookie_sync_enabled", True):
         new_state, changed = client.export_refreshed_state(state)
         if new_state and changed:
@@ -391,6 +399,22 @@ async def _enrich_account_profile(account_id: int, state: str, *,
             else:
                 prof = await creator_profile(creator_state, proxy=proxy)
         if prof and (prof.get("nickname") or prof.get("douyin_id")):
+            # 若创作者接口未能补齐粉丝/作品数，且主站态存在，则用主站接口兜底补齐统计（best-effort）。
+            if (not prof.get("follower_count") or not prof.get("aweme_count")) and state:
+                try:
+                    web_u, _web_err = await _xhs_profile(
+                        state, proxy=proxy, user_agent=xhs_ua,
+                        expected_revision=expected_revision, account_id=account_id,
+                    )
+                    if web_u:
+                        wp = parse_xhs_self_user(web_u)
+                        for stat_k in ("follower_count", "following_count", "aweme_count", "total_favorited"):
+                            if not prof.get(stat_k) and wp.get(stat_k):
+                                prof[stat_k] = wp[stat_k]
+                except Exception as exc:
+                    logging.getLogger("creatorhub.profile").debug(
+                        "小红书主站统计兜底失败 account=%s: %r", account_id, exc
+                    )
             with get_session() as s:
                 acc = s.get(DouyinAccount, account_id)
                 if not acc or acc.login_revision != expected_revision:
@@ -402,13 +426,27 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 acc.douyin_id = prof.get("douyin_id") or acc.douyin_id
                 acc.avatar = prof.get("avatar") or acc.avatar
                 acc.follower_count = prof.get("follower_count") or acc.follower_count
+                acc.following_count = prof.get("following_count") or acc.following_count
                 acc.aweme_count = prof.get("aweme_count") or acc.aweme_count
+                acc.total_favorited = prof.get("total_favorited") or acc.total_favorited
                 acc.status = "active"
                 acc.last_active_at = now_utc
                 acc.last_keepalive_at = now_utc
                 acc.keepalive_note = "小红书创作者登录态有效"
                 acc.xhs_creator_expired = False
-                s.add(acc); s.commit()
+                s.add(acc)
+                if getattr(app_runtime.cfg.engine, "work_health_stat_snapshots", True):
+                    day = (now_utc + timedelta(hours=8)).strftime("%Y-%m-%d")
+                    snap = s.exec(select(AccountStatSnapshot).where(
+                        AccountStatSnapshot.account_id == account_id,
+                        AccountStatSnapshot.date == day,
+                    )).first()
+                    if not snap:
+                        snap = AccountStatSnapshot(platform=platform, account_id=account_id, date=day)
+                    snap.follower_count = int(acc.follower_count or 0) or snap.follower_count
+                    snap.aweme_count = int(acc.aweme_count or 0) or snap.aweme_count
+                    s.add(snap)
+                s.commit()
             return _done("ok")
         if profile_error:
             category, _signal = classify_platform_error(profile_error)
@@ -452,7 +490,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 )
                 if not has_web_session and creator_state:
                     xhs_creator_probe = True
-                    u, err = await fetch_xhs_creator_profile(app_runtime.browser, identity)
+                    u, err = await fetch_xhs_creator_profile(
+                        app_runtime.browser, identity, include_stats=True
+                    )
                     if u and await _sync_browser_state(
                         "xhs", identity, state, creator_state,
                         scope="creator", note="小红书创作者浏览器登录态已同步"
@@ -460,7 +500,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                         cookie_refreshed = True
                         keepalive_note = "小红书创作者浏览器登录态已同步"
                 else:
-                    u, err = await fetch_xhs_self_profile(app_runtime.browser, identity)
+                    u, err = await fetch_xhs_self_profile(
+                        app_runtime.browser, identity, include_stats=True
+                    )
                     if u and await _sync_browser_state(
                         "xhs", identity, state, creator_state,
                         scope="read", note="小红书浏览器登录态已同步"
@@ -1136,7 +1178,9 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 acc.total_favorited = int(p.get("total_favorited") or 0) or acc.total_favorited
             else:
                 acc.follower_count = p.get("follower_count") or acc.follower_count
+                acc.following_count = p.get("following_count") or acc.following_count
                 acc.aweme_count = p.get("aweme_count") or acc.aweme_count
+                acc.total_favorited = p.get("total_favorited") or acc.total_favorited
             acc.status = "active"
             acc.last_active_at = now_utc
             acc.last_keepalive_at = now_utc

@@ -980,9 +980,9 @@ async def relogin_start(account_id: int, scope: str = "auto"):
                 is_creator = requested_scope == "creator"
             elif platform == "xhs" and acc.xhs_read_expired != acc.xhs_creator_expired:
                 is_creator = acc.xhs_creator_expired
-            elif platform in ("rednote", "kuaishou"):
-                # 快手与海外小红书主站扫码即可同时支持读取与发布，仅在账号完全没有主站态
-                # （纯创作者登录账号）时，auto 才回落到创作者中心登录。
+            elif platform in ("xhs", "rednote", "kuaishou"):
+                # 小红书、海外小红书与快手主站扫码均可同时支持读取与创作者中心发布，
+                # 仅在账号完全没有主站态（纯创作者登录账号）时，auto 才回落到创作者中心登录。
                 is_creator = bool(acc.creator_storage_state) and not bool(acc.storage_state)
             else:
                 is_creator = bool(acc.creator_storage_state)
@@ -1001,11 +1001,10 @@ async def relogin_start(account_id: int, scope: str = "auto"):
         if not acc:
             raise HTTPException(404, "账号不存在")
         # 重登会清空旧认证 Cookie；完成扫码校验前账号不应继续显示“正常”。
+        # 小红书仅补创作者登录时保留主站 Cookie，若主站仍有效则无需将整个账号置为 invalid；
+        # 走主站重登时会清空整个 Context 的 Cookie，因此主站与创作者态一并置为待重登。
         other_scope_available = (
-            platform == "xhs" and (
-                (not is_creator and has_publish_session(acc))
-                or (is_creator and has_collection_session(acc))
-            )
+            platform == "xhs" and is_creator and has_collection_session(acc)
         )
         if not other_scope_available:
             acc.status = "invalid"
@@ -1014,6 +1013,7 @@ async def relogin_start(account_id: int, scope: str = "auto"):
                 acc.xhs_creator_expired = True
             else:
                 acc.xhs_read_expired = True
+                acc.xhs_creator_expired = True
         acc.login_revision += 1
         s.add(acc)
         s.commit()

@@ -330,19 +330,30 @@ def _interaction(u: dict, *types) -> int:
 
 
 def parse_self_user(u: dict) -> dict:
-    """小红书 user/me + otherinfo 归一成账号资料。"""
+    """小红书 user/me + otherinfo + 创作者中心资料归一成账号资料。"""
     basic = u.get("basic_info") or u
-    fans = _num(_first(u, "fans", "follower_count", default=0)) or \
+    fans = _num(_first(u, "fans", "fans_count", "fansCount", "fansNum",
+                       "follower_count", "followerCount", default=0)) or \
         _interaction(u, "fans", "follower")
-    notes = _num(_first(u, "notes", "note_count", "ndiscovery", default=0)) or \
+    following = _num(_first(u, "follows", "follow_count", "followCount",
+                            "following_count", "followingCount", default=0)) or \
+        _interaction(u, "follows", "follow", "following")
+    notes = _num(_first(u, "notes", "note_count", "noteCount", "notesCount",
+                        "posted", "publishNoteCount", "posted_count", "ndiscovery", default=0)) or \
         _interaction(u, "notes", "note")
+    favorited = _num(_first(u, "total_favorited", "faved_count", "favedCount",
+                            "interaction_count", "interactionCount",
+                            "liked_count", "likedCount", "liked", default=0)) or \
+        _interaction(u, "interaction", "liked", "favorited")
     return {
-        "nickname": _first(basic, "nickname", "nick_name", "name", default="") or "",
+        "nickname": _first(basic, "nickname", "nick_name", "nickName", "userName", "name", default="") or "",
         "sec_uid": str(_first(u, "user_id", "userId", default="")
-                       or _first(basic, "red_id", default="") or ""),
-        "douyin_id": str(_first(u, "red_id", "redId", default="")
-                         or _first(basic, "red_id", default="") or ""),
-        "avatar": _first(basic, "images", "imageb", "avatar", default="") or "",
+                       or _first(basic, "red_id", "red_num", default="") or ""),
+        "douyin_id": str(_first(u, "red_id", "redId", "red_num", "redNumber", default="")
+                         or _first(basic, "red_id", "red_num", default="") or ""),
+        "avatar": _first(basic, "images", "imageb", "avatar", "userImage", "head_img", "headPhoto", default="") or "",
         "follower_count": fans,
+        "following_count": following,
         "aweme_count": notes,
+        "total_favorited": favorited,
     }

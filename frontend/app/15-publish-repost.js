@@ -1710,7 +1710,7 @@ async function openRepost(id, target) {
   const accs = all.filter(a => a.account_role !== "crawler" && a.has_publish_session);
   if (!accs.length) {
     const loginHint = target === "xhs"
-      ? "请先在小红书账号页完成「创作者登录」(发布用)"
+      ? "请先在小红书账号页完成登录"
       : target === "rednote"
         ? "请先在海外小红书账号页完成登录"
         : target === "shipinhao"

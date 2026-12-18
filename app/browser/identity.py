@@ -236,6 +236,10 @@ class Identity:
     account_role: str = "hybrid"
     # 扫码页已经观察到的当前用户资料，仅在本次登录内存中传递；不参与指纹签名。
     observed_login_profile: dict = field(default_factory=dict, repr=False)
+    # 交互登录未完成时的中止原因（"closed" | "timeout" | ""），仅在内存中传递，不参与指纹签名。
+    login_abort_reason: str = field(default="", repr=False)
+    # 小红书主站登录后是否已自动经创作中心 SSO 同步创作者会话，仅在内存中传递。
+    xhs_creator_sso_synced: bool = field(default=False, repr=False)
 
     @property
     def key(self):

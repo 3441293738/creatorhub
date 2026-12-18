@@ -398,7 +398,22 @@ async def creator_profile(storage_state_json: str, proxy: str = "",
         try:
             ok, d, response = api.my_info(detailed=True)
             if ok and d:
-                return parse_creator_user(d), ""
+                merged = dict(d)
+                try:
+                    pinfo = api.personal_info()
+                    if isinstance(pinfo, dict):
+                        for k, v in pinfo.items():
+                            if v not in (None, "") and not merged.get(k):
+                                merged[k] = v
+                except Exception:
+                    pass
+                try:
+                    ncnt = api.note_count()
+                    if ncnt is not None and ncnt >= 0:
+                        merged["note_count"] = max(int(merged.get("note_count") or 0), ncnt)
+                except Exception:
+                    pass
+                return parse_creator_user(merged), ""
             return None, _creator_response_error(response)
         finally:
             api.close()

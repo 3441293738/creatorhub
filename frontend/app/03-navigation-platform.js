@@ -335,6 +335,7 @@ function switchPlatform(pf) {
     $("queue-platform")._csSync?.();
   }
   if (typeof selShareHistory !== "undefined") selShareHistory.clear();
+  if (typeof syncQrBoxVisibility === "function") syncQrBoxVisibility();
   applyPlatformUI();
   ["t-interval", "w-interval", "d-w-interval"].forEach(id => $(id)?._monitorIntervalSync?.());
   if (typeof initInlineMonitorNotifyEditors === "function") initInlineMonitorNotifyEditors();

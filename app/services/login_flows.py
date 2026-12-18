@@ -239,6 +239,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 status="waiting", platform=platform, creator=creator,
                 account_id=account_id, environment=login_environment,
                 warning=proxy_warning)
+            identity.login_abort_reason = ""
+            identity.xhs_creator_sso_synced = False
             if platform == "xhs":
                 reauth_options = {"force_reauth": True} if account_id else {}
                 if creator:
@@ -350,15 +352,17 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             is_rednote = platform == "rednote"
             is_tiktok = platform == "tiktok"
             observed_profile = {}
-            if (is_xhs or is_rednote) and not creator:
+            if is_xhs or is_rednote:
                 raw_observed = getattr(
                     identity, "observed_login_profile", {}) or {}
-                if isinstance(raw_observed, dict):
-                    observed_profile = (
-                        parse_rednote_self_user(raw_observed)
-                        if is_rednote
-                        else parse_xhs_self_user(raw_observed)
-                    )
+                if isinstance(raw_observed, dict) and raw_observed:
+                    if is_rednote:
+                        observed_profile = parse_rednote_self_user(raw_observed)
+                    elif creator:
+                        from app.platforms.xhs.creator_api import parse_creator_user
+                        observed_profile = parse_creator_user(raw_observed)
+                    else:
+                        observed_profile = parse_xhs_self_user(raw_observed)
             elif is_tiktok:
                 raw_observed = getattr(
                     identity, "observed_login_profile", {}) or {}
@@ -389,7 +393,11 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         avatar=observed_profile.get("avatar", ""),
                         follower_count=observed_profile.get(
                             "follower_count", 0),
+                        following_count=observed_profile.get(
+                            "following_count", 0),
                         aweme_count=observed_profile.get("aweme_count", 0),
+                        total_favorited=observed_profile.get(
+                            "total_favorited", 0),
                         status="active",
                         profile_dir=tmp_profile,
                         proxy_id=(pool_row.id if pool_row else None),
@@ -461,6 +469,13 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     acc.storage_state = state_json
                     if not acc.creator_storage_state:
                         acc.creator_storage_state = state_json
+                elif platform == "xhs":
+                    # 小红书主站登录后可直接经「创作中心」进入 creator.xiaohongshu.com，无需二次扫码；
+                    # 若主站登录顺带完成了创作者中心 SSO 同步或捕获到创作者 Cookie，则同步写入 creator_storage_state。
+                    from app.platforms.xhs import has_creator_cookies
+                    acc.storage_state = state_json
+                    if getattr(identity, "xhs_creator_sso_synced", False) or has_creator_cookies(state_json):
+                        acc.creator_storage_state = state_json
                 else:
                     acc.storage_state = state_json
                 if nickname:
@@ -477,9 +492,15 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     acc.follower_count = (
                         observed_profile.get("follower_count")
                         or acc.follower_count)
+                    acc.following_count = (
+                        observed_profile.get("following_count")
+                        or acc.following_count)
                     acc.aweme_count = (
                         observed_profile.get("aweme_count")
                         or acc.aweme_count)
+                    acc.total_favorited = (
+                        observed_profile.get("total_favorited")
+                        or acc.total_favorited)
                 if acc.identity_mode == "native" and identity.ua:
                     acc.ua = identity.ua
                 acc.status = "active"
@@ -488,6 +509,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         acc.xhs_creator_expired = False
                     else:
                         acc.xhs_read_expired = False
+                        acc.xhs_creator_expired = False
                 acc.login_revision += 1
                 login_revision = acc.login_revision
                 acc.keepalive_note = "已更新登录信息"
@@ -609,9 +631,17 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 except Exception:
                     pass
                 shutil.rmtree(tmp_profile, ignore_errors=True)
-            app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                status="expired", platform=platform, creator=creator,
-                account_id=account_id, environment=login_environment)
+            abort_reason = str(getattr(identity, "login_abort_reason", "") or "").strip().lower()
+            if abort_reason == "closed":
+                app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
+                    status="cancelled", platform=platform, creator=creator,
+                    account_id=account_id,
+                    hint="登录窗口已关闭，未完成登录",
+                    environment=login_environment)
+            else:
+                app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
+                    status="expired", platform=platform, creator=creator,
+                    account_id=account_id, environment=login_environment)
     except Exception as e:
         _lg = logging.getLogger("creatorhub.login")
         if "VerificationRequired" in type(e).__name__ or "安全验证" in str(e):
@@ -737,6 +767,11 @@ def _friendly_login_error(
             return (
                 "目标页面连接被重置或中断：所选代理可能拦截了国内站点流量或节点不稳定，"
                 "建议改选「本机直连」或更换中国大陆代理节点。"
+            )
+        if has_proxy and overseas:
+            return (
+                "经代理访问海外平台时连接被重置或无响应：该代理节点可能不可用、被目标站点断开，"
+                "或代理协议（HTTP / SOCKS5）与节点实际协议不匹配；请先在「代理池」测试连通性、核对协议或更换稳定境外节点。"
             )
         if overseas and not has_proxy:
             return "连接海外平台被重置：本机直连无法稳定访问该站点，建议绑定境外独立代理后重试。"

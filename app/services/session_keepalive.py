@@ -80,6 +80,7 @@ XHS_CREATOR_CORE_COOKIES: tuple[str, ...] = (
     "galaxy_creator_session_id",
     "access-token-creator.xiaohongshu.com",
     "customer-sso-sid",
+    "x-user-id-creator.xiaohongshu.com",
     "a1",
 )
 

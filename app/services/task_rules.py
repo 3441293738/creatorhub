@@ -50,7 +50,10 @@ def has_collection_session(account: DouyinAccount) -> bool:
 def has_publish_session(account: DouyinAccount) -> bool:
     if account.platform == "xhs":
         return not account.xhs_creator_expired and bool(
-            account.creator_storage_state or has_creator_cookies(account.storage_state))
+            account.creator_storage_state
+            or has_creator_cookies(account.storage_state)
+            or has_collection_session(account)
+        )
     if account.platform == "rednote":
         return bool(account.creator_storage_state or account.storage_state)
     return bool(account.creator_storage_state or account.storage_state or account.cookie)
@@ -64,13 +67,25 @@ def login_attention(account: DouyinAccount, *, purpose: str = "") -> dict | None
     creator_scope = "creator" if account.platform in {"xhs", "douyin"} else "read"
     if account.status != "active":
         return {"scope": creator_scope if publish and not read else "read" if read else "auto",
-                "label": "登录待验证" if account.status == "verify" else "登录失效", "action": "重新登录"}
+                "label": "登录待验证" if account.status == "verify" else "登录失效",
+                "action": "重新登录",
+                "hint": "请重新扫码或完成平台安全验证以恢复该账号登录态"}
     if read and collection_requires_account(account.platform) and not has_collection_session(account):
-        return {"scope": "read", "label": "缺少采集登录", "action": "补采集登录"}
+        return {"scope": "read", "label": "缺少采集登录", "action": "补采集登录",
+                "hint": "当前缺少主站读取登录态，请先补登以恢复采集与监控"}
     if publish and not has_publish_session(account):
-        return {"scope": creator_scope, "label": "缺少发布授权", "action": "补发布授权"}
+        if account.platform == "xhs":
+            return {
+                "scope": creator_scope,
+                "label": "缺创作者登录",
+                "action": "补创作者登录",
+                "hint": "主站已登录（可正常采集）；需发笔记请同步创作者中心会话，仅采集可将角色改为采集小号",
+            }
+        return {"scope": creator_scope, "label": "缺少发布授权", "action": "补发布授权",
+                "hint": "当前缺少创作者发布会话，请补充登录后再执行发布任务"}
     if purpose == "monitor" and not has_monitor_session(account):
-        return {"scope": "auto", "label": "缺少监控登录", "action": "重新登录"}
+        return {"scope": "auto", "label": "缺少监控登录", "action": "重新登录",
+                "hint": "当前缺少有效监控会话，请重新登录后再试"}
     return None
 
 

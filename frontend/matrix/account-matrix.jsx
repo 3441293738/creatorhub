@@ -60,7 +60,7 @@ const loginIssue = acc => acc.login_issue || (acc.health_state === "invalid"
 function accountBadge(acc, filter) {
   const issue = loginIssue(acc);
   if (issue && (filter === "invalid" || ["healthy", "invalid"].includes(acc.health_state))) {
-    return { text: issue.label, cls: acc.status === "invalid" ? "danger" : "warn" };
+    return { text: issue.label, cls: acc.status === "invalid" ? "danger" : "warn", hint: issue.hint || "" };
   }
   return HEALTH_BADGE[acc.health_state] || HEALTH_BADGE.healthy;
 }
@@ -68,7 +68,7 @@ function accountBadge(acc, filter) {
 function AccountPrimaryAction({ acc, actions }) {
   const issue = loginIssue(acc);
   return issue
-    ? <button type="button" className="sm warning-action" title={issue.label}
+    ? <button type="button" className="sm warning-action" title={issue.hint || issue.label}
         onClick={() => actions?.relogin?.(acc.id, issue.scope)}>{issue.action}</button>
     : <button type="button" className="ghost sm" onClick={() => actions?.openBrowser?.(acc.id)}>开浏览器</button>;
 }
@@ -833,9 +833,17 @@ export function AccountMatrixCenter({ ctx }) {
     const acc = list[idx];
     setReloginQueue({ list, index: idx, statusText: `正在打开「${acc.display_name}」(${PF_MAP[acc.platform]?.name}) 登录窗口…`, running: true });
     try {
-      const res = await matrixApi(`/api/accounts/${acc.id}/relogin/start?scope=${loginIssue(acc).scope}`, { method: "POST" });
+      const issue = loginIssue(acc);
+      const res = await matrixApi(`/api/accounts/${acc.id}/relogin/start?scope=${issue.scope}`, { method: "POST" });
       if (epoch !== reloginEpoch.current) return;
-      setReloginQueue({ list, index: idx, statusText: "请在弹出的独立浏览器窗口扫码登录，成功后将自动切换下一个账号…", running: true });
+      setReloginQueue({
+        list,
+        index: idx,
+        statusText: issue.scope === "creator"
+          ? "请在弹出的创作平台窗口确认登录（若已自动登录请稍候自动同步），完成后将自动切换下一个账号…"
+          : "请在弹出的独立浏览器窗口扫码登录，成功后将自动切换下一个账号…",
+        running: true,
+      });
       const poll = async () => {
         try {
           const st = await matrixApi(`/api/login/browser/poll?task_id=${encodeURIComponent(res.task_id)}`);
@@ -849,6 +857,11 @@ export function AccountMatrixCenter({ ctx }) {
             matrixToast(`「${acc.display_name}」补登成功`, "ok");
             refreshEverything();
             triggerReloginStep(list, idx + 1);
+            return;
+          }
+          if (st.status === "cancelled") {
+            setReloginQueue({ list, index: idx, statusText: "登录窗口已关闭，未完成补登，可点重试或跳到下一个", running: false });
+            refreshEverything();
             return;
           }
           if (st.status === "expired" || st.status === "error") {
@@ -1374,7 +1387,7 @@ export function AccountMatrixCenter({ ctx }) {
                                 {acc.platform === "douyin" && acc.open_cli_authorized && (
                                   <span className="pill done bare" style={{ fontSize: "10.5px", padding: "1px 6px" }} title="已完成抖音官方 CLI 扫码授权">CLI</span>
                                 )}
-                                <span className={`mx-st-pill ${hb.cls}`} style={{ marginLeft: "auto" }}>{hb.text}</span>
+                                <span className={`mx-st-pill ${hb.cls}`} style={{ marginLeft: "auto" }} title={hb.hint || undefined}>{hb.text}</span>
                               </div>
 
                               <div className="mx-acc-identity">
@@ -1565,9 +1578,13 @@ export function AccountMatrixCenter({ ctx }) {
                         </div>
                       </td>
                       <td>
-                        <span className={`mx-st-pill ${hb.cls}`}>{hb.text}</span>
+                        <span className={`mx-st-pill ${hb.cls}`} title={hb.hint || undefined}>{hb.text}</span>
                         {acc.risk_level > 0 && <span className="mx-mini-tag warn" style={{ marginLeft: "4px" }}>L{acc.risk_level}</span>}
-                        {acc.risk_reason && <div className="mut mx-clamp-2" style={{ fontSize: "11px", marginTop: "3px", maxWidth: "220px" }} title={formatRiskReasonLabel(acc.risk_reason)}>{formatRiskReasonLabel(acc.risk_reason)}</div>}
+                        {acc.risk_reason
+                          ? <div className="mut mx-clamp-2" style={{ fontSize: "11px", marginTop: "3px", maxWidth: "220px" }} title={formatRiskReasonLabel(acc.risk_reason)}>{formatRiskReasonLabel(acc.risk_reason)}</div>
+                          : hb.hint
+                            ? <div className="mut mx-clamp-2" style={{ fontSize: "11px", marginTop: "3px", maxWidth: "240px" }} title={hb.hint}>{hb.hint}</div>
+                            : null}
                       </td>
                       <td>
                         {acc.browser_backend === "adspower" ? (

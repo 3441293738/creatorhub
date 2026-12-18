@@ -50,6 +50,7 @@ async def _close_login_context(
     ctx,
     *,
     logged: bool = False,
+    page=None,
 ) -> None:
     """Close a headed login context through BrowserManager so locks and relays are released.
 
@@ -57,6 +58,22 @@ async def _close_login_context(
     避免刚调用 ``/browser/stop`` 关窗 50ms 后又立即 ``/browser/start`` 引发“环境正在关闭中”冲突或窗口闪退重开；
     且对 AdsPower 永不直接调用裸 ``ctx.close()``，防止误关用户手动打开环境中的原有标签页。
     """
+    if logged:
+        identity.login_abort_reason = ""
+    elif not getattr(identity, "login_abort_reason", ""):
+        closed = False
+        if page is not None:
+            try:
+                closed = bool(page.is_closed())
+            except Exception:
+                closed = True
+        else:
+            try:
+                pages = list(getattr(ctx, "pages", ()) or ())
+                closed = not pages or all(p.is_closed() for p in pages)
+            except Exception:
+                closed = True
+        identity.login_abort_reason = "closed" if closed else "timeout"
     is_adspower = _is_adspower_identity(mgr, identity)
     if is_adspower and logged:
         return
@@ -163,7 +180,7 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
             state_json = json.dumps(state, ensure_ascii=False)
             nickname = await _read_nickname(page)
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
 
     return logged, state_json, nickname
 
@@ -437,7 +454,7 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
             )
             nickname = await _read_ks_nickname(page)
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -491,7 +508,7 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
             await asyncio.sleep(0.5)
             waited += 0.5
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -630,7 +647,7 @@ async def interactive_tiktok_login(
                 ensure_ascii=False,
             )
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -762,7 +779,7 @@ async def interactive_channels_login(mgr: BrowserManager, identity: Identity,
                     ensure_ascii=False,
                 )
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -897,7 +914,7 @@ async def interactive_bilibili_login(
             page.remove_listener("response", on_response)
         except Exception:
             pass
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -1035,7 +1052,7 @@ async def interactive_instagram_login(
             else:
                 logged = False
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -1160,7 +1177,7 @@ async def interactive_twitter_login(
             else:
                 logged = False
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -1287,7 +1304,7 @@ async def interactive_facebook_login(
             else:
                 logged = False
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 
@@ -1427,7 +1444,7 @@ async def interactive_youtube_login(
                 ensure_ascii=False,
             )
     finally:
-        await _close_login_context(mgr, identity, ctx, logged=logged)
+        await _close_login_context(mgr, identity, ctx, logged=logged, page=page)
     return logged, state_json, nickname
 
 

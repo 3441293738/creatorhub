@@ -193,11 +193,13 @@ async def interactive_rednote_login(
     from app.platforms.rednote.domains import HOME_PAGE_URL as REDNOTE_CREATOR_HOME_URL, LOGIN_PAGE_URL as REDNOTE_LOGIN_URL
 
     ctx = await mgr.context_for(identity)
+    identity.login_abort_reason = ""
     await install_rednote_domain_guard(ctx)
     if force_reauth:
         await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
     logged = False
+    closed_by_user = False
     nickname = ""
     state_json = ""
     security_verification_seen = False
@@ -294,6 +296,7 @@ async def interactive_rednote_login(
             page, REDNOTE_LOGIN_URL, identity=identity
         )
         if nav_state == "closed":
+            identity.login_abort_reason = "closed"
             return False, "", ""
         # 等待首屏 SSR hydration 与初始游客 user/me Cookie 落定，把初始游客 web_session 记入忽略集合，
         # 严防刚弹出登录窗口就被误判成“新登录会话”而触发 page.reload() 把弹窗刷没。
@@ -319,6 +322,7 @@ async def interactive_rednote_login(
         deadline = loop.time() + max(0, timeout_seconds)
         while loop.time() < deadline:
             if page.is_closed():
+                closed_by_user = True
                 break
             cur_host = (urlparse(str(getattr(page, "url", "") or "")).hostname or "").lower()
             if cur_host == "xiaohongshu.com" or cur_host.endswith(".xiaohongshu.com"):
@@ -493,6 +497,8 @@ async def interactive_rednote_login(
             "海外小红书要求完成设备安全验证；请保持当前海外网络与账号环境稳定，"
             "重新打开登录窗口后按页面提示验证"
         )
+    if not logged:
+        identity.login_abort_reason = "closed" if closed_by_user else "timeout"
     return logged, state_json, nickname
 
 
@@ -507,6 +513,7 @@ async def interactive_rednote_creator_login(
     from app.platforms.rednote.domains import CREATOR_LOGIN_URL, rednote_listener_decision
 
     ctx = await mgr.context_for(identity)
+    identity.login_abort_reason = ""
     await install_rednote_domain_guard(ctx)
     if force_reauth:
         try:
@@ -517,6 +524,7 @@ async def interactive_rednote_creator_login(
             await ctx.clear_cookies()
     await _open_first_environment_check(mgr, identity, ctx)
     logged = False
+    closed_by_user = False
     nickname = ""
     state_json = ""
     async with mgr.visible_page(identity) as page:
@@ -525,12 +533,14 @@ async def interactive_rednote_creator_login(
             page, CREATOR_LOGIN_URL, identity=identity, dom_wait_ms=0
         )
         if nav_state == "closed":
+            identity.login_abort_reason = "closed"
             return False, "", ""
         await _focus(page)
         init_ws = await _rednote_web_session(ctx)
         deadline = asyncio.get_running_loop().time() + max(0, timeout_seconds)
         while asyncio.get_running_loop().time() < deadline:
             if page.is_closed():
+                closed_by_user = True
                 break
             cookies = await ctx.cookies()
             rn_cookies = [
@@ -569,4 +579,6 @@ async def interactive_rednote_creator_login(
                         pass
                     break
             await mgr.xhs_interaction.pause(0.70, 1.15)
+    if not logged:
+        identity.login_abort_reason = "closed" if closed_by_user else "timeout"
     return logged, state_json, nickname

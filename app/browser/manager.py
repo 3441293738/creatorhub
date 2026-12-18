@@ -3066,6 +3066,7 @@ class BrowserManager:
             "galaxy_creator_session_id",
             "access-token-creator.xiaohongshu.com",
             "customer-sso-sid",
+            "x-user-id-creator.xiaohongshu.com",
             "customerClientId",
         }
         for raw_state in identity.bridge_states or ():

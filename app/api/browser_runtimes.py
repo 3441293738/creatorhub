@@ -380,6 +380,7 @@ _XHS_CREATOR_COOKIE_NAMES = {
     "galaxy_creator_session_id",
     "access-token-creator.xiaohongshu.com",
     "customer-sso-sid",
+    "x-user-id-creator.xiaohongshu.com",
 }
 
 

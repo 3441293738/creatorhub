@@ -303,8 +303,32 @@ class _OpenBrowserLease:
                 )
                 if not isinstance(live_state, dict) or not live_state.get("cookies"):
                     return False
+                has_xhs_creator_page = False
+                if self.platform == "xhs":
+                    from urllib.parse import urlsplit
+                    for candidate_page in list(getattr(self.context, "pages", ()) or ()):
+                        try:
+                            if candidate_page is None or candidate_page.is_closed():
+                                continue
+                            cur_url = str(getattr(candidate_page, "url", "") or "")
+                            parsed_p = urlsplit(cur_url)
+                            p_host = (parsed_p.hostname or "").lower()
+                            p_path = parsed_p.path.rstrip("/").lower()
+                            if (
+                                p_host == "creator.xiaohongshu.com"
+                                and p_path != "/login"
+                                and not p_path.startswith("/login/")
+                                and "passport" not in cur_url.lower()
+                            ):
+                                has_xhs_creator_page = True
+                                break
+                        except Exception:
+                            continue
                 live_digest = hashlib.sha256(
-                    json.dumps(live_state, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                    (
+                        json.dumps(live_state, ensure_ascii=False, sort_keys=True)
+                        + (f"|xhs_creator={int(has_xhs_creator_page)}" if self.platform == "xhs" else "")
+                    ).encode("utf-8")
                 ).hexdigest()
                 if not force and live_digest == self._last_cookie_digest:
                     return False
@@ -341,10 +365,21 @@ class _OpenBrowserLease:
                     now_utc = datetime.utcnow()
                     if is_creator_scope:
                         account.creator_storage_state = state_json
+                        if platform == "xhs":
+                            from app.platforms.xhs import has_creator_cookies
+                            if has_xhs_creator_page or has_creator_cookies(state_json):
+                                account.xhs_creator_expired = False
                     else:
                         account.storage_state = state_json
                         if platform in {"kuaishou", "shipinhao", "bilibili", "instagram", "twitter", "facebook", "youtube"}:
                             account.creator_storage_state = state_json
+                        elif platform == "xhs":
+                            from app.platforms.xhs import has_creator_cookies
+                            if has_xhs_creator_page or (
+                                not account.creator_storage_state and has_creator_cookies(state_json)
+                            ):
+                                account.creator_storage_state = state_json
+                                account.xhs_creator_expired = False
                     account.last_keepalive_at = now_utc
                     account.last_cookie_refresh_at = now_utc
                     account.keepalive_note = "已从账号浏览器窗口同步最新登录态"

@@ -11,7 +11,10 @@ from urllib.parse import urlsplit
 _NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _CREATOR_SESSIONS = {
-    "galaxy_creator_session_id", "access-token-creator.xiaohongshu.com", "customer-sso-sid",
+    "galaxy_creator_session_id",
+    "access-token-creator.xiaohongshu.com",
+    "customer-sso-sid",
+    "x-user-id-creator.xiaohongshu.com",
 }
 
 
