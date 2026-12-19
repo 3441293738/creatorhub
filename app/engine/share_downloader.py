@@ -367,10 +367,46 @@ def clean_platform_share_target(
     return (selected.url if selected else normalized.strip()), links
 
 
+def _parse_numeric_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """解析 inet_aton 风格的数字 IPv4 拼写，如 ``2130706433``/``0x7f000001``/
+    ``0177.0.0.1``/``127.1``；curl 与浏览器都会把它们当 IP 而非域名，
+    ``ipaddress`` 却只认点分四段。非数字主机名返回 None。"""
+    parts = host.split(".")
+    if len(parts) > 4:
+        return None
+    numbers: list[int] = []
+    for part in parts:
+        if not part:
+            return None
+        try:
+            if part.lower().startswith("0x"):
+                if len(part) == 2 or not re.fullmatch(r"0[xX][0-9a-fA-F]+", part):
+                    return None
+                numbers.append(int(part, 16))
+            elif len(part) > 1 and part.startswith("0"):
+                if not part.isdigit():
+                    return None
+                numbers.append(int(part, 8))
+            elif part.isdigit():
+                numbers.append(int(part, 10))
+            else:
+                return None
+        except ValueError:
+            return None
+    if any(number > 255 for number in numbers[:-1]):
+        return None
+    if numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    value = numbers[-1]
+    for index, number in enumerate(numbers[:-1]):
+        value += number * 256 ** (3 - index)
+    return ipaddress.IPv4Address(value)
+
+
 def is_private_url(url: str) -> bool:
     """判断显式 localhost/内网 IP；域名不做 DNS 查询，避免解析阶段产生网络请求。"""
     try:
-        host = (urlsplit(url).hostname or "").lower()
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
     except ValueError:
         return True
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
@@ -378,7 +414,11 @@ def is_private_url(url: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        ip = _parse_numeric_ipv4(host)
+        if ip is None:
+            return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     return not ip.is_global
 
 
