@@ -582,7 +582,7 @@ async def fetch_rednote_note_detail(
     block_media: bool = True,
     keep_context: bool = False,
 ) -> Tuple[Optional[dict], str]:
-    _ = (settle_ms, block_media)
+    _ = settle_ms
     result: dict = {}
     error = ""
     page_failure = ""
@@ -600,7 +600,7 @@ async def fetch_rednote_note_detail(
                 result.update(card)
 
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,
@@ -933,10 +933,9 @@ async def fetch_rednote_self_profile(
     mgr: BrowserManager,
     identity: Identity,
     settle_ms: int = 2500,
-    block_media: bool = True,
+    block_media: bool = False,
 ) -> Tuple[Optional[dict], str]:
     """Open ``www.rednote.com/zh`` and inspect ``user/me`` + ``otherinfo``."""
-    _ = block_media
     me_data: dict = {}
     other_data: dict = {}
     error = ""
@@ -958,7 +957,7 @@ async def fetch_rednote_self_profile(
             pass
 
     try:
-        async with _visible_page_scope(mgr, identity, False) as page:
+        async with _visible_page_scope(mgr, identity, False, block_media=block_media) as page:
             page.on("response", on_response)
             inbox = _ResponseInbox(
                 page,

@@ -1304,7 +1304,7 @@ async def _fetch_growth_samples_core(
                 err = str(exc)
         if not raw and engine.browser is not None and identity is not None:
             raw, err = await fetch_rednote_note_detail(
-                engine.browser, identity, item_id, xsec_token=watch.xsec_token or ""
+                engine.browser, identity, item_id, xsec_token=watch.xsec_token or "", block_media=block_media
             )
             source = "browser"
         if not raw:

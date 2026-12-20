@@ -896,7 +896,7 @@ async def fetch_xhs_note_detail(mgr: BrowserManager, identity: Identity, note_id
                     result.update(card)
 
     try:
-        async with _visible_page_scope(mgr, identity, keep_context) as page:
+        async with _visible_page_scope(mgr, identity, keep_context, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page, lambda r: FEED_API in r.url and r.status == 200)
@@ -1276,7 +1276,7 @@ async def fetch_creator_published(mgr: BrowserManager, identity: Identity,
                     break
 
     try:
-        async with _visible_page_scope(mgr, identity, False) as page:
+        async with _visible_page_scope(mgr, identity, False, block_media=block_media) as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,
@@ -1347,7 +1347,7 @@ async def fetch_xhs_self_profile(mgr: BrowserManager, identity: Identity,
     page_failure = ""
     creator_stats: dict = {}
     try:
-        async with _visible_page_scope(mgr, identity, False) as page:
+        async with _visible_page_scope(mgr, identity, False, block_media=block_media) as page:
             page.on("response", on_response)
             # user/me 常在 DOMContentLoaded 前返回，导航前先挂同步事件队列。
             responses = _ResponseInbox(
