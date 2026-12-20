@@ -47,17 +47,44 @@ class Downloader:
 
     @staticmethod
     def _safe_id(aweme_id: str) -> str:
+        # aweme_id comes from remote platform payloads / persisted media_json;
+        # it must never carry path separators into the download filename.
         raw_id = str(aweme_id or "").strip()
-        if len(raw_id) > 64:
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_id).strip("._") or "unknown"
+        if cleaned != raw_id or len(cleaned) > 64:
+            # Hash suffix keeps distinct raw ids (e.g. "a/b" vs "a_b") apart.
             import hashlib
-            return f"{raw_id[:16]}_{hashlib.md5(raw_id.encode('utf-8')).hexdigest()[:12]}"
-        return raw_id
+            digest = hashlib.md5(raw_id.encode("utf-8")).hexdigest()[:12]
+            return f"{cleaned[:16]}_{digest}" if len(cleaned) > 64 else f"{cleaned}_{digest}"
+        return cleaned
+
+    @staticmethod
+    def _safe_ext(ext: str, kind: str = "") -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9]+", "", str(ext or "").strip().lstrip(".")).lower()
+        if not cleaned or len(cleaned) > 10:
+            return "jpg" if kind == "image" else "mp4"
+        return cleaned
+
+    @staticmethod
+    def _contained_path(out_dir: Path, filename: str) -> Path:
+        """Join filename under out_dir, rejecting anything that escapes it."""
+        base = Path(out_dir).resolve()
+        target = (base / filename).resolve()
+        if target.parent != base:
+            raise ValueError(f"download filename escapes target dir: {filename!r}")
+        return target
 
     def _filename(self, aweme: Aweme, m, title: str) -> str:
         raw_id = self._safe_id(aweme.aweme_id)
+        ext = self._safe_ext(getattr(m, "ext", ""), getattr(m, "kind", ""))
+        safe_name_title = safe_title(title)
         if aweme.media_type == "images" or len(getattr(aweme, "medias", ()) or ()) > 1:
-            return f"{raw_id}_{title}_{m.index}.{m.ext}"
-        return f"{raw_id}_{title}.{m.ext}"
+            try:
+                index = int(getattr(m, "index", 0) or 0)
+            except (TypeError, ValueError):
+                index = 0
+            return f"{raw_id}_{safe_name_title}_{index}.{ext}"
+        return f"{raw_id}_{safe_name_title}.{ext}"
 
     async def download_aweme(self, aweme: Aweme, base_dir: str = "",
                              proxy: str = "", *,
@@ -80,7 +107,7 @@ class Downloader:
         norm_proxy = curl_proxy_url(proxy) or None
         out_dir = self._target_dir(aweme.author_name, base_dir)
         title = (safe_title(aweme.desc)
-                 if str(aweme.desc or "").strip() else aweme.aweme_id)
+                 if str(aweme.desc or "").strip() else self._safe_id(aweme.aweme_id))
         _pf = getattr(aweme, "platform", "douyin")
         platform_referer = (
             "https://www.xiaohongshu.com/" if _pf == "xhs" else
@@ -145,7 +172,7 @@ class Downloader:
             ) as cli:
                 async def fetch(m):
                     m_idx = int(getattr(m, "index", 0) or 0)
-                    fpath = out_dir / self._filename(aweme, m, title)
+                    fpath = self._contained_path(out_dir, self._filename(aweme, m, title))
                     lock = self._file_locks.setdefault(fpath.resolve(), asyncio.Lock())
                     async with lock:
                         if fpath.exists() and fpath.stat().st_size > 0:
@@ -247,7 +274,8 @@ class Downloader:
                     cover_u = str(getattr(aweme, "cover", "") or "").strip()
                     if not cover_u or any(getattr(m, "kind", "") == "image" for m in (aweme.medias or ())):
                         return
-                    cover_dest = out_dir / f"{self._safe_id(aweme.aweme_id)}_{title}.cover.jpg"
+                    cover_dest = self._contained_path(
+                        out_dir, f"{self._safe_id(aweme.aweme_id)}_{safe_title(title)}.cover.jpg")
                     if cover_dest.exists() and cover_dest.stat().st_size > 0:
                         return
                     try:

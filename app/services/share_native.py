@@ -273,9 +273,9 @@ async def _douyin_native_share(
         raise ShareDownloadError(error or "抖音媒体下载失败")
 
     target_dir = output_root / safe_title(aweme.author_name or "unknown")
-    title = safe_title(aweme.desc) or aweme.aweme_id
+    title = safe_title(aweme.desc) or Downloader._safe_id(aweme.aweme_id)
     if save_metadata:
-        info_path = target_dir / f"{aweme.aweme_id}_{title}.info.json"
+        info_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.info.json")
         payload = {
             **metadata,
             "media": [
@@ -292,7 +292,7 @@ async def _douyin_native_share(
 
     # 视频封面单独保存（若 download_aweme 尚未落盘则补下）；图文作品的图片本身已经全部下载。
     if save_thumbnail and aweme.media_type == "video" and aweme.cover:
-        cover_path = target_dir / f"{aweme.aweme_id}_{title}.cover.jpg"
+        cover_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.cover.jpg")
         if not (cover_path.exists() and cover_path.stat().st_size > 0):
             from curl_cffi.requests import AsyncSession
             from app.netfp import curl_proxy_url, impersonate_for_ua
