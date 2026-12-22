@@ -20,13 +20,16 @@ from typing import Dict, List, Optional
 
 
 def _read_varint(b: bytes, i: int):
+    # A 64-bit varint is at most 10 bytes; without the cap a peer sending
+    # endless 0x80 bytes makes the decoder build an arbitrarily large int.
     s = r = 0
-    while True:
+    for _ in range(10):
         x = b[i]; i += 1
         r |= (x & 0x7f) << s
         if not (x & 0x80):
             return r, i
         s += 7
+    raise ValueError("varint too long")
 
 
 def _get_fields(b: bytes) -> Dict[int, list]:
@@ -37,7 +40,7 @@ def _get_fields(b: bytes) -> Dict[int, list]:
     while i < end:
         try:
             tag, i = _read_varint(b, i)
-        except IndexError:
+        except (IndexError, ValueError):
             break
         fn, wt = tag >> 3, tag & 7
         if fn == 0:
@@ -46,15 +49,21 @@ def _get_fields(b: bytes) -> Dict[int, list]:
             if wt == 0:
                 v, i = _read_varint(b, i)
             elif wt == 1:
+                if i + 8 > end:
+                    break
                 v = b[i:i+8]; i += 8
             elif wt == 5:
+                if i + 4 > end:
+                    break
                 v = b[i:i+4]; i += 4
             elif wt == 2:
                 ln, i = _read_varint(b, i)
+                if ln > end - i:
+                    break
                 v = b[i:i+ln]; i += ln
             else:
                 break
-        except IndexError:
+        except (IndexError, ValueError):
             break
         out.setdefault(fn, []).append(v)
     return out
@@ -250,6 +259,10 @@ _DEFAULT_IM_UA = (
 
 
 def _enc_varint(n: int) -> bytes:
+    # Negative values never shift down to 0, so the loop below would grow
+    # the buffer forever (e.g. a negative history cursor from the API).
+    if not 0 <= n < (1 << 64):
+        raise ValueError(f"varint out of range: {n}")
     out = bytearray()
     while True:
         b = n & 0x7f
