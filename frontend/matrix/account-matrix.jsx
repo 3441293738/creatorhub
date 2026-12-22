@@ -274,6 +274,8 @@ export function AccountMatrixCenter({ ctx }) {
   // Modals / Inline Wizards
   const [editingMeta, setEditingMeta] = useState(null); // single account meta editor
   const [groupModal, setGroupModal] = useState(null); // { mode: 'create'|'edit', name, rename_to, color, description, preferred_country }
+  const [ytChannelModal, setYtChannelModal] = useState(null); // { acc, items, loading, switching, error, source, selectedKey }
+  const ytChannelSerialRef = useRef(0);
   const [contextMenu, setContextMenu] = useState(null); // { acc, x, y, anchorRect, fromButton }
   const contextMenuRef = useRef(null);
   contextMenuRef.current = contextMenu;
@@ -398,7 +400,7 @@ export function AccountMatrixCenter({ ctx }) {
     window.addEventListener("creatorhub:sse:matrix.account_updated", onAccountRowUpdated);
 
     const timer = setInterval(() => {
-      if (!document.hidden && ctx.tab === "accounts" && !editingMeta && !groupModal && !contextMenuRef.current) load();
+      if (!document.hidden && ctx.tab === "accounts" && !editingMeta && !groupModal && !ytChannelModal && !contextMenuRef.current) load();
     }, 9000);
     return () => {
       clearInterval(timer);
@@ -410,7 +412,7 @@ export function AccountMatrixCenter({ ctx }) {
       window.removeEventListener("creatorhub:progress:update", onProgressUpdate);
       window.removeEventListener("creatorhub:sse:matrix.account_updated", onAccountRowUpdated);
     };
-  }, [load, ctx.tab, editingMeta, groupModal]);
+  }, [load, ctx.tab, editingMeta, groupModal, ytChannelModal]);
 
   useEffect(() => {
     if (ctx.tab !== "accounts") setReloginQueue(null);
@@ -725,6 +727,123 @@ export function AccountMatrixCenter({ ctx }) {
     });
   }, []);
 
+  const ytChannelKey = useCallback((ch, idx = 0) => {
+    if (!ch) return "";
+    if (ch.page_id) return `pg:${ch.page_id}`;
+    if (ch.handle) return `h:${String(ch.handle).toLowerCase()}`;
+    if (ch.channel_id) return `uc:${ch.channel_id}`;
+    return `n:${String(ch.name || "").toLowerCase()}:${idx}`;
+  }, []);
+
+  const loadYtChannels = useCallback(async (acc, { forceBrowser = false } = {}) => {
+    if (!acc) return;
+    const serial = ++ytChannelSerialRef.current;
+    setYtChannelModal(prev => ({
+      acc,
+      items: prev && prev.acc?.id === acc.id ? prev.items : [],
+      loading: true,
+      switching: false,
+      error: "",
+      source: prev && prev.acc?.id === acc.id ? prev.source : "",
+      selectedKey: prev && prev.acc?.id === acc.id ? prev.selectedKey : "",
+    }));
+    try {
+      const res = await matrixApi("/api/youtube/channels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ account_id: acc.id, force_browser: !!forceBrowser }),
+      });
+      if (serial !== ytChannelSerialRef.current) return;
+      const items = Array.isArray(res.items) ? res.items : [];
+      const activeIdx = items.findIndex(ch => ch && ch.is_selected);
+      const pickedIdx = activeIdx >= 0 ? activeIdx : (items.length ? 0 : -1);
+      setYtChannelModal(prev => {
+        if (!prev || prev.acc?.id !== acc.id) return prev;
+        return {
+          ...prev,
+          items,
+          loading: false,
+          error: res.error || "",
+          source: res.source || "",
+          selectedKey: pickedIdx >= 0 ? ytChannelKey(items[pickedIdx], pickedIdx) : "",
+        };
+      });
+    } catch (err) {
+      if (serial !== ytChannelSerialRef.current) return;
+      setYtChannelModal(prev => {
+        if (!prev || prev.acc?.id !== acc.id) return prev;
+        return {
+          ...prev,
+          loading: false,
+          error: err.message || "读取 YouTube 频道列表失败",
+        };
+      });
+    }
+  }, [ytChannelKey]);
+
+  const openYtChannelModal = useCallback(acc => {
+    if (!acc) return;
+    loadYtChannels(acc, { forceBrowser: false });
+  }, [loadYtChannels]);
+
+  const closeYtChannelModal = useCallback(() => {
+    setYtChannelModal(prev => {
+      if (prev?.switching) return prev;
+      ytChannelSerialRef.current++;
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!ytChannelModal) return;
+    const onKeyDown = e => {
+      if (e.key === "Escape" && !ytChannelModal.switching) {
+        e.preventDefault();
+        closeYtChannelModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [ytChannelModal, closeYtChannelModal]);
+
+  const confirmYtChannelSwitch = async e => {
+    e?.preventDefault?.();
+    if (!ytChannelModal || ytChannelModal.loading || ytChannelModal.switching) return;
+    const { acc, items, selectedKey } = ytChannelModal;
+    const chosenIdx = items.findIndex((ch, idx) => ytChannelKey(ch, idx) === selectedKey);
+    const chosen = chosenIdx >= 0 ? items[chosenIdx] : null;
+    if (!chosen) return;
+
+    setYtChannelModal(prev => (prev ? { ...prev, switching: true, error: "" } : prev));
+    try {
+      const res = await matrixApi("/api/youtube/channels/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account_id: acc.id,
+          channel_name: chosen.name || "",
+          handle: chosen.handle || "",
+          page_id: chosen.page_id || "",
+          is_brand: typeof chosen.is_brand === "boolean" ? chosen.is_brand : Boolean(chosen.page_id),
+        }),
+      });
+      const label = res.nickname || chosen.name || chosen.handle || "目标频道";
+      if (res.profile_error) {
+        matrixToast(`已切换至「${label}」并保存登录态，资料刷新提示：${res.profile_error}`, "info", 6000);
+      } else {
+        matrixToast(`已切换至 YouTube 频道「${label}」并刷新资料`, "ok", 4800);
+      }
+      ytChannelSerialRef.current++;
+      setYtChannelModal(null);
+      await refreshEverything();
+      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    } catch (err) {
+      const msg = err.message || "切换 YouTube 频道失败";
+      matrixToast("切换频道失败：" + msg, "err", 6500);
+      setYtChannelModal(prev => (prev ? { ...prev, switching: false, error: msg } : prev));
+    }
+  };
+
   const closeSingleBrowser = useCallback(async acc => {
     try {
       await matrixApi("/api/matrix/accounts/batch", {
@@ -790,6 +909,14 @@ export function AccountMatrixCenter({ ctx }) {
         onSelect: () => window.CreatorHubDouyinCli?.openAuthModal?.(acc.id, { force: !!acc.open_cli_authorized }),
       });
     }
+    if (acc.platform === "youtube" && acc.health_state !== "invalid") {
+      items.push({
+        key: "yt-switch-channel",
+        icon: "user",
+        label: "切换 YouTube 频道",
+        onSelect: () => openYtChannelModal(acc),
+      });
+    }
     items.push({ type: "separator" });
     items.push({ key: "meta", icon: "edit", label: "编辑归类 / 备注 / 标签", onSelect: () => openEditMeta(acc) });
     items.push({ key: "pin", icon: "star", label: acc.pinned ? "取消置顶" : "置顶核心账号", onSelect: () => togglePin(acc) });
@@ -807,7 +934,7 @@ export function AccountMatrixCenter({ ctx }) {
     items.push({ type: "separator" });
     items.push({ key: "delete", icon: "trash", label: "删除账号", danger: true, onSelect: () => actions?.delAccount?.(acc.id) });
     return items;
-  }, [contextMenu, selectedIds, actions, bridge, closeSingleBrowser, openEditMeta]);
+  }, [contextMenu, selectedIds, actions, bridge, closeSingleBrowser, openEditMeta, openYtChannelModal]);
 
   // Sequential Relogin Wizard for invalid accounts
   const startSequentialRelogin = list => {
@@ -1862,6 +1989,164 @@ export function AccountMatrixCenter({ ctx }) {
           </form>
         </div>
       )}
+      {/* YouTube Brand / Personal Channel Switcher */}
+      {ytChannelModal && (() => {
+        const pickedIdx = ytChannelModal.items.findIndex((ch, idx) => ytChannelKey(ch, idx) === ytChannelModal.selectedKey);
+        const pickedChannel = pickedIdx >= 0 ? ytChannelModal.items[pickedIdx] : null;
+        const canSubmit = !ytChannelModal.loading && !ytChannelModal.switching && !!pickedChannel;
+        return (
+          <div
+            className="mx-modal-backdrop"
+            onClick={e => { if (e.target === e.currentTarget) closeYtChannelModal(); }}
+          >
+            <form
+              className="mx-modal-card mx-yt-channel-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mx-yt-ch-title"
+              onSubmit={confirmYtChannelSwitch}
+            >
+              <div className="mx-modal-head">
+                <h3 id="mx-yt-ch-title">切换 YouTube 频道</h3>
+                <button
+                  type="button"
+                  className="ghost wb-icon-button"
+                  disabled={ytChannelModal.switching}
+                  onClick={closeYtChannelModal}
+                  aria-label="关闭"
+                >
+                  <Icon name="x" />
+                </button>
+              </div>
+
+              <div className="mx-yt-channel-sub">
+                <div className="mx-yt-channel-acc-info">
+                  <b>{ytChannelModal.acc.display_name || ytChannelModal.acc.nickname || `账号 #${ytChannelModal.acc.id}`}</b>
+                  <span>{ytChannelModal.acc.douyin_id || ytChannelModal.acc.sec_uid || `#${ytChannelModal.acc.id}`}</span>
+                </div>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={ytChannelModal.loading || ytChannelModal.switching}
+                  onClick={() => loadYtChannels(ytChannelModal.acc, { forceBrowser: false })}
+                >
+                  <Icon name="refresh" />重新读取
+                </button>
+              </div>
+
+              {ytChannelModal.error && (
+                <div className="mx-yt-channel-err" role="alert">
+                  <Icon name="alert" />
+                  <span>{ytChannelModal.error}</span>
+                  {!ytChannelModal.items.length && !ytChannelModal.loading && (
+                    <button
+                      type="button"
+                      className="ghost sm"
+                      disabled={ytChannelModal.switching}
+                      onClick={() => loadYtChannels(ytChannelModal.acc, { forceBrowser: true })}
+                    >
+                      用浏览器读取
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {ytChannelModal.loading && !ytChannelModal.items.length ? (
+                <div className="mx-yt-channel-state" role="status">
+                  <span className="spin" aria-hidden="true" />
+                  <span>正在读取该 Google 账号下的个人频道与品牌频道…</span>
+                </div>
+              ) : ytChannelModal.items.length > 0 ? (
+                <div className="mx-yt-channel-list" role="radiogroup" aria-label="可切换的 YouTube 频道列表">
+                  {ytChannelModal.items.map((ch, idx) => {
+                    const key = ytChannelKey(ch, idx);
+                    const isPicked = key === ytChannelModal.selectedKey;
+                    const isBrand = typeof ch.is_brand === "boolean" ? ch.is_brand : Boolean(ch.page_id);
+                    const subMeta = [
+                      ch.handle || ch.channel_id || (isBrand ? "品牌频道" : "个人频道"),
+                      ch.subscribers_text || (ch.subscribers_count ? `${fmtCount(ch.subscribers_count)} 位订阅者` : ""),
+                    ].filter(Boolean).join(" · ");
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="radio"
+                        aria-checked={isPicked}
+                        disabled={ytChannelModal.switching}
+                        className={`mx-yt-channel-row ${isPicked ? "is-picked" : ""} ${ch.is_selected ? "is-active" : ""}`}
+                        onClick={() => setYtChannelModal(prev => (prev ? { ...prev, selectedKey: key, error: "" } : prev))}
+                      >
+                        {ch.avatar ? (
+                          <img
+                            className="mx-yt-channel-av"
+                            src={safeThumb(ch.avatar)}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <span className="wb-avatar-fallback mx-yt-channel-av" aria-hidden="true">
+                            {(ch.name || "Y").slice(0, 1)}
+                          </span>
+                        )}
+                        <span className="mx-yt-channel-body">
+                          <span className="mx-yt-channel-title-line">
+                            <b>{ch.name || ch.handle || "未命名频道"}</b>
+                            <span className={`mx-yt-kind-pill ${isBrand ? "brand" : "personal"}`}>
+                              {isBrand ? "品牌频道" : "个人频道"}
+                            </span>
+                            {ch.is_selected && <span className="mx-yt-kind-pill active">当前活动</span>}
+                          </span>
+                          <span className="mx-yt-channel-meta">{subMeta}</span>
+                        </span>
+                        <span className={`mx-yt-radio ${isPicked ? "checked" : ""}`} aria-hidden="true">
+                          {isPicked && <Icon name="check" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="mx-yt-channel-state">
+                  <Icon name="user" />
+                  <span>未读取到可切换的频道列表，可尝试点击「用浏览器读取」或在独立浏览器确认登录状态。</span>
+                  <button
+                    type="button"
+                    className="ghost sm"
+                    disabled={ytChannelModal.loading || ytChannelModal.switching}
+                    onClick={() => loadYtChannels(ytChannelModal.acc, { forceBrowser: true })}
+                  >
+                    用浏览器读取
+                  </button>
+                </div>
+              )}
+
+              <div className="mx-modal-foot mx-yt-channel-foot">
+                <span className="mx-yt-channel-hint">
+                  {ytChannelModal.switching
+                    ? "正在独立浏览器切换频道并同步登录态与资料…"
+                    : "切换后会持久化新频道登录态，协议采集与刷新资料自动生效"}
+                </span>
+                <div className="mx-yt-channel-foot-acts">
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={ytChannelModal.switching}
+                    onClick={closeYtChannelModal}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" disabled={!canSubmit}>
+                    {ytChannelModal.switching
+                      ? <><span className="spin" aria-hidden="true" /><span>切换中…</span></>
+                      : <><Icon name="check" /><span>{pickedChannel?.is_selected ? "同步当前频道" : "切换为该频道"}</span></>}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
+
       {contextMenu && (
         <AccountContextMenu
           menu={contextMenu}

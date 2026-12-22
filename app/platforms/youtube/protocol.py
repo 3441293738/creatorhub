@@ -357,6 +357,7 @@ def build_innertube_context(
     hl: str = "en",
     gl: str = "US",
     visitor_data: str = "",
+    on_behalf_of_user: str = "",
 ) -> Dict[str, Any]:
     client_obj: Dict[str, Any] = {
         "hl": hl or "en",
@@ -368,7 +369,11 @@ def build_innertube_context(
     }
     if visitor_data:
         client_obj["visitorData"] = visitor_data
-    return {"client": client_obj}
+    ctx: Dict[str, Any] = {"client": client_obj}
+    delegated = str(on_behalf_of_user or "").strip()
+    if delegated:
+        ctx["user"] = {"onBehalfOfUser": delegated}
+    return ctx
 
 
 def compute_totp(

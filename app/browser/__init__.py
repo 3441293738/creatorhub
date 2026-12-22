@@ -60,7 +60,8 @@ from .youtube_fetcher import (fetch_youtube_channel_videos, fetch_youtube_search
                               fetch_youtube_home_feed,
                               fetch_youtube_channels_search, fetch_youtube_video_detail,
                               fetch_youtube_comments, fetch_youtube_self_profile,
-                              fetch_youtube_managed_channels, fetch_youtube_subscriptions)
+                              fetch_youtube_managed_channels, fetch_youtube_subscriptions,
+    switch_youtube_active_channel)
 from .youtube_actions import (post_youtube_comment, do_youtube_like_video,
                               do_youtube_like_comment, do_youtube_subscribe,
                               do_youtube_watch_video, do_youtube_warmup,
@@ -122,6 +123,7 @@ __all__ = ["BrowserManager", "cookie_string_to_state",
            "fetch_youtube_channels_search", "fetch_youtube_video_detail",
            "fetch_youtube_comments", "fetch_youtube_self_profile",
            "fetch_youtube_managed_channels", "fetch_youtube_subscriptions",
+    "switch_youtube_active_channel",
            "post_youtube_comment", "do_youtube_like_video",
            "do_youtube_like_comment", "do_youtube_subscribe",
            "do_youtube_watch_video", "do_youtube_warmup",

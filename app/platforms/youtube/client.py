@@ -125,6 +125,8 @@ class YouTubeClient:
         self._visitor_data: str = ""
         self._hl: str = "en"
         self._gl: str = "US"
+        self._delegated_session_id: str = ""
+        self._session_index: str = "0"
 
     def _build_session(self, *, anonymous: bool = False) -> AsyncSession:
         proxies = curl_proxies(self.proxy) or None
@@ -161,7 +163,7 @@ class YouTubeClient:
             except Exception:
                 pass
 
-    def _update_ytcfg(self, html_text: str) -> Dict[str, Any]:
+    def _update_ytcfg(self, html_text: str, *, update_identity: bool = True) -> Dict[str, Any]:
         cfg = extract_ytcfg(html_text)
         if not cfg:
             return {}
@@ -171,7 +173,8 @@ class YouTubeClient:
             self._client_version = str(cfg["INNERTUBE_CLIENT_VERSION"])
         if cfg.get("VISITOR_DATA"):
             self._visitor_data = str(cfg["VISITOR_DATA"])
-        ctx_client = ((cfg.get("INNERTUBE_CONTEXT") or {}).get("client")) or {}
+        inner_ctx = cfg.get("INNERTUBE_CONTEXT") or {}
+        ctx_client = inner_ctx.get("client") if isinstance(inner_ctx, Mapping) else {}
         if isinstance(ctx_client, Mapping):
             if ctx_client.get("hl"):
                 self._hl = str(ctx_client["hl"])
@@ -179,6 +182,20 @@ class YouTubeClient:
                 self._gl = str(ctx_client["gl"])
             if ctx_client.get("visitorData") and not self._visitor_data:
                 self._visitor_data = str(ctx_client["visitorData"])
+        if update_identity:
+            ctx_user = inner_ctx.get("user") if isinstance(inner_ctx, Mapping) else {}
+            delegated = str(
+                cfg.get("DELEGATED_SESSION_ID")
+                or (ctx_user.get("onBehalfOfUser") if isinstance(ctx_user, Mapping) else "")
+                or ""
+            ).strip()
+            if delegated:
+                self._delegated_session_id = delegated
+            elif "DELEGATED_SESSION_ID" in cfg and not delegated:
+                self._delegated_session_id = ""
+            raw_session_idx = cfg.get("SESSION_INDEX")
+            if raw_session_idx not in (None, ""):
+                self._session_index = str(raw_session_idx).strip()
         return cfg
 
     def _merge_response_cookies(self, resp: Any) -> None:
@@ -220,7 +237,7 @@ class YouTubeClient:
                     t2 = r2.text or ""
                     e2 = classify_youtube_payload_error(r2.status_code, f2, t2)
                     if not e2 and t2:
-                        self._update_ytcfg(t2)
+                        self._update_ytcfg(t2, update_identity=False)
                         return t2, f2, ""
                 except Exception:
                     pass
@@ -252,6 +269,11 @@ class YouTubeClient:
     ) -> Tuple[Dict[str, Any], str]:
         """调用 YouTube Web `/youtubei/v1/*` 接口。"""
         url = f"{endpoint_url}?key={self._api_key}" if self._api_key else endpoint_url
+        auth = compute_sapisidhash(self.cookies, origin=YOUTUBE_BASE)
+        if not auth and require_auth:
+            return {}, "logged_out:缺少 SAPISID 凭证，无法执行已登录 Innertube 校验"
+
+        delegated_id = self._delegated_session_id if auth else ""
         payload = dict(body)
         if "context" not in payload:
             payload["context"] = build_innertube_context(
@@ -259,7 +281,14 @@ class YouTubeClient:
                 hl=self._hl,
                 gl=self._gl,
                 visitor_data=self._visitor_data,
+                on_behalf_of_user=delegated_id,
             )
+        elif delegated_id and isinstance(payload.get("context"), Mapping):
+            ctx_copy = dict(payload["context"])
+            user_copy = dict(ctx_copy["user"]) if isinstance(ctx_copy.get("user"), Mapping) else {}
+            user_copy.setdefault("onBehalfOfUser", delegated_id)
+            ctx_copy["user"] = user_copy
+            payload["context"] = ctx_copy
 
         headers: Dict[str, str] = {
             "User-Agent": self.ua,
@@ -274,12 +303,11 @@ class YouTubeClient:
         }
         if self._visitor_data:
             headers["X-Goog-Visitor-Id"] = self._visitor_data
-        auth = compute_sapisidhash(self.cookies, origin=YOUTUBE_BASE)
         if auth:
             headers["Authorization"] = auth
-            headers["X-Goog-AuthUser"] = "0"
-        elif require_auth:
-            return {}, "logged_out:缺少 SAPISID 凭证，无法执行已登录 Innertube 校验"
+            headers["X-Goog-AuthUser"] = self._session_index or "0"
+            if delegated_id:
+                headers["X-Goog-PageId"] = delegated_id
 
         own = self._session is None
         sess = self._session or self._build_session()
@@ -294,13 +322,31 @@ class YouTubeClient:
             text = resp.text or ""
             err = classify_youtube_payload_error(resp.status_code, str(getattr(resp, "url", url)), text)
             if err and not require_auth and err.startswith("logged_out:") and self.cookies:
-                anon_hdrs = {k: v for k, v in headers.items() if k not in {"Authorization", "X-Goog-AuthUser"}}
+                anon_hdrs = {
+                    k: v
+                    for k, v in headers.items()
+                    if k not in {"Authorization", "X-Goog-AuthUser", "X-Goog-PageId"}
+                }
+                anon_payload = dict(payload)
+                if isinstance(anon_payload.get("context"), Mapping):
+                    ctx_clean = dict(anon_payload["context"])
+                    if isinstance(ctx_clean.get("user"), Mapping):
+                        user_clean = {
+                            uk: uv
+                            for uk, uv in ctx_clean["user"].items()
+                            if uk != "onBehalfOfUser"
+                        }
+                        if user_clean:
+                            ctx_clean["user"] = user_clean
+                        else:
+                            ctx_clean.pop("user", None)
+                    anon_payload["context"] = ctx_clean
                 anon_sess = self._build_session(anonymous=True)
                 try:
                     r2 = await anon_sess.post(
                         url,
                         headers=anon_hdrs,
-                        data=json.dumps(payload, ensure_ascii=False),
+                        data=json.dumps(anon_payload, ensure_ascii=False),
                         timeout=self.timeout,
                     )
                     t2 = r2.text or ""
@@ -365,7 +411,7 @@ class YouTubeClient:
             INNERTUBE_ACCOUNT_MENU_URL,
             {"deviceTheme": "DEVICE_THEME_SUPPORTED"},
             referer=ACCOUNT_URL,
-            require_auth=False,
+            require_auth=True,
         )
         if menu_data:
             profile = extract_account_menu_self(menu_data)
@@ -373,18 +419,31 @@ class YouTubeClient:
         # 3) 补充 channel_switcher 获取多频道列表与默认选中频道
         channels, _ = await self.fetch_managed_channels()
         if channels:
-            selected = next((c for c in channels if c.get("is_selected")), channels[0])
+            selected = (
+                next((c for c in channels if c.get("is_selected")), None)
+                or (
+                    next((c for c in channels if self._delegated_session_id and c.get("page_id") == self._delegated_session_id), None)
+                    if self._delegated_session_id
+                    else None
+                )
+                or channels[0]
+            )
             if not profile.get("nickname"):
                 profile["nickname"] = selected.get("name") or ""
             if not profile.get("unique_id") and selected.get("handle"):
                 profile["unique_id"] = selected["handle"]
-            if not profile.get("uid") and selected.get("channel_id"):
+            if not profile.get("uid") and str(selected.get("channel_id") or "").startswith("UC"):
                 profile["uid"] = selected["channel_id"]
             if not profile.get("avatar") and selected.get("avatar"):
                 profile["avatar"] = selected["avatar"]
-            if selected.get("subscribers_count"):
+            prof_h = str(profile.get("unique_id") or "").strip().lower()
+            sel_h = str(selected.get("handle") or "").strip().lower()
+            same_selected = bool(selected.get("is_selected")) or not prof_h or not sel_h or prof_h == sel_h
+            if same_selected and selected.get("subscribers_count"):
                 profile["follower_count"] = max(int(profile.get("follower_count") or 0), int(selected["subscribers_count"]))
             profile["channels"] = channels
+        if self._delegated_session_id:
+            profile["page_id"] = self._delegated_session_id
 
         # 4) 若拿到了 @handle 或 UC 频道 ID，再顺手拉一次频道主页 SSR 补齐订阅数与作品数
         ch_ref = str(profile.get("unique_id") or profile.get("uid") or "").strip()
@@ -412,6 +471,12 @@ class YouTubeClient:
             return [], err
         initial = extract_yt_initial_data(html_text)
         channels = extract_managed_channels(initial)
+        if channels and not any(c.get("is_selected") for c in channels):
+            if self._delegated_session_id:
+                for ch in channels:
+                    if ch.get("page_id") == self._delegated_session_id:
+                        ch["is_selected"] = True
+                        break
         return channels, ("" if channels else "empty")
 
     async def fetch_channel_profile(self, channel_ref: str) -> Tuple[Optional[Dict[str, Any]], str]:

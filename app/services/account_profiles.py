@@ -1071,19 +1071,38 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                     acc.cookie = facebook_cookie_str_from_state(fb_enriched_state)
             else:
                 p = parse_self_user(u)
+            yt_channel_changed = False
             if platform == "youtube":
-                # 清理历史误写入的 Google 邮箱（邮箱不是合法频道 handle / UC ID）
+                # 清理历史误写入的 Google 邮箱与非 UC 频道标识（如 /signin?... 或数字 pageId）
                 if acc.sec_uid and "@" in acc.sec_uid and not acc.sec_uid.startswith("@"):
                     acc.sec_uid = ""
                 if acc.douyin_id and "@" in acc.douyin_id and not acc.douyin_id.startswith("@"):
                     acc.douyin_id = ""
+                if acc.uid and ("/signin" in acc.uid or (acc.uid.isdigit() and len(acc.uid) >= 15)):
+                    acc.uid = ""
+                old_uid = str(acc.uid or "").strip()
+                new_uid = str(p.get("uid") or "").strip()
+                old_sec = str(acc.sec_uid or "").strip()
+                new_sec = str(p.get("sec_uid") or p.get("unique_id") or "").strip()
+                if old_uid.startswith("UC") and new_uid.startswith("UC"):
+                    yt_channel_changed = old_uid != new_uid
+                elif old_sec.startswith("@") and new_sec.startswith("@"):
+                    yt_channel_changed = old_sec.lower() != new_sec.lower()
+                elif old_sec.startswith("UC") and new_sec.startswith("UC"):
+                    yt_channel_changed = old_sec != new_sec
             if p.get("nickname"):
                 acc.nickname = p["nickname"]
-            acc.sec_uid = p.get("sec_uid") or acc.sec_uid
-            if p.get("uid"):
-                acc.uid = str(p["uid"])
-            acc.douyin_id = p.get("douyin_id") or acc.douyin_id
-            acc.avatar = p.get("avatar") or acc.avatar
+            if yt_channel_changed:
+                acc.sec_uid = str(p.get("sec_uid") or p.get("uid") or "")
+                acc.uid = str(p.get("uid") or "")
+                acc.douyin_id = str(p.get("douyin_id") or p.get("sec_uid") or p.get("uid") or "")
+                acc.avatar = str(p.get("avatar") or "")
+            else:
+                acc.sec_uid = p.get("sec_uid") or acc.sec_uid
+                if p.get("uid"):
+                    acc.uid = str(p["uid"])
+                acc.douyin_id = p.get("douyin_id") or acc.douyin_id
+                acc.avatar = p.get("avatar") or acc.avatar
             if platform == "kuaishou" and u.get("_creator_only") and not u.get("_has_stats"):
                 acc.follower_count = int(p.get("follower_count") or 0) or acc.follower_count
                 acc.following_count = int(p.get("following_count") or 0) or acc.following_count
@@ -1161,21 +1180,30 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 if p.get("gender"):
                     acc.gender = str(p.get("gender") or "")
             elif platform == "youtube":
-                works_cnt = len(s.exec(
-                    select(AccountWork.id).where(AccountWork.account_id == account_id)
-                ).all())
-                following_cnt = len(s.exec(
-                    select(FollowEdge.id).where(
-                        FollowEdge.account_id == account_id,
-                        FollowEdge.direction == "following",
-                    )
-                ).all())
                 raw_subs = int(p.get("follower_count") or 0)
-                if raw_subs > 0:
+                raw_works = int(p.get("aweme_count") or 0)
+                raw_following = int(p.get("following_count") or 0)
+                if yt_channel_changed:
+                    # 频道身份实际切换（如个人号 ↔ 品牌频道），以新频道统计为准，不沿用旧频道数据
                     acc.follower_count = raw_subs
-                acc.following_count = max(int(p.get("following_count") or 0), int(acc.following_count or 0), following_cnt)
-                acc.aweme_count = max(int(p.get("aweme_count") or 0), int(acc.aweme_count or 0), works_cnt)
-                acc.total_favorited = int(p.get("total_favorited") or 0) or acc.total_favorited
+                    acc.following_count = raw_following
+                    acc.aweme_count = raw_works
+                    acc.total_favorited = int(p.get("total_favorited") or 0)
+                else:
+                    works_cnt = len(s.exec(
+                        select(AccountWork.id).where(AccountWork.account_id == account_id)
+                    ).all())
+                    following_cnt = len(s.exec(
+                        select(FollowEdge.id).where(
+                            FollowEdge.account_id == account_id,
+                            FollowEdge.direction == "following",
+                        )
+                    ).all())
+                    if raw_subs > 0:
+                        acc.follower_count = raw_subs
+                    acc.following_count = max(raw_following, int(acc.following_count or 0), following_cnt)
+                    acc.aweme_count = max(raw_works, int(acc.aweme_count or 0), works_cnt)
+                    acc.total_favorited = int(p.get("total_favorited") or 0) or acc.total_favorited
             else:
                 acc.follower_count = p.get("follower_count") or acc.follower_count
                 acc.following_count = p.get("following_count") or acc.following_count
@@ -1197,8 +1225,12 @@ async def _enrich_account_profile(account_id: int, state: str, *,
                 )).first()
                 if not snap:
                     snap = AccountStatSnapshot(platform=platform, account_id=account_id, date=day)
-                snap.follower_count = int(acc.follower_count or 0) or snap.follower_count
-                snap.aweme_count = int(acc.aweme_count or 0) or snap.aweme_count
+                if yt_channel_changed:
+                    snap.follower_count = int(acc.follower_count or 0)
+                    snap.aweme_count = int(acc.aweme_count or 0)
+                else:
+                    snap.follower_count = int(acc.follower_count or 0) or snap.follower_count
+                    snap.aweme_count = int(acc.aweme_count or 0) or snap.aweme_count
                 s.add(snap)
             s.commit()
             return _done("ok")

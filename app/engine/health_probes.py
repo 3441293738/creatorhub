@@ -1165,18 +1165,37 @@ class HealthProbeMixin:
                     else ("已同步最新登录态" if cookie_refreshed else "登录态有效")
                 )
                 account.keepalive_note = final_note[:200]
+                yt_channel_changed = False
                 if platform == "youtube":
                     if account.sec_uid and "@" in account.sec_uid and not account.sec_uid.startswith("@"):
                         account.sec_uid = ""
                     if account.douyin_id and "@" in account.douyin_id and not account.douyin_id.startswith("@"):
                         account.douyin_id = ""
+                    if account.uid and ("/signin" in account.uid or (account.uid.isdigit() and len(account.uid) >= 15)):
+                        account.uid = ""
+                    old_uid = str(account.uid or "").strip()
+                    new_uid = str(parsed.get("uid") or "").strip()
+                    old_sec = str(account.sec_uid or "").strip()
+                    new_sec = str(parsed.get("sec_uid") or parsed.get("unique_id") or "").strip()
+                    if old_uid.startswith("UC") and new_uid.startswith("UC"):
+                        yt_channel_changed = old_uid != new_uid
+                    elif old_sec.startswith("@") and new_sec.startswith("@"):
+                        yt_channel_changed = old_sec.lower() != new_sec.lower()
+                    elif old_sec.startswith("UC") and new_sec.startswith("UC"):
+                        yt_channel_changed = old_sec != new_sec
                 if parsed.get("nickname"):
                     account.nickname = parsed["nickname"]
-                account.sec_uid = parsed.get("sec_uid") or account.sec_uid
-                if parsed.get("uid"):
-                    account.uid = str(parsed["uid"])
-                account.douyin_id = parsed.get("douyin_id") or account.douyin_id
-                account.avatar = parsed.get("avatar") or account.avatar
+                if yt_channel_changed:
+                    account.sec_uid = str(parsed.get("sec_uid") or parsed.get("uid") or "")
+                    account.uid = str(parsed.get("uid") or "")
+                    account.douyin_id = str(parsed.get("douyin_id") or parsed.get("sec_uid") or parsed.get("uid") or "")
+                    account.avatar = str(parsed.get("avatar") or "")
+                else:
+                    account.sec_uid = parsed.get("sec_uid") or account.sec_uid
+                    if parsed.get("uid"):
+                        account.uid = str(parsed["uid"])
+                    account.douyin_id = parsed.get("douyin_id") or account.douyin_id
+                    account.avatar = parsed.get("avatar") or account.avatar
                 if platform == "kuaishou" and u.get("_creator_only") and not u.get("_has_stats"):
                     account.follower_count = int(parsed.get("follower_count") or 0) or account.follower_count
                     account.following_count = int(parsed.get("following_count") or 0) or account.following_count
@@ -1249,29 +1268,37 @@ class HealthProbeMixin:
                     if parsed.get("gender"):
                         account.gender = str(parsed.get("gender") or "")
                 elif platform == "youtube":
-                    works_cnt = len(session.exec(
-                        select(AccountWork.id).where(AccountWork.account_id == aid)
-                    ).all())
-                    following_cnt = len(session.exec(
-                        select(FollowEdge.id).where(
-                            FollowEdge.account_id == aid,
-                            FollowEdge.direction == "following",
-                        )
-                    ).all())
                     raw_subs = int(parsed.get("follower_count") or 0)
-                    if raw_subs > 0:
+                    raw_works = int(parsed.get("aweme_count") or 0)
+                    raw_following = int(parsed.get("following_count") or 0)
+                    if yt_channel_changed:
                         account.follower_count = raw_subs
-                    account.following_count = max(
-                        int(parsed.get("following_count") or 0),
-                        int(account.following_count or 0),
-                        following_cnt,
-                    )
-                    account.aweme_count = max(
-                        int(parsed.get("aweme_count") or 0),
-                        int(account.aweme_count or 0),
-                        works_cnt,
-                    )
-                    account.total_favorited = int(parsed.get("total_favorited") or 0) or account.total_favorited
+                        account.following_count = raw_following
+                        account.aweme_count = raw_works
+                        account.total_favorited = int(parsed.get("total_favorited") or 0)
+                    else:
+                        works_cnt = len(session.exec(
+                            select(AccountWork.id).where(AccountWork.account_id == aid)
+                        ).all())
+                        following_cnt = len(session.exec(
+                            select(FollowEdge.id).where(
+                                FollowEdge.account_id == aid,
+                                FollowEdge.direction == "following",
+                            )
+                        ).all())
+                        if raw_subs > 0:
+                            account.follower_count = raw_subs
+                        account.following_count = max(
+                            raw_following,
+                            int(account.following_count or 0),
+                            following_cnt,
+                        )
+                        account.aweme_count = max(
+                            raw_works,
+                            int(account.aweme_count or 0),
+                            works_cnt,
+                        )
+                        account.total_favorited = int(parsed.get("total_favorited") or 0) or account.total_favorited
                 else:
                     account.follower_count = parsed.get("follower_count") or account.follower_count
                     account.aweme_count = parsed.get("aweme_count") or account.aweme_count

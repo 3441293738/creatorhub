@@ -30,6 +30,7 @@ from app.browser import (
     fetch_youtube_managed_channels,
     fetch_youtube_search,
     post_youtube_comment,
+    switch_youtube_active_channel,
 )
 from app.browser.tiktok_fetcher import fetch_tiktok_users, probe_tiktok_protocol
 from app.db import get_session
@@ -47,6 +48,8 @@ from app.platforms.tiktok import TikTokNativeClient, native_protocol_summary
 from app.platforms.tiktok.urls import parse_video_reference
 from app.platforms.twitter import resolve_twitter_tweet_ref
 from app.services import account_profiles as account_profiles_service
+from app.services import login_sessions as login_sessions_service
+from app.services.session_keepalive import persist_refreshed_session
 from app.platforms.youtube import YouTubeClient, normalize_youtube_url, resolve_youtube_video_ref
 from app.risk import OperationKind
 from app.services import metadata as metadata_service
@@ -587,6 +590,14 @@ class YouTubeChannelsSyncIn(BaseModel):
     force_browser: bool = False
 
 
+class YouTubeChannelSwitchIn(BaseModel):
+    account_id: int
+    channel_name: str = ""
+    handle: str = ""
+    page_id: str = ""
+    is_brand: bool | None = None
+
+
 class YouTubeSearchIn(BaseModel):
     account_id: int
     keyword: str
@@ -685,6 +696,112 @@ async def sync_youtube_channels(body: YouTubeChannelsSyncIn):
         async with app_runtime.browser.lock_for(body.account_id):
             items, error = await fetch_youtube_managed_channels(app_runtime.browser, identity)
     return {"items": items, "source": "browser", "error": "" if error == "empty" else (error or api_err)}
+
+
+@router.post("/api/youtube/channels/switch")
+async def switch_youtube_channel(body: YouTubeChannelSwitchIn):
+    """在账号隔离浏览器中切换活动 YouTube 频道（个人号 ↔ 品牌频道），持久化最新登录态并刷新资料。"""
+    target_name = body.channel_name.strip()
+    target_handle = body.handle.strip()
+    target_page_id = body.page_id.strip()
+    if not (target_name or target_handle or target_page_id):
+        raise HTTPException(422, "请指定要切换的目标 YouTube 频道")
+    if app_runtime.browser is None:
+        raise HTTPException(503, "浏览器未就绪")
+    if await login_sessions_service.has_active_open_browser(body.account_id):
+        raise HTTPException(409, "该账号浏览器窗口仍开着，请先关闭窗口再切换频道")
+
+    with get_session() as session:
+        account = _require_youtube_account(session, body.account_id)
+        expected_revision = account.login_revision
+        prev_state = account.storage_state or account.creator_storage_state or ""
+        identity = app_runtime.browser.identity_for(account)
+
+    if app_runtime.engine is not None:
+        async with app_runtime.engine.operation_guard(
+            body.account_id, OperationKind.READ_HEAVY,
+            fallback_key=f"yt-channel-switch:{body.account_id}",
+            operation_target=identity,
+        ):
+            ok, live_state, active_info, err = await switch_youtube_active_channel(
+                app_runtime.browser,
+                identity,
+                channel_name=target_name,
+                handle=target_handle,
+                page_id=target_page_id,
+                is_brand=body.is_brand,
+                existing_state=prev_state,
+            )
+    else:
+        async with app_runtime.browser.lock_for(body.account_id):
+            ok, live_state, active_info, err = await switch_youtube_active_channel(
+                app_runtime.browser,
+                identity,
+                channel_name=target_name,
+                handle=target_handle,
+                page_id=target_page_id,
+                is_brand=body.is_brand,
+                existing_state=prev_state,
+            )
+
+    if not ok or not live_state:
+        raise HTTPException(400, err or "切换 YouTube 频道失败")
+
+    target_label = target_name or target_handle or target_page_id
+    saved = persist_refreshed_session(
+        body.account_id,
+        "youtube",
+        live_state,
+        expected_revision=expected_revision,
+        scope="read",
+        sync_cookie_str=True,
+        keepalive_note=f"已切换 YouTube 频道：{target_label}",
+    )
+    if not saved:
+        raise HTTPException(409, "账号登录态已变更或缺少核心凭据，未能保存切换后的频道状态")
+
+    with get_session() as session:
+        refreshed_row = session.get(DouyinAccount, body.account_id)
+        if not refreshed_row:
+            raise HTTPException(404, "账号不存在")
+        updated_state = refreshed_row.storage_state or refreshed_row.creator_storage_state or ""
+        latest_revision = refreshed_row.login_revision
+
+    async def _refresh_after_switch():
+        return await account_profiles_service._enrich_account_profile(
+            body.account_id,
+            updated_state,
+            detailed=True,
+            expected_revision=latest_revision,
+        )
+
+    prof_res, prof_outcome = await account_profiles_service._run_account_read(
+        body.account_id,
+        OperationKind.READ_LIGHT,
+        f"yt-switch-refresh:{body.account_id}",
+        _refresh_after_switch,
+        empty_result={"ok": True},
+        allow_invalid_probe=True,
+    )
+
+    with get_session() as session:
+        acc_row = session.get(DouyinAccount, body.account_id)
+        if not acc_row:
+            raise HTTPException(404, "账号不存在")
+        return {
+            "ok": True,
+            "account_id": acc_row.id,
+            "nickname": acc_row.nickname,
+            "douyin_id": acc_row.douyin_id,
+            "sec_uid": acc_row.sec_uid,
+            "uid": acc_row.uid,
+            "avatar": acc_row.avatar,
+            "follower_count": acc_row.follower_count,
+            "aweme_count": acc_row.aweme_count,
+            "delegated_session_id": str((active_info or {}).get("delegated_session_id") or ""),
+            "profile_status": prof_res if isinstance(prof_res, str) else "ok",
+            "profile_error": "" if prof_res == "ok" else str(prof_outcome or ""),
+        }
 
 
 @router.post("/api/youtube/search")

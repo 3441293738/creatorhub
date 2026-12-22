@@ -6262,16 +6262,45 @@ function renderYouTubeManagedChannels() {
   if (!body) return;
   body.innerHTML = YT_MANAGED_CHANNELS.map((ch, idx) => {
     const name = String(ch.name || ch.title || "");
-    const handle = String(ch.handle || ch.channel_id || "");
+    const isBrand = typeof ch.is_brand === "boolean" ? ch.is_brand : Boolean(ch.page_id);
+    const handle = String(ch.handle || ch.channel_id || (ch.page_id ? `Page ${String(ch.page_id).slice(-6)}` : ""));
     const av = ch.avatar
       ? `<img class="avatar" src="${esc(safeMediaUrl(ch.avatar))}" alt="" referrerpolicy="no-referrer">`
       : `<span class="wb-avatar-fallback" aria-hidden="true">${esc((name || "C").slice(0, 1))}</span>`;
     return `<tr><td><div class="user-cell">${av}<div><b>${esc(name || "未命名频道")}</b></div></div></td>`
       + `<td><code>${esc(handle || "—")}</code></td>`
       + `<td>${esc(ch.subscribers_text || (ch.subscribers_count ? fmtNum(ch.subscribers_count) : "—"))}</td>`
-      + `<td><span class="pill ${ch.is_selected ? "ok" : ""}">${ch.is_selected ? "当前默认" : "可切换"}</span></td>`
-      + `<td class="acttd"><button class="ghost sm" onclick="applyYouTubeBrandChannel(${idx})">设为操作频道</button></td></tr>`;
+      + `<td><span class="pill ${ch.is_selected ? "ok" : ""}">${ch.is_selected ? "当前默认" : "可切换"}</span> <span class="pill bare">${isBrand ? "品牌频道" : "个人频道"}</span></td>`
+      + `<td class="acttd"><button class="ghost sm" onclick="applyYouTubeBrandChannel(${idx})">设为操作频道</button>`
+      + ` <button class="ghost sm" onclick="switchYouTubeAccountChannel(${idx})">${ch.is_selected ? "同步资料" : "切换为活动频道"}</button></td></tr>`;
   }).join("") || empty(5, "尚未同步多频道列表", "i-user", "点击「同步账号下多频道」读取该 Google 账号下全部个人与品牌频道");
+}
+
+async function switchYouTubeAccountChannel(index) {
+  const ch = YT_MANAGED_CHANNELS[index];
+  const accountId = Number($("yt-search-account")?.value || $("yt-act-account")?.value || 0);
+  if (!ch || !accountId) { toast("请先选择可用的 YouTube 账号", "err"); return; }
+  await withBusy(evtBtn(), "切换中", async () => {
+    try {
+      const res = await api("/api/youtube/channels/switch", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account_id: accountId,
+          channel_name: ch.name || ch.title || "",
+          handle: ch.handle || "",
+          page_id: ch.page_id || "",
+          is_brand: typeof ch.is_brand === "boolean" ? ch.is_brand : Boolean(ch.page_id),
+        }),
+      });
+      toast(`已切换至「${res.nickname || ch.name || ch.handle}」并刷新资料`, "ok", 5000);
+      YT_MANAGED_CHANNELS = YT_MANAGED_CHANNELS.map((item, i) => ({ ...item, is_selected: i === index }));
+      renderYouTubeManagedChannels();
+      refreshAccounts({ quiet: true });
+      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+    } catch (e) {
+      toast("切换频道失败：" + e.message, "err", 6500);
+    }
+  });
 }
 
 function applyYouTubeBrandChannel(index) {

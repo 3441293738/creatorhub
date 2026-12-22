@@ -61,7 +61,7 @@ from .selectors import (
     STUDIO_VIDEO_LINK_SELECTORS,
     STUDIO_VISIBILITY_RADIO,
 )
-from .urls import CHANNEL_SWITCHER_NEXT_URL, STUDIO_CHANNEL_URL, UPLOAD_URL
+from .urls import ACCOUNT_URL, CHANNEL_SWITCHER_NEXT_URL, STUDIO_CHANNEL_URL, UPLOAD_URL, YOUTUBE_BASE
 
 VIDEO_EXTS = frozenset({".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv", ".flv", ".wmv", ".mpeg", ".mpg"})
 IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
@@ -187,11 +187,21 @@ async def _set_contenteditable_text(page, locator, text: str) -> None:
     await human_wait(page, 300)
 
 
-async def _switch_channel_on_page(page, channel_name: str) -> Tuple[bool, str]:
-    """经 `https://www.youtube.com/channel_switcher` 切换当前活动频道（兼容品牌名或 `@handle`）。"""
-    target = str(channel_name or "").strip()
-    if not target:
+async def _switch_channel_on_page(
+    page,
+    channel_name: str = "",
+    *,
+    page_id: str = "",
+    handle: str = "",
+    is_brand: Optional[bool] = None,
+) -> Tuple[bool, str]:
+    """经 `https://www.youtube.com/channel_switcher` 切换当前活动频道（优先按 `page_id` / 精确 `@handle` / 精确频道名匹配）。"""
+    target_name = str(channel_name or "").strip()
+    target_page_id = str(page_id or "").strip()
+    target_handle = str(handle or "").strip()
+    if not (target_name or target_page_id or target_handle):
         return True, ""
+
     await page.goto(CHANNEL_SWITCHER_NEXT_URL, wait_until="domcontentloaded", timeout=40000)
     await human_wait(page, 1800)
 
@@ -206,28 +216,143 @@ async def _switch_channel_on_page(page, channel_name: str) -> Tuple[bool, str]:
             break
         await human_wait(page, 600)
 
-    target_low = target.lower().lstrip("@")
     result = await page.evaluate(
-        """(needle) => {
+        """(spec) => {
             const items = Array.from(document.querySelectorAll('ytd-account-item-renderer'));
+            const wantPageId = String(spec.pageId || '').trim();
+            const wantHandleRaw = String(spec.handle || '').trim().toLowerCase();
+            const wantHandle = wantHandleRaw ? (wantHandleRaw.startsWith('@') ? wantHandleRaw : '@' + wantHandleRaw) : '';
+            const wantName = String(spec.name || '').trim().toLowerCase();
+            const wantNeedle = wantName.replace(/^@/, '');
+            const wantBrand = spec.isBrand;
+
+            const textOf = (node) => {
+                if (!node) return '';
+                if (typeof node === 'string') return node.trim();
+                if (typeof node.simpleText === 'string') return node.simpleText.trim();
+                if (Array.isArray(node.runs)) return node.runs.map(r => r?.text || '').join('').trim();
+                return '';
+            };
+
+            let best = null;
             for (const item of items) {
-                const txt = (item.innerText || '').toLowerCase();
-                const norm = txt.replace(/@/g, '');
-                if (txt.includes(needle) || norm.includes(needle)) {
-                    const selected = item.querySelector('#selected:not([hidden])');
-                    if (selected) return { matched: true, already: true };
-                    item.click();
-                    return { matched: true, already: false };
+                const data = item.data || item.__data?.data || item.__data || {};
+                const ep = data.serviceEndpoint || data.navigationEndpoint || {};
+                const tokens = ep.selectActiveIdentityEndpoint?.supportedTokens || [];
+                let itemPageId = '';
+                let itemSigninUrl = '';
+                for (const tok of tokens) {
+                    if (!tok || typeof tok !== 'object') continue;
+                    const pg = String(tok.pageIdToken?.pageId || '').trim();
+                    if (pg && !itemPageId) itemPageId = pg;
+                    const su = String(tok.accountSigninToken?.signinUrl || '').trim();
+                    if (su && !itemSigninUrl) itemSigninUrl = su;
+                }
+                if (!itemPageId && itemSigninUrl) {
+                    const m = itemSigninUrl.match(/[?&]pageid=([^&#]+)/i);
+                    if (m) itemPageId = decodeURIComponent(m[1]).trim();
+                }
+
+                const titleEl = item.querySelector('#channel-title');
+                const itemTitle = (
+                    (titleEl ? titleEl.innerText : '') || textOf(data.accountName) || ''
+                ).trim().toLowerCase();
+
+                const handleEl = item.querySelector('#channel-handle');
+                const metaTexts = Array.from(item.querySelectorAll('yt-formatted-string'))
+                    .map(s => (s.innerText || '').trim())
+                    .filter(Boolean);
+                let itemHandle = (
+                    (handleEl ? handleEl.innerText : '')
+                    || textOf(data.channelHandle)
+                    || metaTexts.find(t => t.startsWith('@'))
+                    || ''
+                ).trim().toLowerCase();
+                if (itemHandle && !itemHandle.startsWith('@')) {
+                    if (itemHandle.includes('@') && itemHandle.includes('.')) itemHandle = '';
+                    else itemHandle = '@' + itemHandle;
+                }
+
+                const itemIsBrand = Boolean(itemPageId);
+                const fullTxt = (item.innerText || '').toLowerCase();
+                const normTxt = fullTxt.replace(/@/g, '');
+                const selected = Boolean(item.querySelector('#selected:not([hidden])') || data.isSelected);
+
+                let score = 0;
+                if (wantPageId) {
+                    if (itemPageId && itemPageId === wantPageId) {
+                        score = 100;
+                    }
+                } else {
+                    if (wantBrand === false && !itemIsBrand) {
+                        if (wantHandle && itemHandle && itemHandle === wantHandle) score = 96;
+                        else if (wantName && itemTitle && itemTitle === wantName) score = 92;
+                    }
+                    if (!score && wantHandle && itemHandle && itemHandle === wantHandle) {
+                        score = 88 + (wantBrand === null || wantBrand === undefined || wantBrand === itemIsBrand ? 4 : 0);
+                    }
+                    if (!score && wantName && itemTitle && itemTitle === wantName) {
+                        score = 80 + (wantBrand === null || wantBrand === undefined || wantBrand === itemIsBrand ? 4 : 0);
+                    }
+                    if (!score && wantNeedle && (fullTxt.includes(wantName) || normTxt.includes(wantNeedle))) {
+                        score = 40 + (wantBrand === null || wantBrand === undefined || wantBrand === itemIsBrand ? 4 : 0);
+                    }
+                }
+
+                if (score > 0 && (!best || score > best.score)) {
+                    best = { item, score, selected, itemPageId, itemSigninUrl };
                 }
             }
-            return { matched: false, already: false, total: items.length };
+
+            if (!best) {
+                return { matched: false, already: false, total: items.length };
+            }
+            if (best.selected) {
+                return {
+                    matched: true,
+                    already: true,
+                    pageId: best.itemPageId,
+                    signinUrl: best.itemSigninUrl,
+                };
+            }
+            best.item.click();
+            return {
+                matched: true,
+                already: false,
+                pageId: best.itemPageId,
+                signinUrl: best.itemSigninUrl,
+            };
         }""",
-        target_low,
+        {
+            "name": target_name,
+            "pageId": target_page_id,
+            "handle": target_handle,
+            "isBrand": is_brand,
+        },
     )
+    target_desc = target_name or target_handle or target_page_id
     if not isinstance(result, dict) or not result.get("matched"):
-        return False, f"未在 channel_switcher 中找到目标频道: {target}"
+        return False, f"未在 channel_switcher 中找到目标频道: {target_desc}"
+
     if not result.get("already"):
-        await human_wait(page, 3000)
+        # 等待点击后跳转离开 channel_switcher；若 Polymer 点击未触发跳转，再走 signinUrl 兜底
+        left_switcher = False
+        for _ in range(10):
+            await human_wait(page, 600)
+            if "channel_switcher" not in str(page.url or "").lower():
+                left_switcher = True
+                break
+        if not left_switcher:
+            signin_url = str(result.get("signinUrl") or "").strip()
+            if signin_url.startswith("/"):
+                await page.goto(f"{YOUTUBE_BASE}{signin_url}", wait_until="domcontentloaded", timeout=40000)
+                await human_wait(page, 2200)
+        else:
+            await human_wait(page, 1800)
+
+    after_url = str(page.url or "").lower()
+    if any(tok in after_url for tok in AUTH_BLOCKED_URL_TOKENS):
+        return False, "logged_out:切换频道后触发 Google 登录或安全验证"
     return True, ""
 
 

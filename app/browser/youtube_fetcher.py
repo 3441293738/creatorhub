@@ -11,6 +11,7 @@ from app.browser.human_interaction import DEFAULT_HUMAN_ENGINE, human_scroll, hu
 from app.browser.identity import Identity
 from app.browser.login_common import _goto_login_page
 from app.browser.manager import BrowserManager
+from app.browser.storage_state import capture_context_storage_state
 from app.platforms.youtube.extract import (
     extract_channel_profile,
     extract_channel_videos,
@@ -34,6 +35,7 @@ from app.platforms.youtube.selectors import (
     STUDIO_METRIC_SUBSCRIBERS,
 )
 from app.platforms.youtube.urls import (
+    ACCOUNT_URL,
     CHANNEL_SWITCHER_URL,
     HOME_URL,
     STUDIO_CHANNEL_URL,
@@ -246,7 +248,7 @@ async def fetch_youtube_self_profile(
                 profile.setdefault("nickname", sel.get("name") or "")
                 if not profile.get("unique_id") and sel.get("handle") and not _is_email_str(sel.get("handle")):
                     profile["unique_id"] = sel["handle"]
-                if not profile.get("uid") and sel.get("channel_id"):
+                if not profile.get("uid") and str(sel.get("channel_id") or "").startswith("UC"):
                     profile["uid"] = sel["channel_id"]
                 if not profile.get("avatar") and sel.get("avatar"):
                     profile["avatar"] = sel["avatar"]
@@ -322,17 +324,35 @@ async def fetch_youtube_managed_channels(
                 const subs = meta.find(t => /subscriber|订阅|訂閱/i.test(t)) || '';
                 const img = el.querySelector('img[src]')?.src || '';
                 const selected = !!el.querySelector('#selected:not([hidden])');
-                return { name, handle, subscribers_text: subs, avatar: img, is_selected: selected };
+                const data = el.data || el.__data?.data || el.__data || {};
+                const ep = data.serviceEndpoint || data.navigationEndpoint || {};
+                const tokens = ep.selectActiveIdentityEndpoint?.supportedTokens || [];
+                let page_id = '';
+                let signin_url = '';
+                for (const tok of tokens) {
+                    if (!tok || typeof tok !== 'object') continue;
+                    if (!page_id && tok.pageIdToken?.pageId) page_id = String(tok.pageIdToken.pageId).trim();
+                    if (!signin_url && tok.accountSigninToken?.signinUrl) signin_url = String(tok.accountSigninToken.signinUrl).trim();
+                }
+                if (!page_id && signin_url) {
+                    const m = signin_url.match(/[?&]pageid=([^&#]+)/i);
+                    if (m) page_id = decodeURIComponent(m[1]).trim();
+                }
+                return { name, handle, subscribers_text: subs, avatar: img, is_selected: selected, page_id, signin_url };
             }).filter(r => r.name || r.handle)"""
         )
         out: List[Dict[str, Any]] = []
         for r in (dom_rows or []):
-            h = str(r.get("handle") or "").strip()
+            h = clean_youtube_handle(str(r.get("handle") or "").strip())
             n = str(r.get("name") or h.lstrip("@")).strip()
+            pid = str(r.get("page_id") or "").strip()
             out.append({
                 "name": n,
                 "handle": h,
                 "channel_id": "",
+                "page_id": pid,
+                "signin_url": str(r.get("signin_url") or "").strip(),
+                "is_brand": bool(pid),
                 "link": channel_url(h) if h else YOUTUBE_BASE,
                 "subscribers_text": str(r.get("subscribers_text") or ""),
                 "subscribers_count": parse_youtube_count(r.get("subscribers_text") or ""),
@@ -340,6 +360,107 @@ async def fetch_youtube_managed_channels(
                 "is_selected": bool(r.get("is_selected", False)),
             })
         return out, ("" if out else "empty")
+
+
+async def switch_youtube_active_channel(
+    mgr: BrowserManager,
+    identity: Identity,
+    *,
+    channel_name: str = "",
+    handle: str = "",
+    page_id: str = "",
+    is_brand: Optional[bool] = None,
+    existing_state: Any = None,
+) -> Tuple[bool, Optional[Dict[str, Any]], Dict[str, Any], str]:
+    """在账号隔离浏览器中切换当前活动 YouTube 频道，并捕获最新 `storage_state` 与 ytcfg 身份。"""
+    from app.platforms.youtube.publish import _switch_channel_on_page
+
+    async def _read_ytcfg_identity(p) -> Dict[str, Any]:
+        try:
+            res = await p.evaluate(
+                """() => {
+                    const cfg = window.ytcfg;
+                    const get = (k) => (cfg && typeof cfg.get === 'function')
+                        ? cfg.get(k)
+                        : (cfg && cfg.data_ ? cfg.data_[k] : undefined);
+                    const inner = get('INNERTUBE_CONTEXT') || {};
+                    const user = inner && typeof inner === 'object' ? (inner.user || {}) : {};
+                    const rawIdx = get('SESSION_INDEX');
+                    return {
+                        logged_in: Boolean(get('LOGGED_IN')),
+                        delegated_session_id: String(get('DELEGATED_SESSION_ID') || user.onBehalfOfUser || '').trim(),
+                        session_index: (rawIdx !== undefined && rawIdx !== null && String(rawIdx).trim() !== '')
+                            ? String(rawIdx).trim()
+                            : '0',
+                    };
+                }"""
+            )
+            if isinstance(res, dict):
+                return res
+        except Exception:
+            pass
+        return {"logged_in": False, "delegated_session_id": "", "session_index": "0"}
+
+    async with open_youtube_page(mgr, identity, headed=False) as page:
+        ok_sw, err_sw = await _switch_channel_on_page(
+            page,
+            channel_name,
+            page_id=page_id,
+            handle=handle,
+            is_brand=is_brand,
+        )
+        if not ok_sw:
+            return False, None, {}, err_sw
+
+        if "/account" not in str(page.url or "").lower():
+            await _goto_youtube(page, ACCOUNT_URL, identity=identity, commit_timeout_ms=75_000, dom_wait_ms=20_000)
+            await _dismiss_consent_if_present(page)
+            await human_wait(page, 1800)
+        else:
+            await _dismiss_consent_if_present(page)
+            await human_wait(page, 1200)
+
+        auth_err = await _check_page_auth_block(page)
+        if auth_err:
+            return False, None, {}, auth_err
+
+        active_info = await _read_ytcfg_identity(page)
+        want_pid = str(page_id or "").strip()
+        # 若显式切换品牌频道但首跳 ytcfg 尚未反映目标 DELEGATED_SESSION_ID，再刷新一次 /account 确认
+        if (want_pid and active_info.get("delegated_session_id") != want_pid) or (
+            is_brand is False and not want_pid and active_info.get("delegated_session_id")
+        ):
+            await _goto_youtube(page, ACCOUNT_URL, identity=identity, commit_timeout_ms=75_000, dom_wait_ms=20_000)
+            await human_wait(page, 1600)
+            auth_err = await _check_page_auth_block(page)
+            if auth_err:
+                return False, None, {}, auth_err
+            active_info = await _read_ytcfg_identity(page)
+
+        if want_pid and active_info.get("delegated_session_id") != want_pid:
+            return (
+                False,
+                None,
+                active_info,
+                "切换品牌频道后页面未生效（DELEGATED_SESSION_ID 未匹配目标频道），请在独立浏览器确认状态后重试",
+            )
+        if is_brand is False and not want_pid and active_info.get("delegated_session_id"):
+            return (
+                False,
+                None,
+                active_info,
+                "切回个人频道后页面仍停留在品牌频道，请在独立浏览器确认状态后重试",
+            )
+
+        live_state = await capture_context_storage_state(
+            page.context,
+            platform="youtube",
+            existing_state=existing_state,
+            timeout=6.0,
+        )
+        if not isinstance(live_state, dict) or not live_state.get("cookies"):
+            return False, None, active_info, "已切换频道但未能读取最新浏览器 Cookie"
+        return True, live_state, active_info, ""
 
 
 async def fetch_youtube_channel_videos(

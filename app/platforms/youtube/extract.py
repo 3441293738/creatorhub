@@ -1089,7 +1089,8 @@ def extract_managed_channels(payload: Mapping[str, Any]) -> List[Dict[str, Any]]
         air = cur.get("accountItemRenderer") or cur.get("accountItem")
         if isinstance(air, Mapping):
             name = _text_of(air.get("accountName"))
-            handle = _text_of(air.get("channelHandle"))
+            raw_handle = _text_of(air.get("channelHandle"))
+            handle = clean_youtube_handle(raw_handle) if raw_handle else ""
             byline = ""
             bylines = air.get("accountByline") or []
             if isinstance(bylines, list):
@@ -1097,24 +1098,51 @@ def extract_managed_channels(payload: Mapping[str, Any]) -> List[Dict[str, Any]]
             ep = air.get("serviceEndpoint") or air.get("navigationEndpoint") or {}
             ss = ep.get("selectActiveIdentityEndpoint") or {}
             channel_id = ""
+            page_id = ""
+            signin_url = ""
+            be_id = str((ep.get("browseEndpoint") or {}).get("browseId") or "").strip()
+            if be_id.startswith("UC"):
+                channel_id = be_id
             for tok in (ss.get("supportedTokens") or []):
                 if not isinstance(tok, Mapping):
                     continue
-                obf = (tok.get("accountSigninToken") or {}).get("signinUrl") or ""
-                if obf and not channel_id:
-                    channel_id = str(obf)
-                pg = (tok.get("pageIdToken") or {}).get("pageId") or ""
-                if pg:
-                    channel_id = str(pg)
+                obf = str((tok.get("accountSigninToken") or {}).get("signinUrl") or "").strip()
+                if obf and not signin_url:
+                    signin_url = obf
+                pg = str((tok.get("pageIdToken") or {}).get("pageId") or "").strip()
+                if pg and not page_id:
+                    page_id = pg
+                for cand in (
+                    (tok.get("offlineCacheKeyToken") or {}).get("clientCacheKey"),
+                    (tok.get("channelIdToken") or {}).get("channelId"),
+                ):
+                    c_str = str(cand or "").strip()
+                    if c_str.startswith("UC") and not channel_id:
+                        channel_id = c_str
+            if not page_id and signin_url and "pageid=" in signin_url.lower():
+                m_pg = re.search(r"[?&]pageid=([^&#]+)", signin_url, re.IGNORECASE)
+                if m_pg:
+                    page_id = m_pg.group(1).strip()
             avatar = _pick_thumbnail(air.get("accountPhoto"))
             is_selected = bool(air.get("isSelected", False))
-            key = handle or name or channel_id
+            key = (
+                f"pg:{page_id}"
+                if page_id
+                else (
+                    f"h:{handle.lower()}"
+                    if handle
+                    else (f"uc:{channel_id}" if channel_id else f"n:{name.lower()}")
+                )
+            )
             if name and key and key not in seen:
                 seen.add(key)
                 channels.append({
                     "name": name,
                     "handle": handle,
                     "channel_id": channel_id,
+                    "page_id": page_id,
+                    "signin_url": signin_url,
+                    "is_brand": bool(page_id),
                     "link": channel_url(handle or channel_id) if (handle or channel_id) else YOUTUBE_BASE,
                     "subscribers_text": byline,
                     "subscribers_count": _to_int(byline),
@@ -1319,6 +1347,7 @@ def parse_youtube_user(raw: Any) -> Dict[str, Any]:
         "following_count": _to_int(raw.get("following_count") or raw.get("subscriptions_count")),
         "aweme_count": _to_int(raw.get("aweme_count") or raw.get("video_count")),
         "total_favorited": _to_int(raw.get("total_favorited")),
+        "page_id": str(raw.get("page_id") or "").strip(),
         "channels": list(raw.get("channels") or []) if isinstance(raw.get("channels"), list) else [],
     }
 
