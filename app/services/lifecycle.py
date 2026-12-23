@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 import asyncio
+import inspect
 import logging
 import socket
 import sys
@@ -39,12 +40,47 @@ from app.services import watch_records as watch_records_service
 log = logging.getLogger("creatorhub.startup")
 
 
-def _install_win32_proactor_disconnect_fix(loop: asyncio.AbstractEventLoop) -> None:
-    """修复 Windows + Python 3.10 Proactor 传输层对端已断开时 shutdown() 抛 WinError 10054 的问题。
+_SERVER_DETACH_TAKES_TRANSPORT: dict[type, bool] = {}
 
-    Python 3.10 的 `_ProactorBasePipeTransport._call_connection_lost` 未捕获 `self._sock.shutdown()`
-    抛出的 `ConnectionResetError(10054)`，不仅会刷屏 ERROR 日志，还会跳过后续 `self._sock.close()`
-    与 `server._detach()`（CPython 3.11+ 已在标准库修复）。此处仅在 Windows 上做幂等兼容处理。
+
+def _detach_proactor_server(server: object, transport: object) -> None:
+    """兼容 CPython 3.10–3.12 (`_detach()`) 与 3.13+ (`_detach(transport)`) 签名。"""
+    detach = getattr(server, "_detach", None)
+    if not callable(detach):
+        return
+    server_cls = type(server)
+    cacheable = hasattr(server_cls, "_detach")
+    takes_transport = _SERVER_DETACH_TAKES_TRANSPORT.get(server_cls) if cacheable else None
+    if takes_transport is None:
+        try:
+            params = inspect.signature(detach).parameters.values()
+            takes_transport = any(
+                param.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.VAR_POSITIONAL,
+                )
+                for param in params
+            )
+        except (TypeError, ValueError):
+            takes_transport = sys.version_info >= (3, 13)
+        if cacheable:
+            _SERVER_DETACH_TAKES_TRANSPORT[server_cls] = takes_transport
+    if takes_transport:
+        detach(transport)
+    else:
+        detach()
+
+
+def _install_win32_proactor_disconnect_fix(loop: asyncio.AbstractEventLoop) -> None:
+    """修复 Windows Proactor 传输层对端已断开时 shutdown() 抛 WinError 10054 的问题。
+
+    CPython 3.10–3.13 的 `_ProactorBasePipeTransport._call_connection_lost` 未捕获
+    `self._sock.shutdown()` 抛出的 `ConnectionResetError(10054)`，不仅会刷屏 ERROR 日志，
+    还会跳过后续 `self._sock.close()` 与 `server._detach(...)`（CPython 3.14 才在标准库捕获
+    `ConnectionError`/`ENOTCONN`）。同时 CPython 3.13 起 `Server._detach` 签名由无参变更为
+    `_detach(transport)`，此处按目标方法签名自适应调用，仅在 Windows 上做幂等兼容处理。
     """
     if sys.platform != "win32":
         return
@@ -60,24 +96,26 @@ def _install_win32_proactor_disconnect_fix(loop: asyncio.AbstractEventLoop) -> N
                     if getattr(self, "_protocol", None) is not None:
                         self._protocol.connection_lost(exc)
                 finally:
-                    sock = getattr(self, "_sock", None)
-                    if sock is not None:
-                        try:
-                            if hasattr(sock, "shutdown") and sock.fileno() != -1:
-                                sock.shutdown(socket.SHUT_RDWR)
-                        except OSError:
-                            # 对端已复位/关闭连接（如 WinError 10054/10053/10057），跳过 shutdown 并继续关闭句柄
-                            pass
-                        try:
-                            sock.close()
-                        except OSError:
-                            pass
-                    self._sock = None
-                    server = getattr(self, "_server", None)
-                    if server is not None:
-                        server._detach()
+                    try:
+                        sock = getattr(self, "_sock", None)
+                        if sock is not None:
+                            try:
+                                if hasattr(sock, "shutdown") and sock.fileno() != -1:
+                                    sock.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                # 对端已复位/关闭连接（如 WinError 10054/10053/10057），跳过 shutdown 并继续关闭句柄
+                                pass
+                            try:
+                                sock.close()
+                            except OSError:
+                                pass
+                        self._sock = None
+                        server = getattr(self, "_server", None)
+                        if server is not None:
+                            _detach_proactor_server(server, self)
+                    finally:
                         self._server = None
-                    self._called_connection_lost = True
+                        self._called_connection_lost = True
 
             _ProactorBasePipeTransport._call_connection_lost = _safe_call_connection_lost  # type: ignore[assignment]
             _ProactorBasePipeTransport._creatorhub_safe_close_patched = True  # type: ignore[attr-defined]
