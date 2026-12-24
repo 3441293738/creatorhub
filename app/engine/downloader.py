@@ -321,12 +321,20 @@ class Downloader:
             for attempt in range(3):
                 try:
                     resume = tmp.stat().st_size if tmp.exists() else 0
-                    headers = {"Range": f"bytes={resume}-"} if resume else {}
+                    # Range offsets and length checks are only meaningful
+                    # for the identity representation.
+                    headers = {"Accept-Encoding": "identity"}
+                    if resume:
+                        headers["Range"] = f"bytes={resume}-"
                     if force_fresh_conn:
                         headers["Connection"] = "close"
                     async with cli.stream("GET", target_url, headers=headers) as r:
                         if r.status_code == 416:
-                            if tmp.exists() and tmp.stat().st_size > 0:
+                            # Only a .part whose size exactly matches the
+                            # advertised total is a finished download; a stale
+                            # or oversized partial must never be promoted.
+                            total_416 = self._range_total(r)
+                            if resume and total_416 == resume:
                                 tmp.replace(fpath)
                                 return ""
                             tmp.unlink(missing_ok=True)
@@ -339,11 +347,40 @@ class Downloader:
                             await asyncio.sleep((attempt + 1) * random.uniform(0.85, 1.35))
                             continue
 
+                        encoding = self._header(r, "content-encoding").lower()
+                        if r.status_code == 206 and encoding not in {"", "identity"}:
+                            tmp.unlink(missing_ok=True)
+                            last = "206 响应使用了内容编码，无法安全续传"
+                            force_fresh_conn = True
+                            continue
+                        if r.status_code == 206:
+                            # A 206 is only usable when its Content-Range
+                            # starts exactly where the .part file ends (0 for
+                            # a fresh download). Otherwise appending/saving
+                            # the slice silently corrupts the media file.
+                            parsed_range = self._parse_content_range(r)
+                            if parsed_range is None or parsed_range[0] != resume:
+                                tmp.unlink(missing_ok=True)
+                                last = "206 字节范围与本地断点不一致"
+                                force_fresh_conn = True
+                                continue
+                            range_start, range_end, total = parsed_range
+                            declared = self._header_int(r, "content-length")
+                            if declared is not None and declared != range_end - range_start + 1:
+                                tmp.unlink(missing_ok=True)
+                                last = "206 Content-Length 与字节范围不符"
+                                force_fresh_conn = True
+                                continue
+                        else:
+                            # A compressed 200 body is decoded by the HTTP
+                            # client, so Content-Length no longer describes
+                            # the bytes written; do not compare against it.
+                            total = (0 if encoding not in {"", "identity"}
+                                     else self._expected_total(r, False))
                         force_fresh_conn = False
                         resuming = (r.status_code == 206 and resume > 0)
                         mode = "ab" if resuming else "wb"
                         written = resume if resuming else 0
-                        total = self._expected_total(r, resuming)
                         aiter = (
                             r.aiter_content(chunk_size=64 * 1024)
                             if hasattr(r, "aiter_content")
@@ -373,8 +410,17 @@ class Downloader:
                                                 "phase_label": "正在下载媒体",
                                             })
                                             last_emit = now_m
-                        if total and written < total:
-                            last = f"不完整 {written}/{total}"
+                        if not written:
+                            last = "上游返回空文件"
+                            force_fresh_conn = True
+                            await asyncio.sleep((attempt + 1) * random.uniform(0.85, 1.35))
+                            continue
+                        if total and written != total:
+                            last = f"长度不符 {written}/{total}"
+                            if written > total:
+                                # Oversized bytes cannot be resumed into a
+                                # valid file; start over on the next attempt.
+                                tmp.unlink(missing_ok=True)
                             force_fresh_conn = True
                             await asyncio.sleep((attempt + 1) * random.uniform(0.85, 1.35))
                             continue
@@ -389,12 +435,49 @@ class Downloader:
         return f"下载失败({last}): {candidates[0][:80]}"
 
     @staticmethod
-    def _expected_total(r, resuming: bool) -> int:
+    def _header(r, name: str) -> str:
+        headers = getattr(r, "headers", None) or {}
+        value = headers.get(name)
+        if value is None:
+            value = headers.get(name.title(), "")
+        return str(value or "").strip()
+
+    @classmethod
+    def _header_int(cls, r, name: str) -> int | None:
+        raw = cls._header(r, name)
+        return int(raw) if raw.isdigit() else None
+
+    @classmethod
+    def _parse_content_range(cls, r) -> tuple[int, int, int] | None:
+        """Parse ``Content-Range: bytes start-end/total`` strictly."""
+        match = re.fullmatch(
+            r"bytes ([0-9]{1,20})-([0-9]{1,20})/([0-9]{1,20})",
+            cls._header(r, "content-range"),
+            re.IGNORECASE,
+        )
+        if not match:
+            return None
+        start, end, total = (int(part) for part in match.groups())
+        if end < start or end >= total:
+            return None
+        return start, end, total
+
+    @classmethod
+    def _range_total(cls, r) -> int:
+        """Total from a 416 ``Content-Range: bytes */total`` header."""
+        match = re.fullmatch(
+            r"bytes \*/([0-9]{1,20})",
+            cls._header(r, "content-range"),
+            re.IGNORECASE,
+        )
+        return int(match.group(1)) if match else 0
+
+    @classmethod
+    def _expected_total(cls, r, resuming: bool) -> int:
         if resuming:
-            cr = r.headers.get("content-range", "")
-            tail = cr.rsplit("/", 1)[-1] if "/" in cr else ""
-            return int(tail) if tail.isdigit() else 0
-        return int(r.headers.get("content-length") or 0)
+            parsed = cls._parse_content_range(r)
+            return parsed[2] if parsed else 0
+        return cls._header_int(r, "content-length") or 0
 
     @staticmethod
     def _download_youtube_ytdlp(
