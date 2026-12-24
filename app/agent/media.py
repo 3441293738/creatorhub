@@ -14,10 +14,17 @@ import uuid
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"})
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"})
+TEXT_EXTENSIONS = frozenset({".txt", ".md"})
 MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 MAX_ATTACHMENTS = 9
 MAX_IMAGE_FILE_BYTES = 32 * 1024 * 1024
 MAX_VIDEO_FILE_BYTES = 1024 * 1024 * 1024
+MAX_TEXT_FILE_BYTES = 1024 * 1024
+TEXT_PREVIEW_CHARS = 500
+# Total preview budget shared by one listing. Tool results are capped at
+# 8000 chars by runtime.bounded() and item metadata is serialized twice
+# ("images" + "files"), so per-file previews alone could overflow it.
+TEXT_PREVIEW_TOTAL_CHARS = 1000
 MAX_IMAGE_PIXELS = 50_000_000
 _MAX_PREVIEW_TOKENS = 400
 
@@ -397,6 +404,22 @@ def compress_attachments_to_data_uris(
     return uris
 
 
+def _read_text_preview(path: Path, max_chars: int = TEXT_PREVIEW_CHARS) -> tuple[str, bool]:
+    """Return (preview, truncated): a bounded UTF-8 preview, never the whole file.
+
+    Reads at most (max_chars + 1) * 4 bytes: UTF-8 uses at most 4 bytes per
+    character, so that always fills max_chars and reveals whether more text
+    follows (distinguishing exactly max_chars from a truncated preview).
+    """
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read((max_chars + 1) * 4)
+    except OSError:
+        return "", False
+    text = raw.decode("utf-8", errors="replace")
+    return text[:max_chars], len(text) > max_chars
+
+
 def list_images_in_roots(
     directory: str = "",
     *,
@@ -405,7 +428,7 @@ def list_images_in_roots(
     media_type: str = "all",
     limit: int = 30,
 ) -> dict:
-    """List local image and/or video files inside user-authorized directories (bounded depth <= 2)."""
+    """List local image, video and/or text material files inside user-authorized directories (bounded depth <= 2)."""
     if not allowed_roots:
         return {"roots": [], "images": [], "files": [], "truncated": False, "note": "当前没有可用的本地素材目录"}
 
@@ -430,8 +453,10 @@ def list_images_in_roots(
         allowed_exts = IMAGE_EXTENSIONS
     elif media_type == "video":
         allowed_exts = VIDEO_EXTENSIONS
+    elif media_type == "text":
+        allowed_exts = TEXT_EXTENSIONS
     else:
-        allowed_exts = MEDIA_EXTENSIONS
+        allowed_exts = MEDIA_EXTENSIONS | TEXT_EXTENSIONS
 
     q_low = q.strip().lower()
     found: list[tuple[float, dict]] = []
@@ -465,7 +490,13 @@ def list_images_in_roots(
                 except (OSError, RuntimeError):
                     continue
                 is_vid = ext in VIDEO_EXTENSIONS
-                cap = MAX_VIDEO_FILE_BYTES if is_vid else MAX_IMAGE_FILE_BYTES
+                is_text = ext in TEXT_EXTENSIONS
+                if is_vid:
+                    cap = MAX_VIDEO_FILE_BYTES
+                elif is_text:
+                    cap = MAX_TEXT_FILE_BYTES
+                else:
+                    cap = MAX_IMAGE_FILE_BYTES
                 if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or info.st_size > cap:
                     continue
                 scanned += 1
@@ -473,7 +504,7 @@ def list_images_in_roots(
                 found.append((
                     mtime,
                     {
-                        "kind": "video" if is_vid else "image",
+                        "kind": "video" if is_vid else "text" if is_text else "image",
                         "path": str(fp.resolve()),
                         "name": name,
                         "size": int(info.st_size),
@@ -483,10 +514,24 @@ def list_images_in_roots(
 
     found.sort(key=lambda pair: pair[0], reverse=True)
     items = [item for _, item in found[:limit]]
+    # Read previews only for the selected items, not every scanned file,
+    # and share one total budget across them (see TEXT_PREVIEW_TOTAL_CHARS).
+    text_items = [item for item in items if item["kind"] == "text"]
+    if text_items:
+        per_file_chars = min(TEXT_PREVIEW_CHARS, TEXT_PREVIEW_TOTAL_CHARS // len(text_items))
+        for item in text_items:
+            item["preview"], item["preview_truncated"] = _read_text_preview(
+                Path(item["path"]), per_file_chars
+            )
     return {
         "roots": [str(r) for r in allowed_roots],
-        "images": items,
+        # Legacy field with the same items; previews live only in "files"
+        # so they are not serialized twice.
+        "images": [
+            {key: value for key, value in item.items() if key not in ("preview", "preview_truncated")}
+            for item in items
+        ],
         "files": items,
         "truncated": len(found) > limit or scanned >= max_scan,
-        "note": "仅扫描 CreatorHub 默认素材目录及用户显式授权的本地素材目录（支持图片与视频，最多两层）",
+        "note": "仅扫描 CreatorHub 默认素材目录及用户显式授权的本地素材目录（支持图片、视频与文案文本 .txt/.md，最多两层；文本预览见 files，仅为截断预览）",
     }
