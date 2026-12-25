@@ -2149,7 +2149,7 @@ const PAGE_META = {
     title: "链接转化", desc: "小红书（xiaohongshu.com / xhslink.com）与海外小红书（rednote.com）双向互转，支持短链展开、保留 xsec_token、多条批量转化及一键带入监控或下载。"
   },
   notifications: {
-    title: "通知渠道", desc: "配置飞书、钉钉、Bark、Telegram 与 Webhook，支持按事件订阅、发送前测试与推送记录追踪。"
+    title: "通知渠道", desc: "配置飞书、钉钉、企业微信、Bark、Telegram 与 Webhook，支持按事件订阅、发送前测试与推送记录追踪。"
   },
   settings: {
     title: "设置", desc: "管理外观、下载、AI 文案与采集运行配置。"
@@ -13870,7 +13870,7 @@ async function runShareDownload(download, button = null) {
 function inspectShareLink(button = null) { return runShareDownload(false, button); }
 function downloadShareLink(button = null) { return runShareDownload(true, button); }
 
-// ─── 通知渠道（支持飞书 / 钉钉 / Bark / Telegram · 结构化配置 · 事件订阅 · 推送记录）───
+// ─── 通知渠道（支持飞书 / 钉钉 / 企业微信 / Bark / Telegram · 结构化配置 · 事件订阅 · 推送记录）───
 const N_MASK = "********";
 const N_EVENT_META = [
   { key: "new_work", label: "主页新作品", group: "monitor" },
@@ -13917,6 +13917,20 @@ const N_CHANNEL_META = {
       { key: "msg_type", label: "消息格式", inputType: "select", defaultValue: "markdown", options: [["markdown", "Markdown 富格式（推荐）"], ["text", "纯文本消息"]] },
       { key: "at_mobiles", label: "@指定成员手机号（选填）", inputType: "text", placeholder: "多个手机号用逗号分隔" },
       { key: "at_all", label: "@所有人提醒", inputType: "switch", full: true, defaultValue: false, desc: "推送消息时自动 @群内所有成员" },
+    ],
+  },
+  wecom: {
+    label: "企业微信",
+    fullLabel: "企业微信机器人",
+    badge: "企",
+    tone: "wecom",
+    guide: "在企业微信群 → 右上角群设置 → 群机器人 → 添加机器人，复制 Webhook 地址（兼容官方 qyapi.weixin.qq.com 与私有化部署地址）。",
+    fields: [
+      { key: "webhook", label: "Webhook 地址", required: true, sensitive: true, inputType: "url", full: true, placeholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...", help: "在企业微信群机器人详情页复制完整 Webhook 地址" },
+      { key: "msg_type", label: "消息格式", inputType: "select", defaultValue: "markdown", options: [["markdown", "Markdown 富格式（推荐 · 支持配色与链接）"], ["text", "纯文本消息（单条支持 @所有人 / @手机号）"]] },
+      { key: "at_mobiles", label: "@指定成员手机号（选填）", inputType: "text", placeholder: "多个手机号用逗号分隔", help: "纯文本随消息直接 @；Markdown 模式将追加一条轻量 @ 提醒" },
+      { key: "mentioned_list", label: "@成员 UserID（选填）", inputType: "text", full: true, placeholder: "企业微信成员账号 ID，多个用逗号分隔（如 zhangsan,lisi）", help: "Markdown 模式下将以 <@userid> 形式嵌入正文" },
+      { key: "at_all", label: "@所有人提醒", inputType: "switch", full: true, defaultValue: false, desc: "纯文本随消息直接 @所有人；Markdown 模式因企业微信接口限制，开启后会追加一条轻量 @ 提醒" },
     ],
   },
   bark: {
@@ -14344,11 +14358,12 @@ function renderNotificationStats() {
   const st = N_HISTORY_STATS || { total_24h: 0, ok_24h: 0, failed_24h: 0 };
   const rate = st.total_24h > 0 ? Math.round((st.ok_24h / st.total_24h) * 100) : null;
   const typeSet = new Set(CHANNELS.map(c => c.type));
+  const totalTypes = Object.keys(N_CHANNEL_META).length;
   host.innerHTML = `
     <div class="n-kpi-card">
       <span class="n-kpi-label">已启用渠道</span>
       <div class="n-kpi-val num"><b>${enabled}</b><span class="mut">/ ${total}</span></div>
-      <span class="n-kpi-sub">${feishuCount ? `含 ${feishuCount} 个飞书机器人` : "支持飞书 · 钉钉 · Bark · TG"}</span>
+      <span class="n-kpi-sub">${feishuCount ? `含 ${feishuCount} 个飞书机器人` : "支持飞书 · 钉钉 · 企微 · Bark · TG"}</span>
     </div>
     <div class="n-kpi-card">
       <span class="n-kpi-label">近 24 小时推送</span>
@@ -14357,7 +14372,7 @@ function renderNotificationStats() {
     </div>
     <div class="n-kpi-card">
       <span class="n-kpi-label">接入渠道类型</span>
-      <div class="n-kpi-val num"><b>${typeSet.size}</b><span class="mut">/ 4 种</span></div>
+      <div class="n-kpi-val num"><b>${typeSet.size}</b><span class="mut">/ ${totalTypes} 种</span></div>
       <span class="n-kpi-sub">${typeSet.size ? [...typeSet].map(t => N_CHANNEL_META[t]?.label || t).join(" · ") : "点击右上角添加渠道"}</span>
     </div>`;
 }
@@ -14519,7 +14534,7 @@ function renderChannelRows() {
     5,
     N_TYPE_FILTER ? `暂无${N_CHANNEL_META[N_TYPE_FILTER]?.label || ""}通知渠道` : "还没有通知渠道",
     "i-bell",
-    "配置飞书、钉钉、Bark 或 Telegram，按事件接收新作品、评论、发布与账号告警。",
+    "配置飞书、钉钉、企业微信、Bark 或 Telegram，按事件接收新作品、评论、发布与账号告警。",
     "notifications",
   );
   renderNotificationStats();
@@ -17215,10 +17230,10 @@ function _renderMonitorNotifyEditor(containerId) {
   const selectedCh = new Set(state.notify_channel_ids || []);
   const selectedFields = new Set(state.notify_payload.fields || []);
   const preview = _mnPreviewText(state);
-  const typeTag = { feishu: "飞书", dingtalk: "钉钉", bark: "Bark", telegram: "TG" };
+  const typeTag = { feishu: "飞书", dingtalk: "钉钉", wecom: "企微", bark: "Bark", telegram: "TG" };
 
   const channelHtml = channels.length === 0
-    ? `<div class="mn-empty-hint">尚未配置外部通知渠道（飞书 / 钉钉 / Bark / Telegram），请先前往「通知渠道」添加；未指定渠道时默认广播给所有订阅「${esc(schema.event_label)}」的渠道。</div>`
+    ? `<div class="mn-empty-hint">尚未配置外部通知渠道（飞书 / 钉钉 / 企业微信 / Bark / Telegram），请先前往「通知渠道」添加；未指定渠道时默认广播给所有订阅「${esc(schema.event_label)}」的渠道。</div>`
     : `<div class="gm-channel-chips">
         ${channels.map(ch => {
           const active = selectedCh.has(ch.id);
@@ -17282,7 +17297,7 @@ function _renderMonitorNotifyEditor(containerId) {
     </div>
     <div class="mn-preview" aria-live="polite">
       <div class="mn-preview-head">
-        <span>${ic("i-eye")} 推送样式实时预览（与 Bark / 飞书 / 钉钉 / TG 实收一致）</span>
+        <span>${ic("i-eye")} 推送样式实时预览（与 Bark / 飞书 / 钉钉 / 企微 / TG 实收一致）</span>
         ${preview.hasUrl ? `<span class="mn-preview-tag">${ic("i-link")} 底部附带直达跳转</span>` : `<span class="mn-preview-tag is-mut">不附带外链</span>`}
       </div>
       <div class="mn-preview-card">

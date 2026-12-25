@@ -813,7 +813,7 @@ async function runShareDownload(download, button = null) {
 function inspectShareLink(button = null) { return runShareDownload(false, button); }
 function downloadShareLink(button = null) { return runShareDownload(true, button); }
 
-// ─── 通知渠道（支持飞书 / 钉钉 / Bark / Telegram · 结构化配置 · 事件订阅 · 推送记录）───
+// ─── 通知渠道（支持飞书 / 钉钉 / 企业微信 / Bark / Telegram · 结构化配置 · 事件订阅 · 推送记录）───
 const N_MASK = "********";
 const N_EVENT_META = [
   { key: "new_work", label: "主页新作品", group: "monitor" },
@@ -860,6 +860,20 @@ const N_CHANNEL_META = {
       { key: "msg_type", label: "消息格式", inputType: "select", defaultValue: "markdown", options: [["markdown", "Markdown 富格式（推荐）"], ["text", "纯文本消息"]] },
       { key: "at_mobiles", label: "@指定成员手机号（选填）", inputType: "text", placeholder: "多个手机号用逗号分隔" },
       { key: "at_all", label: "@所有人提醒", inputType: "switch", full: true, defaultValue: false, desc: "推送消息时自动 @群内所有成员" },
+    ],
+  },
+  wecom: {
+    label: "企业微信",
+    fullLabel: "企业微信机器人",
+    badge: "企",
+    tone: "wecom",
+    guide: "在企业微信群 → 右上角群设置 → 群机器人 → 添加机器人，复制 Webhook 地址（兼容官方 qyapi.weixin.qq.com 与私有化部署地址）。",
+    fields: [
+      { key: "webhook", label: "Webhook 地址", required: true, sensitive: true, inputType: "url", full: true, placeholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...", help: "在企业微信群机器人详情页复制完整 Webhook 地址" },
+      { key: "msg_type", label: "消息格式", inputType: "select", defaultValue: "markdown", options: [["markdown", "Markdown 富格式（推荐 · 支持配色与链接）"], ["text", "纯文本消息（单条支持 @所有人 / @手机号）"]] },
+      { key: "at_mobiles", label: "@指定成员手机号（选填）", inputType: "text", placeholder: "多个手机号用逗号分隔", help: "纯文本随消息直接 @；Markdown 模式将追加一条轻量 @ 提醒" },
+      { key: "mentioned_list", label: "@成员 UserID（选填）", inputType: "text", full: true, placeholder: "企业微信成员账号 ID，多个用逗号分隔（如 zhangsan,lisi）", help: "Markdown 模式下将以 <@userid> 形式嵌入正文" },
+      { key: "at_all", label: "@所有人提醒", inputType: "switch", full: true, defaultValue: false, desc: "纯文本随消息直接 @所有人；Markdown 模式因企业微信接口限制，开启后会追加一条轻量 @ 提醒" },
     ],
   },
   bark: {
@@ -1287,11 +1301,12 @@ function renderNotificationStats() {
   const st = N_HISTORY_STATS || { total_24h: 0, ok_24h: 0, failed_24h: 0 };
   const rate = st.total_24h > 0 ? Math.round((st.ok_24h / st.total_24h) * 100) : null;
   const typeSet = new Set(CHANNELS.map(c => c.type));
+  const totalTypes = Object.keys(N_CHANNEL_META).length;
   host.innerHTML = `
     <div class="n-kpi-card">
       <span class="n-kpi-label">已启用渠道</span>
       <div class="n-kpi-val num"><b>${enabled}</b><span class="mut">/ ${total}</span></div>
-      <span class="n-kpi-sub">${feishuCount ? `含 ${feishuCount} 个飞书机器人` : "支持飞书 · 钉钉 · Bark · TG"}</span>
+      <span class="n-kpi-sub">${feishuCount ? `含 ${feishuCount} 个飞书机器人` : "支持飞书 · 钉钉 · 企微 · Bark · TG"}</span>
     </div>
     <div class="n-kpi-card">
       <span class="n-kpi-label">近 24 小时推送</span>
@@ -1300,7 +1315,7 @@ function renderNotificationStats() {
     </div>
     <div class="n-kpi-card">
       <span class="n-kpi-label">接入渠道类型</span>
-      <div class="n-kpi-val num"><b>${typeSet.size}</b><span class="mut">/ 4 种</span></div>
+      <div class="n-kpi-val num"><b>${typeSet.size}</b><span class="mut">/ ${totalTypes} 种</span></div>
       <span class="n-kpi-sub">${typeSet.size ? [...typeSet].map(t => N_CHANNEL_META[t]?.label || t).join(" · ") : "点击右上角添加渠道"}</span>
     </div>`;
 }
@@ -1462,7 +1477,7 @@ function renderChannelRows() {
     5,
     N_TYPE_FILTER ? `暂无${N_CHANNEL_META[N_TYPE_FILTER]?.label || ""}通知渠道` : "还没有通知渠道",
     "i-bell",
-    "配置飞书、钉钉、Bark 或 Telegram，按事件接收新作品、评论、发布与账号告警。",
+    "配置飞书、钉钉、企业微信、Bark 或 Telegram，按事件接收新作品、评论、发布与账号告警。",
     "notifications",
   );
   renderNotificationStats();
