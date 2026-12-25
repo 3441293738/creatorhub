@@ -8620,7 +8620,7 @@
             <div class="channels-proto-probe" id="ch-proto-probe-box" hidden></div>
             <label class="switch-row" for="ch-proxy-manage-sysproxy">
               <input id="ch-proxy-manage-sysproxy" type="checkbox" checked>
-              <span class="switch-copy"><b>自动托管 Windows 系统代理（推荐）</b><span>启动时备份原设置并指向本地代理，退出软件时自动恢复；若使用外部代理规则手动将 <code>channels.weixin.qq.com</code> 分流至 <code>127.0.0.1:2023</code>，可取消勾选。</span></span>
+              <span class="switch-copy"><b id="ch-proxy-sysproxy-title">自动托管系统代理（推荐）</b><span id="ch-proxy-sysproxy-desc">启动时备份原设置并自动指向本地代理（macOS 仅用单域名 PAC 分流 <code>channels.weixin.qq.com</code>，不影响局域网 DNS 分流），退出软件时自动恢复；如需外部代理规则手动分流可取消勾选。</span></span>
             </label>
           </div>
       <form id="channels-protocol-form" class="stack" novalidate onsubmit="event.preventDefault();CreatorHubChannelsProtocol.save()">
