@@ -1,7 +1,8 @@
 """Lightweight boundaries for a single-user, local-only workbench. No login."""
 from __future__ import annotations
 
-from ipaddress import ip_address
+import os
+from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -23,8 +24,19 @@ def loopback(host: str) -> bool:
 def local_request(request: Request) -> bool:
     # Both the peer and Host matter: a DNS-rebinding Host or a local reverse
     # proxy does not turn an arbitrary remote page into the local workbench.
-    return bool(request.client and loopback(request.client.host)
-                and loopback(request.url.hostname or ""))
+    if request.client and loopback(request.client.host) and loopback(request.url.hostname or ""):
+        return True
+    # Remote access is opt-in and requires both a trusted peer and an exact Host.
+    hosts = {h.strip().lower() for h in os.getenv("CREATORHUB_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    if not request.client or (request.url.hostname or "").lower() not in hosts:
+        return False
+    try:
+        peer = ip_address(request.client.host)
+        peer = getattr(peer, "ipv4_mapped", None) or peer
+        return any(peer in ip_network(c.strip(), strict=False)
+                   for c in os.getenv("CREATORHUB_ALLOWED_NETWORKS", "").split(",") if c.strip())
+    except ValueError:
+        return False
 
 
 def _same_origin(request: Request, value: str) -> bool:
