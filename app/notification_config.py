@@ -35,6 +35,7 @@ _PUBLIC: dict[str, set[str]] = {
     "dingtalk": {"keyword", "msg_type", "at_all", "at_mobiles"},
     "telegram": {"chat_id", "api_base", "message_thread_id", "disable_notification", "parse_mode", "proxy"},
     "feishu": {"keyword", "msg_type", "at_all", "header_color"},
+    "wecom": {"msg_type", "at_all", "at_mobiles", "mentioned_list"},
 }
 
 _URL_CRED_CHECK_KEYS = {"server", "api_base", "icon", "url"}
@@ -45,6 +46,7 @@ _FEISHU_COLORS = {
 _BARK_LEVELS = {"", "active", "timeSensitive", "passive", "critical"}
 _DINGTALK_MSG_TYPES = {"", "text", "markdown"}
 _FEISHU_MSG_TYPES = {"", "interactive", "text", "post"}
+_WECOM_MSG_TYPES = {"", "markdown", "text"}
 
 _PLACEHOLDER_VALUES = {
     "你的Bark设备key",
@@ -54,6 +56,7 @@ _PLACEHOLDER_VALUES = {
     "你的chat_id",
     "https://oapi.dingtalk.com/robot/send?access_token=xxx",
     "https://open.feishu.cn/open-apis/bot/v2/hook/xxx",
+    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx",
 }
 
 
@@ -282,6 +285,30 @@ def validate_channel_config(kind: str, config: dict) -> dict:
         if "at_all" in cleaned:
             cleaned["at_all"] = _as_bool(cleaned["at_all"])
 
+    elif kind == "wecom":
+        webhook = _validate_http_url(str(cleaned.get("webhook") or ""), "企业微信 Webhook 地址")
+        if not webhook:
+            raise HTTPException(422, "请填写企业微信群机器人 Webhook 地址")
+        cleaned["webhook"] = webhook
+        msg_type = str(cleaned.get("msg_type") or "").strip().lower()
+        if msg_type not in _WECOM_MSG_TYPES:
+            raise HTTPException(422, "企业微信消息格式须为 markdown 或 text")
+        if msg_type:
+            cleaned["msg_type"] = msg_type
+        if "at_all" in cleaned:
+            cleaned["at_all"] = _as_bool(cleaned["at_all"])
+        for list_key in ("at_mobiles", "mentioned_list"):
+            if cleaned.get(list_key):
+                raw_items = cleaned[list_key]
+                if isinstance(raw_items, list):
+                    cleaned[list_key] = ",".join(str(x).strip() for x in raw_items if str(x).strip())
+                else:
+                    cleaned[list_key] = ",".join(
+                        part.strip()
+                        for part in str(raw_items).replace("，", ",").split(",")
+                        if part.strip()
+                    )
+
     return cleaned
 
 
@@ -308,6 +335,12 @@ def config_summary_tags(kind: str, config: dict) -> list[str]:
             tags.append(f"关键词: {str(config['keyword'])[:12]}")
         if _as_bool(config.get("at_all")):
             tags.append("@所有人")
+    elif kind == "wecom":
+        tags.append("纯文本" if config.get("msg_type") == "text" else "Markdown")
+        if _as_bool(config.get("at_all")):
+            tags.append("@所有人")
+        if config.get("at_mobiles") or config.get("mentioned_list"):
+            tags.append("@指定成员")
     elif kind == "bark":
         group = str(config.get("group") or "CreatorHub").strip()
         tags.append(f"分组: {group[:16]}")

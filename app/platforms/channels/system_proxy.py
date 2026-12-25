@@ -1,10 +1,12 @@
-"""Windows per-user WinINet system proxy management with backup and crash recovery."""
+"""Windows WinINet and macOS single-domain PAC system proxy management with backup and recovery."""
 from __future__ import annotations
 
 import json
 import os
+import shlex
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -14,13 +16,375 @@ from typing import Any, Protocol
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 
-from app.platforms.channels.local_ca import CA_COMMON_NAME
+from app.platforms.channels.local_ca import ALLOWED_INTERCEPT_HOSTS, CA_COMMON_NAME
 
 INTERNET_SETTINGS_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 DEFAULT_PROXY_BYPASS_ITEMS = ("127.0.0.1", "localhost", "[::1]", "<local>")
 BACKUP_FILENAME = "channels_proxy_backup.json"
+PAC_PATH = "/channels.pac"
 INTERNET_OPTION_SETTINGS_CHANGED = 39
 INTERNET_OPTION_REFRESH = 37
+
+
+def build_channels_pac(host: str = "127.0.0.1", port: int = 2023) -> str:
+    """Build a minimal PAC script that ONLY routes allowed Channels hosts to local proxy."""
+    proxy_host = str(host or "127.0.0.1").strip() or "127.0.0.1"
+    proxy_port = int(port or 2023)
+    hosts_js = " || ".join(f'host === "{h}"' for h in sorted(ALLOWED_INTERCEPT_HOSTS))
+    return (
+        "function FindProxyForURL(url, host) {\n"
+        f"  if ({hosts_js}) {{\n"
+        f'    return "PROXY {proxy_host}:{proxy_port}";\n'
+        "  }\n"
+        '  return "DIRECT";\n'
+        "}\n"
+    )
+
+
+def _is_creatorhub_pac_url(url: str | None, expected_port: int | None = None) -> bool:
+    raw = str(url or "").strip().lower()
+    if not raw or raw == "(null)" or not raw.endswith(PAC_PATH):
+        return False
+    if expected_port is not None:
+        return raw in {
+            f"http://127.0.0.1:{int(expected_port)}{PAC_PATH}",
+            f"http://localhost:{int(expected_port)}{PAC_PATH}",
+        }
+    return raw.startswith(("http://127.0.0.1:", "http://localhost:"))
+
+
+def _macos_list_enabled_services() -> list[str]:
+    try:
+        res = subprocess.run(
+            ["networksetup", "-listallnetworkservices"],
+            capture_output=True,
+            text=True,
+            timeout=6.0,
+        )
+    except Exception:
+        return []
+    if res.returncode != 0:
+        return []
+    services: list[str] = []
+    for line in (res.stdout or "").splitlines():
+        item = line.strip()
+        if not item or item.startswith("*") or item.lower().startswith("an asterisk"):
+            continue
+        services.append(item)
+    return services
+
+
+def _macos_hardware_port_map() -> dict[str, str]:
+    """Map BSD device name (e.g. 'en0') -> macOS hardware port / service name (e.g. 'Ethernet')."""
+    try:
+        res = subprocess.run(
+            ["networksetup", "-listallhardwareports"],
+            capture_output=True,
+            text=True,
+            timeout=6.0,
+        )
+    except Exception:
+        return {}
+    if res.returncode != 0:
+        return {}
+    mapping: dict[str, str] = {}
+    current_port = ""
+    for line in (res.stdout or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Hardware Port:"):
+            current_port = stripped.split(":", 1)[1].strip()
+        elif stripped.startswith("Device:") and current_port:
+            dev = stripped.split(":", 1)[1].strip()
+            if dev:
+                mapping[dev] = current_port
+            current_port = ""
+    return mapping
+
+
+def _macos_default_route_interface() -> str:
+    try:
+        res = subprocess.run(
+            ["route", "-n", "get", "default"],
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+        )
+    except Exception:
+        return ""
+    if res.returncode != 0:
+        return ""
+    for line in (res.stdout or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("interface:"):
+            return stripped.split(":", 1)[1].strip()
+    return ""
+
+
+def _macos_interface_has_ipv4(device: str) -> bool:
+    if not device:
+        return False
+    try:
+        res = subprocess.run(
+            ["ipconfig", "getifaddr", device],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        return res.returncode == 0 and bool((res.stdout or "").strip())
+    except Exception:
+        return False
+
+
+def _macos_target_services() -> list[str]:
+    """Return enabled macOS network services to manage (default-route service + active primary interfaces)."""
+    enabled = _macos_list_enabled_services()
+    if not enabled:
+        return []
+    dev_to_port = _macos_hardware_port_map()
+    port_to_dev = {port: dev for dev, port in dev_to_port.items()}
+    default_iface = _macos_default_route_interface()
+    default_service = dev_to_port.get(default_iface, "")
+
+    chosen: list[str] = []
+    if default_service and default_service in enabled:
+        chosen.append(default_service)
+
+    for svc in enabled:
+        if svc in chosen:
+            continue
+        low = svc.lower()
+        dev = port_to_dev.get(svc, "")
+        if _macos_interface_has_ipv4(dev):
+            chosen.append(svc)
+        elif any(tok in low for tok in ("wi-fi", "wifi", "ethernet", "usb", "lan")) and "bridge" not in low:
+            chosen.append(svc)
+
+    return chosen or enabled[:1]
+
+
+def _macos_read_autoproxy(service: str) -> dict[str, Any]:
+    try:
+        res = subprocess.run(
+            ["networksetup", "-getautoproxyurl", service],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+    except Exception:
+        return {"url": "", "enabled": False}
+    if res.returncode != 0:
+        return {"url": "", "enabled": False}
+    url_val = ""
+    enabled_val = False
+    for line in (res.stdout or "").splitlines():
+        if ":" not in line:
+            continue
+        key, _, val = line.partition(":")
+        k = key.strip().lower()
+        v = val.strip()
+        if k == "url":
+            url_val = "" if v == "(null)" else v
+        elif k == "enabled":
+            enabled_val = v.lower() in {"yes", "on", "true", "1"}
+    return {"url": url_val, "enabled": enabled_val}
+
+
+def _macos_run_admin_shell(shell_cmd: str, *, timeout: float = 60.0) -> tuple[bool, str]:
+    """Run a shell command with native macOS Touch ID / password authorization via osascript."""
+    escaped = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
+    script = f'do shell script "{escaped}" with administrator privileges'
+    try:
+        res = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "等待 macOS 管理员授权弹窗超时，请重试"
+    except Exception as exc:
+        return False, f"调用 macOS 授权弹窗失败: {exc}"
+    if res.returncode == 0:
+        return True, ""
+    err = (res.stderr or res.stdout or "").strip()
+    if "user canceled" in err.lower() or "(-128)" in err:
+        return False, "已取消 macOS 管理员授权弹窗，未能修改系统代理配置"
+    return False, err or f"osascript 退出码 {res.returncode}"
+
+
+def _macos_run_networksetup_batch(commands: list[list[str]], *, allow_elevation: bool = True) -> tuple[bool, str]:
+    """Run networksetup commands directly first; fall back to a single macOS admin prompt if needed."""
+    if not commands:
+        return True, ""
+    pending: list[list[str]] = []
+    last_err = ""
+    for idx, cmd in enumerate(commands):
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8.0)
+        except Exception as exc:
+            last_err = str(exc)
+            pending = commands[idx:]
+            break
+        if res.returncode != 0:
+            last_err = (res.stderr or res.stdout or "").strip()
+            pending = commands[idx:]
+            break
+    if not pending:
+        return True, ""
+    if not allow_elevation:
+        return False, last_err or "修改 macOS 网络代理需要管理员权限"
+    shell_cmd = " && ".join(shlex.join(cmd) for cmd in pending)
+    return _macos_run_admin_shell(shell_cmd)
+
+
+def _macos_get_system_proxy_state(*, data_dir: Path | None = None) -> dict[str, Any]:
+    backup_exists = bool(data_dir and _active_backup_path(data_dir) is not None)
+    services = _macos_target_services()
+    if not services:
+        return {
+            "supported": False,
+            "mode": "pac",
+            "proxy_enable": False,
+            "proxy_server": "",
+            "proxy_override": "",
+            "pac_url": "",
+            "services": [],
+            "backup_present": backup_exists,
+            "error": "未检测到可用的 macOS 网络服务",
+        }
+    active_pac_url = ""
+    any_enabled = False
+    service_states: dict[str, dict[str, Any]] = {}
+    for svc in services:
+        st = _macos_read_autoproxy(svc)
+        service_states[svc] = st
+        if st.get("enabled") and st.get("url"):
+            any_enabled = True
+            if not active_pac_url or _is_creatorhub_pac_url(st.get("url")):
+                active_pac_url = str(st.get("url") or "")
+    return {
+        "supported": True,
+        "mode": "pac",
+        "proxy_enable": any_enabled,
+        "proxy_server": active_pac_url,
+        "proxy_override": "",
+        "pac_url": active_pac_url,
+        "services": services,
+        "service_states": service_states,
+        "backup_present": backup_exists,
+    }
+
+
+def _macos_enable_system_proxy(*, host: str, port: int, data_dir: Path) -> dict[str, Any]:
+    services = _macos_target_services()
+    if not services:
+        return {
+            "ok": False,
+            "supported": False,
+            "mode": "pac",
+            "error": "未检测到可用的 macOS 网络服务，请在系统设置 → 网络 → 代理中手动配置自动代理（PAC）",
+        }
+
+    proxy_host = str(host or "127.0.0.1").strip() or "127.0.0.1"
+    proxy_port = int(port)
+    target_pac_url = f"http://{proxy_host}:{proxy_port}{PAC_PATH}"
+    backup_path = _active_backup_path(data_dir) or backup_file_for(data_dir)
+    existing_backup = _read_backup(backup_path)
+
+    prev_services: dict[str, dict[str, Any]] = {}
+    existing_prev = (
+        existing_backup.get("macos_previous_services")
+        if isinstance(existing_backup, dict) and isinstance(existing_backup.get("macos_previous_services"), dict)
+        else {}
+    )
+    commands: list[list[str]] = []
+    for svc in services:
+        cur = _macos_read_autoproxy(svc)
+        if svc in existing_prev and _is_creatorhub_pac_url(cur.get("url")):
+            prev_services[svc] = dict(existing_prev[svc])
+        elif _is_creatorhub_pac_url(cur.get("url")):
+            prev_services[svc] = {"url": "", "enabled": False}
+        else:
+            prev_services[svc] = {"url": str(cur.get("url") or ""), "enabled": bool(cur.get("enabled"))}
+        if not (cur.get("enabled") and str(cur.get("url") or "").strip().lower() == target_pac_url.lower()):
+            commands.append(["networksetup", "-setautoproxyurl", svc, target_pac_url])
+            commands.append(["networksetup", "-setautoproxystate", svc, "on"])
+
+    backup_payload = {
+        "version": 2,
+        "platform": "darwin",
+        "mode": "pac",
+        "applied_pac_url": target_pac_url,
+        "applied_proxy_port": proxy_port,
+        "macos_previous_services": prev_services,
+    }
+    written_backup = _write_backup(backup_path, backup_payload)
+
+    if commands:
+        ok, err = _macos_run_networksetup_batch(commands, allow_elevation=True)
+        if not ok:
+            return {
+                "ok": False,
+                "supported": True,
+                "mode": "pac",
+                "error": f"设置 macOS 单域名 PAC 失败：{err}；也可取消勾选自动托管并在网络代理中填入 {target_pac_url}",
+            }
+
+    after = _macos_get_system_proxy_state(data_dir=data_dir)
+    return {
+        "ok": True,
+        **after,
+        "applied_server": target_pac_url,
+        "backup_path": str(written_backup),
+        "previous": prev_services,
+    }
+
+
+def _macos_restore_system_proxy(*, data_dir: Path, expected_port: int | None = None) -> dict[str, Any]:
+    backup_path = _active_backup_path(data_dir)
+    backup = _read_backup(backup_path) if backup_path else None
+    commands: list[list[str]] = []
+
+    if isinstance(backup, dict) and isinstance(backup.get("macos_previous_services"), dict):
+        applied_pac = str(backup.get("applied_pac_url") or "").strip().lower()
+        for svc, prev in backup["macos_previous_services"].items():
+            cur = _macos_read_autoproxy(svc)
+            cur_url = str(cur.get("url") or "").strip().lower()
+            # Guard against clobbering an external PAC URL configured after CreatorHub started.
+            if cur_url and applied_pac and cur_url != applied_pac and not _is_creatorhub_pac_url(cur_url):
+                continue
+            prev_url = str((prev or {}).get("url") or "").strip()
+            prev_enabled = bool((prev or {}).get("enabled"))
+            if prev_enabled and prev_url:
+                commands.append(["networksetup", "-setautoproxyurl", svc, prev_url])
+                commands.append(["networksetup", "-setautoproxystate", svc, "on"])
+            else:
+                if prev_url:
+                    commands.append(["networksetup", "-setautoproxyurl", svc, prev_url])
+                commands.append(["networksetup", "-setautoproxystate", svc, "off"])
+        if commands:
+            ok, err = _macos_run_networksetup_batch(commands, allow_elevation=True)
+            if not ok:
+                after = _macos_get_system_proxy_state(data_dir=data_dir)
+                return {"ok": False, "restored": False, "error": err, **after}
+        _remove_backup_files(data_dir)
+        after = _macos_get_system_proxy_state(data_dir=data_dir)
+        return {"ok": True, "restored": bool(commands), **after}
+
+    if expected_port is not None:
+        for svc in _macos_target_services():
+            cur = _macos_read_autoproxy(svc)
+            if cur.get("enabled") and _is_creatorhub_pac_url(cur.get("url"), expected_port=expected_port):
+                commands.append(["networksetup", "-setautoproxystate", svc, "off"])
+        if commands:
+            ok, err = _macos_run_networksetup_batch(commands, allow_elevation=True)
+            after = _macos_get_system_proxy_state(data_dir=data_dir)
+            if not ok:
+                return {"ok": False, "restored": False, "error": err, **after}
+            return {"ok": True, "restored": True, "from_fallback": True, **after}
+
+    after = _macos_get_system_proxy_state(data_dir=data_dir)
+    return {"ok": True, "restored": False, **after}
 
 
 @dataclass
@@ -517,7 +881,9 @@ def get_system_proxy_state(
     data_dir: Path | None = None,
     backend: SystemProxyBackend | None = None,
 ) -> dict[str, Any]:
-    """Return current Windows WinINet proxy state and whether CreatorHub backup exists."""
+    """Return current Windows WinINet or macOS PAC proxy state and whether CreatorHub backup exists."""
+    if backend is None and sys.platform == "darwin":
+        return _macos_get_system_proxy_state(data_dir=data_dir)
     ops = backend or WindowsWinInetBackend()
     backup_exists = bool(data_dir and _active_backup_path(data_dir) is not None)
     if not ops.supported:
@@ -533,6 +899,7 @@ def get_system_proxy_state(
         il = current_process_integrity_rid() if isinstance(ops, WindowsWinInetBackend) else None
         return {
             "supported": True,
+            "mode": "wininet",
             "proxy_enable": bool(snap.proxy_enable),
             "proxy_server": str(snap.proxy_server or ""),
             "proxy_override": str(snap.proxy_override or ""),
@@ -558,13 +925,15 @@ def enable_system_proxy(
     data_dir: Path,
     backend: SystemProxyBackend | None = None,
 ) -> dict[str, Any]:
-    """Back up existing Windows WinINet proxy settings and point WinINet to `host:port`."""
+    """Back up existing Windows WinINet (or macOS PAC) proxy settings and route Channels traffic to `host:port`."""
+    if backend is None and sys.platform == "darwin":
+        return _macos_enable_system_proxy(host=host, port=port, data_dir=data_dir)
     ops = backend or WindowsWinInetBackend()
     if not ops.supported:
         return {
             "ok": False,
             "supported": False,
-            "error": "自动配置系统代理仅支持 Windows；请手动将 HTTPS 代理设为 127.0.0.1:" + str(port),
+            "error": "自动配置系统代理仅支持 Windows / macOS；请手动将 HTTPS 代理设为 127.0.0.1:" + str(port),
         }
 
     proxy_host = str(host or "127.0.0.1").strip() or "127.0.0.1"
@@ -634,7 +1003,9 @@ def restore_system_proxy(
     expected_port: int | None = None,
     backend: SystemProxyBackend | None = None,
 ) -> dict[str, Any]:
-    """Restore WinINet settings from backup, guarding against clobbering external user changes."""
+    """Restore WinINet or macOS PAC settings from backup, guarding against clobbering external changes."""
+    if backend is None and sys.platform == "darwin":
+        return _macos_restore_system_proxy(data_dir=data_dir, expected_port=expected_port)
     ops = backend or WindowsWinInetBackend()
     backup_path = _active_backup_path(data_dir)
     if not ops.supported:

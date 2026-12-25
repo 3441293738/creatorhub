@@ -39,7 +39,7 @@ const composerSpecs = {
   comments: ["w-url", "新建评论监控", "粘贴单条作品或创作者主页链接，将自动识别对象类型并持续收集评论。"],
   danmaku: ["d-w-url", "新建弹幕监控", "粘贴视频或账号主页链接，自动识别对象类型并保留视频时间点弹幕。"],
   autocomment: ["ac-templates", "新建评论规则", "规则默认关闭，先试跑、检查文案，再手动启用。"],
-  notifications: ["n-name", "添加通知渠道", "配置飞书、钉钉、Bark 或 Telegram，支持按事件订阅与发送前连通性测试。"],
+  notifications: ["n-name", "添加通知渠道", "配置飞书、钉钉、企业微信、Bark 或 Telegram，支持按事件订阅与发送前连通性测试。"],
 };
 const composerTitle = (key, platform) => key === "collections"
   ? `新建${PF_MAP[platform]?.name || "平台"}关键词采集`

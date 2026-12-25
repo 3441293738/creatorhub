@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import secrets
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +32,9 @@ from app.platforms.channels.local_ca import (
     _write_private_file,
 )
 from app.platforms.channels.system_proxy import (
+    PAC_PATH,
     SystemProxyBackend,
+    build_channels_pac,
     enable_system_proxy,
     get_system_proxy_state,
     resolve_upstream_proxy,
@@ -538,7 +541,7 @@ class ChannelsProxyManager:
 
         wechat_procs = discover_wechat_processes()
         wechat_running = any(
-            str(p.get("name") or "").lower() in {"weixin.exe", "wechat.exe"}
+            str(p.get("name") or "").lower() in {"weixin.exe", "wechat.exe", "wechat", "weixin"}
             for p in wechat_procs
         )
         wechat_needs_restart = bool(
@@ -562,8 +565,10 @@ class ChannelsProxyManager:
         return {
             "running": self.running,
             "state": state,
+            "platform": sys.platform,
             "listen_host": "127.0.0.1",
             "proxy_port": active_port,
+            "pac_url": f"http://127.0.0.1:{active_port}{PAC_PATH}",
             "system_proxy_managed": self._system_proxy_managed,
             "system_proxy_overridden": system_proxy_overridden,
             "expected_proxy_server": expected_proxy,
@@ -618,7 +623,8 @@ class ChannelsProxyManager:
                     )
                     if enable_system_proxy_flag and (not self._system_proxy_managed or cur_overridden):
                         if cur_overridden:
-                            restore_system_proxy(
+                            await asyncio.to_thread(
+                                restore_system_proxy,
                                 data_dir=self._data_dir,
                                 expected_port=active_port,
                                 backend=self._proxy_backend,
@@ -629,7 +635,8 @@ class ChannelsProxyManager:
                             proxy_port=active_port,
                             backend=self._proxy_backend,
                         )
-                        sys_res = enable_system_proxy(
+                        sys_res = await asyncio.to_thread(
+                            enable_system_proxy,
                             host="127.0.0.1",
                             port=active_port,
                             data_dir=self._data_dir,
@@ -649,7 +656,7 @@ class ChannelsProxyManager:
             self._liteapp_detected = False
             pre_procs = await asyncio.to_thread(discover_wechat_processes)
             self._wechat_preexisting = any(
-                str(p.get("name") or "").lower() in {"weixin.exe", "wechat.exe"}
+                str(p.get("name") or "").lower() in {"weixin.exe", "wechat.exe", "wechat", "weixin"}
                 for p in pre_procs
             )
 
@@ -719,7 +726,8 @@ class ChannelsProxyManager:
                 )
 
                 if enable_system_proxy_flag:
-                    sys_res = enable_system_proxy(
+                    sys_res = await asyncio.to_thread(
+                        enable_system_proxy,
                         host="127.0.0.1",
                         port=self._bound_port,
                         data_dir=self._data_dir,
@@ -747,7 +755,8 @@ class ChannelsProxyManager:
         restore_error = ""
         try:
             expected = self._bound_port or self._proxy_port
-            res = restore_system_proxy(
+            res = await asyncio.to_thread(
+                restore_system_proxy,
                 data_dir=self._data_dir,
                 expected_port=expected,
                 backend=self._proxy_backend,
@@ -1610,6 +1619,27 @@ class ChannelsProxyManager:
         *,
         version: str,
     ) -> None:
+        parsed_target = urlsplit(target)
+        if method in {"GET", "HEAD"} and parsed_target.path == PAC_PATH:
+            pac_body = build_channels_pac(
+                host="127.0.0.1",
+                port=int(self._bound_port or self._proxy_port or 2023),
+            ).encode("utf-8")
+            head = (
+                f"{version} 200 OK\r\n"
+                "Content-Type: application/x-ns-proxy-autoconfig; charset=utf-8\r\n"
+                "Cache-Control: no-store, max-age=0\r\n"
+                f"Content-Length: {len(pac_body)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            try:
+                writer.write(head if method == "HEAD" else head + pac_body)
+                await writer.drain()
+            except Exception:
+                pass
+            await self._close_writer(writer)
+            return
+
         if self._upstream_client is None or not target.lower().startswith("http://"):
             try:
                 writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
