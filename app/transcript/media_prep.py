@@ -750,6 +750,22 @@ def _split_into_speech_clauses(text: str, target_max_units: float = 34.0) -> lis
     return [c for c in clauses if c]
 
 
+def _finite_seconds(value: Any) -> float:
+    """Stored segment times as a finite, non-negative float.
+
+    Segments come from ASR/OCR JSON in the database; a non-numeric,
+    bool or NaN/Infinity start/end must degrade to 0 instead of
+    crashing SRT/Markdown export for the whole record.
+    """
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, number) if math.isfinite(number) else 0.0
+
+
 def split_text_into_timed_segments(
     text: str,
     *,
@@ -763,13 +779,13 @@ def split_text_into_timed_segments(
 
     weights = [_speech_weight(c) for c in clauses]
     total_w = sum(weights) or 1.0
-    eff_dur = float(duration or 0.0)
+    eff_dur = _finite_seconds(duration)
     if eff_dur <= 1.0:
         # 未知媒体时长时，按正常中文口播语速（约 4.2 音节/秒）估算
         eff_dur = max(len(clauses) * 2.2, total_w / 4.2)
 
     out: list[dict[str, Any]] = []
-    cursor = max(0.0, float(offset or 0.0))
+    cursor = _finite_seconds(offset)
     end_limit = cursor + eff_dur
     for idx, (clause, w) in enumerate(zip(clauses, weights)):
         span = eff_dur * (w / total_w)
@@ -799,10 +815,10 @@ def expand_coarse_segments(
         txt = str(seg.get("text") or "").strip()
         if not txt:
             continue
-        st = max(0.0, float(seg.get("start") or 0.0))
-        ed = max(st, float(seg.get("end") or 0.0))
-        if single and float(total_duration or 0.0) > ed:
-            ed = float(total_duration)
+        st = _finite_seconds(seg.get("start"))
+        ed = max(st, _finite_seconds(seg.get("end")))
+        if single and _finite_seconds(total_duration) > ed:
+            ed = _finite_seconds(total_duration)
         seg_dur = ed - st
         if _visual_len(txt) > 48.0 and (seg_dur >= 5.5 or seg_dur <= 0.5):
             expanded.extend(split_text_into_timed_segments(txt, offset=st, duration=seg_dur))

@@ -25,7 +25,8 @@ _CONTENT_MEDIA_EXTS = _CONTENT_IMAGE_EXTS | {".mp4", ".mov", ".m4v", ".webm", ".
 
 def _content_media_sort_key(path: Path) -> tuple[int, int | str]:
     tail = path.stem.rsplit("_", 1)[-1]
-    return (0, int(tail)) if tail.isdigit() else (1, path.name.lower())
+    # isdigit() alone accepts e.g. "²", which int() then rejects.
+    return (0, int(tail)) if tail.isascii() and tail.isdigit() else (1, path.name.lower())
 
 
 def _content_local_media_paths(rec: ContentRecord) -> list[Path]:
