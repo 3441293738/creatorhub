@@ -141,7 +141,7 @@ def clean_channel_ids(raw_ids: Any) -> list[int]:
     for cid in raw_ids:
         try:
             n = int(cid)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if n > 0 and n not in out:
             out.append(n)
@@ -285,7 +285,7 @@ def bound_channel_summaries(
 def _fmt_bj_time(ts: Any) -> str:
     try:
         val = int(ts or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return ""
     if val <= 0:
         return ""
@@ -301,7 +301,7 @@ def _fmt_bj_time(ts: Any) -> str:
 def _fmt_duration(seconds: Any) -> str:
     try:
         sec = int(seconds or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return ""
     if sec <= 0:
         return ""
@@ -317,7 +317,7 @@ def _fmt_duration(seconds: Any) -> str:
 def _fmt_count(value: Any) -> str:
     try:
         n = int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "0"
     if abs(n) >= 100_000_000:
         s = f"{n / 100_000_000:.2f}".rstrip("0").rstrip(".")
