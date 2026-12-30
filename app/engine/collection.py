@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
@@ -21,12 +22,12 @@ from app.platforms.facebook import FacebookClient, parse_facebook_aweme
 from app.platforms.youtube import YouTubeClient, parse_youtube_aweme
 from app.platforms.instagram import InstagramClient, parse_ig_aweme
 from app.platforms.kuaishou import parse_ks_feed
-from app.platforms.rednote import RednoteApiClient, cookie_str_from_state as rednote_cookie_str_from_state, has_a1 as rednote_has_a1
+from app.platforms.rednote import RednoteApiClient, cookie_str_from_state as rednote_cookie_str_from_state, has_a1 as rednote_has_a1, parse_rednote_brief
 from app.platforms.tiktok import parse_tiktok_aweme
 from app.platforms.twitter import TwitterClient, parse_twitter_aweme
-from app.platforms.xhs import XhsApiClient, cookie_str_from_state, has_a1
+from app.platforms.xhs import XhsApiClient, cookie_str_from_state, has_a1, parse_note_brief
 from app.profiles import pick_ephemeral_proxy
-from app.risk import RiskCategory, classify_platform_error
+from app.risk import RiskCategory, classify_platform_error, extract_verification_url, is_xhs_family_hard_risk
 from app.transport_matrix import douyin_client_environment
 from app.engine.collection_comments import CollectionCommentsMixin
 from app.engine.collection_discover import CollectionDiscoverMixin
@@ -57,27 +58,30 @@ class KeywordCollector(
             0.0, float(self.cfg.engine.xhs_request_jitter or 0.0)))
         await asyncio.sleep(base * random.uniform(1.0, 1.0 + jitter))
 
-    def _xhs_browser_reads_enabled(self, identity_or_account=None) -> bool:
-        if not callable(getattr(self.browser, "visible_page", None)):
-            return False
-        if self.cfg.engine.xhs_read_mode == "browser":
-            return True
-        if identity_or_account is not None:
+    def _xhs_read_mode(self, identity_or_account=None) -> str:
+        mode = str(getattr(self.cfg.engine, "xhs_read_mode", "hybrid") or "hybrid").strip().lower()
+        mode = mode if mode in {"browser", "hybrid", "api"} else "hybrid"
+        if identity_or_account is not None and callable(getattr(self.browser, "visible_page", None)):
             resolver = getattr(self.browser, "effective_browser_backend", None)
             if callable(resolver):
                 try:
                     if resolver(identity_or_account) == "adspower":
-                        return True
+                        return "browser"
                 except Exception:
                     pass
             elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
-                return True
+                return "browser"
             if (
                 bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
                 and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
             ):
-                return True
-        return False
+                return "browser"
+        if mode == "browser" and not callable(getattr(self.browser, "visible_page", None)):
+            return "api"
+        return mode
+
+    def _xhs_browser_reads_enabled(self, identity_or_account=None) -> bool:
+        return self._xhs_read_mode(identity_or_account) == "browser"
 
     def _rednote_read_mode(self, identity_or_account=None) -> str:
         mode = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").lower()
@@ -148,15 +152,119 @@ class KeywordCollector(
                 pass
         return str(getattr(target, "ua", "") or self.cfg.engine.user_agent)
 
+    def _remember_verification_url(
+        self,
+        job_id: int,
+        platform: str,
+        error: object,
+        *,
+        fallback_url: str = "",
+    ) -> str:
+        rt = self._JOB_RUNTIME.get(int(job_id))
+        if not isinstance(rt, dict):
+            return ""
+        v_url = extract_verification_url(error, platform, fallback_url=fallback_url)
+        if not v_url:
+            return ""
+        existing = str(rt.get("verification_url") or "")
+        captcha_markers = (
+            "/website-login/captcha", "verifyuuid=", "redcaptcha",
+            "/challenge", "/checkpoint", "verifycenter",
+        )
+        is_captcha_new = any(m in v_url.lower() for m in captcha_markers)
+        is_captcha_old = any(m in existing.lower() for m in captcha_markers)
+        if not existing or is_captcha_new or not is_captcha_old:
+            rt["verification_url"] = v_url
+        return v_url
+
+    def _clear_verification_url(self, job_id: int) -> None:
+        rt = self._JOB_RUNTIME.get(int(job_id))
+        if isinstance(rt, dict):
+            rt["verification_url"] = ""
+
+    @staticmethod
+    def _load_completed_works(
+        job: KeywordCollectionJob,
+    ) -> tuple[set[str], dict[str, set[str]]]:
+        """加载本任务历史已完整入库的作品 ID，续跑时跳过重复详情请求以防反复撞风控。"""
+        if not job.id:
+            return set(), {}
+        completed: set[str] = set()
+        kw_map: dict[str, set[str]] = {}
+        with get_session() as session:
+            rows = session.exec(
+                select(KeywordCollectionContent)
+                .where(KeywordCollectionContent.job_id == job.id)
+                .where(KeywordCollectionContent.platform == job.platform)
+            ).all()
+        for row in rows:
+            aid = str(row.aweme_id or "").strip()
+            if not aid:
+                continue
+            kw_map[aid] = set(row.source_keywords)
+            if (row.error or "").strip():
+                continue
+            if job.content_type != "all" and row.media_type != job.content_type:
+                continue
+            if int(row.like_count or 0) < max(0, int(job.min_likes or 0)):
+                continue
+            if int(row.comment_count or 0) < max(0, int(job.min_comments or 0)):
+                continue
+            if job.max_comments_per_content > 0 and not row.comments_complete:
+                continue
+            wants_dl = _collection_should_download(row, job)
+            if wants_dl:
+                if row.download_status == "done":
+                    completed.add(aid)
+                elif (
+                    row.download_status == "skipped"
+                    and row.platform in {"shipinhao", "twitter", "facebook"}
+                    and not (row.media_json or "").strip()
+                ):
+                    completed.add(aid)
+            elif (
+                (row.desc or "").strip()
+                or (row.author_name or "").strip()
+                or (row.media_json or "").strip()
+            ):
+                completed.add(aid)
+        return completed, kw_map
+
+    @staticmethod
+    def _touch_completed_work_keyword(
+        job_id: int, platform: str, aweme_id: str, keyword: str
+    ) -> None:
+        if not keyword:
+            return
+        with get_session() as session:
+            row = session.exec(
+                select(KeywordCollectionContent)
+                .where(KeywordCollectionContent.job_id == job_id)
+                .where(KeywordCollectionContent.platform == platform)
+                .where(KeywordCollectionContent.aweme_id == aweme_id)
+                .order_by(
+                    (KeywordCollectionContent.download_status == "done").desc(),
+                    KeywordCollectionContent.id,
+                )
+            ).first()
+            if row is not None and keyword not in row.source_keywords:
+                row.matched_keywords = json.dumps(
+                    [*row.source_keywords[1:], keyword], ensure_ascii=False
+                )
+                session.add(row)
+                session.commit()
+
     def _result(self, job_id: int, *, stopped: bool = False) -> dict:
         contents, comments = self._refresh_counts(job_id)
         final = self._job(job_id)
+        rt = self._JOB_RUNTIME.get(int(job_id)) or {}
         return {
             "canceled": False,
             "stopped": stopped,
             "errors": final.error_count if final else 0,
             "contents": contents,
             "comments": comments,
+            "verification_url": str(rt.get("verification_url") or ""),
         }
 
     @staticmethod
@@ -599,9 +707,13 @@ class KeywordCollector(
                              yt_client: YouTubeClient | None = None,
                              context=None, identity=None) -> dict:
 
+        xhs_mode = self._xhs_read_mode(account or identity) if job.platform == "xhs" else ""
         browser_reads = self._xhs_browser_reads_enabled(account or identity) or (
             job.platform == "xhs" and xhs_client is None
         )
+        xhs_search_browser = browser_reads
+        xhs_detail_browser = browser_reads
+        xhs_comments_browser = browser_reads
         title_label = (
             ("、".join(keywords[:3]) + (f" 等 {len(keywords)} 词" if len(keywords) > 3 else ""))
             if job.source_type == "keyword"
@@ -614,6 +726,7 @@ class KeywordCollector(
             "dl_total": 0,
             "dl_done": 0,
             "dl_active": 0,
+            "verification_url": "",
         }
         self._JOB_RUNTIME[int(job_id)] = rt
         dl_concurrency = max(1, min(3, int(getattr(self.cfg.engine, "worker_pool_size", 2) or 2)))
@@ -658,7 +771,8 @@ class KeywordCollector(
                 if not cancel and isinstance(outcome, Exception):
                     self._record_error(job_id, f"{keyword_label}: 媒体下载中断：{outcome}")
 
-        processed_works: set[str] = set()
+        completed_works, completed_work_keywords = self._load_completed_works(job)
+        processed_works: set[str] = set(completed_works)
         resume_index = 0
         if job.source_type == "keyword":
             saved_done = max(0, int(getattr(job, "processed_keyword_count", 0) or 0))
@@ -729,6 +843,12 @@ class KeywordCollector(
             elif job.platform == "rednote":
                 raw_items, search_error = await self._discover_rednote_source(
                     identity, account, keyword, job, rednote_client=rednote_client)
+            elif job.platform == "xhs":
+                raw_items, search_error, xhs_search_browser = await self._discover_xhs_source(
+                    identity, account, keyword, job,
+                    xhs_client=xhs_client,
+                    force_browser=xhs_search_browser,
+                )
             elif browser_reads:
                 raw_items, search_error = await self._discover_xhs_browser(
                     identity, keyword, job)
@@ -736,6 +856,7 @@ class KeywordCollector(
                 raw_items, search_error = await self._discover_xhs(
                     xhs_client, keyword, job)
             if search_error:
+                self._remember_verification_url(job_id, job.platform, search_error)
                 self._record_error(job_id, f"{keyword}: {search_error}")
                 if "登录态已失效" in search_error and account is not None:
                     self._mark_account_invalid(account.id, account.login_revision)
@@ -759,11 +880,26 @@ class KeywordCollector(
             candidates = raw_items
             keyword_works: set[str] = set()
             accepted = 0
+            xhs_remote_attempts = 0
             for index, raw in enumerate(candidates, 1):
                 if accepted >= job.max_contents_per_keyword:
                     break
                 if self._cancel_requested(job_id):
                     return {"canceled": True, "errors": self._job(job_id).error_count}
+                pre_aweme_id = ""
+                if job.platform == "xhs":
+                    pre_aweme_id = str((parse_note_brief(raw) or {}).get("note_id") or "").strip()
+                elif job.platform == "rednote":
+                    pre_aweme_id = str((parse_rednote_brief(raw) or {}).get("note_id") or "").strip()
+                if pre_aweme_id and pre_aweme_id in completed_works:
+                    if pre_aweme_id in keyword_works:
+                        continue
+                    keyword_works.add(pre_aweme_id)
+                    if keyword and keyword not in completed_work_keywords.get(pre_aweme_id, set()):
+                        self._touch_completed_work_keyword(job_id, job.platform, pre_aweme_id, keyword)
+                        completed_work_keywords.setdefault(pre_aweme_id, set()).add(keyword)
+                    accepted += 1
+                    continue
                 self._progress(
                     job_id, keyword=keyword,
                     step=f"处理作品 {index}/{len(candidates)}",
@@ -771,8 +907,10 @@ class KeywordCollector(
                     current_item_index=index,
                     current_item_total=len(candidates),
                 )
-                if job.platform in {"xhs", "rednote"} and index > 1:
-                    await self._xhs_gap(self.cfg.engine.xhs_item_gap_seconds)
+                if job.platform in {"xhs", "rednote"}:
+                    if xhs_remote_attempts > 0:
+                        await self._xhs_gap(self.cfg.engine.xhs_item_gap_seconds)
+                    xhs_remote_attempts += 1
                 detail_error = ""
                 detail_raw = raw
                 source = ""
@@ -839,7 +977,7 @@ class KeywordCollector(
                     token = ""
                 elif job.platform == "rednote":
                     aweme, parts, detail_error = await self._materialize_rednote(
-                        identity, raw, rednote_client=rednote_client)
+                        identity, raw, rednote_client=rednote_client, job_id=job_id)
                     brief = parts.get("brief") or {}
                     card = parts.get("card") or {}
                     detail_raw = card or raw
@@ -927,6 +1065,19 @@ class KeywordCollector(
                                 log.debug("youtube detail enrich failed(%s): %s", aweme.aweme_id, exc)
                         aweme.quality_label = job.video_quality or aweme.quality_label
                     token = ""
+                elif job.platform == "xhs":
+                    aweme, parts, detail_error, xhs_detail_browser = (
+                        await self._materialize_xhs_source(
+                            identity, account, raw, job,
+                            xhs_client=xhs_client,
+                            force_browser=xhs_detail_browser,
+                        )
+                    )
+                    brief = parts.get("brief") or {}
+                    card = parts.get("card") or {}
+                    detail_raw = card or raw
+                    token = brief.get("xsec_token") or ""
+                    source = brief.get("xsec_source") or "pc_search"
                 elif browser_reads:
                     aweme, parts, detail_error = \
                         await self._materialize_xhs_browser(identity, raw)
@@ -943,6 +1094,7 @@ class KeywordCollector(
                     token = brief.get("xsec_token") or ""
                     source = brief.get("xsec_source") or "pc_search"
                 if job.platform in {"xhs", "rednote"} and detail_error:
+                    self._remember_verification_url(job_id, job.platform, detail_error)
                     category, _ = classify_platform_error(detail_error)
                     if category in {
                             RiskCategory.RISK, RiskCategory.AUTH,
@@ -1057,7 +1209,7 @@ class KeywordCollector(
                         comments, comment_error = await self._rednote_comments(
                             identity, aweme.aweme_id, token, source,
                             job.max_comments_per_content, job.include_replies,
-                            rednote_client=rednote_client)
+                            rednote_client=rednote_client, job_id=job_id)
                     elif job.platform == "instagram":
                         comments, comment_error = await self._instagram_comments(
                             identity, aweme.aweme_id,
@@ -1078,14 +1230,52 @@ class KeywordCollector(
                             identity, aweme.aweme_id,
                             job.max_comments_per_content, job.include_replies,
                             yt_client=yt_client, target_url=aweme.source_url)
+                    elif job.platform == "xhs":
+                        if xhs_comments_browser or xhs_client is None:
+                            comments, comment_error = await self._xhs_comments_browser(
+                                identity, aweme.aweme_id, token, source,
+                                job.max_comments_per_content, job.include_replies,
+                                keep_context=True, job_id=job_id)
+                        else:
+                            comments, comment_error = await self._xhs_comments(
+                                xhs_client, aweme.aweme_id, token, source,
+                                job.max_comments_per_content, job.include_replies,
+                                job_id=job_id)
+                            if (
+                                comment_error
+                                and xhs_mode == "hybrid"
+                                and callable(getattr(self.browser, "visible_page", None))
+                                and identity is not None
+                                and classify_platform_error(comment_error)[0]
+                                not in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                                and not is_xhs_family_hard_risk(comment_error)
+                            ):
+                                log.info(
+                                    "关键词采集(小红书) #%s 笔记 %s 评论直连受限(%s)，自动切换常驻浏览器兜底",
+                                    job_id, aweme.aweme_id, comment_error[:120],
+                                )
+                                b_comments, b_cerr = await self._xhs_comments_browser(
+                                    identity, aweme.aweme_id, token, source,
+                                    job.max_comments_per_content, job.include_replies,
+                                    keep_context=True, job_id=job_id)
+                                if b_comments or not b_cerr:
+                                    comments, comment_error = b_comments, ""
+                                    xhs_comments_browser = True
+                                    self._clear_verification_url(job_id)
+                                else:
+                                    comment_error = b_cerr
+                                    if classify_platform_error(comment_error)[0] == RiskCategory.RISK:
+                                        xhs_comments_browser = True
                     elif browser_reads:
                         comments, comment_error = await self._xhs_comments_browser(
                             identity, aweme.aweme_id, token, source,
-                            job.max_comments_per_content, job.include_replies)
+                            job.max_comments_per_content, job.include_replies,
+                            job_id=job_id)
                     else:
                         comments, comment_error = await self._xhs_comments(
                             xhs_client, aweme.aweme_id, token, source,
-                            job.max_comments_per_content, job.include_replies)
+                            job.max_comments_per_content, job.include_replies,
+                            job_id=job_id)
                     self._persist_comments(
                         job_id, content.id, job.platform, aweme.aweme_id, comments,
                         complete=not comment_error)
@@ -1101,6 +1291,7 @@ class KeywordCollector(
                             ),
                         )
                     if comment_error:
+                        self._remember_verification_url(job_id, job.platform, comment_error)
                         self._record_error(
                             job_id, f"{keyword}/{aweme.aweme_id}: {comment_error}")
                         if classify_platform_error(comment_error)[0] in {

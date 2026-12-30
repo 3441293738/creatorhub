@@ -883,9 +883,41 @@ async def fetch_xhs_note_detail(mgr: BrowserManager, identity: Identity, note_id
     result: dict = {}
     error = ""
     page_failure = ""
+    api_failure = ""
+    note_page_url = _note_url(note_id, xsec_token, xsec_source)
 
     async def on_response(resp):
+        nonlocal api_failure
         if FEED_API in resp.url:
+            if resp.status in (461, 471):
+                verify_url = ""
+                vtype = ""
+                try:
+                    raw_hdrs = await resp.all_headers()
+                    hdrs = {
+                        str(k or "").strip().lower(): str(v or "").strip()
+                        for k, v in (raw_hdrs or {}).items()
+                        if str(k or "").strip() and str(v or "").strip()
+                    }
+                    vuuid = hdrs.get("verifyuuid", "")
+                    vtype = hdrs.get("verifytype", "")
+                    vbiz = hdrs.get("verifybiz", "")
+                    if vuuid:
+                        verify_url = (
+                            f"{_BASE}/website-login/captcha"
+                            f"?redirectPath={urllib.parse.quote(note_page_url, safe='')}"
+                            f"&verifyUuid={urllib.parse.quote(vuuid, safe='')}"
+                            f"&verifyType={urllib.parse.quote(vtype or '102', safe='')}"
+                            f"&verifyBiz={urllib.parse.quote(vbiz or str(resp.status), safe='')}"
+                        )
+                except Exception:
+                    pass
+                if verify_url or vtype or resp.status == 471:
+                    suffix = f" ({verify_url or note_page_url})"
+                    api_failure = f"captcha:小红书详情页触发安全验证(HTTP {resp.status}){suffix}"
+                else:
+                    api_failure = f"http_{resp.status}:小红书详情接口风控(HTTP {resp.status}) ({note_page_url})"
+                return
             try:
                 data = (await resp.json()).get("data") or {}
             except Exception:
@@ -901,7 +933,7 @@ async def fetch_xhs_note_detail(mgr: BrowserManager, identity: Identity, note_id
             responses = _ResponseInbox(
                 page, lambda r: FEED_API in r.url and r.status == 200)
             await page.goto(
-                _note_url(note_id, xsec_token, xsec_source),
+                note_page_url,
                 wait_until="domcontentloaded", timeout=30000)
             # 详情首屏目前由 SSR 直出，常常不会再请求 v1/feed。优先读取页面
             # 内联状态；老页面没有 SSR 时再等待 feed 响应。
@@ -915,14 +947,16 @@ async def fetch_xhs_note_detail(mgr: BrowserManager, identity: Identity, note_id
             if not result:
                 page_failure = await _xhs_page_failure(page)
             if not result and not page_failure:
-                await responses.wait(8000, on_response)
+                await responses.wait(
+                    8000, on_response, ready=lambda: bool(result or api_failure)
+                )
             if result:
                 content_length = sum(len(str(result.get(name) or "")) for name in (
                     "title", "display_title", "desc", "description"))
                 await _xhs_reading_pause(
                     mgr, content_length=max(120, content_length))
             if not result:
-                page_failure = page_failure or await _xhs_page_failure(page)
+                page_failure = page_failure or await _xhs_page_failure(page) or api_failure
         if not result:
             error = (page_failure
                      or "页面已打开，但未读取到笔记详情媒体（页面结构可能已调整，或访问参数已过期）")

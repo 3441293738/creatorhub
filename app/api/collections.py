@@ -13,7 +13,7 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.db import get_session
-from app.models import KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
+from app.models import AccountRiskState, KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
 from app.operations import record_account_operation
 from app.progress_hub import progress_hub
 from app.services import collections as collections_service
@@ -128,7 +128,27 @@ async def list_keyword_collections(platform: str | None = None, limit: int = 100
             stmt = stmt.where(KeywordCollectionJob.platform == platform)
         rows = session.exec(
             stmt.order_by(KeywordCollectionJob.created_at.desc()).limit(limit)).all()
-        return [collections_service._collection_job_dict(row) for row in rows]
+        account_ids = sorted({int(r.account_id) for r in rows if r.account_id})
+        risk_states = (
+            {
+                st.account_id: st
+                for st in session.exec(
+                    select(AccountRiskState).where(
+                        AccountRiskState.account_id.in_(account_ids)
+                    )
+                ).all()
+            }
+            if account_ids
+            else {}
+        )
+        return [
+            collections_service._collection_job_dict(
+                row,
+                risk_state=risk_states.get(row.account_id) if row.account_id else None,
+                risk_state_loaded=True,
+            )
+            for row in rows
+        ]
 
 
 @router.get("/api/collections/{job_id}")
@@ -137,7 +157,10 @@ async def get_keyword_collection(job_id: int):
         job = session.get(KeywordCollectionJob, job_id)
         if not job:
             raise HTTPException(404, "采集任务不存在")
-        return collections_service._collection_job_dict(job)
+        risk_state = session.get(AccountRiskState, job.account_id) if job.account_id else None
+        return collections_service._collection_job_dict(
+            job, risk_state=risk_state, risk_state_loaded=True
+        )
 
 
 @router.get("/api/collections/{job_id}/contents")

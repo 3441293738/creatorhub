@@ -992,7 +992,11 @@ class MonitorEngine(
             determinate = False
             pct = None
 
-        from app.services.collections import _collection_error_for_display, _collection_verify_url
+        from app.services.collections import (
+            _active_risk_verification_url,
+            _collection_error_for_display,
+            _collection_verify_url,
+        )
 
         raw_err = str(error or (job.error.splitlines()[-1] if job.error else "") or "")
         needs_verify_action = bool(
@@ -1010,11 +1014,19 @@ class MonitorEngine(
         )
         action_req = None
         if needs_verify_action:
+            saved_vurl = ""
+            try:
+                from app.models import AccountRiskState
+                with get_session() as s:
+                    rs = s.get(AccountRiskState, int(job.account_id))
+                saved_vurl = _active_risk_verification_url(job.platform, rs)
+            except Exception:
+                saved_vurl = ""
             action_req = {
                 "kind": "open_browser",
                 "label": "打开验证页",
                 "account_id": int(job.account_id),
-                "url": _collection_verify_url(job),
+                "url": _collection_verify_url(job, account_verification_url=saved_vurl),
             }
         display_err = (
             _collection_error_for_display(
@@ -1408,8 +1420,13 @@ class MonitorEngine(
                     RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
                 # 即使已经采到部分结果，验证码/登录态/网络异常也属于本次读取失败；
                 # 不能再记 success，否则会立即放行下一次重读并覆盖风险信号。
+                v_url = str(result.get("verification_url") or "").strip()
                 failure = self.risk.record_failure(
-                    account_id, OperationKind.READ_HEAVY, job_error)
+                    account_id,
+                    OperationKind.READ_HEAVY,
+                    job_error,
+                    verification_url=v_url,
+                )
                 if category == RiskCategory.RISK and self.risk._cooldown_active():
                     manual_hold = bool(
                         self.risk._cooldown_active()
@@ -1485,7 +1502,12 @@ class MonitorEngine(
             raise
         except Exception as exc:
             if classify_platform_error(exc)[0] != RiskCategory.AUTH or not self._collection_login_changed(account):
-                self.risk.record_failure(account_id, OperationKind.READ_HEAVY, exc)
+                self.risk.record_failure(
+                    account_id,
+                    OperationKind.READ_HEAVY,
+                    exc,
+                    verification_url=str(getattr(exc, "verification_url", "") or ""),
+                )
             with get_session() as s:
                 job = s.get(KeywordCollectionJob, job_id)
                 if job and job.status == "running" and not job.cancel_requested:

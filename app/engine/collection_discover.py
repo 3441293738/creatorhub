@@ -14,7 +14,7 @@ from app.platforms.douyin.extract import Aweme
 from app.platforms.rednote import RednoteApiClient, flatten_rednote_comments, parse_rednote_brief, parse_rednote_comment, parse_rednote_detail
 from app.platforms.tiktok.client import TikTokNativeClient
 from app.platforms.xhs import XhsApiClient, parse_note_brief, parse_note_detail
-from app.risk import RiskCategory, classify_platform_error, is_xhs_family_hard_risk
+from app.risk import RiskCategory, classify_platform_error, extract_verification_url, is_xhs_family_hard_risk
 
 
 class CollectionDiscoverMixin:
@@ -234,6 +234,8 @@ class CollectionDiscoverMixin:
                     max(2.0, float(self.cfg.engine.xhs_item_gap_seconds or 2.5))
                 )
         except Exception as exc:
+            if hasattr(self, "_remember_verification_url") and getattr(job, "id", None):
+                self._remember_verification_url(job.id, job.platform, exc)
             return _sort_xhs_search_items(
                 list(found.values()), job.search_sort), f"小红书搜索失败: {exc}"
         return _sort_xhs_search_items(list(found.values()), job.search_sort), ""
@@ -252,7 +254,46 @@ class CollectionDiscoverMixin:
             content_type=job.content_type,
             block_media=self.cfg.engine.block_media_resources,
         )
+        if error and hasattr(self, "_remember_verification_url") and getattr(job, "id", None):
+            self._remember_verification_url(job.id, job.platform, error)
         return _sort_xhs_search_items(values, job.search_sort), error
+
+    async def _discover_xhs_source(
+        self,
+        identity,
+        account,
+        keyword: str,
+        job: KeywordCollectionJob,
+        *,
+        xhs_client: XhsApiClient | None = None,
+        force_browser: bool = False,
+    ) -> tuple[list[dict], str, bool]:
+        mode = self._xhs_read_mode(account or identity)
+        use_browser = force_browser or mode == "browser" or xhs_client is None
+        if not use_browser and xhs_client is not None:
+            items, err = await self._discover_xhs(xhs_client, keyword, job)
+            if items or mode == "api":
+                return items, err, False
+            if not err:
+                return [], "", False
+            if (
+                classify_platform_error(err)[0] in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                or is_xhs_family_hard_risk(err)
+            ):
+                return [], err, False
+            if not callable(getattr(self.browser, "visible_page", None)) or identity is None:
+                return [], err, False
+            log.info(
+                "关键词采集(小红书) #%s 关键词「%s」搜索直连受限(%s)，自动切换浏览器兜底",
+                job.id,
+                keyword,
+                err[:120],
+            )
+            use_browser = True
+        values, b_err = await self._discover_xhs_browser(identity, keyword, job)
+        if values and not b_err and hasattr(self, "_clear_verification_url") and getattr(job, "id", None):
+            self._clear_verification_url(job.id)
+        return values, b_err, use_browser
 
     async def _materialize_xhs(self, client: XhsApiClient, raw: dict) \
             -> tuple[Aweme | None, dict, str]:
@@ -273,7 +314,7 @@ class CollectionDiscoverMixin:
             card if isinstance(card, dict) else {}, brief, require_media=False)
         return aweme, {"brief": brief, "card": card}, error
 
-    async def _materialize_xhs_browser(self, identity, raw: dict) \
+    async def _materialize_xhs_browser(self, identity, raw: dict, *, keep_context: bool = True) \
             -> tuple[Aweme | None, dict, str]:
         brief = parse_note_brief(raw)
         if not brief:
@@ -285,10 +326,112 @@ class CollectionDiscoverMixin:
             xsec_token=brief.get("xsec_token", ""),
             xsec_source=brief.get("xsec_source") or "pc_search",
             block_media=self.cfg.engine.block_media_resources,
+            keep_context=keep_context,
         )
         aweme = parse_note_detail(
             card if isinstance(card, dict) else {}, brief, require_media=False)
         return aweme, {"brief": brief, "card": card or {}}, error
+
+    async def _materialize_xhs_source(
+        self,
+        identity,
+        account,
+        raw: dict,
+        job: KeywordCollectionJob,
+        *,
+        xhs_client: XhsApiClient | None = None,
+        force_browser: bool = False,
+    ) -> tuple[Aweme | None, dict, str, bool]:
+        brief = parse_note_brief(raw)
+        if not brief:
+            return None, {}, "搜索结果缺少 note_id", force_browser
+        mode = self._xhs_read_mode(account or identity)
+        use_browser = force_browser or mode == "browser" or xhs_client is None
+        card: dict = {}
+        error = ""
+        api_exc: Exception | None = None
+        if not use_browser and xhs_client is not None:
+            try:
+                card = await xhs_client.note_detail(
+                    brief["note_id"],
+                    xsec_token=brief.get("xsec_token", ""),
+                    xsec_source=brief.get("xsec_source") or "pc_search",
+                )
+            except Exception as exc:
+                api_exc = exc
+                error = f"详情抓取失败: {exc}"
+                if hasattr(self, "_remember_verification_url") and getattr(job, "id", None):
+                    self._remember_verification_url(job.id, job.platform, exc)
+            note_unavailable = bool(
+                api_exc is not None
+                and (
+                    getattr(api_exc, "code", None) == -510000
+                    or getattr(api_exc, "signal", "") == "note_unavailable"
+                )
+            )
+            if (
+                not card
+                and mode == "hybrid"
+                and not note_unavailable
+                and callable(getattr(self.browser, "visible_page", None))
+                and identity is not None
+                and (
+                    not error
+                    or (
+                        classify_platform_error(api_exc or error)[0]
+                        not in {RiskCategory.AUTH, RiskCategory.NETWORK}
+                        and not is_xhs_family_hard_risk(api_exc or error)
+                    )
+                )
+            ):
+                log.info(
+                    "关键词采集(小红书) #%s 笔记 %s 详情直连受限(%s)，自动切换常驻浏览器兜底",
+                    job.id,
+                    brief["note_id"],
+                    str(
+                        getattr(api_exc, "signal", "")
+                        or getattr(api_exc, "status_code", "")
+                        or error
+                    )[:120],
+                )
+                b_card, b_err = await fetch_xhs_note_detail(
+                    self.browser,
+                    identity,
+                    brief["note_id"],
+                    xsec_token=brief.get("xsec_token", ""),
+                    xsec_source=brief.get("xsec_source") or "pc_search",
+                    block_media=self.cfg.engine.block_media_resources,
+                    keep_context=True,
+                )
+                if b_card:
+                    card, error = b_card, ""
+                    use_browser = True
+                    if hasattr(self, "_clear_verification_url") and getattr(job, "id", None):
+                        self._clear_verification_url(job.id)
+                elif b_err:
+                    error = b_err
+                    if hasattr(self, "_remember_verification_url") and getattr(job, "id", None):
+                        self._remember_verification_url(job.id, job.platform, b_err)
+                    if classify_platform_error(api_exc or "")[0] == RiskCategory.RISK:
+                        use_browser = True
+        else:
+            b_card, b_err = await fetch_xhs_note_detail(
+                self.browser,
+                identity,
+                brief["note_id"],
+                xsec_token=brief.get("xsec_token", ""),
+                xsec_source=brief.get("xsec_source") or "pc_search",
+                block_media=self.cfg.engine.block_media_resources,
+                keep_context=True,
+            )
+            card = b_card if isinstance(b_card, dict) else {}
+            error = b_err
+            if b_err and hasattr(self, "_remember_verification_url") and getattr(job, "id", None):
+                self._remember_verification_url(job.id, job.platform, b_err)
+        aweme = parse_note_detail(
+            card if isinstance(card, dict) else {}, brief, require_media=False
+        )
+        return aweme, {"brief": brief, "card": card or {}}, error, use_browser
 
     async def _discover_rednote_source(
         self,
@@ -327,6 +470,10 @@ class CollectionDiscoverMixin:
             content_type=job.content_type,
             block_media=self.cfg.engine.block_media_resources,
         )
+        if b_err and hasattr(self, "_remember_verification_url") and getattr(job, "id", None):
+            self._remember_verification_url(job.id, job.platform, b_err)
+        elif values and hasattr(self, "_clear_verification_url") and getattr(job, "id", None):
+            self._clear_verification_url(job.id)
         return _sort_xhs_search_items(values, job.search_sort), b_err
 
     async def _materialize_rednote(
@@ -335,6 +482,7 @@ class CollectionDiscoverMixin:
         raw: dict,
         *,
         rednote_client: RednoteApiClient | None = None,
+        job_id: int | None = None,
     ) -> tuple[Aweme | None, dict, str]:
         brief = parse_rednote_brief(raw)
         if not brief:
@@ -342,6 +490,7 @@ class CollectionDiscoverMixin:
         mode = self._rednote_read_mode()
         card: dict = {}
         error = ""
+        api_exc: Exception | None = None
         if mode in {"api", "hybrid"} and rednote_client is not None:
             try:
                 card = await rednote_client.note_detail(
@@ -350,16 +499,19 @@ class CollectionDiscoverMixin:
                     xsec_source=brief.get("xsec_source") or "pc_search",
                 )
             except Exception as exc:
+                api_exc = exc
                 error = f"详情抓取失败: {exc}"
+                if job_id and hasattr(self, "_remember_verification_url"):
+                    self._remember_verification_url(job_id, "rednote", exc)
             if (
                 not card
                 and mode == "hybrid"
                 and (
                     not error
                     or (
-                        classify_platform_error(error)[0]
+                        classify_platform_error(api_exc or error)[0]
                         not in {RiskCategory.AUTH, RiskCategory.NETWORK}
-                        and not is_xhs_family_hard_risk(error)
+                        and not is_xhs_family_hard_risk(api_exc or error)
                     )
                 )
             ):
@@ -374,8 +526,12 @@ class CollectionDiscoverMixin:
                 )
                 if b_card:
                     card, error = b_card, ""
+                    if job_id and hasattr(self, "_clear_verification_url"):
+                        self._clear_verification_url(job_id)
                 elif b_err:
                     error = b_err
+                    if job_id and hasattr(self, "_remember_verification_url"):
+                        self._remember_verification_url(job_id, "rednote", b_err)
         elif mode == "api":
             error = "详情抓取失败: 海外小红书 API 客户端不可用"
         else:
@@ -388,6 +544,8 @@ class CollectionDiscoverMixin:
                 block_media=self.cfg.engine.block_media_resources,
             )
             card = b_card if isinstance(b_card, dict) else {}
+            if error and job_id and hasattr(self, "_remember_verification_url"):
+                self._remember_verification_url(job_id, "rednote", error)
         aweme = parse_rednote_detail(
             card if isinstance(card, dict) else {}, brief, require_media=False
         )
@@ -403,12 +561,14 @@ class CollectionDiscoverMixin:
         include_replies: bool,
         *,
         rednote_client: RednoteApiClient | None = None,
+        job_id: int | None = None,
     ) -> tuple[list[dict], str]:
         if limit <= 0:
             return [], ""
         mode = self._rednote_read_mode()
         parsed: list[dict] = []
         error = ""
+        api_exc: Exception | None = None
         if mode in {"api", "hybrid"} and rednote_client is not None:
             try:
                 page = await rednote_client.collect_note_comments(
@@ -426,7 +586,10 @@ class CollectionDiscoverMixin:
                     if item
                 ]
             except Exception as exc:
+                api_exc = exc
                 error = f"评论抓取失败: {exc}"
+                if job_id and hasattr(self, "_remember_verification_url"):
+                    self._remember_verification_url(job_id, "rednote", exc)
         if (
             mode == "browser"
             or (
@@ -436,9 +599,9 @@ class CollectionDiscoverMixin:
                     rednote_client is None
                     or (
                         error
-                        and classify_platform_error(error)[0]
+                        and classify_platform_error(api_exc or error)[0]
                         not in {RiskCategory.AUTH, RiskCategory.NETWORK}
-                        and not is_xhs_family_hard_risk(error)
+                        and not is_xhs_family_hard_risk(api_exc or error)
                     )
                 )
             )
@@ -461,8 +624,12 @@ class CollectionDiscoverMixin:
             ]
             if b_parsed or not b_error:
                 parsed, error = b_parsed, ""
+                if job_id and hasattr(self, "_clear_verification_url"):
+                    self._clear_verification_url(job_id)
             else:
                 error = b_error
+                if job_id and hasattr(self, "_remember_verification_url"):
+                    self._remember_verification_url(job_id, "rednote", b_error)
         if not include_replies:
             parsed = [item for item in parsed if not item.get("reply_to")]
         return self._dedupe_comments(parsed, limit), error

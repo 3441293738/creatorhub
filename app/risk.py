@@ -400,7 +400,7 @@ class RiskController:
             "安全限制", "已被冻结", "已被封禁", "限制只读", "疑似自动化", "不真实行为",
             "inauthentic", "looks like it might be automated", "code_226", "code_326", "code_64",
             "website-login/captcha", "website-login/error", "redcaptcha",
-            "300011", "300012", "http 461", "http 471", "http_461", "http_471",
+            "300011", "300012", "http 471", "http_471",
             "captcha", "人机验证", "安全验证", "二次验证", "滑块", "验证码", "设备验证",
             "verifycenter", "security verification", "human verification"))
 

@@ -336,6 +336,7 @@ class FeedFetchResult:
     source: str = ""
     error: str = ""
     hint: str = ""
+    verification_url: str = ""
 
 
 def _opt_int(val: Any) -> Optional[int]:
@@ -879,7 +880,12 @@ async def fetch_feed_items(
                     error="" if raw_items else "小红书推荐流返回空列表",
                 )
             except Exception as exc:
-                return FeedFetchResult(items=[], source="xhs_api", error=f"小红书推荐流 API 异常: {exc}")
+                return FeedFetchResult(
+                    items=[],
+                    source="xhs_api",
+                    error=f"小红书推荐流 API 异常: {exc}",
+                    verification_url=str(getattr(exc, "verification_url", "") or ""),
+                )
         raw_items, err = await fetch_xhs_home_feed(
             engine.browser,
             identity,
@@ -910,7 +916,12 @@ async def fetch_feed_items(
                     error="" if raw_items else "海外小红书推荐流返回空列表",
                 )
             except Exception as exc:
-                return FeedFetchResult(items=[], source="rednote_api", error=f"海外小红书推荐流 API 异常: {exc}")
+                return FeedFetchResult(
+                    items=[],
+                    source="rednote_api",
+                    error=f"海外小红书推荐流 API 异常: {exc}",
+                    verification_url=str(getattr(exc, "verification_url", "") or ""),
+                )
         raw_items, err = await fetch_rednote_home_feed(
             engine.browser,
             identity,

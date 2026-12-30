@@ -659,7 +659,8 @@ class CollectionCommentsMixin:
 
     async def _xhs_comments(self, client: XhsApiClient, note_id: str,
                             xsec_token: str, xsec_source: str, limit: int,
-                            include_replies: bool) -> tuple[list[dict], str]:
+                            include_replies: bool, *,
+                            job_id: int | None = None) -> tuple[list[dict], str]:
         if limit <= 0:
             return [], ""
         parsed: list[dict] = []
@@ -676,6 +677,8 @@ class CollectionCommentsMixin:
                 parse_xhs_comment(value) for value in page["comments"]) if item]
         except Exception as exc:
             error = f"评论抓取失败: {exc}"
+            if job_id and hasattr(self, "_remember_verification_url"):
+                self._remember_verification_url(job_id, "xhs", exc)
         if not include_replies:
             parsed = [item for item in parsed if not item.get("reply_to")]
         return self._dedupe_comments(parsed, limit), error
@@ -683,7 +686,9 @@ class CollectionCommentsMixin:
     async def _xhs_comments_browser(
             self, identity, note_id: str, xsec_token: str, xsec_source: str,
             limit: int,
-            include_replies: bool) -> tuple[list[dict], str]:
+            include_replies: bool, *,
+            keep_context: bool = True,
+            job_id: int | None = None) -> tuple[list[dict], str]:
         if limit <= 0:
             return [], ""
         raw, error = await fetch_xhs_comments(
@@ -695,7 +700,10 @@ class CollectionCommentsMixin:
             xsec_source=xsec_source or "pc_search",
             max_scrolls=max(1, min(20, math.ceil(limit / 10) + 1)),
             block_media=self.cfg.engine.block_media_resources,
+            keep_context=keep_context,
         )
+        if error and job_id and hasattr(self, "_remember_verification_url"):
+            self._remember_verification_url(job_id, "xhs", error)
         values = flatten_xhs_comments(raw) if include_replies else raw
         parsed = [item for item in
                   (parse_xhs_comment(value) for value in values) if item]

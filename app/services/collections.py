@@ -1,6 +1,7 @@
 """关键词采集输入校验与媒体结果序列化。"""
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 import json
@@ -12,10 +13,11 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app import runtime as app_runtime
-from app.models import KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
+from app.db import get_session
+from app.models import AccountRiskState, KeywordCollectionComment, KeywordCollectionContent, KeywordCollectionJob
 from app.platforms.channels import resolve_channels_creator
 from app.platforms.rednote import build_rednote_note_url
-from app.risk import RiskController
+from app.risk import RiskController, extract_verification_url, sanitize_verification_url
 from app.services import download_paths as download_paths_service
 from app.services import metadata as metadata_service
 from app.services import thumb_cache
@@ -152,11 +154,43 @@ def _collection_verification_keyword(
     return str(keywords[0]).strip() if keywords else ""
 
 
+def _active_risk_verification_url(
+    platform: str,
+    risk_state: AccountRiskState | None,
+    *,
+    now: datetime | None = None,
+) -> str:
+    if risk_state is None:
+        return ""
+    now_utc = now or datetime.utcnow()
+    active = bool(
+        risk_state.manual_review_required
+        or (risk_state.cooldown_until and risk_state.cooldown_until > now_utc)
+    )
+    if not active:
+        return ""
+    return sanitize_verification_url(
+        platform, str(getattr(risk_state, "verification_url", "") or "")
+    )
+
+
 def _collection_verify_url(
     job: KeywordCollectionJob,
     keywords: list[str] | None = None,
+    *,
+    account_verification_url: str = "",
 ) -> str:
-    """Build the platform search URL used for manual verification."""
+    """Build the best verification URL: exact saved captcha/trigger URL first, then search URL."""
+    platform = str(job.platform or "").strip().lower()
+    saved = sanitize_verification_url(platform, account_verification_url)
+    if saved:
+        return saved
+    embedded = extract_verification_url(
+        f"{job.blocked_reason or ''}\n{job.error or ''}",
+        platform,
+    )
+    if embedded:
+        return embedded
     if str(job.source_type or "keyword").strip().lower() != "keyword":
         return ""
     if keywords is None:
@@ -168,7 +202,6 @@ def _collection_verify_url(
     if not kw:
         return ""
     encoded = quote(kw, safe="")
-    platform = str(job.platform or "").strip().lower()
     templates = {
         "douyin": f"https://www.douyin.com/search/{encoded}",
         "xhs": f"https://www.xiaohongshu.com/search_result?keyword={encoded}",
@@ -222,7 +255,12 @@ def _collection_error_for_display(
     return "\n".join(output[-8:])
 
 
-def _collection_job_dict(job: KeywordCollectionJob) -> dict:
+def _collection_job_dict(
+    job: KeywordCollectionJob,
+    *,
+    risk_state: AccountRiskState | None = None,
+    risk_state_loaded: bool = False,
+) -> dict:
     try:
         keywords = json.loads(job.keywords or "[]")
     except (TypeError, ValueError, json.JSONDecodeError):
@@ -248,11 +286,25 @@ def _collection_job_dict(job: KeywordCollectionJob) -> dict:
                        * 100 / total_keywords))
     else:
         progress_percent = 0
+    if (
+        not risk_state_loaded
+        and risk_state is None
+        and job.account_id
+        and job.status in {"pending", "partial", "failed"}
+        and bool(job.blocked_reason or job.error)
+    ):
+        try:
+            with get_session() as s:
+                risk_state = s.get(AccountRiskState, job.account_id)
+        except Exception:
+            risk_state = None
+    saved_verify_url = _active_risk_verification_url(job.platform, risk_state)
     manual_review_required = bool(
         job.status == "pending"
         and (
             job.blocked_signal == "manual_review_required"
             or "风控中心" in str(job.current_step or "")
+            or bool(risk_state and risk_state.manual_review_required and job.blocked_reason)
             or (
                 job.blocked_reason
                 and RiskController._needs_manual_review(
@@ -311,7 +363,9 @@ def _collection_job_dict(job: KeywordCollectionJob) -> dict:
         "blocked_signal": job.blocked_signal or "",
         "manual_review_required": manual_review_required,
         "verification_required": verification_required,
-        "verify_url": _collection_verify_url(job, keywords),
+        "verify_url": _collection_verify_url(
+            job, keywords, account_verification_url=saved_verify_url
+        ),
         "cancel_requested": job.cancel_requested,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,

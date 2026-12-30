@@ -571,7 +571,12 @@ class FeedWatchMixin:
                         # 层 7：记录风控失败 + 自动熔断暂停检测
                         fail_decision = None
                         if account_id:
-                            fail_decision = self.risk.record_failure(account_id, OperationKind.READ_HEAVY, res.error)
+                            fail_decision = self.risk.record_failure(
+                                account_id,
+                                OperationKind.READ_HEAVY,
+                                res.error,
+                                verification_url=str(getattr(res, "verification_url", "") or ""),
+                            )
                         auto_paused = False
                         auto_reason = ""
                         with get_session() as s:
@@ -675,7 +680,12 @@ class FeedWatchMixin:
             except Exception as exc:
                 err_msg = f"推荐流采集异常: {exc!r}"
                 if account_id:
-                    self.risk.record_failure(account_id, OperationKind.READ_HEAVY, err_msg)
+                    self.risk.record_failure(
+                        account_id,
+                        OperationKind.READ_HEAVY,
+                        err_msg,
+                        verification_url=str(getattr(exc, "verification_url", "") or ""),
+                    )
                 with get_session() as s:
                     row = s.get(FeedCollectionTask, task_id)
                     if row is not None:

@@ -84,9 +84,13 @@ def validate_payload(payload, *, status_code: int = 200) -> dict:
 
 def check_http_status(status: int) -> None:
     """Shared status validation, including non-JSON media upload responses."""
-    if status in (403, 406, 429, 461, 471):
+    if status == 471:
         raise XhsApiError(
-            f"触发验证码/风控(HTTP {status}),请稍后再试",
+            "触发平台安全验证/风控(HTTP 471)，请稍后再试",
+            category="risk", status_code=471, signal="http_471")
+    if status in (403, 406, 429, 461):
+        raise XhsApiError(
+            f"触发接口风控/频控(HTTP {status})，请稍后再试",
             category="risk", status_code=status, signal=f"http_{status}")
     if status == 401:
         raise XhsApiError(
