@@ -54,8 +54,9 @@ _SENSITIVE_QUERY_KEYS = re.compile(
     r"a_bogus|x-bogus|x_bogus|x-gnarly|x_gnarly|x-dynosaur|x_dynosaur|"
     r"verifyfp|fp|sessionid|sessionid_ss|sid_guard|sid_tt|uid_tt|ttwid|"
     r"sessdata|bili_jct|dedeuserid__ckmd5|web_session|auth_token|ct0|"
-    r"api_key|apikey|key|secret|password|passwd|pwd|signature|sig|ticket|"
-    r"proxy|proxy_url)$",
+    r"api_key|apikey|key|secret|client_secret|password|passwd|pwd|signature|sig|ticket|"
+    r"id_token|jwt|csrf|csrf_token|x-csrf-token|auth|authorization|credential|"
+    r"private_key|otp|proxy|proxy_url)$",
     re.IGNORECASE,
 )
 
@@ -65,11 +66,25 @@ _HEADER_SECRET_RE = re.compile(
 )
 _KV_SECRET_RE = re.compile(
     r"(?i)\b(storage_state|creator_storage_state|ai_api_key|api[_-]?key|"
-    r"access[_-]?token|refresh[_-]?token|xsec[_-]?token|auth[_-]?token|token|"
+    r"access[_-]?token|refresh[_-]?token|xsec[_-]?token|auth[_-]?token|"
+    r"id[_-]?token|csrf[_-]?token|token|client[_-]?secret|private[_-]?key|"
     r"sessionid|sessdata|bili_jct|web_session|cookie|password|passwd|secret)"
     r"([\"']?\s*[:=]\s*)(?!\[REDACTED\])(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"
 )
 _SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")
+# A bare JWT (header.payload.signature) carries a credential even with no
+# key name in front of it; the header segment always starts with "eyJ".
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b")
+# Bare proxy credentials in the two common provider export shapes, with no
+# scheme for _URL_RE to catch: user:pass@host:port and host:port:user:pass.
+_BARE_PROXY_AUTH_RE = re.compile(
+    r"(?<![\w@.:/-])[^\s:@/]+:[^\s:@/]+@"
+    r"((?:\d{1,3}\.){3}\d{1,3}|\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{2,5})\b"
+)
+_BARE_PROXY_TAIL_RE = re.compile(
+    r"\b((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{2,5})"
+    r":[^\s:@/]+:[^\s:@/]+"
+)
 _URL_RE = re.compile(r"(?:https?|socks5h?|socks4a?|wss?)://[^\s<>\"')\]}]+", re.IGNORECASE)
 _WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s\"':;]+)([\\/])", re.IGNORECASE)
 _UNIX_USER_PATH_RE = re.compile(r"(/(?:Users|home)/)([^/\s\"':;]+)(/)")
@@ -149,6 +164,9 @@ def sanitize_log_text(
         if secret and len(secret) >= 6:
             value = value.replace(secret, "[REDACTED]")
     value = _SK_TOKEN_RE.sub("sk-[REDACTED]", value)
+    value = _JWT_RE.sub("[REDACTED]", value)
+    value = _BARE_PROXY_AUTH_RE.sub(r"***:***@\1:\2", value)
+    value = _BARE_PROXY_TAIL_RE.sub(r"\1:\2:***:***", value)
     value = _URL_RE.sub(lambda m: _clean_single_url(m.group(0)), value)
     value = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", value)
     value = _KV_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", value)
