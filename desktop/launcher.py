@@ -479,7 +479,10 @@ def verify_shared_runtimes():
 
 def recover_interrupted_update(home):
     from desktop.update_delta import read_journal
-    journal = read_journal(home)
+    try:
+        journal = read_journal(home)
+    except ValueError:
+        raise RuntimeError("上次更新记录已损坏，请使用完整安装包修复。用户数据与更新备份保留。") from None
     if not journal or journal.get("phase") in {"committed", "rolled_back"}:
         return False
     from desktop.update_helper import clean_environment
@@ -494,7 +497,8 @@ def recover_interrupted_update(home):
         if child.poll() is not None:
             break
         if ready.is_file() and ready.stat().st_size < 1024:
-            if json.loads(ready.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            ready_data = json.loads(ready.read_text(encoding="utf-8"))
+            if isinstance(ready_data, dict) and ready_data.get("pid") == os.getpid():
                 return True
         time.sleep(.1)
     (home / "runtime/update-recovery-cancel").touch()
