@@ -7,8 +7,15 @@ from urllib.parse import urlsplit, urlunsplit
 _SECRET_KEY = re.compile(r"cookie|storage_state|authorization|api.?key|token|password|secret|credential", re.I)
 _HEADER = re.compile(r"(?im)\b(cookie|authorization)[\"']?\s*[:=]\s*[^\r\n]+")
 _ASSIGNMENT = re.compile(
-    r"(?i)\b(api[_-]?key|access[_-]?token|xsec[_-]?token|sessionid|password|secret)"
-    r"[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)")
+    r"(?i)\b([a-z0-9_-]*(?:token|secret|password|passwd)"
+    r"|api[_-]?key|private[_-]?key|session[_-]?id|credentials?)"
+    r"(?:\\?[\"'])?\s*[:=]\s*(?:\\?\"[^\"]*\\?\"|'[^']*'|[^\s,;]+)")
+# A bare "Bearer <token>" / "Basic <base64>" with no header name in front of
+# it. Require a token-shaped value (>= 8 chars with a digit or punctuation)
+# so prose like "Bearer authentication" or "basic instructions" survives.
+_AUTH_SCHEME = re.compile(
+    r"(?i)\b(Bearer|Basic)\s+"
+    r"(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}")
 _URL = re.compile(r"https?://[^\s<>\"']+")
 
 
@@ -24,6 +31,10 @@ def redact(value, secrets: tuple[str, ...] = ()):
         if secret:
             value = value.replace(secret, "[已脱敏]")
     value = _HEADER.sub(lambda m: m.group(1) + "=[已脱敏]", value)
+    # Auth scheme first: in "auth_token: Bearer <value>" the assignment
+    # pattern would otherwise consume "Bearer" as the value and leave the
+    # credential itself behind.
+    value = _AUTH_SCHEME.sub(lambda m: m.group(1) + " [已脱敏]", value)
     value = _ASSIGNMENT.sub(lambda m: m.group(1) + "=[已脱敏]", value)
 
     def clean_url(match):
