@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any, Sequence
@@ -36,8 +37,18 @@ def _parse_json_safe(raw: str, default: Any) -> Any:
         return default
 
 
+def _finite_seconds(seconds: Any) -> float:
+    if isinstance(seconds, bool):
+        return 0.0
+    try:
+        value = float(seconds or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return value if math.isfinite(value) else 0.0
+
+
 def format_srt_timestamp(seconds: float) -> str:
-    ms_total = max(0, int(round(float(seconds or 0.0) * 1000)))
+    ms_total = max(0, int(round(_finite_seconds(seconds) * 1000)))
     hours, rem = divmod(ms_total, 3_600_000)
     minutes, rem = divmod(rem, 60_000)
     secs, millis = divmod(rem, 1000)
@@ -45,7 +56,7 @@ def format_srt_timestamp(seconds: float) -> str:
 
 
 def format_short_time(seconds: float) -> str:
-    s = max(0, int(round(float(seconds or 0.0))))
+    s = max(0, int(round(_finite_seconds(seconds))))
     m, rem = divmod(s, 60)
     h, m = divmod(m, 60)
     return f"{h:02d}:{m:02d}:{rem:02d}" if h > 0 else f"{m:02d}:{rem:02d}"
@@ -65,7 +76,7 @@ def _synthesize_segments_from_text(text: str, total_duration: float = 0.0) -> li
             lines.append(clean)
     if not lines:
         return []
-    total = max(float(total_duration or 0.0), len(lines) * 2.8)
+    total = max(_finite_seconds(total_duration), len(lines) * 2.8)
     step = total / len(lines)
     return [
         {
@@ -80,10 +91,11 @@ def _synthesize_segments_from_text(text: str, total_duration: float = 0.0) -> li
 def render_transcript_srt(rec: ContentTranscript) -> str:
     """将记录分段渲染为标准 SubRip (.srt) 字幕文本，可直接导入主流剪辑软件。"""
     raw_segments: list[dict[str, Any]] = _parse_json_safe(rec.segments_json, [])
-    segments = expand_coarse_segments(raw_segments, total_duration=float(rec.duration_seconds or 0.0))
+    duration = _finite_seconds(rec.duration_seconds)
+    segments = expand_coarse_segments(raw_segments, total_duration=duration)
     if not segments:
         fallback = (rec.polished_text or rec.raw_transcript or rec.visual_ocr_text or rec.title or "").strip()
-        segments = split_text_into_timed_segments(fallback, duration=float(rec.duration_seconds or 0.0))
+        segments = split_text_into_timed_segments(fallback, duration=duration)
 
     blocks: list[str] = []
     seq = 1
@@ -103,9 +115,10 @@ def render_transcript_markdown(rec: ContentTranscript) -> str:
     pf_label = PLATFORM_LABELS.get(rec.platform, rec.platform or "通用")
     preset = find_analysis_preset(rec.analysis_preset)
     structured: dict[str, Any] = _parse_json_safe(rec.structured_json, {})
+    duration = _finite_seconds(rec.duration_seconds)
     segments: list[dict[str, Any]] = expand_coarse_segments(
         _parse_json_safe(rec.segments_json, []),
-        total_duration=float(rec.duration_seconds or 0.0),
+        total_duration=duration,
     )
 
     extract_label = {
@@ -125,8 +138,8 @@ def render_transcript_markdown(rec: ContentTranscript) -> str:
     ]
     if rec.author_name:
         lines.append(f"- **作者**：{rec.author_name}")
-    if rec.duration_seconds > 0:
-        lines.append(f"- **时长**：{format_short_time(rec.duration_seconds)} ({round(rec.duration_seconds, 1)}s)")
+    if duration > 0:
+        lines.append(f"- **时长**：{format_short_time(duration)} ({round(duration, 1)}s)")
     lines.append(f"- **提取通道**：{extract_label}")
     lines.append(f"- **分析预设**：{preset.name} (`{rec.analysis_preset}`)" + (f" · 模型 `{rec.llm_model}`" if rec.llm_model else ""))
     if rec.local_media_path:
@@ -354,7 +367,7 @@ def build_transcripts_workbook(rows: Sequence[ContentTranscript]) -> bytes:
             _text(rec.author_name),
             _text(rec.item_key),
             _text(rec.media_type),
-            round(float(rec.duration_seconds or 0.0), 1),
+            round(_finite_seconds(rec.duration_seconds), 1),
             _text(extract_labels.get(rec.extract_source, rec.extract_source)),
             _text(preset_obj.name),
             _text(rec.title),
