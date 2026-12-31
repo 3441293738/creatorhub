@@ -17,7 +17,10 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.db import get_session
-from app.engine.share_downloader import is_private_url
+from app.engine.share_downloader import (
+    is_forbidden_resolved_ip as _is_forbidden_resolved_ip,
+    is_private_url,
+)
 from app.models import DouyinAccount
 from app.netfp import curl_proxies, impersonate_for_ua
 from app.profiles import OVERSEAS_PLATFORMS, _pool_urls, pick_ephemeral_proxy
@@ -250,34 +253,6 @@ def _validate_public_image_url(raw_url: str) -> str:
     if parsed.scheme == "http" and host.endswith((".xhscdn.com", ".rednotecdn.com", ".hdslb.com")):
         u = "https://" + u[len("http://"):]
     return u
-
-
-def _is_forbidden_resolved_ip(addr: str) -> bool:
-    """检查域名解析出的 IP 是否属于本机回环、局域网私网或链路本地地址；放行 Clash/Mihomo 等 TUN Fake-IP (198.18.0.0/15, fc00::/18)。"""
-    import ipaddress
-
-    ip = ipaddress.ip_address(addr.split("%", 1)[0])
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-        return True
-    if isinstance(ip, ipaddress.IPv4Address):
-        # 放行 RFC 2544 (198.18.0.0/15)：桌面端代理软件 TUN Fake-IP 虚拟 DNS 标准网段
-        if ip in ipaddress.IPv4Network("198.18.0.0/15"):
-            return False
-        if (
-            ip in ipaddress.IPv4Network("10.0.0.0/8")
-            or ip in ipaddress.IPv4Network("172.16.0.0/12")
-            or ip in ipaddress.IPv4Network("192.168.0.0/16")
-            or ip in ipaddress.IPv4Network("100.64.0.0/10")
-            or ip in ipaddress.IPv4Network("0.0.0.0/8")
-        ):
-            return True
-        return not ip.is_global
-    # IPv6: 放行 TUN Fake-IP 常用段 fc00::/18 (如 fdfe:dcba:9876::/48)，拦截其余 ULA/非全局地址
-    if ip in ipaddress.IPv6Network("fc00::/18"):
-        return False
-    return not ip.is_global
 
 
 def _check_direct_dns_public(hostname: str) -> None:

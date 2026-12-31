@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -23,6 +24,7 @@ from app.engine.share_downloader import (
     extract_share_urls,
     is_private_url,
     normalize_share_text,
+    url_host_resolves_to_private,
 )
 from app.netfp import curl_proxies, impersonate_for_ua
 
@@ -324,6 +326,21 @@ def convert_xhs_family_url_sync(
     return None
 
 
+async def _fetch_blocked_reason(url: str, proxy: str) -> str:
+    """请求前 SSRF 校验：协议、私网字面地址，以及直连时的 DNS 解析结果。
+
+    走代理时 DNS 在代理端解析，本地解析结果不代表实际连接目标，
+    因此只做字面校验。
+    """
+    if urlsplit(url).scheme.lower() not in {"http", "https"}:
+        return "不是有效的 HTTP(S) 链接"
+    if is_private_url(url):
+        return "拒绝访问内网地址"
+    if not proxy and await asyncio.to_thread(url_host_resolves_to_private, url):
+        return "拒绝访问内网地址"
+    return ""
+
+
 async def expand_xhs_family_short_url(
     url: str,
     *,
@@ -339,8 +356,9 @@ async def expand_xhs_family_short_url(
     current = str(url or "").strip()
     if "://" not in current:
         return current, False, "不是有效的 HTTP(S) 链接"
-    if is_private_url(current):
-        return current, False, "拒绝访问内网地址"
+    blocked = await _fetch_blocked_reason(current, proxy)
+    if blocked:
+        return current, False, blocked
 
     ua = str(user_agent or "").strip() or app_runtime.cfg.engine.user_agent
     expanded = False
@@ -360,7 +378,7 @@ async def expand_xhs_family_short_url(
                 location = str(resp.headers.get("location") or resp.headers.get("Location") or "").strip()
                 if status in (301, 302, 303, 307, 308) and location:
                     next_url = urljoin(current, location)
-                    if is_private_url(next_url):
+                    if await _fetch_blocked_reason(next_url, proxy):
                         return current, expanded, "短链重定向指向了内网地址，已拦截"
                     expanded = True
                     current = next_url
@@ -392,12 +410,18 @@ async def expand_generic_short_url(
     user_agent: str = "",
     timeout: float = 10.0,
 ) -> tuple[str, bool, str]:
-    """展开其他平台（抖音/快手/B站/TikTok/Twitter/Facebook）短链。"""
+    """展开其他平台（抖音/快手/B站/TikTok/Twitter/Facebook）短链。
+
+    与小红书短链一样逐跳跟随重定向并在请求前校验每一跳，避免
+    ``allow_redirects=True`` 时先请求到内网地址、事后才发现。
+    """
     current = str(url or "").strip()
     if "://" not in current:
         return current, False, "不是有效的 HTTP(S) 链接"
-    if is_private_url(current):
-        return current, False, "拒绝访问内网地址"
+    blocked = await _fetch_blocked_reason(current, proxy)
+    if blocked:
+        return current, False, blocked
+    original = current
     ua = str(user_agent or "").strip() or app_runtime.cfg.engine.user_agent
     try:
         from curl_cffi.requests import AsyncSession
@@ -409,15 +433,23 @@ async def expand_generic_short_url(
             timeout=timeout,
             headers={"User-Agent": ua},
         ) as client:
-            resp = await client.get(current, allow_redirects=True)
-            final_url = str(getattr(resp, "url", "") or "").strip()
-            if final_url and is_private_url(final_url):
-                return current, False, "短链重定向指向了内网地址，已拦截"
-            if final_url and final_url != current:
-                return final_url, True, ""
-            return current, False, ""
+            for _ in range(10):
+                resp = await client.get(current, allow_redirects=False)
+                status = int(getattr(resp, "status_code", 0) or 0)
+                location = str(resp.headers.get("location") or resp.headers.get("Location") or "").strip()
+                if status in (301, 302, 303, 307, 308) and location:
+                    next_url = urljoin(current, location)
+                    if await _fetch_blocked_reason(next_url, proxy):
+                        return original, False, "短链重定向指向了内网地址，已拦截"
+                    current = next_url
+                    continue
+                final_url = str(getattr(resp, "url", "") or "").strip() or current
+                if final_url != original:
+                    return final_url, True, ""
+                return current, False, ""
+            return original, False, "短链重定向次数过多，已停止展开"
     except Exception as exc:
-        return current, False, f"短链展开失败：{exc}"
+        return original, False, f"短链展开失败：{exc}"
 
 
 def _source_kind_label(url: str, source_platform: str) -> tuple[str, str]:

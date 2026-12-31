@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import threading
 import unicodedata
 import uuid
@@ -367,19 +368,165 @@ def clean_platform_share_target(
     return (selected.url if selected else normalized.strip()), links
 
 
-def is_private_url(url: str) -> bool:
-    """判断显式 localhost/内网 IP；域名不做 DNS 查询，避免解析阶段产生网络请求。"""
+def _parse_numeric_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """解析 inet_aton 风格的数字 IPv4 拼写，如 ``2130706433``/``0x7f000001``/
+    ``0177.0.0.1``/``127.1``；curl 与浏览器都会把它们当 IP 而非域名，
+    ``ipaddress`` 却只认点分四段。非数字主机名返回 None。"""
+    parts = host.split(".")
+    if len(parts) > 4:
+        return None
+    numbers: list[int] = []
+    for part in parts:
+        if not part:
+            return None
+        try:
+            if part.lower().startswith("0x"):
+                if len(part) == 2 or not re.fullmatch(r"0[xX][0-9a-fA-F]+", part):
+                    return None
+                numbers.append(int(part, 16))
+            elif len(part) > 1 and part.startswith("0"):
+                if not part.isdigit():
+                    return None
+                numbers.append(int(part, 8))
+            elif part.isdigit():
+                numbers.append(int(part, 10))
+            else:
+                return None
+        except ValueError:
+            return None
+    if any(number > 255 for number in numbers[:-1]):
+        return None
+    if numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    value = numbers[-1]
+    for index, number in enumerate(numbers[:-1]):
+        value += number * 256 ** (3 - index)
+    return ipaddress.IPv4Address(value)
+
+
+def _normalized_host(url: str) -> str | None:
+    """提取并规范化 URL 主机名，尽量与实际抓取器（curl/urllib/浏览器）一致。
+
+    curl 与 urllib 会在连接前百分号解码主机名（``%31%32%37.0.0.1`` 即
+    127.0.0.1），IDNA 规范化会把全角字符与 ``。`` 等 Unicode 点映射为
+    ASCII；只看 urlsplit 的原始 hostname 会漏掉这些拼写。无法确定主机
+    （如 ``http:///127.0.0.1`` 被 curl 当作 host=127.0.0.1，而 urlsplit
+    报告无主机）时返回 None，调用方应 fail-closed。
+    """
     try:
-        host = (urlsplit(url).hostname or "").lower()
+        parts = urlsplit(url)
+        host = parts.hostname or ""
     except ValueError:
+        return None
+    if not host or "\\" in parts.netloc:
+        # WHATWG 解析器把反斜杠当斜杠，权威段含反斜杠时主机归属有歧义。
+        return None
+    host = unicodedata.normalize("NFKC", unquote(host))
+    host = host.replace("\u3002", ".").lower().strip().rstrip(".")
+    if not host or any(ord(ch) < 0x20 or ch in "/@\\[]" for ch in host):
+        return None
+    return host
+
+
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """取出 IPv6 过渡形式中内嵌的 IPv4 地址。
+
+    ``::127.0.0.1``（兼容形式）、``::ffff:0:127.0.0.1``（可翻译形式）与
+    ``64:ff9b::a9fe:a9fe``（NAT64）被 ipaddress 判为全局地址，但经
+    NAT64/兼容栈实际到达的是内嵌的 IPv4。
+    """
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    value = int(ip)
+    if value >> 32 in (0, 0xFFFF0000, 0x0064FF9B << 64):
+        return ipaddress.IPv4Address(value & 0xFFFFFFFF)
+    return None
+
+
+_NUMERIC_LABEL_RE = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+")
+
+
+def is_private_url(url: str) -> bool:
+    """判断显式 localhost/内网 IP；域名不做 DNS 查询，避免解析阶段产生网络请求。
+
+    DNS 解析到私网的域名由 :func:`url_host_resolves_to_private` 在真正
+    发起请求前另行校验。
+    """
+    host = _normalized_host(url)
+    if host is None:
         return True
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
         return True
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
+        ip = _parse_numeric_ipv4(host)
+        if ip is None:
+            # 全数字标签却不是合法 inet_aton 地址（如溢出的
+            # 4294967296、无效八进制 08.0.0.1）：不是可注册域名，
+            # 部分协议栈会回绕/重解释，fail-closed。
+            labels = host.split(".")
+            return all(_NUMERIC_LABEL_RE.fullmatch(label) for label in labels)
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            ip = embedded
+    return not ip.is_global
+
+
+def is_forbidden_resolved_ip(addr: str) -> bool:
+    """检查域名解析出的 IP 是否属于本机回环、局域网私网或链路本地地址；放行 Clash/Mihomo 等 TUN Fake-IP (198.18.0.0/15, fc00::/18)。"""
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            ip = embedded
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address):
+        # 放行 RFC 2544 (198.18.0.0/15)：桌面端代理软件 TUN Fake-IP 虚拟 DNS 标准网段
+        if ip in ipaddress.IPv4Network("198.18.0.0/15"):
+            return False
+        if (
+            ip in ipaddress.IPv4Network("10.0.0.0/8")
+            or ip in ipaddress.IPv4Network("172.16.0.0/12")
+            or ip in ipaddress.IPv4Network("192.168.0.0/16")
+            or ip in ipaddress.IPv4Network("100.64.0.0/10")
+            or ip in ipaddress.IPv4Network("0.0.0.0/8")
+        ):
+            return True
+        return not ip.is_global
+    # IPv6: 放行 TUN Fake-IP 常用段 fc00::/18 (如 fdfe:dcba:9876::/48)，拦截其余 ULA/非全局地址
+    if ip in ipaddress.IPv6Network("fc00::/18") or ip in ipaddress.IPv6Network(
+        "fdfe:dcba:9876::/48"
+    ):
         return False
     return not ip.is_global
+
+
+def url_host_resolves_to_private(url: str) -> bool:
+    """直连请求前校验域名 DNS 解析结果不含私网地址，防范 DNS 重绑定 SSRF。
+
+    仅适用于直连：走代理时 DNS 在代理端解析，本地结果不代表实际
+    连接目标。解析失败时返回 False，让抓取器自己报告连接错误；
+    注意校验与连接之间仍有 TOCTOU 窗口，本函数只能挡住稳定解析
+    到私网的域名。
+    """
+    host = _normalized_host(url)
+    if host is None:
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return is_private_url(url)
+    except ValueError:
+        pass
+    if _parse_numeric_ipv4(host) is not None:
+        return is_private_url(url)
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    return any(is_forbidden_resolved_ip(info[4][0]) for info in infos)
 
 
 class _YDLLogger:
@@ -563,12 +710,18 @@ class ShareDownloader:
             ) from exc
         return yt_dlp
 
-    def _check_url(self, url: str) -> None:
+    def _check_url(self, url: str, proxy: str = "") -> None:
         canonical = _canonical_url(url)
         if not canonical:
             raise ShareDownloadError("链接格式无效，只接受 http(s) URL")
-        if not self.allow_private and is_private_url(canonical):
+        if self.allow_private:
+            return
+        if is_private_url(canonical):
             raise ShareDownloadError("链接指向本机或内网地址，已停止请求")
+        # 直连时再校验 DNS 解析结果，防止域名解析到内网（DNS 重绑定）；
+        # 走代理时 DNS 在代理端解析，本地结果不代表实际连接目标。
+        if not proxy and url_host_resolves_to_private(canonical):
+            raise ShareDownloadError("链接域名解析指向本机或内网地址，已停止请求")
 
     def _base_options(
         self,
@@ -668,7 +821,7 @@ class ShareDownloader:
         proxy: str = "",
         cookie_file: str = "",
     ) -> dict[str, Any]:
-        self._check_url(url)
+        self._check_url(url, proxy=proxy)
         yt_dlp = self._load_yt_dlp()
         logger = _YDLLogger()
         options = self._base_options(logger=logger, proxy=proxy, cookie_file=cookie_file)
@@ -714,7 +867,7 @@ class ShareDownloader:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
-        self._check_url(url)
+        self._check_url(url, proxy=proxy)
         if cancel_event is not None and cancel_event.is_set():
             raise ShareDownloadError("下载已取消")
         yt_dlp = self._load_yt_dlp()
