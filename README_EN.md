@@ -135,20 +135,6 @@ Built with **Python 3.10+**, **FastAPI**, **SQLite**, **React 19**, **FFmpeg**, 
   Sign up to claim a <strong>free 7-day AdsPower membership card</strong> (manually activate under "Free Trial" in the bottom-left corner of the desktop client): <a href="https://www.adspower.net/share/creatorhub" target="_blank" rel="noopener noreferrer">Claim Now ↗</a>
 </p>
 
-<br>
-
-<p align="center">
-  <a href="https://www.ipwo.net/?code=PPBFE3E2F" target="_blank" rel="noopener noreferrer">
-    <img src="assets/sponsors/ipwo-banner.jpg" alt="IPWO Residential Proxies — 195+ locations, dynamic, static & unlimited plans" width="100%">
-  </a>
-</p>
-
-<p align="center">
-  <a href="https://www.ipwo.net/?code=PPBFE3E2F" target="_blank" rel="noopener noreferrer"><strong>IPWO Residential Proxies</strong></a> — built for scraping, data research, and market analysis across 195+ locations.
-  <br>
-  Supports dynamic, static, and unlimited plans over HTTP / HTTPS / SOCKS5. Free trial available; promo code: <code>0201</code>.
-</p>
-
 ## Support & Diagnostics
 
 - **Online AI Diagnostics**: Encountered an error? Export a sanitized diagnostic bundle (`.zip`) in `Settings → Logs & Diagnostics` and upload it to [CreatorHub AI Doctor](https://creatorhub-help.chatgpt666.com/) for automated root-cause analysis.

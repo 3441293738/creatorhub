@@ -145,21 +145,6 @@ chmod +x start.sh
   注册即赠 <strong>AdsPower 周卡会员一张</strong>（客户端左下角“免费试用”中手动激活）：<a href="https://www.adspower.net/share/creatorhub" target="_blank" rel="noopener noreferrer">立即注册领取 ↗</a>
 </p>
 
-<br>
-
-<p align="center">
-  <a href="https://www.ipwo.net/?code=PPBFE3E2F" target="_blank" rel="noopener noreferrer">
-    <img src="assets/sponsors/ipwo-banner.jpg" alt="IPWO 住宅代理：195+ 地区，多协议适配，动态 / 静态 / 不限量代理" width="100%">
-  </a>
-</p>
-
-<p align="center">
-  <a href="https://www.ipwo.net/?code=PPBFE3E2F" target="_blank" rel="noopener noreferrer"><strong>IPWO 住宅代理</strong></a>资源，适用于爬虫开发、数据研究、市场分析等场景，为开发者探索更多数据应用方向提供支持。
-  <br>
-  覆盖 195+ 地区，包含动态代理 / 静态代理 / 不限量代理，支持 HTTP / HTTPS / SOCKS5 多种协议。
-  可免费试用，优惠折扣码：<code>0201</code>。
-</p>
-
 ## 赞赏与交流
 
 如果 CreatorHub 对你有帮助，欢迎自愿赞赏，支持项目持续维护与改进。
