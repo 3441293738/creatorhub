@@ -666,7 +666,12 @@
     { id: 8, platform: "instagram", nickname: "Instagram 示例号", douyin_id: "ig_creator_demo", sec_uid: "900100200", aweme_count: 31, follower_count: 2150, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 1, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
     { id: 9, platform: "twitter", nickname: "Twitter 示例号", douyin_id: "x_creator_demo", sec_uid: "x_creator_demo", aweme_count: 48, follower_count: 3420, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 1, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
     { id: 10, platform: "facebook", nickname: "Facebook 示例号", douyin_id: "fb_creator_demo", sec_uid: "100080012345678", aweme_count: 27, follower_count: 4180, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 1, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
-    { id: 11, platform: "youtube", nickname: "YouTube 示例频道", douyin_id: "yt_creator_demo", sec_uid: "UC_DEMO_YOUTUBE_CHANNEL", aweme_count: 34, follower_count: 6850, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 1, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
+    { id: 11, platform: "youtube", nickname: "YouTube 示例主频道", douyin_id: "@yt_creator_demo", sec_uid: "UC_DEMO_YOUTUBE_CHANNEL", aweme_count: 34, follower_count: 6850, login_type: "browser", has_storage: true, has_creator: true, status: "active", monitor_count: 1, created_at: iso(86400 * 2), has_proxy: true, proxy: "http://***:***@HOST:PORT", proxy_status: "ok" },
+  ];
+
+  let demoYouTubeChannels = [
+    { name: "YouTube 示例主频道", handle: "@yt_creator_demo", channel_id: "UC_DEMO_YOUTUBE_CHANNEL", page_id: "", is_brand: false, subscribers_text: "6.85K subscribers", subscribers_count: 6850, is_selected: true },
+    { name: "TechLab 品牌副频道", handle: "@techlab_brand_demo", channel_id: "UC_DEMO_BRAND_CHANNEL", page_id: "108866442200112233445", is_brand: true, subscribers_text: "1.92K subscribers", subscribers_count: 1920, is_selected: false },
   ];
 
   const platformAccount = (platform) => accounts.find((item) => item.platform === platform) || accounts[0];
@@ -2330,7 +2335,7 @@
       return new Response(JSON.stringify({
         ok: true,
         use_bundled: true,
-        app_version: "0.14.1 (demo)",
+        app_version: "0.14.2 (demo)",
         source: "bundled",
         remote_enabled: false,
         remote_status: "disabled",
@@ -2364,11 +2369,43 @@
     }
     if (method === "POST" && url.pathname === "/api/youtube/channels") {
       return new Response(JSON.stringify({
-        items: [
-          { name: "YouTube 示例主频道", handle: "@yt_creator_demo", channel_id: "UC_DEMO_YOUTUBE_CHANNEL", subscribers_text: "6.85K subscribers", subscribers_count: 6850, is_selected: true },
-          { name: "TechLab 品牌副频道", handle: "@techlab_brand_demo", channel_id: "UC_DEMO_BRAND_CHANNEL", subscribers_text: "1.92K subscribers", subscribers_count: 1920, is_selected: false },
-        ],
+        items: demoYouTubeChannels.map(ch => ({ ...ch })),
         source: "api", error: "",
+      }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
+    }
+    if (method === "POST" && url.pathname === "/api/youtube/channels/switch") {
+      const body = JSON.parse(init && init.body ? init.body : "{}");
+      const targetPageId = String(body.page_id || "").trim();
+      const targetHandle = String(body.handle || "").trim().toLowerCase();
+      const targetName = String(body.channel_name || "").trim().toLowerCase();
+      const matchedIdx = demoYouTubeChannels.findIndex(ch =>
+        (targetPageId && ch.page_id === targetPageId)
+        || (targetHandle && String(ch.handle || "").toLowerCase() === targetHandle)
+        || (targetName && String(ch.name || "").toLowerCase() === targetName)
+      );
+      const pickedIdx = matchedIdx >= 0 ? matchedIdx : 0;
+      demoYouTubeChannels = demoYouTubeChannels.map((ch, idx) => ({ ...ch, is_selected: idx === pickedIdx }));
+      const picked = demoYouTubeChannels[pickedIdx];
+      const ytAcc = accounts.find(a => a.id === Number(body.account_id)) || accounts.find(a => a.platform === "youtube");
+      if (ytAcc && picked) {
+        ytAcc.nickname = picked.name;
+        ytAcc.douyin_id = picked.handle;
+        ytAcc.sec_uid = picked.channel_id;
+        ytAcc.follower_count = picked.subscribers_count;
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        account_id: ytAcc ? ytAcc.id : Number(body.account_id || 11),
+        nickname: picked ? picked.name : "",
+        douyin_id: picked ? picked.handle : "",
+        sec_uid: picked ? picked.channel_id : "",
+        uid: picked ? picked.channel_id : "",
+        avatar: "",
+        follower_count: picked ? picked.subscribers_count : 0,
+        aweme_count: ytAcc ? ytAcc.aweme_count : 34,
+        delegated_session_id: picked ? picked.page_id : "",
+        profile_status: "ok",
+        profile_error: "",
       }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "POST" && url.pathname === "/api/youtube/search") {

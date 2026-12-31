@@ -2,6 +2,23 @@
 
 此处记录各版本的用户可见变化；是否已经发布，以 GitHub Releases 中的正式安装包为准。
 
+## [0.14.2]
+
+### 小红书 / 海外小红书无验证码 HTTP 461 误判修复、验证页精准直达与混合模式回退
+
+- **无验证码 HTTP 461 频控识别、验证页地址透传与混合采集回退修复（`app/platforms/xhs/responses.py`、`app/risk.py`、`app/engine/collection.py`、`app/engine/collection_discover.py`、`app/engine/collection_comments.py`、`app/engine/monitor.py`、`app/engine/feed_fetch.py`、`app/engine/feed_watches.py`、`app/services/collections.py`、`app/api/collections.py`、`app/api/feed_collections.py`、`app/browser/xhs_fetcher.py`）**：区分 HTTP 471 安全验证与无验证码响应头的 HTTP 461 接口频控，避免无验证码 HTTP 461 被误判为必须人工验证；修复关键词采集与首页推荐流采集触发风控时验证页地址错位，优先透传已记录的账号真实验证码/触发页地址（`_active_risk_verification_url`），并修复小红书与海外小红书混合模式（`hybrid`）在搜索、详情与评论抓取时未正确回退浏览器及续跑重复请求已完成作品的问题。
+- **小红书 / 海外小红书页面抓取 `block_media` 参数透传修复（`app/browser/xhs_fetcher.py`、`app/browser/rednote_fetcher.py`、`app/engine/growth_fetch.py`）**：修复页面抓取与作品增长采集未向 `_visible_page_scope` 透传 `block_media` 参数的问题（#78）。
+
+### YouTube 品牌频道资料防回退修复与账号矩阵一键切换频道
+
+- **YouTube 品牌频道会话持久化修复与多频道切换入口（`app/api/platform_tools.py`、`app/browser/youtube_fetcher.py`、`app/platforms/youtube/client.py`、`app/platforms/youtube/extract.py`、`app/platforms/youtube/protocol.py`、`app/platforms/youtube/publish.py`、`app/services/account_profiles.py`、`app/engine/health_probes.py`、`frontend/matrix/account-matrix.jsx`、`frontend/app/05-accounts.js`、`app/web/workbench.css`）**：追踪并透传 `DELEGATED_SESSION_ID` 与品牌频道 `page_id`，修复 YouTube 品牌频道在资料刷新与登录态体检时回退为个人号的问题；新增 `POST /api/youtube/channels/switch` 接口以及账号矩阵和平台工具中的切换频道入口，支持在隔离浏览器内切换个人号与品牌频道后自动保存登录态并刷新频道资料（#84）。
+
+### 运行环境兼容、文案清理、内置公告、健康检查与静态预览兼容
+
+- **Windows + Python 3.13+ Proactor 断连补丁兼容（`app/services/lifecycle.py`）**：新增 `_detach_proactor_server` 按目标方法签名自适应调用无参 `_detach()` 与 Python 3.13+ 的 `_detach(transport)`，修复对端异常断连时补丁报错的问题（#88）。
+- **赞助商文案清理与社区二维码更新（`app/services/login_flows.py`、`frontend/app/04-auth-login.js`、`README.md`、`README_EN.md`、`guide/index.html`、`assets/community/wechat-group.png`）**：移除已结束合作的 IPWO 赞助商展示及相关资源与登录指引文案引用，同步更新 CreatorHub 交流群 10 二维码。
+- **内置系统公告、客户端健康检查与静态在线预览兼容**：同步更新内置系统公告至 `v0.14.2`（`seq=8`）并重新构建前端与桌面端资源；补齐桌面增量更新健康检查对 YouTube 品牌频道切换与会话透传、小红书/海外小红书混合模式回退与验证页解析及 Windows Proactor 断连兼容的校验，并更新静态在线预览的 YouTube 频道切换接口、品牌频道字段与公告版本号兼容；v0.2.0 及以上 Windows 客户端可在启动中心检查更新，请先完成正在运行的任务，安装后手动启动服务。
+
 ## [0.14.1]
 
 ### 小红书 / 海外小红书评论采集与防弹窗修复、HTTP 461 人机验证识别与分域冷却
