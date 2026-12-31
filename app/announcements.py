@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import re
+import socket
 from datetime import datetime, timezone
 import json
 import logging
@@ -79,6 +82,75 @@ def get_remote_announcements_url() -> str:
     return DEFAULT_REMOTE_ANNOUNCEMENTS_URL
 
 
+def _normalize_host(host: str) -> str | None:
+    """The host as httpx/IDNA will interpret it, or None if invalid.
+
+    IDNA maps unicode dot separators (U+3002, U+FF0E, U+FF61) to ".",
+    so https://127。0。0。1 connects to 127.0.0.1; classify the
+    normalized form, not the spelling that appears in the URL.
+    """
+    try:
+        host.encode("ascii")
+        return host
+    except UnicodeEncodeError:
+        pass
+    try:
+        return host.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        return None
+
+
+def _looks_like_ipv4(host: str) -> bool:
+    """Whether a resolver would attempt to parse the host as IPv4.
+
+    A numeric final label (decimal, or 0x-prefixed hex) marks the
+    host as an IPv4 attempt; a hostname such as efface.de, whose
+    labels merely look hex-ish, is not one.
+    """
+    last = host.rsplit(".", 1)[-1]
+    return bool(re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", last))
+
+
+def _host_ip(host: str):
+    """The IP a host literal denotes, including inet_aton spellings, else None."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    # 2130706433 / 0x7f000001 / 0177.0.0.1 all reach 127.0.0.1 through
+    # inet_aton-style resolvers even though they are not dotted quads.
+    if _looks_like_ipv4(host):
+        try:
+            return ipaddress.ip_address(socket.inet_aton(host))
+        except OSError:
+            return None
+    return None
+
+
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _embedded_ipv4(ip) -> tuple:
+    """IPv4 addresses an IPv6 literal denotes, if any.
+
+    ipaddress reports the IPv4-compatible ::127.0.0.1 and the NAT64
+    well-known prefix 64:ff9b::7f00:1 as global, but both denote
+    the embedded IPv4 address, so it must be classified too.
+    """
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return ()
+    embedded = []
+    if ip.ipv4_mapped is not None:
+        embedded.append(ip.ipv4_mapped)
+    if ip.sixtofour is not None:
+        embedded.append(ip.sixtofour)
+    if ip.teredo is not None:
+        embedded.extend(ip.teredo)
+    if ip in _NAT64_WELL_KNOWN or ip.packed[:12] == b"\x00" * 12:
+        embedded.append(ipaddress.IPv4Address(ip.packed[12:]))
+    return tuple(embedded)
+
+
 def _is_safe_fetch_url(url: str, *, allow_loopback: bool = True) -> bool:
     try:
         parts = urlsplit(url)
@@ -86,12 +158,35 @@ def _is_safe_fetch_url(url: str, *, allow_loopback: bool = True) -> bool:
         return False
     if parts.username or parts.password or parts.fragment:
         return False
-    host = (parts.hostname or "").lower()
-    if parts.scheme == "https" and bool(host):
-        return True
-    if allow_loopback and parts.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}:
-        return True
-    return False
+    host = _normalize_host((parts.hostname or "").lower())
+    if host is None:
+        return False
+    host = host.rstrip(".")
+    if not host or parts.scheme not in {"http", "https"}:
+        return False
+    if "%" in host and ":" not in host:
+        # Percent-encoded reg-names (%31%32%37.0.0.1) are decoded by
+        # some resolvers/proxies and not others; refuse the ambiguity.
+        # An IPv6 zone id ([fe80::1%25eth0]) is the only valid "%".
+        return False
+    ip = _host_ip(host)
+    if ip is None and (":" in host or _looks_like_ipv4(host)):
+        # A malformed IP literal, or a numeric host inet_aton cannot
+        # parse (4294967297, 1.2.3.4.5): other resolvers may wrap or
+        # reinterpret it, so do not treat it as an ordinary hostname.
+        return False
+    loopback = host == "localhost" or host.endswith(".localhost") or (
+        ip is not None and ip.is_loopback)
+    if loopback:
+        # Only the explicitly configured first hop may point at this
+        # machine (local development); a redirect never may, https or not.
+        return allow_loopback
+    if ip is not None and not ip.is_global:
+        return False
+    if ip is not None and any(
+            not embedded.is_global for embedded in _embedded_ipv4(ip)):
+        return False
+    return parts.scheme == "https"
 
 
 def _sanitize_external_link(raw: Any) -> dict[str, str] | None:
@@ -351,6 +446,9 @@ async def _download_remote_json(url: str) -> dict[str, Any]:
 
     headers = {
         "Accept": "application/json",
+        # The payload is capped at 256 KiB; identity encoding keeps
+        # that cap meaningful (see the content-encoding check below).
+        "Accept-Encoding": "identity",
         "Cache-Control": "no-cache",
         "User-Agent": "CreatorHub-Announcements/1.0",
     }
@@ -364,23 +462,43 @@ async def _download_remote_json(url: str) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, **kwargs) as client:
                 current_url = url
-                resp: httpx.Response | None = None
+                raw_bytes: bytes | None = None
                 for hop in range(5):
                     if not _is_safe_fetch_url(current_url, allow_loopback=(hop == 0)):
                         raise ValueError("远程公告跳转地址不受支持")
-                    resp = await client.get(current_url, headers=headers)
-                    if resp.status_code in {301, 302, 303, 307, 308}:
-                        loc = (resp.headers.get("location") or "").strip()
-                        if not loc:
+                    async with client.stream("GET", current_url, headers=headers) as resp:
+                        if resp.status_code in {301, 302, 303, 307, 308}:
+                            loc = (resp.headers.get("location") or "").strip()
+                            if not loc:
+                                raise RuntimeError(f"HTTP {resp.status_code}")
+                            current_url = str(resp.url.join(loc))
+                            continue
+                        if resp.status_code != 200:
                             raise RuntimeError(f"HTTP {resp.status_code}")
-                        current_url = str(resp.url.join(loc))
-                        continue
+                        encoding = (
+                            resp.headers.get("content-encoding") or "identity"
+                        ).strip().lower()
+                        if encoding != "identity":
+                            # aiter_bytes decompresses a whole compressed
+                            # chunk before yielding it, so one 64 KiB
+                            # gzip chunk can materialize tens of MiB
+                            # before the cap below ever runs. Refuse a
+                            # compressed body instead of decoding it.
+                            raise ValueError("远程公告响应编码不受支持")
+                        # Stream with the cap enforced as bytes arrive:
+                        # resp.content would download the whole body
+                        # before the size check below could refuse it.
+                        chunks: list[bytes] = []
+                        total = 0
+                        async for chunk in resp.aiter_raw(65536):
+                            total += len(chunk)
+                            if total > MAX_REMOTE_BYTES:
+                                raise ValueError("远程公告文件体积超出上限")
+                            chunks.append(chunk)
+                        raw_bytes = b"".join(chunks)
                     break
-                if resp is None or resp.status_code != 200:
-                    raise RuntimeError(f"HTTP {resp.status_code if resp is not None else 'error'}")
-                raw_bytes = resp.content
-                if len(raw_bytes) > MAX_REMOTE_BYTES:
-                    raise ValueError("远程公告文件体积超出上限")
+                if raw_bytes is None:
+                    raise RuntimeError("远程公告重定向次数过多")
                 parsed = json.loads(raw_bytes.decode("utf-8-sig"))
                 normalized = normalize_announcements_payload(parsed)
                 if not normalized:
