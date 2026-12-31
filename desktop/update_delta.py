@@ -16,7 +16,7 @@ import tempfile
 import zipfile
 
 from desktop.update_manifest import (changes, hash_file, parse_manifest, safe_path,
-                                    verify_tree)
+                                    verify_tree, version_tuple)
 
 
 def atomic_record(path, data):
@@ -108,10 +108,21 @@ def read_journal(home):
         return None
     if path.stat().st_size > 8192:
         raise ValueError("Invalid recovery journal")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("Invalid recovery journal") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Invalid recovery journal")
     attempt = data.get("attempt", "")
-    if data.get("schema") != 1 or not re.fullmatch(r"update-[a-f0-9]{32}", attempt):
+    if data.get("schema") != 1 or not isinstance(attempt, str) or not re.fullmatch(r"update-[a-f0-9]{32}", attempt):
         raise ValueError("Invalid recovery identity")
+    if data.get("phase") not in {"prepared", "old_saved", "switched", "committed", "rolled_back"}:
+        raise ValueError("Invalid recovery phase")
+    if data.get("version") is not None:
+        version_tuple(data["version"])
+    else:
+        data["version"] = ""
     for name in ("install_dir", "candidate", "previous"):
         if not isinstance(data.get(name), str) or not Path(data[name]).is_absolute():
             raise ValueError("Invalid recovery path")
