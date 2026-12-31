@@ -130,6 +130,7 @@ async def inspect_or_download_channels_share(
     timeout = max(20.0, float(getattr(cfg.engine, "request_timeout_seconds", 20.0) or 20.0))
 
     warnings: list[str] = []
+    proto_fail_reason = ""
     raw_source: dict[str, Any] = {}
     aweme: Aweme | None = None
 
@@ -151,12 +152,14 @@ async def inspect_or_download_channels_share(
             elif proto_err:
                 if read_mode == "protocol":
                     raise ShareDownloadError(proto_err)
+                proto_fail_reason = proto_err
                 warnings.append(f"{proto_err}；已回退公开预览接口")
         except ShareDownloadError:
             raise
         except Exception as exc:
             if read_mode == "protocol":
                 raise ShareDownloadError(f"视频号原生协议不可用: {exc}") from exc
+            proto_fail_reason = str(exc)
             warnings.append(f"本地微信 Finder 原生协议未连接({exc})，已使用公开预览接口")
 
     # 2. 公开预览 get_feed_info 回退
@@ -218,9 +221,14 @@ async def inspect_or_download_channels_share(
         }
 
     if not aweme.medias:
+        if proto_fail_reason:
+            raise ShareDownloadError(
+                f"已解析视频号作品「{aweme.desc[:40] or aweme.aweme_id}」(作者：{aweme.author_name or '未知'})，"
+                f"但本地微信通道暂未就绪（{proto_fail_reason}），且公开分享预览未返回媒体直链与 decodeKey"
+            )
         raise ShareDownloadError(
             f"已解析视频号作品「{aweme.desc[:40] or aweme.aweme_id}」(作者：{aweme.author_name or '未知'})，"
-            "但公开分享预览未返回媒体直链与 decodeKey；请连接桌面微信 Finder 原生 CDP 通道后下载完整视频"
+            "但公开分享预览未返回媒体直链与 decodeKey；请先在「系统设置 → 视频号微信通道」点击「一键连接本机微信」后再下载完整视频"
         )
 
     audio_only = (quality or "").strip().lower() in {"audio", "音频"}

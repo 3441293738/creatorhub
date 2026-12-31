@@ -404,6 +404,74 @@
     return [...urls.values()];
   };
 
+  const safeObjectValues = (obj) => {
+    if (!obj || typeof obj !== 'object') return [];
+    const out = [];
+    for (const key of Object.keys(obj)) {
+      try {
+        const val = obj[key];
+        if (val !== undefined && val !== null) out.push(val);
+      } catch {}
+    }
+    return out;
+  };
+
+  const discoverLiteAppWebpackServices = () => {
+    try {
+      const chunks = globalThis.webpackChunk;
+      if (!Array.isArray(chunks)) return null;
+      let wpRequire = null;
+      chunks.push([
+        ['creatorhub_finder_' + Date.now()],
+        {},
+        (req) => {
+          wpRequire = req;
+        },
+      ]);
+      if (!wpRequire || !wpRequire.m) return null;
+      const entries = Object.entries(wpRequire.m);
+      const match =
+        entries.find(([, factory]) => {
+          try {
+            const src = String(factory);
+            return src.includes('async finderPcFlow(') && src.includes('getRecommendTabsFromService(');
+          } catch {
+            return false;
+          }
+        }) ||
+        entries.find(([, factory]) => {
+          try {
+            const src = String(factory);
+            return src.includes('FinderPcFlow') && src.includes('FinderWebStatsReport');
+          } catch {
+            return false;
+          }
+        });
+      if (match) {
+        const exportsObj = wpRequire(match[0]);
+        if (exportsObj && typeof exportsObj === 'object') {
+          return exportsObj;
+        }
+      }
+      for (const [id, factory] of entries) {
+        try {
+          const src = String(factory);
+          if (!src.includes('finderGetCommentDetail') || !src.includes('finderGetCommentList')) {
+            continue;
+          }
+          const exportsObj = wpRequire(id);
+          if (exportsObj && typeof exportsObj === 'object') {
+            const vals = safeObjectValues(exportsObj);
+            if (vals.some((v) => v && typeof v === 'object' && typeof v.finderGetCommentList === 'function')) {
+              return exportsObj;
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+    return null;
+  };
+
   globalThis.__finderProtocolDiscover = discover;
 
   globalThis.__finderProtocolLoad = async function (moduleURL) {
@@ -423,6 +491,36 @@
     let extraMethods = {};
     let origin = 'existing WXU.API';
     let usingPureNative = false;
+
+    if ((!feedService || typeof feedService.finderGetCommentList !== 'function') && moduleURL === undefined) {
+      const liteServices = discoverLiteAppWebpackServices();
+      if (liteServices && typeof liteServices === 'object') {
+        const vals = safeObjectValues(liteServices).filter((v) => v && typeof v === 'object');
+        const commentSvc = vals.find((v) => typeof v.finderGetCommentList === 'function')
+          || vals.find((v) => typeof v.finderGetCommentDetail === 'function');
+        if (commentSvc) {
+          feedService = commentSvc;
+          origin = 'liteapp webpack service';
+          searchService = vals.find((v) => typeof v.finderSearch === 'function') || commentSvc;
+          for (const svc of vals) {
+            for (const methodName of [
+              'finderGetCommentDetail',
+              'finderUserPage',
+              'finderGetFeedH5Url',
+              'finderInit',
+              'finderLiveUserPage',
+              'finderPcFlow',
+              'finderGetRecommend',
+              'finderStream',
+            ]) {
+              if (typeof svc[methodName] === 'function' && !extraMethods[methodName]) {
+                extraMethods[methodName] = svc[methodName].bind(svc);
+              }
+            }
+          }
+        }
+      }
+    }
 
     if (!feedService || typeof feedService.finderGetCommentList !== 'function') {
       if (moduleURL !== undefined || candidates.length === 1) {

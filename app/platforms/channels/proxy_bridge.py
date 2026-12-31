@@ -37,12 +37,21 @@ from app.platforms.channels.system_proxy import (
     resolve_upstream_proxy,
     restore_system_proxy,
 )
+from app.platforms.channels.wechat_desktop import evict_wechat_channels_script_cache
 from app.platforms.channels.wmpf_cdp import discover_wechat_processes
 
 logger = logging.getLogger(__name__)
 
 BRIDGE_SCRIPT_PATH = "/__creatorhub_bridge.js"
 BRIDGE_WS_PATH = "/__creatorhub_ws"
+BRIDGE_RPC_PREFIX = "/__creatorhub_rpc"
+_ALLOWED_RPC_ORIGINS = frozenset(
+    {
+        "https://liteapp.weixin.qq.com",
+        "https://channels.weixin.qq.com",
+    }
+)
+_HTTP_PAGE_STALE_SECONDS = 45.0
 BRIDGE_LANDING_PATHS = frozenset(
     {
         "/platform/bridge",
@@ -64,11 +73,14 @@ _WECHAT_TRAFFIC_HOSTS = frozenset(
         "res.wx.qq.com",
     }
 )
-_WECHAT_UA_MARKERS = (b"micromessenger", b"windowswechat", b"macwechat", b"unifiedpc")
+_WECHAT_UA_MARKERS = (b"micromessenger", b"windowswechat", b"macwechat", b"unifiedpc", b"wechat/")
+_MAIN_WECHAT_PROC_NAMES = frozenset({"weixin.exe", "wechat.exe", "wechat", "weixin"})
 _FINDER_MODULE_RE = re.compile(
     r'((?:https?:)?//res\.wx\.qq\.com/[^\s"\'<>]*virtual_svg-icons-register\.publish[^\s"\'<>]*\.js)',
     re.IGNORECASE,
 )
+_LIBPAG_JS_RE = re.compile(r"/libpag/(?:[^/]+/)?libpag(?:\.min)?\.js$", re.IGNORECASE)
+_LITEAPP_BOOT_MARKER = "/*__creatorhub_liteapp_boot__*/"
 _SYNTHETIC_WECHAT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 NetType/WIFI "
@@ -105,7 +117,7 @@ _RESPONSE_STRIP_HEADERS = _HOP_BY_HOP_HEADERS | frozenset(
         b"content-length",
     }
 )
-_HTML_INJECTED_STRIP_HEADERS = frozenset({b"etag", b"last-modified", b"cache-control"})
+_HTML_INJECTED_STRIP_HEADERS = frozenset({b"etag", b"last-modified", b"cache-control", b"expires", b"age"})
 
 _JS_DIR = Path(__file__).resolve().parent / "js"
 _BOOTSTRAP_JS_PATH = _JS_DIR / "finder_protocol_browser_bootstrap.js"
@@ -164,10 +176,12 @@ def _sanitize_page_url(raw_url: str) -> str:
 
 @dataclass
 class ConnectedFinderPage:
-    """State of a live top-level WeChat Channels webview connected over `__creatorhub_ws`."""
+    """State of a live top-level WeChat Channels webview/LiteApp connected over WS or HTTP RPC."""
 
     page_id: str
-    websocket: ServerConnection
+    websocket: ServerConnection | None = None
+    transport: str = "ws"
+    http_queue: asyncio.Queue[dict[str, Any]] | None = None
     url: str = ""
     title: str = ""
     ready: bool = False
@@ -181,6 +195,7 @@ class ConnectedFinderPage:
     def to_public_dict(self) -> dict[str, Any]:
         return {
             "page_id": self.page_id,
+            "transport": self.transport,
             "url": _sanitize_page_url(self.url),
             "title": self.title,
             "ready": self.ready,
@@ -260,16 +275,14 @@ def _inject_bridge_script_into_html(html_text: str, script_url: str) -> str:
 
 
 def _build_bridge_landing_html(script_url: str, module_preload_url: str = "") -> bytes:
-    """Render same-origin Finder protocol bridge page on `https://channels.weixin.qq.com` for WeChat 4.2+."""
-    preload_tag = ""
-    if module_preload_url and module_preload_url.startswith("https://res.wx.qq.com/"):
-        safe_mod = (
-            module_preload_url.replace("&", "&amp;")
-            .replace('"', "&quot;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-        )
-        preload_tag = f'  <link rel="modulepreload" crossorigin href="{safe_mod}">\n'
+    """Render same-origin Finder protocol bridge page on `https://channels.weixin.qq.com` for WeChat 4.2+.
+
+    Avoid preloading Finder's Vue bundle (`virtual_svg-icons-register.publish*.js`) on the
+    synthetic landing page: importing it executes Vue Router (`createWebHistory("/web/pages/")`)
+    which rewrites the URL and causes visual flicker, whereas WeChat's native `WeixinJSBridge`
+    driver handles all Finder RPC calls cleanly without loading the SPA router.
+    """
+    _ = module_preload_url
     html = (
         "<!DOCTYPE html>\n"
         '<html lang="zh-CN">\n'
@@ -277,7 +290,6 @@ def _build_bridge_landing_html(script_url: str, module_preload_url: str = "") ->
         '  <meta charset="utf-8">\n'
         '  <meta name="viewport" content="width=device-width,initial-scale=1">\n'
         "  <title>微信视频号桥接 · CreatorHub</title>\n"
-        f"{preload_tag}"
         "  <style>\n"
         "    :root{color-scheme:light dark;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif}\n"
         "    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f5f6f8;color:#18191c}\n"
@@ -435,6 +447,7 @@ class ChannelsProxyManager:
         cfg_json = json.dumps(
             {
                 "wsPath": BRIDGE_WS_PATH,
+                "rpcBasePath": BRIDGE_RPC_PREFIX,
                 "token": self._ws_token,
             },
             ensure_ascii=False,
@@ -515,7 +528,18 @@ class ChannelsProxyManager:
             pass
         return self._cached_finder_module_url
 
+    def _prune_stale_pages(self) -> None:
+        now = time.time()
+        stale_ids = [
+            pid
+            for pid, page in self._pages.items()
+            if page.transport == "http" and (now - page.last_seen) > _HTTP_PAGE_STALE_SECONDS
+        ]
+        for pid in stale_ids:
+            self._pages.pop(pid, None)
+
     def status(self) -> dict[str, Any]:
+        self._prune_stale_pages()
         ca_status = self.ca.trust_status()
         sys_proxy = get_system_proxy_state(data_dir=self._data_dir, backend=self._proxy_backend)
         pages = [
@@ -526,7 +550,7 @@ class ChannelsProxyManager:
                 reverse=True,
             )
         ]
-        ready_pages = [p for p in pages if p["ready"]]
+        ready_pages = [p for p in pages if p["ready"] and p.get("has_weixin_js_bridge")]
         if not self.running:
             state = "stopped"
         elif ready_pages:
@@ -538,7 +562,7 @@ class ChannelsProxyManager:
 
         wechat_procs = discover_wechat_processes()
         wechat_running = any(
-            str(p.get("name") or "").lower() in {"weixin.exe", "wechat.exe"}
+            str(p.get("name") or "").lower() in _MAIN_WECHAT_PROC_NAMES
             for p in wechat_procs
         )
         wechat_needs_restart = bool(
@@ -649,12 +673,22 @@ class ChannelsProxyManager:
             self._liteapp_detected = False
             pre_procs = await asyncio.to_thread(discover_wechat_processes)
             self._wechat_preexisting = any(
-                str(p.get("name") or "").lower() in {"weixin.exe", "wechat.exe"}
+                str(p.get("name") or "").lower() in _MAIN_WECHAT_PROC_NAMES
                 for p in pre_procs
             )
+            try:
+                evicted = await asyncio.to_thread(evict_wechat_channels_script_cache)
+                if evicted > 0:
+                    logger.info(
+                        "[channels-proxy] Evicted %d stale WeChat CDN script cache files (libpag/virtual_svg)",
+                        evicted,
+                    )
+            except Exception:
+                pass
 
-            # Pre-generate CA & leaf SSL context for channels.weixin.qq.com before listening.
-            self.ca.ssl_context_for_host("channels.weixin.qq.com")
+            # Pre-generate CA & leaf SSL contexts before listening.
+            for intercept_host in ALLOWED_INTERCEPT_HOSTS:
+                self.ca.ssl_context_for_host(intercept_host)
 
             if self._upstream_client is None:
                 if self._upstream_transport is not None:
@@ -772,10 +806,11 @@ class ChannelsProxyManager:
             self._pending.pop(req_id, None)
 
         for page in list(self._pages.values()):
-            try:
-                await page.websocket.close(code=1001, reason="proxy stopped")
-            except Exception:
-                pass
+            if page.websocket is not None:
+                try:
+                    await page.websocket.close(code=1001, reason="proxy stopped")
+                except Exception:
+                    pass
         self._pages.clear()
 
         if self._proxy_server is not None:
@@ -820,16 +855,21 @@ class ChannelsProxyManager:
             self._last_error = restore_error
 
     def _select_page(self) -> ConnectedFinderPage | None:
+        self._prune_stale_pages()
         if not self._pages:
             return None
+        native_pages = [p for p in self._pages.values() if p.has_weixin_js_bridge]
+        if not native_pages:
+            return None
         candidates = sorted(
-            self._pages.values(),
+            native_pages,
             key=lambda item: (
+                item.ready and item.has_weixin_js_bridge,
+                item.transport == "ws",
                 item.ready,
-                item.has_weixin_js_bridge,
                 any(
                     marker in item.url
-                    for marker in ("/web/pages/", "/platform/bridge", "/__creatorhub_bridge")
+                    for marker in ("/a/finder/", "/web/pages/", "/platform/bridge", "/__creatorhub_bridge")
                 ),
                 "/web/pages/login" not in item.url,
                 item.last_seen,
@@ -837,6 +877,21 @@ class ChannelsProxyManager:
             reverse=True,
         )
         return candidates[0] if candidates else None
+
+    async def _dispatch_to_page(
+        self,
+        page: ConnectedFinderPage,
+        payload: dict[str, Any],
+    ) -> None:
+        if page.transport == "ws" and page.websocket is not None:
+            await page.websocket.send(
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            )
+            return
+        if page.transport == "http" and page.http_queue is not None:
+            await page.http_queue.put(payload)
+            return
+        raise ChannelsProtocolTransportError("视频号页面桥接连接已断开")
 
     async def call_method(
         self,
@@ -861,17 +916,14 @@ class ChannelsProxyManager:
         self._pending[req_id] = fut
         self._commands_forwarded += 1
         try:
-            await page.websocket.send(
-                json.dumps(
-                    {
-                        "type": "call",
-                        "id": req_id,
-                        "method": method,
-                        "payload": payload or {},
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
+            await self._dispatch_to_page(
+                page,
+                {
+                    "type": "call",
+                    "id": req_id,
+                    "method": method,
+                    "payload": payload or {},
+                },
             )
             result = await asyncio.wait_for(fut, timeout=timeout)
             self._commands_succeeded += 1
@@ -894,8 +946,8 @@ class ChannelsProxyManager:
             return "请先安装并信任本地 CA 根证书，然后重启桌面微信并点开桥接链接"
         if self._liteapp_detected:
             return (
-                f"已检测到微信 4.2+ LiteApp 视频号流量！新版微信侧边栏视频号不再加载网页，"
-                f"请复制桥接链接 {DEFAULT_BRIDGE_ENTRY_URL} 发送到微信「文件传输助手」并在微信内点击打开一次"
+                "已检测到微信 4.2+ 视频号流量！请关闭并重新点开电脑微信左侧「视频号」窗口"
+                f"（或刷新一次即可自动接入）；若仍未接入，也可在微信「文件传输助手」点开 {DEFAULT_BRIDGE_ENTRY_URL}"
             )
         if not self._wechat_traffic_seen:
             return (
@@ -935,9 +987,7 @@ class ChannelsProxyManager:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending[req_id] = fut
         try:
-            await page.websocket.send(
-                json.dumps({"type": "probe", "id": req_id}, separators=(",", ":"))
-            )
+            await self._dispatch_to_page(page, {"type": "probe", "id": req_id})
             res = await asyncio.wait_for(fut, timeout=timeout)
             page.ready = bool(res.get("ready"))
             page.origin = str(res.get("origin") or page.origin)
@@ -977,6 +1027,126 @@ class ChannelsProxyManager:
         finally:
             self._pending.pop(req_id, None)
 
+    def _ingest_bridge_message(
+        self,
+        msg: dict[str, Any],
+        *,
+        fallback_page_id: str,
+        transport: str,
+        ws: ServerConnection | None = None,
+        registered_id: str | None = None,
+    ) -> tuple[str | None, bool]:
+        """Process a hello/pong/bye/result message from WS or HTTP RPC bridge.
+
+        Returns `(new_registered_id, should_close_loop)`.
+        """
+        msg_type = str(msg.get("type") or "")
+        if msg_type in {"hello", "pong"}:
+            pid = str(msg.get("pageId") or fallback_page_id)
+            if registered_id and registered_id != pid:
+                self._pages.pop(registered_id, None)
+            registered_id = pid
+            existing = self._pages.get(pid)
+            is_new = existing is None
+            prev_ready = existing.ready if existing is not None else False
+            if existing is None:
+                existing = ConnectedFinderPage(
+                    page_id=pid,
+                    websocket=ws,
+                    transport=transport,
+                    http_queue=asyncio.Queue() if transport == "http" else None,
+                )
+                self._pages[pid] = existing
+            else:
+                if transport == "ws" and ws is not None:
+                    existing.websocket = ws
+                    existing.transport = "ws"
+                elif transport == "http" and (existing.websocket is None or existing.transport == "http"):
+                    existing.transport = "http"
+                    if existing.http_queue is None:
+                        existing.http_queue = asyncio.Queue()
+            existing.url = str(msg.get("url") or existing.url)
+            existing.title = str(msg.get("title") or existing.title)
+            existing.ready = bool(msg.get("ready"))
+            existing.origin = str(msg.get("origin") or existing.origin)
+            existing.reason = str(msg.get("reason") or "")
+            existing.capabilities = normalize_capabilities(msg.get("capabilities")) or existing.capabilities
+            existing.has_weixin_js_bridge = bool(msg.get("hasWeixinJSBridge"))
+            if existing.has_weixin_js_bridge:
+                self._wechat_traffic_seen = True
+                if "/a/finder/" in existing.url:
+                    self._liteapp_detected = True
+            existing.last_seen = time.time()
+            if is_new or (existing.ready != prev_ready):
+                logger.info(
+                    "[channels-proxy] Page %s via %s: url=%s ready=%s bridge=%s origin=%s",
+                    "registered" if is_new else "updated",
+                    transport,
+                    _sanitize_page_url(existing.url),
+                    existing.ready,
+                    existing.has_weixin_js_bridge,
+                    existing.origin or existing.reason or "-",
+                )
+            return registered_id, False
+
+        if msg_type == "bye":
+            pid = str(msg.get("pageId") or registered_id or "")
+            if pid:
+                self._pages.pop(pid, None)
+            return registered_id, True
+
+        if msg_type == "feed_captured":
+            raw_items = msg.get("items")
+            if isinstance(raw_items, list) and raw_items:
+                clean_items = [it for it in raw_items if isinstance(it, dict)][:40]
+                if clean_items:
+                    self._passive_feed_batches += 1
+                    self._passive_feed_items += len(clean_items)
+                    self._last_passive_feed_at = time.time()
+                    cb = self._feed_capture_callback
+                    if callable(cb):
+                        try:
+                            res = cb(
+                                clean_items,
+                                api_url=str(msg.get("apiUrl") or ""),
+                                page_url=_sanitize_page_url(str(msg.get("url") or "")),
+                            )
+                            if asyncio.iscoroutine(res):
+                                bg_task = asyncio.create_task(res)
+                                self._client_tasks.add(bg_task)
+                                bg_task.add_done_callback(self._on_client_task_done)
+                        except Exception as exc:
+                            logger.warning("Channels passive feed callback error: %s", exc)
+            pid = str(msg.get("pageId") or registered_id or "")
+            if pid and pid in self._pages:
+                self._pages[pid].last_seen = time.time()
+            return registered_id, False
+
+        if msg_type == "result":
+            req_id = str(msg.get("id") or "")
+            fut = self._pending.get(req_id)
+            if fut is not None and not fut.done():
+                if msg.get("ok"):
+                    result = msg.get("result")
+                    if not isinstance(result, dict):
+                        fut.set_exception(
+                            ChannelsProtocolTransportError("视频号页面代理返回了非对象结果")
+                        )
+                    else:
+                        fut.set_result(result)
+                else:
+                    fut.set_exception(
+                        ChannelsProtocolTransportError(
+                            str(msg.get("error") or "视频号页面执行协议请求失败")
+                        )
+                    )
+            pid = str(msg.get("pageId") or registered_id or "")
+            if pid and pid in self._pages:
+                self._pages[pid].last_seen = time.time()
+            return registered_id, False
+
+        return registered_id, False
+
     async def _handle_ws_client(self, ws: ServerConnection) -> None:
         page_id = f"ws-{secrets.token_hex(6)}"
         registered_id: str | None = None
@@ -990,72 +1160,15 @@ class ChannelsProxyManager:
                     continue
                 if not isinstance(msg, dict):
                     continue
-                msg_type = str(msg.get("type") or "")
-                if msg_type in {"hello", "pong"}:
-                    pid = str(msg.get("pageId") or page_id)
-                    if registered_id and registered_id != pid:
-                        self._pages.pop(registered_id, None)
-                    registered_id = pid
-                    existing = self._pages.get(pid)
-                    if existing is None:
-                        existing = ConnectedFinderPage(page_id=pid, websocket=ws)
-                        self._pages[pid] = existing
-                    existing.websocket = ws
-                    existing.url = str(msg.get("url") or existing.url)
-                    existing.title = str(msg.get("title") or existing.title)
-                    existing.ready = bool(msg.get("ready"))
-                    existing.origin = str(msg.get("origin") or "")
-                    existing.reason = str(msg.get("reason") or "")
-                    existing.capabilities = normalize_capabilities(msg.get("capabilities"))
-                    existing.has_weixin_js_bridge = bool(msg.get("hasWeixinJSBridge"))
-                    if existing.has_weixin_js_bridge:
-                        self._wechat_traffic_seen = True
-                    existing.last_seen = time.time()
-                elif msg_type == "bye":
-                    pid = str(msg.get("pageId") or registered_id or "")
-                    if pid:
-                        self._pages.pop(pid, None)
+                registered_id, should_break = self._ingest_bridge_message(
+                    msg,
+                    fallback_page_id=page_id,
+                    transport="ws",
+                    ws=ws,
+                    registered_id=registered_id,
+                )
+                if should_break:
                     break
-                elif msg_type == "feed_captured":
-                    raw_items = msg.get("items")
-                    if isinstance(raw_items, list) and raw_items:
-                        clean_items = [it for it in raw_items if isinstance(it, dict)][:40]
-                        if clean_items:
-                            self._passive_feed_batches += 1
-                            self._passive_feed_items += len(clean_items)
-                            self._last_passive_feed_at = time.time()
-                            cb = self._feed_capture_callback
-                            if callable(cb):
-                                try:
-                                    res = cb(
-                                        clean_items,
-                                        api_url=str(msg.get("apiUrl") or ""),
-                                        page_url=_sanitize_page_url(str(msg.get("url") or "")),
-                                    )
-                                    if asyncio.iscoroutine(res):
-                                        bg_task = asyncio.create_task(res)
-                                        self._client_tasks.add(bg_task)
-                                        bg_task.add_done_callback(self._on_client_task_done)
-                                except Exception as exc:
-                                    logger.warning("Channels passive feed callback error: %s", exc)
-                elif msg_type == "result":
-                    req_id = str(msg.get("id") or "")
-                    fut = self._pending.get(req_id)
-                    if fut is not None and not fut.done():
-                        if msg.get("ok"):
-                            result = msg.get("result")
-                            if not isinstance(result, dict):
-                                fut.set_exception(
-                                    ChannelsProtocolTransportError("视频号页面代理返回了非对象结果")
-                                )
-                            else:
-                                fut.set_result(result)
-                        else:
-                            fut.set_exception(
-                                ChannelsProtocolTransportError(
-                                    str(msg.get("error") or "视频号页面执行协议请求失败")
-                                )
-                            )
         except ConnectionClosed:
             pass
         except Exception as exc:
@@ -1318,9 +1431,12 @@ class ChannelsProxyManager:
 
             if event.method == b"GET" and raw_path == BRIDGE_SCRIPT_PATH:
                 bundle = self._build_bridge_bundle()
+                logger.info("[channels-proxy] Served %s on %s", raw_path, hostname)
                 resp_headers = [
                     (b"Content-Type", b"application/javascript; charset=utf-8"),
-                    (b"Cache-Control", b"no-store"),
+                    (b"Cache-Control", b"no-store, no-cache, must-revalidate, max-age=0"),
+                    (b"Pragma", b"no-cache"),
+                    (b"Access-Control-Allow-Origin", b"*"),
                     (b"Content-Length", str(len(bundle)).encode("ascii")),
                 ]
                 await self._send_h11_response(conn, writer, 200, resp_headers, bundle)
@@ -1329,10 +1445,24 @@ class ChannelsProxyManager:
                 conn.start_next_cycle()
                 continue
 
-            if event.method in {b"GET", b"HEAD"} and path in BRIDGE_LANDING_PATHS:
-                mod_url = await self._discover_upstream_finder_module_url()
+            if hostname == "channels.weixin.qq.com" and raw_path.startswith(BRIDGE_RPC_PREFIX + "/"):
+                await self._handle_http_rpc(
+                    conn=conn,
+                    writer=writer,
+                    method=event.method.decode("ascii", errors="replace").upper(),
+                    action=raw_path[len(BRIDGE_RPC_PREFIX) + 1 :],
+                    query=parsed.query,
+                    header_map=header_map,
+                    req_body=bytes(req_body),
+                )
+                if conn.our_state is h11.MUST_CLOSE:
+                    return
+                conn.start_next_cycle()
+                continue
+
+            if hostname == "channels.weixin.qq.com" and event.method in {b"GET", b"HEAD"} and path in BRIDGE_LANDING_PATHS:
                 script_url = f"{BRIDGE_SCRIPT_PATH}?v={int(time.time())}"
-                landing = _build_bridge_landing_html(script_url, module_preload_url=mod_url)
+                landing = _build_bridge_landing_html(script_url)
                 self._html_injected += 1
                 resp_headers = [
                     (b"Content-Type", b"text/html; charset=utf-8"),
@@ -1427,6 +1557,132 @@ class ChannelsProxyManager:
         writer.write(out)
         await writer.drain()
 
+    @staticmethod
+    def _cors_headers_for_rpc(header_map: dict[bytes, bytes]) -> list[tuple[bytes, bytes]]:
+        origin = header_map.get(b"origin", b"").decode("latin-1", errors="ignore").strip()
+        if origin in _ALLOWED_RPC_ORIGINS:
+            return [
+                (b"Access-Control-Allow-Origin", origin.encode("latin-1")),
+                (b"Access-Control-Allow-Methods", b"GET, POST, OPTIONS"),
+                (b"Access-Control-Allow-Headers", b"Content-Type, X-CreatorHub-Token"),
+                (b"Vary", b"Origin"),
+            ]
+        return []
+
+    async def _handle_http_rpc(
+        self,
+        *,
+        conn: h11.Connection,
+        writer: asyncio.StreamWriter,
+        method: str,
+        action: str,
+        query: str,
+        header_map: dict[bytes, bytes],
+        req_body: bytes,
+    ) -> None:
+        cors_headers = self._cors_headers_for_rpc(header_map)
+        if method == "OPTIONS":
+            await self._send_h11_response(
+                conn,
+                writer,
+                204,
+                [
+                    *cors_headers,
+                    (b"Access-Control-Max-Age", b"600"),
+                    (b"Cache-Control", b"no-store"),
+                ],
+                b"",
+            )
+            return
+
+        query_params = parse_qs(query)
+        client_token = (query_params.get("token") or [""])[0] or header_map.get(
+            b"x-creatorhub-token", b""
+        ).decode("latin-1", errors="ignore").strip()
+        if not self._ws_token or not secrets.compare_digest(client_token, self._ws_token):
+            forbidden = b'{"ok":false,"error":"forbidden"}'
+            await self._send_h11_response(
+                conn,
+                writer,
+                403,
+                [
+                    *cors_headers,
+                    (b"Content-Type", b"application/json; charset=utf-8"),
+                    (b"Cache-Control", b"no-store"),
+                    (b"Content-Length", str(len(forbidden)).encode("ascii")),
+                ],
+                forbidden,
+            )
+            return
+
+        async def _send_json(status_code: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            await self._send_h11_response(
+                conn,
+                writer,
+                status_code,
+                [
+                    *cors_headers,
+                    (b"Content-Type", b"application/json; charset=utf-8"),
+                    (b"Cache-Control", b"no-store, no-cache, must-revalidate, max-age=0"),
+                    (b"Pragma", b"no-cache"),
+                    (b"Content-Length", str(len(raw)).encode("ascii")),
+                ],
+                raw,
+            )
+
+        if method == "GET" and action == "poll":
+            pid = (query_params.get("pageId") or [""])[0].strip()
+            page = self._pages.get(pid)
+            if page is None or page.http_queue is None:
+                await _send_json(404, {"ok": False, "error": "unknown_page"})
+                return
+            page.last_seen = time.time()
+            messages: list[dict[str, Any]] = []
+            try:
+                first = await asyncio.wait_for(page.http_queue.get(), timeout=8.0)
+                messages.append(first)
+                while len(messages) < 16:
+                    try:
+                        messages.append(page.http_queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
+            except asyncio.TimeoutError:
+                pass
+            page.last_seen = time.time()
+            try:
+                await _send_json(200, {"ok": True, "messages": messages})
+            except Exception:
+                for pending_msg in messages:
+                    try:
+                        page.http_queue.put_nowait(pending_msg)
+                    except Exception:
+                        pass
+                raise
+            return
+
+        if method == "POST" and action in {"hello", "result", "bye"}:
+            try:
+                msg = json.loads(req_body.decode("utf-8", errors="replace") or "{}")
+            except Exception:
+                await _send_json(400, {"ok": False, "error": "invalid_json"})
+                return
+            if not isinstance(msg, dict):
+                await _send_json(400, {"ok": False, "error": "invalid_payload"})
+                return
+            if "type" not in msg:
+                msg["type"] = action
+            fallback_id = f"http-{secrets.token_hex(6)}"
+            pid, _ = self._ingest_bridge_message(
+                msg,
+                fallback_page_id=fallback_id,
+                transport="http",
+            )
+            await _send_json(200, {"ok": True, "pageId": pid or str(msg.get("pageId") or "")})
+            return
+
+        await _send_json(404, {"ok": False, "error": "not_found"})
+
     async def _tunnel_ws_upgrade(
         self,
         *,
@@ -1487,7 +1743,15 @@ class ChannelsProxyManager:
         parsed_target = urlsplit(target)
         norm_path = (parsed_target.path or "/").rstrip("/") or "/"
         is_wechat_ua = any(marker in ua_bytes for marker in _WECHAT_UA_MARKERS)
-        should_inject_bridge = norm_path in BRIDGE_LANDING_PATHS or is_wechat_ua
+        is_libpag_asset = (
+            hostname == "res.wx.qq.com"
+            and method.upper() == "GET"
+            and bool(_LIBPAG_JS_RE.search(norm_path))
+        )
+        should_inject_bridge = (
+            hostname == "channels.weixin.qq.com"
+            and (norm_path in BRIDGE_LANDING_PATHS or is_wechat_ua)
+        )
         likely_html_nav = (
             should_inject_bridge
             and method.upper() in {"GET", "HEAD"}
@@ -1499,7 +1763,7 @@ class ChannelsProxyManager:
             kl = k.lower()
             if kl in _HOP_BY_HOP_HEADERS or kl in {b"host", b"content-length", b"accept-encoding"}:
                 continue
-            if likely_html_nav and kl in {b"if-none-match", b"if-modified-since"}:
+            if (likely_html_nav or is_libpag_asset) and kl in {b"if-none-match", b"if-modified-since"}:
                 continue
             forward_headers.append(
                 (k.decode("latin-1", errors="replace"), v.decode("latin-1", errors="replace"))
@@ -1533,7 +1797,33 @@ class ChannelsProxyManager:
         content_type = resp.headers.get("content-type", "").lower()
         body = resp.content
         injected_html = False
+        injected_js = False
         if (
+            is_libpag_asset
+            and resp.status_code == 200
+            and ("javascript" in content_type or norm_path.lower().endswith(".js"))
+        ):
+            decoded_js = resp.text
+            if _LITEAPP_BOOT_MARKER not in decoded_js:
+                boot_snippet = (
+                    f"\n;{_LITEAPP_BOOT_MARKER}\n"
+                    "(function(){"
+                    "if(typeof location==='undefined'||typeof document==='undefined')return;"
+                    "if(location.origin!=='https://liteapp.weixin.qq.com'||!location.pathname.startsWith('/a/finder/'))return;"
+                    "if(window.__creatorhubLiteAppBooted)return;"
+                    "window.__creatorhubLiteAppBooted=true;"
+                    "var s=document.createElement('script');"
+                    f"s.src='https://res.wx.qq.com{BRIDGE_SCRIPT_PATH}?v='+Date.now();"
+                    "(document.head||document.documentElement).appendChild(s);"
+                    "})();\n"
+                )
+                body = (decoded_js + boot_snippet).encode("utf-8")
+                injected_js = True
+                self._liteapp_detected = True
+                self._wechat_traffic_seen = True
+                self._html_injected += 1
+                logger.info("[channels-proxy] Injected LiteApp bootstrap into res.wx.qq.com%s", norm_path)
+        elif (
             should_inject_bridge
             and method.upper() == "GET"
             and resp.status_code == 200
@@ -1560,7 +1850,7 @@ class ChannelsProxyManager:
             kl = k_str.lower().encode("latin-1")
             if kl in _RESPONSE_STRIP_HEADERS:
                 continue
-            if injected_html and kl in _HTML_INJECTED_STRIP_HEADERS:
+            if (injected_html or injected_js) and kl in _HTML_INJECTED_STRIP_HEADERS:
                 continue
             if kl == b"content-type" and injected_html:
                 out_headers.append((b"Content-Type", b"text/html; charset=utf-8"))
@@ -1576,8 +1866,9 @@ class ChannelsProxyManager:
                 continue
             out_headers.append((k_str.encode("latin-1"), v_str.encode("latin-1")))
 
-        if injected_html:
-            out_headers.append((b"Cache-Control", b"no-store, no-cache, must-revalidate"))
+        if injected_html or injected_js:
+            out_headers.append((b"Cache-Control", b"no-store, no-cache, must-revalidate, max-age=0"))
+            out_headers.append((b"Pragma", b"no-cache"))
             if not has_csp:
                 pass
 

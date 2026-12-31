@@ -193,7 +193,7 @@ const CreatorHubChannelsProtocol = (() => {
     if (!box) return;
     const list = Array.isArray(procs) ? procs : [];
     if (!list.length) {
-      box.innerHTML = '<span class="field-help" style="margin:0">当前未检测到运行中的桌面微信（Weixin.exe / WeChat.exe / WeChatAppEx.exe）进程。</span>';
+      box.innerHTML = '<span class="field-help" style="margin:0">当前未检测到运行中的桌面微信（WeChat / Weixin.exe / WeChatAppEx）进程。</span>';
       return;
     }
     const preview = list.slice(0, 12).map(p =>
@@ -254,10 +254,11 @@ const CreatorHubChannelsProtocol = (() => {
     if (statusText) {
       if (running) {
         const sysProxy = proxy.system_proxy || {};
+        const sysProxyName = sysProxy.platform === "darwin" ? "macOS 系统代理" : "Windows 系统代理";
         const sysLabel = proxyHijacked
-          ? `Windows 系统代理已被外部改写（当前：${sysProxy.proxy_enable && curSysSrv ? curSysSrv : "已关闭"}，非 127.0.0.1:${proxy.proxy_port || 2023}）`
+          ? `${sysProxyName}已被外部改写（当前：${sysProxy.proxy_enable && curSysSrv ? curSysSrv : "已关闭"}，非 127.0.0.1:${proxy.proxy_port || 2023}）`
           : (proxy.system_proxy_managed && sysProxy.proxy_enable
-            ? `WinINet 系统代理已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + (proxy.proxy_port || 2023))}`
+            ? `${sysProxyName}已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + (proxy.proxy_port || 2023))}`
             : "系统代理未托管（手动模式）");
         const upProxy = proxy.upstream_proxy || {};
         const upLabel = upProxy.enabled && upProxy.server
@@ -302,9 +303,9 @@ const CreatorHubChannelsProtocol = (() => {
     }
     if (caText) {
       if (caTrusted) {
-        caText.textContent = `已安装到 ${ca.store || "CurrentUser\\Root"}（指纹 ${String(ca.thumbprint || "").slice(0, 12)}…）。`;
+        caText.textContent = `已安装到 ${ca.store || "系统受信任根证书存储"}（指纹 ${String(ca.thumbprint || "").slice(0, 12)}…）。`;
       } else {
-        caText.textContent = "点击上方「一键连接本机微信」会自动安装本机根证书；安装时请在 Windows 安全弹窗点击「是」。";
+        caText.textContent = "点击上方「一键连接本机微信」会自动安装本机根证书；首次安装时请在系统安全/钥匙串弹窗确认授权。";
       }
     }
     if (caInstallBtn) caInstallBtn.disabled = caTrusted;
@@ -319,11 +320,11 @@ const CreatorHubChannelsProtocol = (() => {
       } else if (!pages.length) {
         pagesBox.hidden = false;
         if (!caTrusted && proxy.system_proxy_managed) {
-          pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0"><b>需要信任本机证书</b>：点击右侧按钮并在系统弹窗点击「是」，即可让微信信任本地视频号桥接。</span></div><div class="channels-proxy-page-meta"><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.installProxyCert()"><svg aria-hidden="true"><use href="#i-shield"/></svg>安装根证书</button></div></div>`;
+          pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0"><b>需要信任本机证书</b>：点击右侧按钮并在系统授权弹窗确认，即可让微信信任本地视频号桥接。</span></div><div class="channels-proxy-page-meta"><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.installProxyCert()"><svg aria-hidden="true"><use href="#i-shield"/></svg>安装根证书</button></div></div>`;
         } else if (proxyHijacked) {
           const curDesc = proxy.system_proxy?.proxy_enable && curSysSrv
             ? `当前指向 <code>${esc(curSysSrv)}</code>（疑似 Clash / 代理软件覆盖或开启了「系统代理守卫」）`
-            : "当前 Windows 系统代理已被关闭";
+            : `当前 ${proxy.system_proxy?.platform === "darwin" ? "macOS" : "Windows"} 系统代理已被关闭`;
           const chainNote = proxy.system_proxy?.proxy_enable && curSysSrv
             ? `重新接管后会自动链式保留 <code>${esc(curSysSrv)}</code> 作为上游代理，不影响正常上网。`
             : "";
@@ -683,7 +684,7 @@ const CreatorHubChannelsProtocol = (() => {
     const caAlreadyTrusted = !!lastStatus?.proxy?.ca?.trusted;
     setMsg(
       manageSysProxy && !caAlreadyTrusted
-        ? "正在自动检查根证书（首次请在系统弹窗点「是」）并开启微信通道…"
+        ? "正在自动检查根证书（首次请在系统授权弹窗确认）并开启微信通道…"
         : (manageSysProxy ? "正在一键开启本地视频号通道并保存自动恢复…" : "正在启动内置本地视频号代理（不修改系统代理）…")
     );
     await withBusy(btn, "连接中", async () => {
@@ -761,7 +762,7 @@ const CreatorHubChannelsProtocol = (() => {
   async function stopProxy() {
     const btn = $("ch-proxy-stop-btn");
     stopAutoPoll();
-    setMsg("正在断开通道并恢复 Windows 系统代理…");
+    setMsg("正在断开通道并恢复原系统代理…");
     await withBusy(btn, "断开中", async () => {
       try {
         const data = await api("/api/channels/protocol/proxy/stop", {
@@ -830,7 +831,7 @@ const CreatorHubChannelsProtocol = (() => {
         setMsg(res.message || "已重开电脑微信 ✓ 点击「进入微信」后在「文件传输助手」粘贴并点开桥接链接", "success");
         toast("电脑微信已重开（桥接链接已复制）✓", "ok", 5000);
       } else {
-        setMsg(res?.error || "未能自动重开微信，请手动在右下角托盘退出微信后重新打开", "warning");
+        setMsg(res?.error || "未能自动重开微信，请手动退出电脑微信后重新打开", "warning");
         toast(res?.error || "请手动退出并重开电脑微信", "err", 6000);
       }
     } catch (e) {
@@ -841,7 +842,7 @@ const CreatorHubChannelsProtocol = (() => {
 
   async function installProxyCert() {
     const btn = $("ch-proxy-ca-install-btn");
-    setMsg("正在请求安装本地 CA 根证书（请在 Windows 安全弹窗点击「是」）…");
+    setMsg("正在请求安装本地 CA 根证书（请在系统安全/钥匙串弹窗确认授权）…");
     await withBusy(btn, "安装中", async () => {
       try {
         const res = await api("/api/channels/protocol/proxy/cert/install", { method: "POST" });
