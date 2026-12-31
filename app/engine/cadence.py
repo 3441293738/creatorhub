@@ -16,6 +16,22 @@ def bounded_ratio(value: float) -> float:
     return min(1.0, max(0.0, ratio)) if math.isfinite(ratio) else 0.0
 
 
+# No periodic task legitimately waits longer than this; a corrupt
+# interval (inf/NaN/huge, from config or a hand-edited row) must neither
+# crash timedelta nor read as zero and make the task due on every poll.
+_MAX_DELAY_SECONDS = 10 * 366 * 24 * 3600.0
+
+
+def _bounded_seconds(value: float) -> float:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return _MAX_DELAY_SECONDS
+    if math.isnan(seconds):
+        return _MAX_DELAY_SECONDS
+    return min(_MAX_DELAY_SECONDS, max(0.0, seconds))
+
+
 def periodic_deadline(last_at: datetime | None, interval_seconds: float, *,
                       key: str, jitter: float, created_at: datetime | None = None,
                       first_spread_seconds: float = 0) -> datetime | None:
@@ -30,11 +46,14 @@ def periodic_deadline(last_at: datetime | None, interval_seconds: float, *,
     seed = f"{key}|{created_at.isoformat() if created_at else ''}|{anchor.isoformat()}"
     fraction = int.from_bytes(hashlib.sha256(seed.encode("utf-8")).digest()[:8], "big") / 2**64
     if last_at is None:
-        delay = max(0.0, float(first_spread_seconds)) * fraction
+        delay = _bounded_seconds(first_spread_seconds) * fraction
     else:
-        base = max(0.0, float(interval_seconds))
+        base = _bounded_seconds(interval_seconds)
         delay = base * (1.0 + bounded_ratio(jitter) * fraction)
-    return anchor + timedelta(seconds=delay)
+    try:
+        return anchor + timedelta(seconds=delay)
+    except OverflowError:
+        return datetime.max.replace(tzinfo=anchor.tzinfo)
 
 
 def row_deadline(row, cfg, *, kind: str) -> datetime | None:
