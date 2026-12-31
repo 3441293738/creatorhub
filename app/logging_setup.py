@@ -61,7 +61,18 @@ _SENSITIVE_QUERY_KEYS = re.compile(
 
 _HEADER_SECRET_RE = re.compile(
     r"(?im)\b(cookie|set-cookie|authorization|proxy-authorization|x-desktop-token)"
-    r"([\"']?\s*[:=]\s*)(?!\[REDACTED\])(?:[^\r\n,;\"']+|\"[^\"]*\"|'[^']*')"
+    # The unquoted value runs to end of line: a Cookie header carries
+    # many ``name=value`` pairs separated by ``;``, and stopping at the
+    # first one left the remaining session cookies (sessionid_ss,
+    # sid_guard, uid_tt, ...) in the logs and in the exported
+    # diagnostic zip. Quoted values (JSON / dict repr) are matched
+    # whole first -- escapes included -- so sibling fields survive.
+    # An already-redacted value only shields the rest of the line when
+    # it is the whole value; ``Cookie: [REDACTED]; sessionid_ss=...``
+    # (re-sanitized after a partial redaction) must still be masked.
+    r"([\"']?\s*[:=]\s*)"
+    r"(?!\s*\[REDACTED\]\s*(?:$|[\"',}\]]))"
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\r\n]+)"
 )
 _KV_SECRET_RE = re.compile(
     r"(?i)\b(storage_state|creator_storage_state|ai_api_key|api[_-]?key|"
