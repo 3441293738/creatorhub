@@ -2149,7 +2149,7 @@ const PAGE_META = {
     title: "链接转化", desc: "小红书（xiaohongshu.com / xhslink.com）与海外小红书（rednote.com）双向互转，支持短链展开、保留 xsec_token、多条批量转化及一键带入监控或下载。"
   },
   notifications: {
-    title: "通知渠道", desc: "配置飞书、钉钉、Bark、Telegram 与 Webhook，支持按事件订阅、发送前测试与推送记录追踪。"
+    title: "通知渠道", desc: "配置飞书、钉钉、企业微信、Bark、Telegram 与 Webhook，支持按事件订阅、发送前测试与推送记录追踪。"
   },
   settings: {
     title: "设置", desc: "管理外观、下载、AI 文案与采集运行配置。"
@@ -11191,6 +11191,10 @@ const CreatorHubChannelsProtocol = (() => {
     return !sp.proxy_enable || !cur.includes(expected);
   }
 
+  function isMacPacMode(proxy) {
+    return proxy?.platform === "darwin" || proxy?.system_proxy?.mode === "pac";
+  }
+
   function renderProxy(proxy) {
     if (!proxy) return;
     const badge = $("ch-proxy-badge");
@@ -11202,7 +11206,10 @@ const CreatorHubChannelsProtocol = (() => {
     const caInstallBtn = $("ch-proxy-ca-install-btn");
     const caUninstallBtn = $("ch-proxy-ca-uninstall-btn");
     const pagesBox = $("ch-proxy-pages");
+    const sysTitle = $("ch-proxy-sysproxy-title");
+    const sysDesc = $("ch-proxy-sysproxy-desc");
 
+    const isMac = isMacPacMode(proxy);
     const running = !!proxy.running;
     const readyPages = Number(proxy.ready_pages || 0);
     const connectedPages = Number(proxy.connected_pages || 0);
@@ -11210,6 +11217,18 @@ const CreatorHubChannelsProtocol = (() => {
     const caTrusted = !!ca.trusted;
     const proxyHijacked = isSystemProxyOverridden(proxy);
     const curSysSrv = String(proxy.system_proxy?.proxy_server || "").trim();
+    const portNum = proxy.proxy_port || 2023;
+    const pacUrl = String(proxy.pac_url || `http://127.0.0.1:${portNum}/channels.pac`);
+
+    if (sysTitle && sysDesc) {
+      if (isMac) {
+        sysTitle.textContent = "自动托管 macOS 单域名 PAC（推荐）";
+        sysDesc.innerHTML = `仅将 <code>channels.weixin.qq.com</code> 分流至 <code>127.0.0.1:${portNum}</code>，其余网站与局域网 DNS 分流均原样 <code>DIRECT</code> 直连；停止或退出软件时自动恢复（PAC 地址：<code>${esc(pacUrl)}</code>）。`;
+      } else {
+        sysTitle.textContent = "自动托管 Windows 系统代理（推荐）";
+        sysDesc.innerHTML = `启动时备份原设置并指向本地代理，退出软件时自动恢复；若使用外部代理规则手动将 <code>channels.weixin.qq.com</code> 分流至 <code>127.0.0.1:${portNum}</code>，可取消勾选。`;
+      }
+    }
 
     if (badge) {
       if (!running) {
@@ -11233,9 +11252,13 @@ const CreatorHubChannelsProtocol = (() => {
       if (running) {
         const sysProxy = proxy.system_proxy || {};
         const sysLabel = proxyHijacked
-          ? `Windows 系统代理已被外部改写（当前：${sysProxy.proxy_enable && curSysSrv ? curSysSrv : "已关闭"}，非 127.0.0.1:${proxy.proxy_port || 2023}）`
+          ? (isMac
+            ? `macOS 自动代理 PAC 已被外部改写（当前：${sysProxy.proxy_enable && curSysSrv ? curSysSrv : "已关闭"}，非 ${pacUrl}）`
+            : `Windows 系统代理已被外部改写（当前：${sysProxy.proxy_enable && curSysSrv ? curSysSrv : "已关闭"}，非 127.0.0.1:${portNum}）`)
           : (proxy.system_proxy_managed && sysProxy.proxy_enable
-            ? `WinINet 系统代理已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + (proxy.proxy_port || 2023))}`
+            ? (isMac
+              ? `macOS 单域名 PAC 已生效（仅分流 channels.weixin.qq.com，其余全部直连）`
+              : `WinINet 系统代理已指向 ${sysProxy.proxy_server || ("127.0.0.1:" + portNum)}`)
             : "系统代理未托管（手动模式）");
         const upProxy = proxy.upstream_proxy || {};
         const upLabel = upProxy.enabled && upProxy.server
@@ -11244,9 +11267,11 @@ const CreatorHubChannelsProtocol = (() => {
         const connLabel = readyPages > 0
           ? `已就绪 ${readyPages} 个视频号页面`
           : (connectedPages > 0 ? `已接入 ${connectedPages} 页，等待模块加载` : "请在微信内打开桥接链接或视频号网页");
-        statusText.textContent = `监听 127.0.0.1:${proxy.proxy_port || 2023} · ${sysLabel}${upLabel} · ${connLabel} · 已转发 ${Number(proxy.commands_forwarded || 0)} 条请求`;
+        statusText.textContent = `监听 127.0.0.1:${portNum} · ${sysLabel}${upLabel} · ${connLabel} · 已转发 ${Number(proxy.commands_forwarded || 0)} 条请求`;
       } else if (proxy.system_proxy?.low_integrity) {
-        statusText.textContent = "检测到后端处于 Windows 低完整性级别（Low IL），无法自动改写系统代理；建议用外部 Python 启动 uvicorn，或取消勾选下方开关后手动将系统代理指向 127.0.0.1:" + (proxy.proxy_port || 2023) + "。";
+        statusText.textContent = "检测到后端处于 Windows 低完整性级别（Low IL），无法自动改写系统代理；建议用外部 Python 启动 uvicorn，或取消勾选下方开关后手动将系统代理指向 127.0.0.1:" + portNum + "。";
+      } else if (isMac) {
+        statusText.textContent = "macOS 下使用单域名 PAC 仅将 channels.weixin.qq.com 指向本机代理，其余网站与局域网 DNS 分流完全直连，停止或退出软件时自动恢复。";
       } else {
         statusText.textContent = "仅拦截 channels.weixin.qq.com，其余网站流量原样加密直通（自动链式复用原本地代理），停止或退出软件时自动恢复系统代理。";
       }
@@ -11280,7 +11305,9 @@ const CreatorHubChannelsProtocol = (() => {
     }
     if (caText) {
       if (caTrusted) {
-        caText.textContent = `已安装到 ${ca.store || "CurrentUser\\Root"}（指纹 ${String(ca.thumbprint || "").slice(0, 12)}…）。`;
+        caText.textContent = `已安装到 ${ca.store || (isMac ? "System.keychain" : "CurrentUser\\Root")}（指纹 ${String(ca.thumbprint || "").slice(0, 12)}…）。`;
+      } else if (isMac) {
+        caText.textContent = "点击上方「一键连接本机微信」会自动将本机根证书安装到 macOS 系统钥匙串；安装时请在系统弹窗使用触控 ID 或输入管理员密码。";
       } else {
         caText.textContent = "点击上方「一键连接本机微信」会自动安装本机根证书；安装时请在 Windows 安全弹窗点击「是」。";
       }
@@ -11300,8 +11327,8 @@ const CreatorHubChannelsProtocol = (() => {
           pagesBox.innerHTML = `<div class="channels-proxy-page-row" data-guide="waiting"><div class="channels-proxy-page-copy"><span class="field-help" style="margin:0"><b>需要信任本机证书</b>：点击右侧按钮并在系统弹窗点击「是」，即可让微信信任本地视频号桥接。</span></div><div class="channels-proxy-page-meta"><button type="button" class="sm" onclick="CreatorHubChannelsProtocol.installProxyCert()"><svg aria-hidden="true"><use href="#i-shield"/></svg>安装根证书</button></div></div>`;
         } else if (proxyHijacked) {
           const curDesc = proxy.system_proxy?.proxy_enable && curSysSrv
-            ? `当前指向 <code>${esc(curSysSrv)}</code>（疑似 Clash / 代理软件覆盖或开启了「系统代理守卫」）`
-            : "当前 Windows 系统代理已被关闭";
+            ? `当前指向 <code>${esc(curSysSrv)}</code>（疑似代理软件覆盖了自动代理设置）`
+            : (isMac ? "当前 macOS 自动代理（PAC）已被关闭" : "当前 Windows 系统代理已被关闭");
           const chainNote = proxy.system_proxy?.proxy_enable && curSysSrv
             ? `重新接管后会自动链式保留 <code>${esc(curSysSrv)}</code> 作为上游代理，不影响正常上网。`
             : "";
@@ -11383,11 +11410,16 @@ const CreatorHubChannelsProtocol = (() => {
           if (proxyState.running) {
             if (isSystemProxyOverridden(proxyState)) {
               const curSrv = String(proxyState.system_proxy?.proxy_server || "").trim();
+              const isMac = isMacPacMode(proxyState);
               badge.className = "pill failed";
               badge.textContent = "系统代理被占用";
               summaryText.textContent = curSrv && proxyState.system_proxy?.proxy_enable
-                ? `Windows 系统代理当前被 ${curSrv} 占用（如 Clash / 代理软件），微信打开桥接链接会绕过本机代理跳到官方登录页；请先关闭代理软件的「系统代理守卫」再点下方「重新接管系统代理」（会自动链式保留 ${curSrv}）。`
-                : `Windows 系统代理已被外部关闭，微信流量未经过本机 127.0.0.1:${proxyState.proxy_port || 2023}；请点下方「重新接管系统代理」。`;
+                ? (isMac
+                  ? `macOS 自动代理（PAC）当前被 ${curSrv} 占用，微信打开桥接链接未经过本机单域名 PAC；请点下方「重新接管系统代理」。`
+                  : `Windows 系统代理当前被 ${curSrv} 占用（如 Clash / 代理软件），微信打开桥接链接会绕过本机代理跳到官方登录页；请先关闭代理软件的「系统代理守卫」再点下方「重新接管系统代理」（会自动链式保留 ${curSrv}）。`)
+                : (isMac
+                  ? `macOS 自动代理（PAC）已被外部关闭，微信流量未经过本机 127.0.0.1:${proxyState.proxy_port || 2023}；请点下方「重新接管系统代理」。`
+                  : `Windows 系统代理已被外部关闭，微信流量未经过本机 127.0.0.1:${proxyState.proxy_port || 2023}；请点下方「重新接管系统代理」。`);
             } else {
               badge.className = "pill pending";
               badge.textContent = "等待微信点开链接";
@@ -11659,10 +11691,15 @@ const CreatorHubChannelsProtocol = (() => {
       return;
     }
     const caAlreadyTrusted = !!lastStatus?.proxy?.ca?.trusted;
+    const isMac = isMacPacMode(lastStatus?.proxy);
     setMsg(
       manageSysProxy && !caAlreadyTrusted
-        ? "正在自动检查根证书（首次请在系统弹窗点「是」）并开启微信通道…"
-        : (manageSysProxy ? "正在一键开启本地视频号通道并保存自动恢复…" : "正在启动内置本地视频号代理（不修改系统代理）…")
+        ? (isMac
+          ? "正在自动检查钥匙串根证书与配置单域名 PAC（首次请在 macOS 授权弹窗确认）…"
+          : "正在自动检查根证书（首次请在系统弹窗点「是」）并开启微信通道…")
+        : (manageSysProxy
+          ? (isMac ? "正在开启本地代理并应用 macOS 单域名 PAC（仅分流视频号，其余直连）…" : "正在一键开启本地视频号通道并保存自动恢复…")
+          : "正在启动内置本地视频号代理（不修改系统代理）…")
     );
     await withBusy(btn, "连接中", async () => {
       try {
@@ -11707,7 +11744,8 @@ const CreatorHubChannelsProtocol = (() => {
 
   async function reclaimSystemProxy() {
     const proxyPort = Number($("ch-proto-proxy-port")?.value || lastStatus?.proxy?.proxy_port || 2023);
-    setMsg("正在重新接管 Windows 系统代理（自动链式保留原本地代理）…");
+    const isMac = isMacPacMode(lastStatus?.proxy);
+    setMsg(isMac ? "正在重新应用 macOS 单域名 PAC（仅分流视频号，其余直连）…" : "正在重新接管 Windows 系统代理（自动链式保留原本地代理）…");
     try {
       await api("/api/channels/protocol/proxy/stop", {
         method: "POST",
@@ -11739,7 +11777,8 @@ const CreatorHubChannelsProtocol = (() => {
   async function stopProxy() {
     const btn = $("ch-proxy-stop-btn");
     stopAutoPoll();
-    setMsg("正在断开通道并恢复 Windows 系统代理…");
+    const isMac = isMacPacMode(lastStatus?.proxy);
+    setMsg(isMac ? "正在断开通道并恢复 macOS 自动代理（PAC）设置…" : "正在断开通道并恢复 Windows 系统代理…");
     await withBusy(btn, "断开中", async () => {
       try {
         const data = await api("/api/channels/protocol/proxy/stop", {
@@ -11819,7 +11858,12 @@ const CreatorHubChannelsProtocol = (() => {
 
   async function installProxyCert() {
     const btn = $("ch-proxy-ca-install-btn");
-    setMsg("正在请求安装本地 CA 根证书（请在 Windows 安全弹窗点击「是」）…");
+    const isMac = isMacPacMode(lastStatus?.proxy);
+    setMsg(
+      isMac
+        ? "正在请求安装本地 CA 根证书到 macOS 系统钥匙串（请在系统弹窗使用触控 ID 或密码确认）…"
+        : "正在请求安装本地 CA 根证书（请在 Windows 安全弹窗点击「是」）…"
+    );
     await withBusy(btn, "安装中", async () => {
       try {
         const res = await api("/api/channels/protocol/proxy/cert/install", { method: "POST" });
@@ -13870,7 +13914,7 @@ async function runShareDownload(download, button = null) {
 function inspectShareLink(button = null) { return runShareDownload(false, button); }
 function downloadShareLink(button = null) { return runShareDownload(true, button); }
 
-// ─── 通知渠道（支持飞书 / 钉钉 / Bark / Telegram · 结构化配置 · 事件订阅 · 推送记录）───
+// ─── 通知渠道（支持飞书 / 钉钉 / 企业微信 / Bark / Telegram · 结构化配置 · 事件订阅 · 推送记录）───
 const N_MASK = "********";
 const N_EVENT_META = [
   { key: "new_work", label: "主页新作品", group: "monitor" },
@@ -13917,6 +13961,20 @@ const N_CHANNEL_META = {
       { key: "msg_type", label: "消息格式", inputType: "select", defaultValue: "markdown", options: [["markdown", "Markdown 富格式（推荐）"], ["text", "纯文本消息"]] },
       { key: "at_mobiles", label: "@指定成员手机号（选填）", inputType: "text", placeholder: "多个手机号用逗号分隔" },
       { key: "at_all", label: "@所有人提醒", inputType: "switch", full: true, defaultValue: false, desc: "推送消息时自动 @群内所有成员" },
+    ],
+  },
+  wecom: {
+    label: "企业微信",
+    fullLabel: "企业微信机器人",
+    badge: "企",
+    tone: "wecom",
+    guide: "在企业微信群 → 右上角群设置 → 群机器人 → 添加机器人，复制 Webhook 地址（兼容官方 qyapi.weixin.qq.com 与私有化部署地址）。",
+    fields: [
+      { key: "webhook", label: "Webhook 地址", required: true, sensitive: true, inputType: "url", full: true, placeholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...", help: "在企业微信群机器人详情页复制完整 Webhook 地址" },
+      { key: "msg_type", label: "消息格式", inputType: "select", defaultValue: "markdown", options: [["markdown", "Markdown 富格式（推荐 · 支持配色与链接）"], ["text", "纯文本消息（单条支持 @所有人 / @手机号）"]] },
+      { key: "at_mobiles", label: "@指定成员手机号（选填）", inputType: "text", placeholder: "多个手机号用逗号分隔", help: "纯文本随消息直接 @；Markdown 模式将追加一条轻量 @ 提醒" },
+      { key: "mentioned_list", label: "@成员 UserID（选填）", inputType: "text", full: true, placeholder: "企业微信成员账号 ID，多个用逗号分隔（如 zhangsan,lisi）", help: "Markdown 模式下将以 <@userid> 形式嵌入正文" },
+      { key: "at_all", label: "@所有人提醒", inputType: "switch", full: true, defaultValue: false, desc: "纯文本随消息直接 @所有人；Markdown 模式因企业微信接口限制，开启后会追加一条轻量 @ 提醒" },
     ],
   },
   bark: {
@@ -14344,11 +14402,12 @@ function renderNotificationStats() {
   const st = N_HISTORY_STATS || { total_24h: 0, ok_24h: 0, failed_24h: 0 };
   const rate = st.total_24h > 0 ? Math.round((st.ok_24h / st.total_24h) * 100) : null;
   const typeSet = new Set(CHANNELS.map(c => c.type));
+  const totalTypes = Object.keys(N_CHANNEL_META).length;
   host.innerHTML = `
     <div class="n-kpi-card">
       <span class="n-kpi-label">已启用渠道</span>
       <div class="n-kpi-val num"><b>${enabled}</b><span class="mut">/ ${total}</span></div>
-      <span class="n-kpi-sub">${feishuCount ? `含 ${feishuCount} 个飞书机器人` : "支持飞书 · 钉钉 · Bark · TG"}</span>
+      <span class="n-kpi-sub">${feishuCount ? `含 ${feishuCount} 个飞书机器人` : "支持飞书 · 钉钉 · 企微 · Bark · TG"}</span>
     </div>
     <div class="n-kpi-card">
       <span class="n-kpi-label">近 24 小时推送</span>
@@ -14357,7 +14416,7 @@ function renderNotificationStats() {
     </div>
     <div class="n-kpi-card">
       <span class="n-kpi-label">接入渠道类型</span>
-      <div class="n-kpi-val num"><b>${typeSet.size}</b><span class="mut">/ 4 种</span></div>
+      <div class="n-kpi-val num"><b>${typeSet.size}</b><span class="mut">/ ${totalTypes} 种</span></div>
       <span class="n-kpi-sub">${typeSet.size ? [...typeSet].map(t => N_CHANNEL_META[t]?.label || t).join(" · ") : "点击右上角添加渠道"}</span>
     </div>`;
 }
@@ -14519,7 +14578,7 @@ function renderChannelRows() {
     5,
     N_TYPE_FILTER ? `暂无${N_CHANNEL_META[N_TYPE_FILTER]?.label || ""}通知渠道` : "还没有通知渠道",
     "i-bell",
-    "配置飞书、钉钉、Bark 或 Telegram，按事件接收新作品、评论、发布与账号告警。",
+    "配置飞书、钉钉、企业微信、Bark 或 Telegram，按事件接收新作品、评论、发布与账号告警。",
     "notifications",
   );
   renderNotificationStats();
@@ -17215,10 +17274,10 @@ function _renderMonitorNotifyEditor(containerId) {
   const selectedCh = new Set(state.notify_channel_ids || []);
   const selectedFields = new Set(state.notify_payload.fields || []);
   const preview = _mnPreviewText(state);
-  const typeTag = { feishu: "飞书", dingtalk: "钉钉", bark: "Bark", telegram: "TG" };
+  const typeTag = { feishu: "飞书", dingtalk: "钉钉", wecom: "企微", bark: "Bark", telegram: "TG" };
 
   const channelHtml = channels.length === 0
-    ? `<div class="mn-empty-hint">尚未配置外部通知渠道（飞书 / 钉钉 / Bark / Telegram），请先前往「通知渠道」添加；未指定渠道时默认广播给所有订阅「${esc(schema.event_label)}」的渠道。</div>`
+    ? `<div class="mn-empty-hint">尚未配置外部通知渠道（飞书 / 钉钉 / 企业微信 / Bark / Telegram），请先前往「通知渠道」添加；未指定渠道时默认广播给所有订阅「${esc(schema.event_label)}」的渠道。</div>`
     : `<div class="gm-channel-chips">
         ${channels.map(ch => {
           const active = selectedCh.has(ch.id);
@@ -17282,7 +17341,7 @@ function _renderMonitorNotifyEditor(containerId) {
     </div>
     <div class="mn-preview" aria-live="polite">
       <div class="mn-preview-head">
-        <span>${ic("i-eye")} 推送样式实时预览（与 Bark / 飞书 / 钉钉 / TG 实收一致）</span>
+        <span>${ic("i-eye")} 推送样式实时预览（与 Bark / 飞书 / 钉钉 / 企微 / TG 实收一致）</span>
         ${preview.hasUrl ? `<span class="mn-preview-tag">${ic("i-link")} 底部附带直达跳转</span>` : `<span class="mn-preview-tag is-mut">不附带外链</span>`}
       </div>
       <div class="mn-preview-card">

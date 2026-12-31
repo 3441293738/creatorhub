@@ -1,4 +1,4 @@
-"""消息通知推送模块（支持 飞书 / 钉钉 / Bark / Telegram）。
+"""消息通知推送模块（支持 飞书 / 钉钉 / 企业微信 / Bark / Telegram）。
 
 每个渠道 config 字段:
   feishu:   {"webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/xxx",
@@ -10,6 +10,10 @@
              "secret": "加签密钥"(可选), "keyword": "关键词"(可选),
              "msg_type": "markdown|text"(可选), "at_all": false(可选),
              "at_mobiles": "13800000000,..."(可选)}
+  wecom:    {"webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx",
+             "msg_type": "markdown|text"(默认 markdown), "at_all": false(可选),
+             "at_mobiles": "13800000000,..."(可选),
+             "mentioned_list": "userid1,userid2"(可选)}
   bark:     {"key": "设备key", "server": "https://api.day.app"(可选),
              "group": "CreatorHub"(可选), "level": "active|timeSensitive|passive|critical"(可选),
              "sound": ""(可选), "icon": ""(可选), "url": ""(可选)}
@@ -60,6 +64,16 @@ _FEISHU_ERR_HINTS = {
     19001: "Webhook 地址或参数无效",
     9499: "Webhook 地址无效或请求格式错误",
     11232: "触发飞书机器人限频，请稍后重试",
+}
+
+_WECOM_ERR_HINTS = {
+    93000: "Webhook 地址或 key 无效，请检查是否复制完整",
+    45009: "触发企业微信机器人频率限制（每分钟最多 20 条），请稍后重试",
+    45011: "触发企业微信机器人频率限制，请稍后重试",
+    45033: "触发企业微信机器人并发频率限制，请稍后重试",
+    40058: "消息参数无效或内容超出企业微信长度限制",
+    45002: "消息内容超出企业微信长度限制",
+    60020: "当前出口 IP 不在企业微信白名单中",
 }
 
 
@@ -115,6 +129,38 @@ def _feishu_template_color(cfg_color: str, event_type: str, level: str) -> str:
 
 def _local_clock_str() -> str:
     return (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _parse_csv_tokens(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    items = raw if isinstance(raw, list) else str(raw).replace("，", ",").split(",")
+    out: list[str] = []
+    for item in items:
+        val = str(item or "").strip()
+        if val and val not in out:
+            out.append(val)
+    return out
+
+
+def _truncate_utf8(text: str, max_bytes: int, suffix: str = "\n…（内容过长已截断）") -> str:
+    raw = str(text or "")
+    encoded = raw.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return raw
+    suffix_bytes = suffix.encode("utf-8")
+    budget = max(0, max_bytes - len(suffix_bytes))
+    if budget == 0:
+        return encoded[:max_bytes].decode("utf-8", errors="ignore")
+    return encoded[:budget].decode("utf-8", errors="ignore").rstrip() + suffix
+
+
+def _wecom_accent_color(event_type: str, level: str) -> str:
+    if level in {"error", "warn"} or event_type in {"account_invalid", "publish_fail", "work_health", "work_growth"}:
+        return "warning"
+    if level == "success" or event_type in {"publish_ok", "test"}:
+        return "info"
+    return ""
 
 
 def _md_escape_inline(s: str) -> str:
@@ -506,9 +552,112 @@ async def _send_telegram(
             return (r.status_code == 200), f"HTTP {r.status_code} {r.text[:80]}"
 
 
+async def _send_wecom(
+    cfg: dict,
+    title: str,
+    text: str,
+    *,
+    event_type: str = "general",
+    level: str = "info",
+    url: str = "",
+) -> Tuple[bool, str]:
+    webhook = (cfg.get("webhook") or "").strip()
+    if not webhook:
+        return False, "缺少企业微信 webhook"
+    msg_type = (cfg.get("msg_type") or "markdown").strip().lower()
+    if msg_type not in {"markdown", "text"}:
+        msg_type = "markdown"
+    at_all = _as_bool(cfg.get("at_all"))
+    at_mobiles = _parse_csv_tokens(cfg.get("at_mobiles"))
+    mentioned_list = _parse_csv_tokens(cfg.get("mentioned_list"))
+    final_title = (title or "CreatorHub 通知").strip()
+    link_url = _extract_url(url, text)
+    event_label = EVENT_LABELS.get(event_type, "系统通知")
+    needs_at_ping = False
+
+    if msg_type == "text":
+        content = f"{final_title}\n\n{text}".strip() if text else final_title
+        if link_url and link_url not in content:
+            content += f"\n\n{link_url}"
+        content = _truncate_utf8(content, 2048)
+        text_body: dict[str, Any] = {"content": content}
+        final_mentioned = list(mentioned_list)
+        final_mobiles = list(at_mobiles)
+        if at_all and "@all" not in final_mentioned and "@all" not in final_mobiles:
+            final_mentioned.append("@all")
+        if final_mentioned:
+            text_body["mentioned_list"] = final_mentioned
+        if final_mobiles:
+            text_body["mentioned_mobile_list"] = final_mobiles
+        payload: dict[str, Any] = {
+            "msgtype": "text",
+            "text": text_body,
+        }
+    else:
+        accent = _wecom_accent_color(event_type, level)
+        header = f'### <font color="{accent}">{final_title}</font>' if accent else f"### {final_title}"
+        body_md = _format_rich_markdown((text or "").strip(), hard_breaks=False)
+        tail_parts: list[str] = []
+        if link_url and link_url not in (text or ""):
+            tail_parts.append(f"[查看详情]({link_url})")
+        inline_users = [u for u in mentioned_list if u != "@all"]
+        if inline_users:
+            tail_parts.append(" ".join(f"<@{u}>" for u in inline_users))
+        tail_parts.append(f'<font color="comment">CreatorHub · {event_label} · {_local_clock_str()}</font>')
+        tail_block = "\n\n".join(tail_parts)
+
+        if body_md:
+            overhead = len((header + "\n\n\n\n" + tail_block).encode("utf-8"))
+            body_budget = max(256, 4096 - overhead)
+            body_md = _truncate_utf8(body_md, body_budget)
+            md_content = f"{header}\n\n{body_md}\n\n{tail_block}"
+        else:
+            md_content = f"{header}\n\n{tail_block}"
+        md_content = _truncate_utf8(md_content, 4096)
+        payload = {
+            "msgtype": "markdown",
+            "markdown": {"content": md_content},
+        }
+        needs_at_ping = at_all or bool(at_mobiles) or ("@all" in mentioned_list)
+
+    async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as c:
+        r = await c.post(webhook, json=payload)
+        if r.status_code >= 500:
+            raise _RetryableStatusError(r.status_code, f"HTTP {r.status_code} {r.text[:160]}")
+        try:
+            data = r.json()
+        except Exception:
+            return False, f"HTTP {r.status_code} {r.text[:160]}"
+        errcode = data.get("errcode", -1)
+        ok = r.status_code == 200 and errcode == 0
+        if not ok:
+            raw_msg = data.get("errmsg") or r.text[:120]
+            hint = _WECOM_ERR_HINTS.get(errcode, "")
+            return False, f"errcode={errcode} {hint or raw_msg}".strip()
+
+        if needs_at_ping:
+            ping_body: dict[str, Any] = {"content": _truncate_utf8(f"提醒：{final_title}", 2048)}
+            if at_all or "@all" in mentioned_list:
+                ping_body["mentioned_list"] = ["@all"]
+            if at_mobiles:
+                ping_body["mentioned_mobile_list"] = list(at_mobiles)
+            try:
+                pr = await c.post(webhook, json={"msgtype": "text", "text": ping_body})
+                pdata = pr.json() if pr.content else {}
+                pcode = pdata.get("errcode", -1)
+                if pr.status_code != 200 or pcode != 0:
+                    pmsg = _WECOM_ERR_HINTS.get(pcode) or pdata.get("errmsg") or f"HTTP {pr.status_code}"
+                    return True, f"企业微信推送成功（@提醒未送达：errcode={pcode} {pmsg}）"
+            except Exception as exc:
+                return True, f"企业微信推送成功（@提醒未送达：{type(exc).__name__}）"
+
+        return True, "企业微信推送成功"
+
+
 _SENDERS = {
     "feishu": _send_feishu,
     "dingtalk": _send_dingtalk,
+    "wecom": _send_wecom,
     "bark": _send_bark,
     "telegram": _send_telegram,
 }

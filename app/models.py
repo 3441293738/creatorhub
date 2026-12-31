@@ -319,7 +319,7 @@ class NotificationChannel(SQLModel, table=True):
     """外部消息通知渠道配置表。"""
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = ""
-    type: str = "bark"             # bark | dingtalk | telegram | feishu
+    type: str = "bark"             # bark | dingtalk | telegram | feishu | wecom
     config: str = ""               # JSON: 各渠道所需字段
     events: str = '["*"]'          # JSON: 订阅的通知事件列表（"*" 表示全部）
     enabled: bool = True

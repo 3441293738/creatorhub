@@ -8620,7 +8620,7 @@
             <div class="channels-proto-probe" id="ch-proto-probe-box" hidden></div>
             <label class="switch-row" for="ch-proxy-manage-sysproxy">
               <input id="ch-proxy-manage-sysproxy" type="checkbox" checked>
-              <span class="switch-copy"><b>自动托管 Windows 系统代理（推荐）</b><span>启动时备份原设置并指向本地代理，退出软件时自动恢复；若使用外部代理规则手动将 <code>channels.weixin.qq.com</code> 分流至 <code>127.0.0.1:2023</code>，可取消勾选。</span></span>
+              <span class="switch-copy"><b id="ch-proxy-sysproxy-title">自动托管系统代理（推荐）</b><span id="ch-proxy-sysproxy-desc">启动时备份原设置并自动指向本地代理（macOS 仅用单域名 PAC 分流 <code>channels.weixin.qq.com</code>，不影响局域网 DNS 分流），退出软件时自动恢复；如需外部代理规则手动分流可取消勾选。</span></span>
             </label>
           </div>
       <form id="channels-protocol-form" class="stack" novalidate onsubmit="event.preventDefault();CreatorHubChannelsProtocol.save()">
@@ -9563,7 +9563,7 @@
   <div class="card" data-section="channels">
     <div class="card-head">
       <span class="card-ic"><svg><use href="#i-bell"/></svg></span>
-      <h2>通知推送 <span class="sub">飞书 · 钉钉 · Bark · Telegram</span></h2>
+      <h2>通知推送 <span class="sub">飞书 · 钉钉 · 企业微信 · Bark · Telegram</span></h2>
     </div>
     <div class="stack n-composer-stack">
       <div class="form-field">
@@ -9577,6 +9577,10 @@
             <span class="n-type-badge is-dingtalk" aria-hidden="true">钉</span>
             <span class="n-type-copy"><b>钉钉机器人</b><small>Markdown / 加签 / @人</small></span>
           </button>
+          <button type="button" class="n-type-card" data-ntype="wecom" role="radio" aria-checked="false" onclick="selectNotificationType('wecom')">
+            <span class="n-type-badge is-wecom" aria-hidden="true">企</span>
+            <span class="n-type-copy"><b>企业微信机器人</b><small>Markdown / 文本 / @成员</small></span>
+          </button>
           <button type="button" class="n-type-card" data-ntype="bark" role="radio" aria-checked="false" onclick="selectNotificationType('bark')">
             <span class="n-type-badge is-bark" aria-hidden="true">B</span>
             <span class="n-type-copy"><b>Bark</b><small>iOS / macOS 即时推送</small></span>
@@ -9589,6 +9593,7 @@
         <select id="n-type" class="n-type-native" onchange="onTypeChange()" aria-hidden="true" tabindex="-1">
           <option value="feishu" selected>飞书机器人</option>
           <option value="dingtalk">钉钉机器人</option>
+          <option value="wecom">企业微信机器人</option>
           <option value="bark">Bark</option>
           <option value="telegram">Telegram</option>
         </select>
@@ -9627,6 +9632,7 @@
         <button type="button" class="n-filter-pill active" data-filter="" onclick="setNotificationTypeFilter('')">全部</button>
         <button type="button" class="n-filter-pill" data-filter="feishu" onclick="setNotificationTypeFilter('feishu')">飞书</button>
         <button type="button" class="n-filter-pill" data-filter="dingtalk" onclick="setNotificationTypeFilter('dingtalk')">钉钉</button>
+        <button type="button" class="n-filter-pill" data-filter="wecom" onclick="setNotificationTypeFilter('wecom')">企业微信</button>
         <button type="button" class="n-filter-pill" data-filter="bark" onclick="setNotificationTypeFilter('bark')">Bark</button>
         <button type="button" class="n-filter-pill" data-filter="telegram" onclick="setNotificationTypeFilter('telegram')">Telegram</button>
       </div>

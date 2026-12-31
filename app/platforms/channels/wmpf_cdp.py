@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import socket
+import subprocess
 import sys
 import zlib
 from dataclasses import dataclass, field
@@ -441,6 +442,35 @@ def is_pid_running(pid: int) -> bool:
 
 def discover_wechat_processes() -> list[dict[str, Any]]:
     """Enumerate running desktop WeChat / WMPF process PIDs without process injection."""
+    if sys.platform == "darwin":
+        try:
+            res = subprocess.run(
+                ["ps", "-axo", "pid=,comm="],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+            )
+        except Exception:
+            return []
+        if res.returncode != 0:
+            return []
+        found_mac: list[dict[str, Any]] = []
+        for line in (res.stdout or "").splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) < 2 or not parts[0].isdigit():
+                continue
+            pid = int(parts[0])
+            comm = parts[1].strip()
+            base = Path(comm).name
+            low = base.lower()
+            if pid > 0 and (
+                low in {"wechat", "weixin", "wechatappex"}
+                or "/wechat.app/" in comm.lower()
+                or "/weixin.app/" in comm.lower()
+            ):
+                found_mac.append({"pid": pid, "name": base})
+        found_mac.sort(key=lambda item: (item["name"].lower(), item["pid"]))
+        return found_mac
     if sys.platform != "win32":
         return []
     import ctypes

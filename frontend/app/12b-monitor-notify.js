@@ -282,10 +282,10 @@ function _renderMonitorNotifyEditor(containerId) {
   const selectedCh = new Set(state.notify_channel_ids || []);
   const selectedFields = new Set(state.notify_payload.fields || []);
   const preview = _mnPreviewText(state);
-  const typeTag = { feishu: "飞书", dingtalk: "钉钉", bark: "Bark", telegram: "TG" };
+  const typeTag = { feishu: "飞书", dingtalk: "钉钉", wecom: "企微", bark: "Bark", telegram: "TG" };
 
   const channelHtml = channels.length === 0
-    ? `<div class="mn-empty-hint">尚未配置外部通知渠道（飞书 / 钉钉 / Bark / Telegram），请先前往「通知渠道」添加；未指定渠道时默认广播给所有订阅「${esc(schema.event_label)}」的渠道。</div>`
+    ? `<div class="mn-empty-hint">尚未配置外部通知渠道（飞书 / 钉钉 / 企业微信 / Bark / Telegram），请先前往「通知渠道」添加；未指定渠道时默认广播给所有订阅「${esc(schema.event_label)}」的渠道。</div>`
     : `<div class="gm-channel-chips">
         ${channels.map(ch => {
           const active = selectedCh.has(ch.id);
@@ -349,7 +349,7 @@ function _renderMonitorNotifyEditor(containerId) {
     </div>
     <div class="mn-preview" aria-live="polite">
       <div class="mn-preview-head">
-        <span>${ic("i-eye")} 推送样式实时预览（与 Bark / 飞书 / 钉钉 / TG 实收一致）</span>
+        <span>${ic("i-eye")} 推送样式实时预览（与 Bark / 飞书 / 钉钉 / 企微 / TG 实收一致）</span>
         ${preview.hasUrl ? `<span class="mn-preview-tag">${ic("i-link")} 底部附带直达跳转</span>` : `<span class="mn-preview-tag is-mut">不附带外链</span>`}
       </div>
       <div class="mn-preview-card">

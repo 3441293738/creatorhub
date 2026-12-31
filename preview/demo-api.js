@@ -1342,7 +1342,7 @@
     if (path === "/api/share-download/history") return shareHistory;
     if (/^\/api\/share-download\/history\/\d+\/preview$/.test(path)) return { media_type: "video", cover_url: "", medias: [] };
     if (path === "/api/notifications/meta") return {
-      channel_types: ["feishu", "dingtalk", "bark", "telegram"],
+      channel_types: ["feishu", "dingtalk", "wecom", "bark", "telegram"],
       events: demoNotificationEvents,
       monitor_notify_schemas: demoMonitorNotifySchemas,
     };

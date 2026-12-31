@@ -556,7 +556,7 @@ async def add_channel(body: ChannelIn):
     merged = merge_config({}, body.config or {})
     validated = validate_channel_config(ch_type, merged)
     events = normalize_events(body.events)
-    default_names = {"feishu": "飞书机器人", "dingtalk": "钉钉机器人", "bark": "Bark 推送", "telegram": "Telegram Bot"}
+    default_names = {"feishu": "飞书机器人", "dingtalk": "钉钉机器人", "wecom": "企业微信机器人", "bark": "Bark 推送", "telegram": "Telegram Bot"}
     with get_session() as s:
         c = NotificationChannel(
             name=(body.name or "").strip()[:60] or default_names.get(ch_type, ch_type),

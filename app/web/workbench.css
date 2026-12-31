@@ -4785,7 +4785,7 @@ html[data-transparency="reduced"] [data-panel="overview"] .mx-mini-local {
 html[data-motion="reduced"] [data-panel="overview"] .mx-overview > *,
 html[data-motion="reduced"] [data-panel="overview"] .mx-bar-pair i { animation:none !important; }
 
-/* ── Notifications Channel Center (Feishu / DingTalk / Bark / Telegram · Apple HIG + Liquid Glass) ── */
+/* ── Notifications Channel Center (Feishu / DingTalk / WeCom / Bark / Telegram · Apple HIG + Liquid Glass) ── */
 .n-type-native { display:none !important; }
 .n-composer-stack, .n-edit-stack { gap:14px; }
 .n-type-grid {
@@ -4863,6 +4863,7 @@ button.n-type-card.active:hover {
 .n-type-badge.xs { width:22px; height:22px; flex-basis:22px; border-radius:6px; font-size:10.5px; }
 .n-type-badge.is-feishu { background:linear-gradient(135deg,#00d6b9,#3370ff); }
 .n-type-badge.is-dingtalk { background:linear-gradient(135deg,#0089ff,#0066e0); }
+.n-type-badge.is-wecom { background:linear-gradient(135deg,#20c96c,#07a652); }
 .n-type-badge.is-bark { background:linear-gradient(135deg,#ff5e7e,#ff3b5c); }
 .n-type-badge.is-telegram { background:linear-gradient(135deg,#32b6f0,#1d8ed8); }
 .n-type-badge.is-default { background:var(--acc-solid); }
@@ -4880,10 +4881,12 @@ button.n-type-card.active:hover {
 }
 .n-type-tag.is-feishu { background:rgba(0,185,155,.13); color:#007d6d; }
 .n-type-tag.is-dingtalk { background:rgba(0,137,255,.12); color:#0063bd; }
+.n-type-tag.is-wecom { background:rgba(7,193,96,.13); color:#048341; }
 .n-type-tag.is-bark { background:rgba(255,59,92,.12); color:#c42442; }
 .n-type-tag.is-telegram { background:rgba(34,158,217,.13); color:#0c6fa0; }
 :root[data-theme="dark"] .n-type-tag.is-feishu { background:rgba(0,214,185,.16); color:#5ef0da; }
 :root[data-theme="dark"] .n-type-tag.is-dingtalk { background:rgba(56,161,255,.16); color:#7cc4ff; }
+:root[data-theme="dark"] .n-type-tag.is-wecom { background:rgba(32,201,108,.18); color:#6ce6a4; }
 :root[data-theme="dark"] .n-type-tag.is-bark { background:rgba(255,94,126,.16); color:#ff8fa4; }
 :root[data-theme="dark"] .n-type-tag.is-telegram { background:rgba(50,182,240,.16); color:#7bd5ff; }
 

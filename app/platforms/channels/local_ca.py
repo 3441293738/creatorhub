@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 import locale
 import os
+import shlex
 import ssl
 import subprocess
 import sys
@@ -184,6 +185,73 @@ def _run_elevated_certutil(args: list[str], *, timeout_ms: int = 60000) -> tuple
         return code == 0, code, "" if code == 0 else f"管理员 certutil 退出码 {code}"
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _macos_find_cert_keychain(thumb: str) -> str:
+    """Locate which macOS keychain holds our CA certificate by SHA-1 thumbprint."""
+    target = (thumb or "").strip().upper()
+    if not target:
+        return ""
+    try:
+        res = subprocess.run(
+            ["security", "find-certificate", "-a", "-Z", "-c", CA_COMMON_NAME],
+            capture_output=True,
+            text=True,
+            timeout=8.0,
+        )
+    except Exception:
+        return ""
+    if res.returncode != 0:
+        return ""
+    current_sha1 = ""
+    for line in (res.stdout or "").splitlines():
+        stripped = line.strip()
+        if stripped.upper().startswith("SHA-1 HASH:"):
+            current_sha1 = stripped.split(":", 1)[1].strip().replace(" ", "").upper()
+        elif stripped.startswith("keychain:") and current_sha1 == target:
+            raw_kc = stripped.split(":", 1)[1].strip().strip('"')
+            return Path(raw_kc).name if raw_kc else "System.keychain"
+    return ""
+
+
+def _macos_is_cert_trusted(cert_path: Path, thumb: str) -> tuple[bool, str]:
+    """Verify CA certificate is trusted by macOS Trustd / Keychain."""
+    try:
+        res = subprocess.run(
+            ["security", "verify-cert", "-c", str(cert_path)],
+            capture_output=True,
+            text=True,
+            timeout=8.0,
+        )
+    except Exception:
+        return False, ""
+    if res.returncode != 0:
+        return False, ""
+    store = _macos_find_cert_keychain(thumb) or "Keychain"
+    return True, store
+
+
+def _macos_run_admin_security(args: list[str], *, timeout: float = 60.0) -> tuple[bool, str]:
+    shell_cmd = shlex.join(["security", *args])
+    escaped = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
+    script = f'do shell script "{escaped}" with administrator privileges'
+    try:
+        res = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "等待 macOS 管理员授权弹窗超时，请重试"
+    except Exception as exc:
+        return False, f"调用 macOS 授权弹窗失败: {exc}"
+    if res.returncode == 0:
+        return True, ""
+    err = (res.stderr or res.stdout or "").strip()
+    if "user canceled" in err.lower() or "(-128)" in err:
+        return False, "已取消 macOS 系统授权弹窗，未能完成证书操作"
+    return False, err or f"osascript 退出码 {res.returncode}"
 
 
 def _needs_elevation_fallback(detail: str) -> bool:
@@ -434,6 +502,8 @@ class LocalCaManager:
                         break
                 except Exception:
                     continue
+        elif sys.platform == "darwin":
+            trusted, store = _macos_is_cert_trusted(self.ca_cert_path, thumb)
         payload = {
             "exists": True,
             "thumbprint": thumb,
@@ -451,6 +521,26 @@ class LocalCaManager:
         status = self.trust_status(use_cache=False)
         if status["trusted"]:
             return {"ok": True, **status, "message": f"本机根证书已受信任（{status.get('store') or 'Root'}）"}
+        if sys.platform == "darwin":
+            ok_mac, mac_err = _macos_run_admin_security(
+                ["add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", str(cert_path)]
+            )
+            after = self.trust_status(use_cache=False)
+            if after["trusted"]:
+                return {
+                    "ok": True,
+                    **after,
+                    "message": f"本地 CA 根证书已安装并受信任（{after.get('store') or 'System.keychain'}）",
+                }
+            return {
+                "ok": False,
+                **after,
+                "error": mac_err or (
+                    f"未能安装根证书到系统钥匙串；也可点击「下载证书」手动双击导入并设为始终信任（{cert_path}）"
+                    if not ok_mac
+                    else "根证书已写入但尚未生效，请在「钥匙串访问」中将其信任设为始终信任"
+                ),
+            }
         if sys.platform != "win32":
             return {
                 "ok": False,
@@ -504,6 +594,25 @@ class LocalCaManager:
         thumb = status.get("thumbprint") or ""
         if not thumb or not status["trusted"]:
             return {"ok": True, **status, "message": "本地根证书当前未安装"}
+        if sys.platform == "darwin":
+            store_name = str(status.get("store") or "")
+            if store_name == "login.keychain-db":
+                login_kc = str((Path.home() / "Library" / "Keychains" / "login.keychain-db").expanduser())
+                res = subprocess.run(
+                    ["security", "delete-certificate", "-Z", thumb, login_kc],
+                    capture_output=True,
+                    text=True,
+                    timeout=15.0,
+                )
+                err_msg = (res.stderr or res.stdout or "").strip() if res.returncode != 0 else ""
+            else:
+                _, err_msg = _macos_run_admin_security(
+                    ["delete-certificate", "-Z", thumb, "/Library/Keychains/System.keychain"]
+                )
+            after = self.trust_status(use_cache=False)
+            if not after["trusted"]:
+                return {"ok": True, **after, "message": "已从 macOS 钥匙串卸载本地根证书"}
+            return {"ok": False, **after, "error": err_msg or "未能从 macOS 钥匙串卸载根证书"}
         if sys.platform != "win32":
             return {"ok": False, **status, "error": "当前系统不支持自动卸载根证书"}
 

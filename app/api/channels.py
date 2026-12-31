@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 from app import runtime as app_runtime
 from app.channels_settings import ChannelsProtocolPatch, export_channels_settings, reset_channels_settings, save_channels_settings, validate_channels_endpoint, validate_channels_endpoint_file
 from app.platforms.channels import ChannelsProtocolClient, ChannelsProtocolTransportError, discover_local_cdp_endpoints, discover_wechat_processes, open_or_focus_wechat, restart_wechat
+from app.platforms.channels.system_proxy import build_channels_pac
 from app.services import collections as collections_service
 
 router = APIRouter()
@@ -297,7 +298,7 @@ async def start_channels_protocol_proxy(
     if body.auto_install_cert and body.enable_system_proxy:
         ca_before = await asyncio.to_thread(app_runtime.channels_proxy.ca.trust_status)
         if not ca_before.get("trusted") and (
-            sys.platform == "win32" or hasattr(app_runtime.channels_proxy.ca.install_trust, "assert_called")
+            sys.platform in {"win32", "darwin"} or hasattr(app_runtime.channels_proxy.ca.install_trust, "assert_called")
         ):
             cert_res = await asyncio.to_thread(app_runtime.channels_proxy.ca.install_trust)
             if not cert_res.get("ok"):
@@ -404,6 +405,21 @@ async def download_channels_proxy_ca():
             "Content-Disposition": 'attachment; filename="creatorhub-channels-ca.cer"',
             "Cache-Control": "no-store",
         },
+    )
+
+
+@router.get("/api/channels/protocol/proxy.pac")
+async def get_channels_proxy_pac():
+    """返回仅分流 channels.weixin.qq.com 的单域名 PAC 自动代理脚本（其余域名全部 DIRECT 直连）。"""
+    port = int(
+        app_runtime.channels_proxy.bound_port
+        or getattr(app_runtime.cfg.engine, "channels_proxy_port", 2023)
+        or 2023
+    )
+    return Response(
+        content=build_channels_pac(host="127.0.0.1", port=port),
+        media_type="application/x-ns-proxy-autoconfig; charset=utf-8",
+        headers={"Cache-Control": "no-store, max-age=0"},
     )
 
 

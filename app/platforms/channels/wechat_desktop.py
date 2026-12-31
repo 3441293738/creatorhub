@@ -153,10 +153,41 @@ def _launch_executable_detached(exe_path: Path) -> None:
     )
 
 
+def _find_macos_wechat_app() -> Path | None:
+    for root in (Path("/Applications"), Path.home() / "Applications"):
+        for app_name in ("WeChat.app", "Weixin.app"):
+            candidate = root / app_name
+            if candidate.is_dir():
+                return candidate
+    return None
+
+
 def open_or_focus_wechat() -> dict[str, Any]:
-    """Wake or launch desktop WeChat on Windows without triggering browser protocol dialogs."""
+    """Wake or launch desktop WeChat on Windows or macOS without triggering browser protocol dialogs."""
+    if sys.platform == "darwin":
+        was_running = any(
+            str(p.get("name") or "").lower() in {"wechat", "weixin"}
+            for p in discover_wechat_processes()
+        )
+        app_path = _find_macos_wechat_app()
+        cmd = ["open", "-a", str(app_path)] if app_path is not None else ["open", "-a", "WeChat"]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8.0)
+            if res.returncode == 0:
+                return {
+                    "ok": True,
+                    "launched": not was_running,
+                    "was_running": was_running,
+                    "exe_path": str(app_path or ""),
+                    "message": "已唤起 Mac 微信窗口" if was_running else "已启动 Mac 微信客户端",
+                }
+            err = (res.stderr or res.stdout or "").strip()
+            return {"ok": False, "error": f"未能自动唤起 Mac 微信，请手动切换微信（{err or '未安装 WeChat.app'}）"}
+        except Exception as exc:
+            return {"ok": False, "error": f"未能自动唤起 Mac 微信，请手动切换微信（{exc}）"}
+
     if sys.platform != "win32":
-        return {"ok": False, "error": "仅支持在 Windows 桌面环境自动唤起微信"}
+        return {"ok": False, "error": "仅支持在 Windows / macOS 桌面环境自动唤起微信"}
 
     was_running = any(
         str(p.get("name") or "").lower() in _MAIN_WECHAT_EXES_LOWER
@@ -199,9 +230,68 @@ def open_or_focus_wechat() -> dict[str, Any]:
 
 
 def restart_wechat(*, wait_timeout: float = 3.0) -> dict[str, Any]:
-    """Close running desktop WeChat and relaunch it so WinINet system proxy settings take effect."""
+    """Close running desktop WeChat and relaunch it so system proxy / PAC settings take effect."""
+    if sys.platform == "darwin":
+        app_path = _find_macos_wechat_app()
+        app_name = app_path.stem if app_path is not None else "WeChat"
+        running_main = [
+            p
+            for p in discover_wechat_processes()
+            if str(p.get("name") or "").lower() in {"wechat", "weixin"}
+        ]
+        if running_main:
+            try:
+                subprocess.run(
+                    ["osascript", "-e", f'tell application "{app_name}" to quit'],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                )
+            except Exception:
+                pass
+            deadline = time.monotonic() + max(0.5, float(wait_timeout))
+            while time.monotonic() < deadline:
+                still_alive = any(
+                    str(p.get("name") or "").lower() in {"wechat", "weixin"}
+                    for p in discover_wechat_processes()
+                )
+                if not still_alive:
+                    break
+                time.sleep(0.2)
+            still_alive = any(
+                str(p.get("name") or "").lower() in {"wechat", "weixin"}
+                for p in discover_wechat_processes()
+            )
+            if still_alive:
+                for proc_name in ("WeChat", "Weixin"):
+                    try:
+                        subprocess.run(["pkill", "-x", proc_name], capture_output=True, timeout=4.0)
+                    except Exception:
+                        pass
+                time.sleep(0.4)
+
+        cmd = ["open", "-a", str(app_path)] if app_path is not None else ["open", "-a", "WeChat"]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8.0)
+            if res.returncode != 0:
+                err = (res.stderr or res.stdout or "").strip()
+                return {"ok": False, "error": f"重新启动 Mac 微信失败，请手动打开微信: {err or '未找到 WeChat.app'}"}
+        except Exception as exc:
+            return {"ok": False, "error": f"重新启动 Mac 微信失败，请手动打开微信: {exc}"}
+
+        return {
+            "ok": True,
+            "restarted": bool(running_main),
+            "exe_path": str(app_path or ""),
+            "message": (
+                "已重开 Mac 微信 ✓ 点击进入微信后在「文件传输助手」粘贴并点开桥接链接"
+                if running_main
+                else "已启动 Mac 微信 ✓ 登录后在「文件传输助手」粘贴并点开桥接链接"
+            ),
+        }
+
     if sys.platform != "win32":
-        return {"ok": False, "error": "仅支持在 Windows 桌面环境自动重开微信"}
+        return {"ok": False, "error": "仅支持在 Windows / macOS 桌面环境自动重开微信"}
 
     exe_path = find_wechat_executable()
     if exe_path is None:

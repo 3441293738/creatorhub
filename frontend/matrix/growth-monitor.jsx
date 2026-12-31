@@ -1809,7 +1809,7 @@ export function WorkGrowthMonitor({ ctx }) {
           <div className="gm-kpi-body">
             <span className="gm-kpi-label">近 24 小时预警</span>
             <strong className="gm-kpi-val">{Number(kpi.alerts_24h || 0).toLocaleString()}</strong>
-            <span className="gm-kpi-sub">飞书 / 钉钉 / Bark / TG</span>
+            <span className="gm-kpi-sub">飞书 / 钉钉 / 企微 / Bark / TG</span>
           </div>
         </div>
       </div>
@@ -3373,7 +3373,7 @@ export function WorkGrowthMonitor({ ctx }) {
                       </div>
                       {channels.length === 0 ? (
                         <div className="gm-rules-empty">
-                          尚未配置外部通知渠道（飞书 / 钉钉 / Bark / Telegram），请先前往「通知渠道」添加。
+                          尚未配置外部通知渠道（飞书 / 钉钉 / 企业微信 / Bark / Telegram），请先前往「通知渠道」添加。
                         </div>
                       ) : (
                         <div className="gm-channel-chips">
@@ -3503,7 +3503,7 @@ export function WorkGrowthMonitor({ ctx }) {
                           </div>
                           <div className="mn-preview" aria-live="polite">
                             <div className="mn-preview-head">
-                              <span><Icon name="eye" /> 推送样式实时预览（与 Bark / 飞书 / 钉钉 / TG 实收一致）</span>
+                              <span><Icon name="eye" /> 推送样式实时预览（与 Bark / 飞书 / 钉钉 / 企微 / TG 实收一致）</span>
                               <span className={`mn-preview-tag ${preview.hasUrl ? "" : "is-mut"}`}>
                                 {preview.hasUrl ? <><Icon name="link" /> 底部附带直达跳转</> : "不附带外链"}
                               </span>
@@ -3554,7 +3554,7 @@ export function WorkGrowthMonitor({ ctx }) {
                     <label className="switch-row gm-switch">
                       <div>
                         <b>同轮多条命中合并为摘要推送</b>
-                        <small>推荐开启，避免同轮多作品同时起量触发飞书/钉钉机器人限频</small>
+                        <small>推荐开启，避免同轮多作品同时起量触发飞书/钉钉/企微机器人限频</small>
                       </div>
                       <input
                         type="checkbox"
