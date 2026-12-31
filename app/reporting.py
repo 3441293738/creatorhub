@@ -104,7 +104,7 @@ def _excel_datetime(value: Any) -> datetime | None:
 def _timestamp(value: Any) -> datetime | None:
     try:
         seconds = int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if seconds <= 0:
         return None
@@ -1784,7 +1784,7 @@ def build_feed_works_report(
                 _text(_value(w, "desc")),
                 _text(_value(w, "author_name")),
                 "图集" if _text(_value(w, "media_type")) == "images" else ("纯文本" if _text(_value(w, "media_type")) == "text" else "视频"),
-                datetime.fromtimestamp(int(_value(w, "publish_time") or 0)) if int(_value(w, "publish_time") or 0) > 0 else "",
+                _timestamp(_value(w, "publish_time")) or "",
                 _value(w, "like_count"),
                 _value(w, "comment_count"),
                 _value(w, "collect_count"),
