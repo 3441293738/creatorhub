@@ -10,7 +10,7 @@ curl_cffi>=0.15.0      # 小红书 API 会话复用与 discard_cookies 隔离
 python-multipart>=0.0.9   # 发布:上传图集/视频文件
 openpyxl>=3.1.5          # 监控报告:Excel 导出
 PyExecJS>=1.5.1           # 发布:运行小红书创作平台签名 JS(需 Node.js)
-Pillow>=12.3.0            # 发布:真实图片格式/尺寸与有界元信息校验
+Pillow>=13.0.0            # 发布:真实图片格式/尺寸与有界元信息校验
 cryptography>=42.0.0      # 视频号本机 HTTPS 代理根证书生成与签发
 
 websockets>=13.0
