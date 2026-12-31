@@ -172,9 +172,9 @@ async def _instagram_native_share(
 
     saved = Path(saved_path)
     target_dir = saved if saved.is_dir() else saved.parent
-    title = safe_title(aweme.desc) if str(aweme.desc or "").strip() else aweme.aweme_id
+    title = safe_title(aweme.desc) if str(aweme.desc or "").strip() else Downloader._safe_id(aweme.aweme_id)
     if save_metadata:
-        info_path = target_dir / f"{aweme.aweme_id}_{title}.info.json"
+        info_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.info.json")
         info_path.write_text(
             json.dumps(
                 {
@@ -195,7 +195,7 @@ async def _instagram_native_share(
         from curl_cffi.requests import AsyncSession
         from app.netfp import curl_proxy_url, impersonate_for_ua
 
-        cover_path = target_dir / f"{aweme.aweme_id}_{title}.cover.jpg"
+        cover_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.cover.jpg")
         headers = {"User-Agent": dl_ua, "Referer": "https://www.instagram.com/"}
         try:
             async with AsyncSession(
@@ -348,9 +348,9 @@ async def _twitter_native_share(
 
     saved = Path(saved_path)
     target_dir = saved if saved.is_dir() else saved.parent
-    title = safe_title(aweme.desc) if str(aweme.desc or "").strip() else aweme.aweme_id
+    title = safe_title(aweme.desc) if str(aweme.desc or "").strip() else Downloader._safe_id(aweme.aweme_id)
     if save_metadata:
-        info_path = target_dir / f"{aweme.aweme_id}_{title}.info.json"
+        info_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.info.json")
         info_path.write_text(
             json.dumps(
                 {
@@ -371,7 +371,7 @@ async def _twitter_native_share(
         from curl_cffi.requests import AsyncSession
         from app.netfp import curl_proxy_url, impersonate_for_ua
 
-        cover_path = target_dir / f"{aweme.aweme_id}_{title}.cover.jpg"
+        cover_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.cover.jpg")
         headers = {"User-Agent": dl_ua, "Referer": "https://x.com/"}
         try:
             async with AsyncSession(
@@ -523,9 +523,9 @@ async def _facebook_native_share(
 
     saved = Path(saved_path)
     target_dir = saved if saved.is_dir() else saved.parent
-    title = safe_title(aweme.desc) if str(aweme.desc or "").strip() else aweme.aweme_id
+    title = safe_title(aweme.desc) if str(aweme.desc or "").strip() else Downloader._safe_id(aweme.aweme_id)
     if save_metadata:
-        info_path = target_dir / f"{aweme.aweme_id}_{title}.info.json"
+        info_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.info.json")
         info_path.write_text(
             json.dumps(
                 {
@@ -546,7 +546,7 @@ async def _facebook_native_share(
         from curl_cffi.requests import AsyncSession
         from app.netfp import curl_proxy_url, impersonate_for_ua
 
-        cover_path = target_dir / f"{aweme.aweme_id}_{title}.cover.jpg"
+        cover_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.cover.jpg")
         headers = {"User-Agent": dl_ua, "Referer": "https://www.facebook.com/"}
         try:
             async with AsyncSession(
@@ -783,9 +783,9 @@ async def _xhs_native_share(
         raise ShareDownloadError(error or "小红书媒体下载失败")
 
     target_dir = output_root / safe_title(aweme.author_name or "unknown")
-    title = safe_title(aweme.desc) or aweme.aweme_id
+    title = safe_title(aweme.desc) or Downloader._safe_id(aweme.aweme_id)
     if save_metadata:
-        info_path = target_dir / f"{aweme.aweme_id}_{title}.info.json"
+        info_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.info.json")
         info_path.write_text(
             json.dumps({
                 **metadata,
@@ -802,7 +802,7 @@ async def _xhs_native_share(
     if save_thumbnail and aweme.media_type == "video" and aweme.cover:
         from curl_cffi.requests import AsyncSession
         from app.netfp import curl_proxy_url, impersonate_for_ua
-        cover_path = target_dir / f"{aweme.aweme_id}_{title}.cover.jpg"
+        cover_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.cover.jpg")
         try:
             async with AsyncSession(
                     timeout=max(30.0, app_runtime.cfg.engine.download_timeout_seconds),
@@ -969,9 +969,9 @@ async def _rednote_native_share(
         raise ShareDownloadError(error or "海外小红书媒体下载失败")
 
     target_dir = output_root / safe_title(aweme.author_name or "unknown")
-    title = safe_title(aweme.desc) or aweme.aweme_id
+    title = safe_title(aweme.desc) or Downloader._safe_id(aweme.aweme_id)
     if save_metadata:
-        info_path = target_dir / f"{aweme.aweme_id}_{title}.info.json"
+        info_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.info.json")
         info_path.write_text(
             json.dumps({
                 **metadata,
@@ -988,7 +988,7 @@ async def _rednote_native_share(
     if save_thumbnail and aweme.media_type == "video" and aweme.cover:
         from curl_cffi.requests import AsyncSession
         from app.netfp import curl_proxy_url, impersonate_for_ua
-        cover_path = target_dir / f"{aweme.aweme_id}_{title}.cover.jpg"
+        cover_path = Downloader._contained_path(target_dir, f"{Downloader._safe_id(aweme.aweme_id)}_{safe_title(title)}.cover.jpg")
         try:
             async with AsyncSession(
                     timeout=max(30.0, app_runtime.cfg.engine.download_timeout_seconds),
