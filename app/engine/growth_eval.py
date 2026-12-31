@@ -606,6 +606,21 @@ def _metric_rate_attr(metric: str) -> str:
     return metric.replace("_count", "_rate_per_hour")
 
 
+def _is_placeholder_watch_title(title: str | None, target_id_ref: str | None) -> bool:
+    """判断任务标题是否仍为系统默认占位值（避免覆盖用户自定义标题）。"""
+    cur_title = str(title or "").strip()
+    if not cur_title:
+        return True
+    ref_id = str(target_id_ref or "").strip()
+    if not ref_id:
+        return False
+    return (
+        cur_title == ref_id
+        or cur_title.endswith(f" {ref_id}")
+        or (len(ref_id) >= 8 and cur_title.endswith(f" {ref_id[:12]}"))
+    )
+
+
 def evaluate_and_persist_samples(
     watch_id: int,
     samples: list[GrowthSample],
@@ -817,9 +832,12 @@ def evaluate_and_persist_samples(
             if watch.scope_kind == "account" and watch.account_id:
                 own_work_sync_rows.append((tracked, sample))
 
-            # 单作品模式顺便回填任务标题/封面
-            if watch.scope_kind == "work" and sample.title and (not watch.title or watch.title == watch.target_id_ref):
-                watch.title = sample.title[:160]
+            # 自动回填占位任务标题（单作品回填作品标题；创作者主页回填真实博主昵称，不覆盖用户自定义名称）
+            if _is_placeholder_watch_title(watch.title, watch.target_id_ref):
+                if watch.scope_kind == "work" and sample.title and sample.title.strip():
+                    watch.title = sample.title.strip()[:160]
+                elif watch.scope_kind == "creator" and sample.author_name and sample.author_name.strip():
+                    watch.title = sample.author_name.strip()[:160]
             if watch.scope_kind == "work" and sample.cover_url and not watch.avatar:
                 watch.avatar = sample.cover_url[:1000]
 
