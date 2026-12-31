@@ -22,10 +22,26 @@ class MediaToolError(RuntimeError):
     pass
 
 
+# Same bounds the agent attachment validator applies to local images: a
+# cover is decoded in-process, so its file size and pixel count must be
+# refused before PIL allocates the full raster.
+MAX_COVER_INPUT_BYTES = 32 * 1024 * 1024
+MAX_COVER_PIXELS = 50_000_000
+
+
+def _check_cover_bounds(file_size: int, width: int, height: int) -> None:
+    if file_size > MAX_COVER_INPUT_BYTES:
+        raise MediaToolError(
+            f"封面图片超过 {MAX_COVER_INPUT_BYTES // (1024 * 1024)} MiB 上限，请压缩后重试。")
+    if width <= 0 or height <= 0 or width * height > MAX_COVER_PIXELS:
+        raise MediaToolError("封面图片尺寸无效或超过像素上限，请缩小后重试。")
+
+
 def _image_to_jpeg_bytes(image, *, max_bytes: int = 0) -> bytes:
     """Convert any PIL Image to RGB JPEG bytes, stepping quality down if ``max_bytes`` is set."""
     from PIL import Image, ImageOps
 
+    _check_cover_bounds(0, *image.size)
     img = ImageOps.exif_transpose(image)
     if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
         rgba = img.convert("RGBA")
@@ -83,23 +99,35 @@ def prepared_cover_file(
     try:
         from PIL import Image
 
+        file_size = resolved.stat().st_size
         with Image.open(resolved) as img:
             width, height = img.size
+            _check_cover_bounds(file_size, width, height)
             real_fmt = str(img.format or "").upper()
-            file_size = resolved.stat().st_size
             ext_ok = resolved.suffix.lower() in ext_map.get(real_fmt, set())
             size_ok = (not max_bytes) or (file_size <= max_bytes)
-            if real_fmt not in allowed_upper or not ext_ok or not size_ok:
-                needs_convert = True
+            needs_convert = real_fmt not in allowed_upper or not ext_ok or not size_ok
+            if not needs_convert:
+                img.verify()
+        if needs_convert:
+            with Image.open(resolved) as img:
                 jpeg_bytes = _image_to_jpeg_bytes(img, max_bytes=max_bytes)
-                tmp_dir = tempfile.TemporaryDirectory(prefix="creatorhub-cover-")
-                out_path = Path(tmp_dir.name) / "cover.jpg"
-                out_path.write_bytes(jpeg_bytes)
-                upload_path = str(out_path)
-            else:
-                upload_path = str(resolved)
-    except Exception:
-        upload_path = str(resolved)
+            tmp_dir = tempfile.TemporaryDirectory(prefix="creatorhub-cover-")
+            out_path = Path(tmp_dir.name) / "cover.jpg"
+            out_path.write_bytes(jpeg_bytes)
+            upload_path = str(out_path)
+        else:
+            upload_path = str(resolved)
+    except MediaToolError:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+        raise
+    except Exception as exc:
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+        # Fail closed: uploading the original here would silently bypass the
+        # format/size validation this helper exists to enforce.
+        raise MediaToolError(f"封面图片无效或已损坏: {resolved.name}") from exc
 
     try:
         yield upload_path, (width, height)
@@ -114,23 +142,25 @@ def prepared_cover_file(
 def cover_to_data_uri(cover_path: str, *, max_bytes: int = 4_800_000) -> str:
     """Read a cover image and encode it as an accurate ``data:image/...;base64,...`` URI."""
     resolved = Path(cover_path).resolve()
+    _check_cover_bounds(resolved.stat().st_size, 1, 1)
     raw = resolved.read_bytes()
     mime = "image/jpeg"
     try:
         from PIL import Image
 
         with Image.open(io.BytesIO(raw)) as img:
+            _check_cover_bounds(0, *img.size)
             real_fmt = str(img.format or "").upper()
-            if real_fmt == "PNG" and (not max_bytes or len(raw) <= max_bytes):
-                mime = "image/png"
-            elif real_fmt == "JPEG" and (not max_bytes or len(raw) <= max_bytes):
-                mime = "image/jpeg"
+            if real_fmt in {"PNG", "JPEG"} and (not max_bytes or len(raw) <= max_bytes):
+                img.verify()
+                mime = "image/png" if real_fmt == "PNG" else "image/jpeg"
             else:
                 raw = _image_to_jpeg_bytes(img, max_bytes=max_bytes)
                 mime = "image/jpeg"
-    except Exception:
-        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
-            mime = "image/png"
+    except MediaToolError:
+        raise
+    except Exception as exc:
+        raise MediaToolError(f"封面图片无效或已损坏: {resolved.name}") from exc
     return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
