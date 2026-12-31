@@ -15,6 +15,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app import runtime as app_runtime
+from app.csv_export import write_data_row
 from app.db import get_session
 from app.engine.cadence import row_deadline
 from app.engine.growth_eval import (
@@ -1961,11 +1962,9 @@ def export_work_trend_csv(watch_id: int, item_id: str, days: int = 90):
         "采样间隔(秒)", "基线点", "停机断档", "平台近似值", "采集源",
     ])
     safe_title = str(tracked.title or tracked.item_id).replace("\r", " ").replace("\n", " ")
-    if safe_title[:1] in ("=", "+", "-", "@"):
-        safe_title = "'" + safe_title
     for sp in snaps:
         local_ts = (sp.captured_at + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S") if sp.captured_at else ""
-        writer.writerow([
+        write_data_row(writer, [
             local_ts,
             tracked.item_id,
             safe_title,
