@@ -7,6 +7,7 @@ from datetime import datetime
 import functools
 import inspect
 import logging
+import math
 import os
 import threading
 import time
@@ -22,8 +23,27 @@ DEFAULT_THROTTLE_SECONDS = 0.2
 
 
 def _utc_iso(ts: float | None = None) -> str:
-    dt = datetime.utcfromtimestamp(ts) if ts is not None else datetime.utcnow()
+    try:
+        dt = datetime.utcfromtimestamp(ts) if ts is not None else datetime.utcnow()
+    except (OverflowError, OSError, ValueError):
+        dt = datetime.utcnow()
     return dt.isoformat(timespec="milliseconds") + "Z"
+
+
+def _finite_number(value: Any) -> float | None:
+    """A finite float for progress fields, or None for malformed input.
+
+    Progress snapshots are serialised to JSON for SSE: a NaN/Infinity
+    percent, speed or ETA would emit invalid JSON, and a malformed
+    current/total used to crash upsert() in the percent computation.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 class _BoundedExecutors:
@@ -86,7 +106,8 @@ class ProgressHub:
 
     def __init__(self, *, throttle_seconds: float = DEFAULT_THROTTLE_SECONDS) -> None:
         self._lock = threading.RLock()
-        self._throttle_seconds = max(0.05, float(throttle_seconds))
+        throttle = _finite_number(throttle_seconds)
+        self._throttle_seconds = max(0.05, throttle) if throttle is not None else DEFAULT_THROTTLE_SECONDS
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: dict[str, dict[str, Any]] = {}
         self._meta: dict[str, dict[str, Any]] = {}
@@ -215,7 +236,15 @@ class ProgressHub:
                     "next_allowed_at", "account_id", "finished_at",
                 }:
                     continue
-                if name == "metrics" and isinstance(value, dict):
+                if name in {"percent", "current", "total", "speed_bps", "eta_seconds"} and value is not None:
+                    number = _finite_number(value)
+                    if number is None:
+                        continue  # keep the last good value
+                    number = max(0.0, number)
+                    if name == "percent":
+                        number = min(100.0, number)
+                    existing[name] = int(number) if number.is_integer() and name in {"current", "total"} else number
+                elif name == "metrics" and isinstance(value, dict):
                     merged_metrics = dict(existing.get("metrics") or {})
                     merged_metrics.update(value)
                     existing["metrics"] = merged_metrics
@@ -502,7 +531,9 @@ class ProgressHub:
         status = str(info.get("status") or "")
         if status != "downloading":
             return None
-        pct = info.get("progress")
+        pct = _finite_number(info.get("progress"))
+        if pct is not None:
+            pct = max(0.0, min(100.0, pct))
         return {
             "task_key": "runtime:chromium",
             "category": "runtime",
@@ -517,7 +548,7 @@ class ProgressHub:
             "detail": "",
             "error": "",
             "determinate": pct is not None,
-            "percent": float(pct) if pct is not None else None,
+            "percent": pct,
             "current": int(pct or 0),
             "total": 100 if pct is not None else 0,
             "unit": "",
