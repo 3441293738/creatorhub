@@ -61,10 +61,20 @@ def parse_headers(raw: str | dict | None) -> dict[str, str]:
     if not isinstance(data, dict):
         return {}
     result: dict[str, str] = {}
+    seen: set[str] = set()
     for k, v in data.items():
         key = str(k or "").strip()
+        # Stored headers bypass merge_and_validate_headers, so apply the
+        # same reserved-name / shape rules here: a stored Host or
+        # X-CreatorHub-* header must never reach the request, and
+        # case-variant duplicates must not both be sent.
+        if not key or key.lower() in seen or key.lower() in _RESERVED_HEADERS \
+                or key.lower().startswith("x-creatorhub-") \
+                or not _HEADER_NAME_RE.match(key) or isinstance(v, (dict, list, bool)):
+            continue
         val = str(v if v is not None else "").strip()
-        if key and val:
+        if val and "\r" not in val and "\n" not in val and len(val) <= 1000:
+            seen.add(key.lower())
             result[key] = val
     return result
 
@@ -81,6 +91,7 @@ def merge_and_validate_headers(old: dict[str, str], submitted: dict[str, Any] | 
     if len(submitted) > 12:
         raise HTTPException(422, "自定义请求头最多配置 12 项")
     merged: dict[str, str] = {}
+    seen: set[str] = set()
     old_by_lower = {k.lower(): (k, v) for k, v in old.items()}
     for raw_k, raw_v in submitted.items():
         key = str(raw_k or "").strip()
@@ -91,6 +102,11 @@ def merge_and_validate_headers(old: dict[str, str], submitted: dict[str, Any] | 
             raise HTTPException(422, f"请求头「{key}」为系统保留字段，不允许覆盖")
         if not _HEADER_NAME_RE.match(key):
             raise HTTPException(422, f"请求头名称「{key}」包含非法字符")
+        if low in seen:
+            raise HTTPException(422, f"请求头「{key}」重复配置（名称不区分大小写）")
+        seen.add(low)
+        if isinstance(raw_v, (dict, list, bool)):
+            raise HTTPException(422, f"请求头「{key}」的值必须是文本")
         val = str(raw_v if raw_v is not None else "").strip()
         if "\r" in val or "\n" in val or len(val) > 1000:
             raise HTTPException(422, f"请求头「{key}」的值格式无效或过长")
@@ -105,9 +121,11 @@ def merge_and_validate_headers(old: dict[str, str], submitted: dict[str, Any] | 
 
 
 def normalize_timeout(value: Any, default: int = 10) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         num = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(3, min(num, 30))
 
@@ -205,7 +223,13 @@ async def send_webhook_request(
 ) -> dict[str, Any]:
     import httpx
 
-    headers_map = dict(custom_headers or {})
+    # Final guard: system headers below must not be spoofable through a
+    # case-variant custom header, whatever the caller passed in.
+    headers_map = {
+        k: v for k, v in dict(custom_headers or {}).items()
+        if str(k).strip().lower() not in _RESERVED_HEADERS
+        and not str(k).strip().lower().startswith("x-creatorhub-")
+    }
     body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     signature = hmac.new(
         (secret or "").encode("utf-8"),
